@@ -10,9 +10,10 @@ from collections.abc import Iterable
 from pydantic import BaseModel, ConfigDict, Field
 
 from kicraft.design.lowering import (
+    LoweringArtifact,
+    inspect_lowerer,
     lowerer_contract_diagnostic,
     lowerer_port_direction,
-    lower_requirement,
     registered_lowerers,
 )
 from kicraft.design.models import (
@@ -25,8 +26,10 @@ from kicraft.design.models import (
     is_power_or_ground_name,
 )
 from kicraft.design.part_identity import (
+    accepted_part_identities,
     canonical_physical_features,
     is_part_family,
+    matches_emitted_part,
     matches_part_identity,
     physical_inventory_record,
     reviewed_part,
@@ -61,6 +64,18 @@ def _rom_uart_variant_for(
 ) -> RegisteredRecipe | None:
     recipe_id = _ROM_UART_VARIANTS.get(definition.recipe)
     return next((row for row in recipes if row.definition.recipe == recipe_id), None)
+
+
+def _lowered_mpn_owns(requested: str, artifact: LoweringArtifact | None) -> bool:
+    if artifact is None:
+        return False
+    return any(
+        group.mpn and matches_emitted_part(requested, group.mpn)
+        for group in artifact.groups
+    ) or any(
+        matches_emitted_part(requested.replace(" ", "-"), identity.replace(" ", "-"))
+        for identity in artifact.named_part_identities
+    )
 
 
 def _identity(value: object) -> str:
@@ -98,6 +113,21 @@ class RecipeResolutionError(ValueError):
         super().__init__("; ".join(f"{row.code}: {row.message}" for row in diagnostics))
 
 
+def _output_current_demands(obligations: Iterable):
+    for row in obligations:
+        if row.kind != "quantitative" or row.relation == "maximum":
+            continue
+        quantity = re.sub(r"[_-]+", " ", row.quantity.casefold())
+        if not re.search(r"\b(?:output|load)\s+current\b|\bsupply\s+current\s+capacity\b", quantity):
+            continue
+        if re.search(r"\b(?:inputs?|sources?|inductors?|switch(?:es)?|channels?|per|each)\b", quantity):
+            continue
+        scale = {"a": 1.0, "ma": 0.001}.get(row.unit.strip().lower())
+        value = row.maximum if row.relation == "range" else row.value
+        if scale is not None and value is not None:
+            yield row, value, value * scale
+
+
 def _power_output_current_diagnostics(
     definition: RecipeDefinition, requirement: CircuitRequirement,
 ) -> list[ResolutionDiagnostic]:
@@ -109,23 +139,8 @@ def _power_output_current_diagnostics(
     if output_ports != ["output"]:
         return []
     diagnostics = []
-    for obligation in requirement.obligations:
-        if obligation.kind != "quantitative":
-            continue
-        quantity = re.sub(r"[_-]+", " ", obligation.quantity.casefold())
-        if re.search(r"\b(?:inputs?|sources?|inductors?|switch(?:es)?|channels?|per|each)\b", quantity):
-            continue
-        if not (
-            re.search(r"\b(?:output|load)\s+current\b", quantity)
-            or re.search(r"\bsupply\s+current\s+capacity\b", quantity)
-        ):
-            continue
-        # A maximum alone is a ceiling, not a demand for that much current.
-        if obligation.relation == "maximum":
-            continue
-        value = obligation.maximum if obligation.relation == "range" else obligation.value
-        scale = {"a": 1.0, "ma": 1e-3}.get(obligation.unit.strip().lower())
-        if value is None or scale is None or value * scale <= rating:
+    for obligation, value, amps in _output_current_demands(requirement.obligations):
+        if amps <= rating:
             continue
         diagnostics.append(ResolutionDiagnostic(
             code="recipe_output_current_exceeded",
@@ -136,24 +151,96 @@ def _power_output_current_diagnostics(
             evidence=[
                 f"obligation={obligation.original_obligation_id}",
                 f"quantity={obligation.quantity!r}; relation={obligation.relation}",
-                f"requested={value:g} {obligation.unit} ({value * scale:g} A)",
+                f"requested={value:g} {obligation.unit} ({amps:g} A)",
                 f"rated_output_current_a={rating:g}",
             ],
         ))
     return diagnostics
 
 
+def converter_recipe_facts(definition: RecipeDefinition) -> dict | None:
+    """Whole-circuit evidence used both to qualify and advertise converters."""
+    ports = {port.name: port for port in definition.ports}
+    if definition.pass_through or not {"input", "output", "gnd"} <= ports.keys():
+        return None
+    main = next((part for part in definition.parts
+                 if part.role in {"regulator", "converter", "controller"}), None)
+    if main is None:
+        return None
+    record = reviewed_part(main.mpn) if main.mpn else None
+    family = record.family if record else (definition.family or "")
+    topology = None
+    if "boost" in family or "boost" in definition.recipe:
+        topology = "step-up"
+    elif "buck" in family or "linear" in family or main.role == "regulator":
+        topology = "step-down"
+    outputs = definition.allowed_parameters.get(
+        "output_voltage", (definition.parameter_defaults.get("output_voltage"),),
+    )
+    return {
+        "input_operating_range_v": ports["input"].supply_voltage_range_v,
+        "output_voltages_v": tuple(v for v in outputs if type(v) in (int, float)),
+        "output_current_ceiling_a": definition.rated_output_current_a,
+        "topology": topology,
+    }
+
+
+def _converter_direction_ok(topology: str | None, input_v: float, output_v: float) -> bool:
+    if topology == "step-down":
+        return input_v > output_v
+    if topology == "step-up":
+        return input_v < output_v
+    return True
+
+
+def qualified_converter_alternatives(
+    recipes: Iterable[RegisteredRecipe], *, input_v: float, output_v: float,
+    bound_ports: dict[str, str], obligations: Iterable = (),
+    selected_recipe: str | None = None, mandated_part: str | None = None,
+) -> list[RecipeDefinition]:
+    demand = max((amps for _, _, amps in _output_current_demands(obligations)), default=0)
+    candidates = []
+    for registered in recipes:
+        definition = registered.definition
+        if (
+            not registered.selectable or definition.maturity != "production"
+            or definition.recipe == selected_recipe
+            or (mandated_part and not matches_emitted_part(mandated_part, definition.exact_part or ""))
+        ):
+            continue
+        facts = converter_recipe_facts(definition)
+        if facts is None:
+            continue
+        ports = {port.name: port for port in definition.ports}
+        if not all(name in ports and ports[name].direction == kind for name, kind in bound_ports.items()):
+            continue
+        if any(
+            port.required and port.name not in bound_ports and port.default_tie not in bound_ports
+            for port in ports.values()
+        ):
+            continue
+        window = facts["input_operating_range_v"]
+        ceiling = facts["output_current_ceiling_a"]
+        if (
+            window and window[0] <= input_v <= window[1]
+            and any(abs(v - output_v) <= 0.05 for v in facts["output_voltages_v"])
+            and _converter_direction_ok(facts["topology"], input_v, output_v)
+            and ceiling is not None and ceiling >= demand
+        ):
+            candidates.append(definition)
+    return sorted(candidates, key=lambda row: row.recipe)
+
+
 def _converter_compatibility_diagnostics(
     definition: RecipeDefinition, requirement: CircuitRequirement,
     architecture: Architecture, recipes: tuple[RegisteredRecipe, ...],
+    user_named: Iterable[str] = (),
 ) -> list[ResolutionDiagnostic]:
     """Report incompatible selected converters without substituting another identity."""
     if requirement.role != "regulator":
         return []
-    port_names = {port.name for port in definition.ports}
-    if not {"input", "output", "gnd"} <= port_names or not any(
-        part.role in {"regulator", "converter", "controller"} for part in definition.parts
-    ):
+    facts = converter_recipe_facts(definition)
+    if facts is None:
         return []
     input_v = architecture.rail_voltages.get(requirement.ports.get("input", ""))
     output_v = architecture.rail_voltages.get(requirement.ports.get("output", ""))
@@ -161,40 +248,15 @@ def _converter_compatibility_diagnostics(
         input_v = requirement.parameters.get("input_voltage")
     if output_v is None:
         output_v = requirement.parameters.get("output_voltage")
-    demands = []
-    for row in requirement.obligations:
-        if row.kind != "quantitative" or row.relation == "maximum":
-            continue
-        quantity = re.sub(r"[_-]+", " ", row.quantity.casefold())
-        if not re.search(r"\b(?:output|load)\s+current\b|\bsupply\s+current\s+capacity\b", quantity):
-            continue
-        if re.search(r"\b(?:inputs?|sources?|inductors?|switch(?:es)?|channels?|per|each)\b", quantity):
-            continue
-        scale = {"a": 1.0, "ma": 0.001}.get(row.unit.strip().lower())
-        value = row.maximum if row.relation == "range" else row.value
-        if scale is not None and value is not None:
-            demands.append(value * scale)
-    demand = max(demands, default=None)
-
-    def facts(candidate: RecipeDefinition) -> tuple[object, object, object]:
-        port = next((p for p in candidate.ports if p.name == "input"), None)
-        voltage = candidate.parameter_defaults.get("output_voltage")
-        requested = (
-            requirement.parameters.get("output_voltage")
-            if candidate.recipe == definition.recipe else output_v
-        )
-        allowed = candidate.allowed_parameters.get("output_voltage")
-        if (
-            requested is not None and allowed is not None and requested in allowed
-        ):
-            voltage = requested
-        return (
-            port.supply_voltage_range_v if port else None,
-            voltage,
-            candidate.rated_output_current_a,
-        )
-
-    envelope, actual_output, rating = facts(definition)
+    demand = max((amps for _, _, amps in _output_current_demands(requirement.obligations)), default=None)
+    envelope = facts["input_operating_range_v"]
+    rating = facts["output_current_ceiling_a"]
+    actual_output = definition.parameter_defaults.get("output_voltage")
+    requested = requirement.parameters.get("output_voltage")
+    if requested in facts["output_voltages_v"]:
+        actual_output = requested
+    elif requested is None and output_v in facts["output_voltages_v"]:
+        actual_output = output_v
     unverified = []
     if type(input_v) in (int, float) and envelope is None:
         unverified.append("input operating envelope is not reviewed")
@@ -205,6 +267,11 @@ def _converter_compatibility_diagnostics(
     reasons = []
     if type(input_v) in (int, float) and envelope is not None and not envelope[0] <= input_v <= envelope[1]:
         reasons.append(f"input {input_v:g} V outside {envelope!r} V")
+    if (
+        type(input_v) in (int, float) and type(output_v) in (int, float)
+        and not _converter_direction_ok(facts["topology"], input_v, output_v)
+    ):
+        reasons.append(f"input {input_v:g} V cannot produce {output_v:g} V with this {facts['topology']} circuit")
     if type(output_v) in (int, float) and type(actual_output) in (int, float) and abs(output_v - actual_output) > 0.05:
         reasons.append(f"requested output {output_v:g} V, recipe output {actual_output:g} V")
     if demand is not None and rating is not None and demand > rating:
@@ -213,30 +280,22 @@ def _converter_compatibility_diagnostics(
         return []
     candidates = []
     if type(input_v) in (int, float) and type(output_v) in (int, float):
-        for registered in recipes:
-            candidate = registered.definition
-            candidate_ports = {port.name: port for port in candidate.ports}
-            required_ports = {
-                port.name: port.direction for port in definition.ports
-                if port.name in requirement.ports
-            }
-            limits, voltage, current = facts(candidate)
-            if (
-                candidate.recipe != definition.recipe and candidate.maturity == "production"
-                and all(
-                    name in candidate_ports and candidate_ports[name].direction == direction
-                    for name, direction in required_ports.items()
-                )
-                and limits is not None and limits[0] <= input_v <= limits[1]
-                and type(voltage) in (int, float) and abs(voltage - output_v) <= 0.05
-                and current is not None and (demand is None or current >= demand)
-            ):
-                candidates.append(candidate.recipe)
+        mandate = next(
+            (name for name in user_named if matches_emitted_part(name, definition.exact_part or "")),
+            None,
+        )
+        candidates = qualified_converter_alternatives(
+            recipes, input_v=input_v, output_v=output_v,
+            bound_ports={port.name: port.direction for port in definition.ports
+                         if port.name in requirement.ports},
+            obligations=requirement.obligations, selected_recipe=definition.recipe,
+            mandated_part=mandate,
+        )
     return [ResolutionDiagnostic(
         code="incompatible_converter" if reasons else "unverified_converter_compatibility",
         requirement_id=requirement.id, recipe=definition.recipe, sheet=requirement.sheet,
         message="Selected converter cannot establish the stated operating contract; preserve the requested identity and repair the architecture.",
-        evidence=[*reasons, *unverified, *(f"qualified_candidate={name}" for name in sorted(candidates))],
+        evidence=[*reasons, *unverified, *(f"qualified_candidate={row.recipe}" for row in candidates)],
     )]
 
 
@@ -2258,7 +2317,9 @@ def resolve_architecture_recipes(
     allowed_maturities: frozenset[str] = frozenset({"production"}),
 ) -> ResolutionResult:
     """Resolve supported requirements stably; protected misses are blocking."""
-    architecture_model = Architecture.model_validate(architecture)
+    from kicraft.design.bench_power import BENCH_RECIPE, prepare_bench_power
+
+    architecture_model = prepare_bench_power(Architecture.model_validate(architecture), intent)
     architecture_model = architecture_model.model_copy(update={
         "recipe_selections": migrate_recipe_selections(architecture_model.recipe_selections),
     })
@@ -2329,19 +2390,17 @@ def resolve_architecture_recipes(
             )
         )
     architecture_model = architecture_model.model_copy(update={"requirements": requirements})
-    primitive_families = {
-        family for lowerer in registered_lowerers() for family in lowerer.families
-    }
-    lowered = {}
+    lowerers = {family: lowerer for lowerer in registered_lowerers() for family in lowerer.families}
+    lowered: dict[str, LoweringArtifact] = {}
     for requirement in requirements:
         if _recipe_for_exact(requirement.exact_part, recipes) is not None:
             # An explicit reviewed construction is checked below as that
             # construction, not as a second builder sharing its family name.
             continue
-        diagnostic = lowerer_contract_diagnostic(requirement)
+        artifact, diagnostic = inspect_lowerer(requirement)
+        if artifact is not None:
+            lowered[requirement.id] = artifact
         if diagnostic is None:
-            if requirement.family in primitive_families:
-                lowered[requirement.id] = lower_requirement(requirement)
             continue
         result.blocking.append(
             ResolutionDiagnostic(
@@ -2352,17 +2411,6 @@ def resolve_architecture_recipes(
                 evidence=diagnostic.evidence,
             )
         )
-    primitive_identities = {
-        requirement_id: {
-            _identity(identity)
-            for identity in (
-                *artifact.named_part_identities,
-                *(group.mpn for group in artifact.groups if group.mpn),
-            )
-        }
-        for requirement_id, artifact in lowered.items()
-        if artifact is not None
-    }
     user_named = [str(value) for value in intent_payload.get("named_parts") or []]
     for named in user_named:
         named_identity = _identity(named)
@@ -2399,11 +2447,11 @@ def resolve_architecture_recipes(
             owners = [
                 row
                 for row in requirements
-                if named_identity in primitive_identities.get(row.id, ())
+                if _lowered_mpn_owns(named, lowered.get(row.id))
                 or (
-                    row.family not in primitive_families
+                    row.family not in lowerers
                     and (
-                        matches_part_identity(named, row.exact_part or row.family)
+                        matches_emitted_part(named, row.exact_part or row.family)
                         or (
                             # A typed architecture family owns the requested
                             # design block without pretending to be a BOM SKU.
@@ -2428,15 +2476,15 @@ def resolve_architecture_recipes(
             owners = [
                 row
                 for row in requirements
-                if named_identity in primitive_identities.get(row.id, ())
+                if _lowered_mpn_owns(named, lowered.get(row.id))
                 or (
-                    row.family not in primitive_families
+                    row.family not in lowerers
                     and not named_is_concrete
                     and row.exact_part is not None
-                    and matches_part_identity(named, row.exact_part)
+                    and matches_emitted_part(named, row.exact_part)
                 )
                 or (
-                    row.family not in primitive_families
+                    row.family not in lowerers
                     and (
                         _recipe_for_exact(row.exact_part or row.family, recipes)
                         or _recipe_for_unique_family_prefix(row.exact_part or row.family, recipes)
@@ -2454,12 +2502,43 @@ def resolve_architecture_recipes(
             choices = (
                 [_recipe_requirement_choice(selected.definition)] if selected is not None else []
             )
+            members = [
+                part for part in accepted_part_identities(named)
+                if matches_emitted_part(named, part)
+            ]
+            wrong_owners = [
+                (row, actual, eligible)
+                for row in requirements
+                if (artifact := lowered.get(row.id)) is not None
+                and (eligible := [
+                    choice for choice in lowerers[row.family].reviewed_exact_parts
+                    if matches_emitted_part(named, choice)
+                ])
+                and (actual := [
+                    group.mpn for group in artifact.groups
+                    if group.mpn in lowerers[row.family].reviewed_exact_parts
+                ])
+            ]
+            if wrong_owners:
+                result.blocking.extend(
+                    ResolutionDiagnostic(
+                        code="missing_recipe_requirement",
+                        requirement_id=row.id,
+                        sheet=row.sheet,
+                        message=f"{row.id!r} emits {', '.join(actual)}, not requested {named!r}; "
+                                f"eligible reviewed ordering code: {', '.join(eligible)}",
+                        evidence=[named, *(f"actual_mpn={part}" for part in actual),
+                                  *(f"eligible_reviewed_member={part}" for part in eligible)],
+                    )
+                    for row, actual, eligible in wrong_owners
+                )
+                continue
             result.blocking.append(
                 ResolutionDiagnostic(
                     code="missing_recipe_requirement",
                     recipe=selected.definition.recipe if selected is not None else None,
                     message=f"named part {named!r} needs an explicit owning requirement and sheet",
-                    evidence=[named, *choices],
+                    evidence=[named, *choices, *(f"reviewed_member={part}" for part in members)],
                 )
             )
     existing_by_requirement = {
@@ -2851,7 +2930,10 @@ def resolve_architecture_recipes(
                     )
                 )
                 continue
-        if definition.maturity not in allowed_maturities:
+        bench_scope = architecture_model.bench_power_contract
+        review_admitted = (definition.recipe == BENCH_RECIPE and bench_scope is not None
+                           and bench_scope.converter_requirement == requirement.id)
+        if definition.maturity not in allowed_maturities and not review_admitted:
             result.blocking.append(
                 ResolutionDiagnostic(
                     code="protected_recipe_unavailable",
@@ -2865,7 +2947,7 @@ def resolve_architecture_recipes(
             )
             continue
         result.blocking.extend(_converter_compatibility_diagnostics(
-            definition, requirement, architecture_model, recipes
+            definition, requirement, architecture_model, recipes, user_named
         ))
         current_diagnostics = _power_output_current_diagnostics(definition, requirement)
         if current_diagnostics:
@@ -3408,7 +3490,9 @@ def apply_architecture_recipe_resolution(
     *,
     allowed_maturities: frozenset[str] = frozenset({"production"}),
 ) -> Architecture:
-    architecture_model = Architecture.model_validate(architecture)
+    from kicraft.design.bench_power import prepare_bench_power
+
+    architecture_model = prepare_bench_power(Architecture.model_validate(architecture), intent)
     result = resolve_architecture_recipes(
         architecture_model,
         intent,
@@ -3422,7 +3506,9 @@ def apply_architecture_recipe_resolution(
         if selection.recipe == "ah49entr-g1-analog-hall@1"
         for key in selection.requirement_ids
     }
-    return architecture_model.model_copy(
+    from kicraft.design.qwiic import derive_qwiic_contracts
+
+    resolved = architecture_model.model_copy(
         update={
             "mcu_present": architecture_model.mcu_present
             or any(row.role == "mcu_core" for row in requirements),
@@ -3440,3 +3526,4 @@ def apply_architecture_recipe_resolution(
             ),
         }
     )
+    return derive_qwiic_contracts(resolved)

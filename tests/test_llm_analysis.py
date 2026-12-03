@@ -452,6 +452,34 @@ def test_stage_modes_tokens_cost_and_not_observable_fields(tmp_path):
     assert analysis.check_batch(batch, ledger=tmp_path / "ledger.db") == 0
 
 
+def test_per_drive_yield_never_infers_acceptance_from_posts_or_legacy_attempts():
+    stage = {"run_id": "r", "stage": "architecture"}
+    statuses = [
+        {**stage, "stage_drive_id": "first", "provider_ok": True, "first_draft_accepted": True,
+         "reader_contract_clean": True, "ok": True},
+        {**stage, "stage_drive_id": "repair", "provider_ok": True, "first_draft_accepted": False,
+         "reader_contract_clean": False, "ok": True},
+        {**stage, "stage_drive_id": "local", "provider_ok": None, "first_draft_accepted": None,
+         "reader_contract_clean": True, "ok": True},
+        {**stage, "stage_drive_id": "denied", "provider_ok": None, "first_draft_accepted": None},
+        {**stage, "stage_drive_id": "failed", "provider_ok": False, "first_draft_accepted": None,
+         "ok": False},
+        {**stage, "run_id": "old", "attempts": 1, "ok": True},
+    ]
+    attempts = [
+        {**stage, "stage_drive_id": "first", "attempt": 1, "outcome": "transport_timeout"},
+        {**stage, "stage_drive_id": "first", "attempt": 1, "outcome": "candidate"},
+        {**stage, "stage_drive_id": "first", "attempt": 2, "outcome": "decision_ok"},
+        {**stage, "run_id": "old", "attempt": 1, "outcome": "candidate"},
+    ]
+    row = analysis.stage_reliability_metrics(attempts, statuses)["architecture"]
+    assert row["first_draft_accepted"] == {"numerator": 1, "denominator": 2}
+    assert row["provider_ok"] == {"numerator": 2, "denominator": 3}
+    assert row["reader_contract_clean"] == {"numerator": 2, "denominator": 3}
+    assert row["provider_completed"] == 3  # legacy operational availability stays visible
+    assert row["provider_observed"] == 4
+
+
 def test_production_last_25_plus_witness_selection_is_redacted(tmp_path):
     root = tmp_path / "projects"
     for index in range(30):

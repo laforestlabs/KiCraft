@@ -814,10 +814,8 @@ class CircuitRequirement(BaseModel):
     role: CircuitRole
     family: str = Field(pattern=r"^[a-z0-9][a-z0-9_-]*$")
     exact_part: str | None = None
-    # Provenance written only by the deterministic architecture compiler.  It is
-    # intentionally absent from IntentRequirement, so an intent-declared physical
-    # connector cannot impersonate a compiler-generated board edge.
-    compiler_origin: Literal["edge_connector"] | None = None
+    # Absent from IntentRequirement: only the compiler generates these rows.
+    compiler_origin: Literal["edge_connector", "qwiic_pullups"] | None = None
     parameters: dict[str, JsonScalar] = Field(default_factory=dict)
     # Canonical fixed-connector role when this generic header is the explicitly
     # owned host stacking interface of an approved standard form factor.
@@ -989,6 +987,56 @@ class PowerOutputHeaderContract(BaseModel):
     ground: str
 
 
+class I2CBusContract(BaseModel):
+    """Sized per-line bias and device domain for one reviewed shared Qwiic bus."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
+
+    sda: str
+    scl: str
+    supply_net: str
+    reference_net: str
+    controller_requirement: str
+    connector_requirements: list[str] = Field(min_length=1)
+    bias_owners: list[str]
+    pullup_policy: Literal["board", "external"]
+    speed_hz: int = Field(gt=0)
+    capacitance_pf: float = Field(gt=0)
+    rail_max_v: float = Field(gt=0)
+    resistance_min_ohm: float | None = Field(default=None, gt=0)
+    resistance_max_ohm: float | None = Field(default=None, gt=0)
+
+
+class BenchPowerContract(BaseModel):
+    """Restricted source conditions and unmeasured 3.3 V delivery allocation."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
+
+    input_requirement: str
+    converter_requirement: str
+    mcu_requirement: str
+    accessory_requirements: list[str] = Field(min_length=2, max_length=2)
+    input_net: str
+    supply_net: str
+    reference_net: str
+    nominal_v: float = Field(gt=0)
+    steady_min_v: float = Field(gt=0)
+    steady_max_v: float = Field(gt=0)
+    peak_v: float = Field(gt=0)
+    connection_mode: Literal["power_off"]
+    source_current_limit_a: float = Field(gt=0)
+    ambient_min_c: float
+    ambient_max_c: float
+    mcu_reserve_a: float = Field(gt=0)
+    overhead_reserve_a: float = Field(gt=0)
+    accessory_total_a: float = Field(gt=0)
+    accessory_max_each_a: float = Field(gt=0)
+    added_capacitance_uf: float = Field(gt=0)
+    rail_limit_a: float = Field(gt=0)
+    output_min_v: float = Field(gt=0)
+    output_max_v: float = Field(gt=0)
+
+
 class Architecture(BaseModel):
     model_config = ConfigDict(allow_inf_nan=False)
 
@@ -1008,6 +1056,8 @@ class Architecture(BaseModel):
     recipe_selections: list[RecipeSelection] = Field(default_factory=list)
     external_adc_contracts: list[ExternalADCContract] = Field(default_factory=list)
     power_output_header_contracts: list[PowerOutputHeaderContract] = Field(default_factory=list)
+    i2c_bus_contracts: list[I2CBusContract] = Field(default_factory=list)
+    bench_power_contract: BenchPowerContract | None = None
     requirements: list[CircuitRequirement] = Field(default_factory=list)
     # Canonical original facts survive recipe resolution and all later stage normalization. The
     # compiler writes them from the committed intent/spec set; each owner-requiring row was named
@@ -1873,6 +1923,19 @@ class ArtifactPaths(BaseModel):
 # ---------- Conversation state ----------
 
 
+class USBContext(BaseModel):
+    """Stable circuit and contact coordinates for a USB contract finding."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    instance: str
+    peer_instance: str | None = None
+    positive_net: str | None = None
+    negative_net: str | None = None
+    segment: str | None = None
+    endpoints: list[PinEndpoint] | None = None
+
+
 class StageDiagnostic(BaseModel):
     """Versioned, redacted deterministic finding for one committed stage.
 
@@ -1913,6 +1976,7 @@ class StageDiagnostic(BaseModel):
     requirement_id: str | None = None
     sheet: str | None = None
     recipe: str | None = None
+    usb_context: USBContext | None = None
     # The per-obligation candidate requirements the obligation-retention refusal names, written
     # into the diagnostic by `validate_obligation_retention` for `physical` rows. Same defect
     # class as the fields above: the writer stored it and `extra="forbid"` made every state saved
@@ -1998,6 +2062,18 @@ class StageStatus(BaseModel):
     repair_adopted: bool = False
     diagnostics: list[StageDiagnostic] = Field(default_factory=list)
     cost_usd: float | None = None
+    stage_drive_id: str | None = None
+    drafts: int | None = Field(default=None, ge=0)
+    repair_attempts: int | None = Field(default=None, ge=0)
+    audit_calls: int | None = Field(default=None, ge=0)
+    reconciliation_calls: int | None = Field(default=None, ge=0)
+    first_draft_accepted: bool | None = None
+    execution_source: Literal[
+        "provider", "deterministic", "mixed", "reused", "manual", "not_started"
+    ] | None = None
+    reader_contract_clean: bool | None = None
+    uncertain_exposure_usd: float | None = Field(default=None, ge=0)
+    # Only historical/admission records populate this legacy field.
     attempts: int | None = None
     finished_at: str | None = None  # UTC ISO timestamp
     wall_s: float | None = None

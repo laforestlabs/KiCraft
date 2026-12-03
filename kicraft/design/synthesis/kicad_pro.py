@@ -21,6 +21,7 @@ from kicraft.autoplacer.fab_profile import (
     requires_two_ounce,
 )
 
+from kicraft.pcb_layers import USB_FOUR_LAYER_PROFILE
 from ..models import Architecture
 
 
@@ -122,6 +123,13 @@ def write_kicad_pro(
     ]
     rules = dict(DEFAULT_RULES)
     classes = [dict(DEFAULT_NETCLASS), dict(POWER_NETCLASS)]
+    via_dia, via_drill = _FANOUT_VIA_DIA, _FANOUT_VIA_DRILL
+    if (fab_config or {}).get("usb_stack_profile") == USB_FOUR_LAYER_PROFILE:
+        if requires_two_ounce(fab_config):
+            raise ValueError("4-layer USB review does not use 2 oz copper")
+        via_dia, via_drill = fanout_via(fab_config)
+        rules.update(min_via_diameter=via_dia, min_through_hole_diameter=via_drill,
+                     min_via_annular_width=round((via_dia - via_drill) / 2, 4))
     if requires_two_ounce(fab_config):
         floors = fab_floors(fab_config)
         rules["min_track_width"] = max(rules["min_track_width"], floors["track_mm"])
@@ -142,7 +150,7 @@ def write_kicad_pro(
                     # round-trips through the router exchange and shows up in KiCad's via
                     # dropdown; KiCad Routing Tools still places the netclass via, which
                     # each class names in its own (use_via ...).
-                    {"diameter": _FANOUT_VIA_DIA, "drill": _FANOUT_VIA_DRILL},
+                    {"diameter": via_dia, "drill": via_drill},
                     {"diameter": 0.6, "drill": 0.3},
                     {"diameter": 0.8, "drill": 0.4},
                 ],

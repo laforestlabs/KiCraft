@@ -16,8 +16,9 @@ same UUID the installer derived the leaf_key from.
 
 This module is intentionally non-LLM. If state validation fails the
 function raises ``SynthesisInputError`` BEFORE touching the filesystem.
-If §9 validation fails the function raises ``SynthesisValidationError``
-AFTER writing files (so the user can inspect what was produced).
+Circuit contracts must pass before emission. Any failing contract or §9
+validation raises ``SynthesisValidationError``; for post-emission failures
+the exception identifies the artifacts available for inspection.
 """
 
 from __future__ import annotations
@@ -32,7 +33,7 @@ from pathlib import Path
 from kicraft.fsutil import atomic_write_text
 
 from .models import ArtifactPaths, ConversationState, board_copper_layers
-from .synthesis.autoplacer import write_autoplacer_json
+from .synthesis.autoplacer import usb_routing_contracts, write_autoplacer_json
 from .synthesis.emitter import (
     build_sheet_instances,
     emit_schematic,
@@ -46,6 +47,7 @@ from .synthesis.validation import (
     SynthesisValidationError,
     bom_parts_on_unknown_sheets,
     collect_validations,
+    check_qwiic_bus_contracts,
     check_typed_led_current_paths,
     check_reviewed_analog_input_ranges,
     check_reviewed_device_support_networks,
@@ -57,6 +59,7 @@ from .synthesis.validation import (
     check_requirement_physical_realization,
     run_solve_subcircuits_smoke,
 )
+from .usb_identity import USBContractError
 
 logger = logging.getLogger(__name__)
 
@@ -323,6 +326,29 @@ def run(
         split_dense_soc_sheets(state.bom, state.architecture)
     isolate_owned_blocks(state.bom, state.architecture)
     ensure_leaf_stems_distinct(state.project_stem, state.architecture.sheets)
+    try:
+        usb_contracts = usb_routing_contracts(state.architecture, state.bom)
+    except USBContractError as exc:
+        raise SynthesisValidationError([
+            CheckResult("USB routing contract", False, str(exc), diagnostic=exc.diagnostic),
+        ]) from exc
+    qwiic_check = check_qwiic_bus_contracts(state.architecture, state.bom)
+    if not qwiic_check.ok:
+        raise SynthesisValidationError([qwiic_check])
+    from kicraft.pcb_layers import USB_FOUR_LAYER_PROFILE
+    usb_stack_profile = USB_FOUR_LAYER_PROFILE if usb_contracts and copper_layers == 4 else None
+    from .bench_power import BENCH_RECIPE
+
+    bench_checks = []
+    if (state.architecture.bench_power_contract is not None
+            or any(p.recipe_id == BENCH_RECIPE for p in state.bom.parts)):
+        bench_checks.extend((
+            check_reviewed_input_operating_ranges(state.architecture, state.bom),
+            check_reviewed_power_transfer(state.architecture, state.bom),
+        ))
+        failed = [check for check in bench_checks if not check.ok]
+        if failed:
+            raise SynthesisValidationError(failed, results=bench_checks)
     owned_files = _read_generated_files(project_dir)
     output_paths = [
         project_dir / f"{state.project_stem}.kicad_sch",
@@ -369,6 +395,8 @@ def run(
         state.project_stem,
         state.architecture,
         state.bom,
+        usb_contracts=usb_contracts,
+        usb_stack_profile=usb_stack_profile,
         library_fragments=fragments or None,
         library_leaves=library_leaves or None,
         placement=getattr(state, "placement", None),
@@ -397,7 +425,10 @@ def run(
     )
 
     try:
-        pcb = write_empty_pcb(project_dir, state.project_stem, state.bom, copper_layers=copper_layers)
+        pcb = write_empty_pcb(
+            project_dir, state.project_stem, state.bom,
+            copper_layers=copper_layers, usb_stack_profile=usb_stack_profile,
+        )
     except PadBindingError as exc:
         # A wired endpoint matched no footprint pad (invisible dead copper).
         # §9.27 rejects the symbol/footprint pairing at BOM commit, but any
@@ -426,13 +457,20 @@ def run(
         project_dir, state.project_stem, bom=state.bom, architecture=state.architecture,
     )
     results.append(check_typed_led_current_paths(state.architecture, state.bom))
+    if state.architecture.i2c_bus_contracts:
+        results.append(qwiic_check)
+    if bench_checks:
+        results.extend(bench_checks)
+    else:
+        results.extend((
+            check_reviewed_input_operating_ranges(state.architecture, state.bom),
+            check_reviewed_power_transfer(state.architecture, state.bom),
+        ))
     results.extend(
         [
             check_reviewed_device_support_networks(state.bom),
-            check_reviewed_input_operating_ranges(state.architecture, state.bom),
             check_reviewed_analog_input_ranges(state.architecture, state.bom),
             check_reviewed_i2c_address_assignments(state.architecture, state.bom),
-            check_reviewed_power_transfer(state.architecture, state.bom),
             check_typed_passive_crossover_values(state.architecture, state.bom),
             check_reviewed_constant_current_led_feedback(state.architecture, state.bom),
             check_requirement_physical_realization(state.architecture, state.bom),

@@ -41,6 +41,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Mapping
 
+from kicraft.pcb_layers import USB_FOUR_LAYER_PROFILE
 from kicraft.autoplacer.config import (
     CONFIG_SEARCH_SPACE,
     DEFAULT_CONFIG,
@@ -3047,9 +3048,12 @@ def main(argv: list[str] | None = None, *, history=None) -> int:
             _cs["parent_refit"] = False
             _pp["candidate_search"] = _cs
             round_candidate_config["parent_placement"] = _pp
-        # Congestion-growth valve: rounds rejected for unconnected nets grow
-        # the seed so the router gets room (compactness is worthless unrouted).
-        if plan.seed_overhead_scale > 1.0:
+        # Ordinary open counts drive congestion growth, but they say nothing
+        # about a four-layer draft's return corridor or rated copper paths.
+        # Keep that profile's bounded placement search independent of the
+        # ordinary-only backoff; native acceptance ranks the candidates.
+        if (plan.seed_overhead_scale > 1.0
+                and round_candidate_config.get("usb_stack_profile") != USB_FOUR_LAYER_PROFILE):
             _base_overhead = float(
                 round_candidate_config.get("parent_seed_area_overhead", 2.5)
             )

@@ -127,7 +127,17 @@ class SpendGuard:
                 "expanded_component_count INTEGER,"
                 "work_units INTEGER,"
                 "reused_work_units INTEGER,"
-                "aggregate_repair_rounds INTEGER)"
+                "aggregate_repair_rounds INTEGER,"
+                "stage_drive_id TEXT,"
+                "drafts INTEGER,"
+                "repair_attempts INTEGER,"
+                "audit_calls INTEGER,"
+                "reconciliation_calls INTEGER,"
+                "provider_ok INTEGER,"
+                "first_draft_accepted INTEGER,"
+                "execution_source TEXT,"
+                "reader_contract_clean INTEGER,"
+                "uncertain_exposure_usd REAL)"
             )
             # Backward-compatible migration: ledgers created before failure_kind
             # existed keep their rows and gain the column via ALTER TABLE --
@@ -142,6 +152,16 @@ class SpendGuard:
                 "work_units INTEGER",
                 "reused_work_units INTEGER",
                 "aggregate_repair_rounds INTEGER",
+                "stage_drive_id TEXT",
+                "drafts INTEGER",
+                "repair_attempts INTEGER",
+                "audit_calls INTEGER",
+                "reconciliation_calls INTEGER",
+                "provider_ok INTEGER",
+                "first_draft_accepted INTEGER",
+                "execution_source TEXT",
+                "reader_contract_clean INTEGER",
+                "uncertain_exposure_usd REAL",
             ):
                 name = column.split()[0]
                 if name not in cols:
@@ -179,7 +199,10 @@ class SpendGuard:
                 "schema_error TEXT,"
                 "failure_detail TEXT,"
                 "response_chars INTEGER,"
-                "response_format_mode TEXT)"
+                "response_format_mode TEXT,"
+                "stage_drive_id TEXT,"
+                "stream_error_code INTEGER,"
+                "reasoning_mode TEXT)"
             )
             attempt_cols = {row[1] for row in conn.execute("PRAGMA table_info(stage_attempts)")}
             for column in (
@@ -197,6 +220,9 @@ class SpendGuard:
                 "failure_detail TEXT",
                 "response_chars INTEGER",
                 "response_format_mode TEXT",
+                "stage_drive_id TEXT",
+                "stream_error_code INTEGER",
+                "reasoning_mode TEXT",
             ):
                 name = column.split()[0]
                 if name not in attempt_cols:
@@ -499,12 +525,12 @@ class SpendGuard:
         *,
         run_id: str | None,
         stage: str,
-        ok: bool,
-        attempts: int | None,
-        rounds: int | None,
-        tool_calls: int | None,
-        wall_s: float | None,
-        cpu_s: float | None,
+        ok: bool | None,
+        attempts: int | None = None,
+        rounds: int | None = None,
+        tool_calls: int | None = None,
+        wall_s: float | None = None,
+        cpu_s: float | None = None,
         cost_usd: float,
         failure_kind: str | None = None,
         emitted_collection_count: int | None = None,
@@ -512,17 +538,24 @@ class SpendGuard:
         work_units: int | None = None,
         reused_work_units: int | None = None,
         aggregate_repair_rounds: int | None = None,
+        stage_drive_id: str | None = None,
+        drafts: int | None = None,
+        repair_attempts: int | None = None,
+        audit_calls: int | None = None,
+        reconciliation_calls: int | None = None,
+        provider_ok: bool | None = None,
+        first_draft_accepted: bool | None = None,
+        execution_source: str | None = None,
+        reader_contract_clean: bool | None = None,
+        uncertain_exposure_usd: float | None = None,
     ) -> None:
-        """Append one completed stage to ``stage_runs`` — the durable per-stage
-        resource record. ``wall_s``/``cpu_s`` are the gap metrics: a stage's
-        wall-clock duration and child-CPU seconds (LLM latency + subprocess tool
-        calls). ``cost_usd`` mirrors the summed LLM spend for the side-by-side
-        report; it is intentionally NOT added to the ``spend`` ceiling (the
-        per-call rows there already enforce it). ``failure_kind`` is the terminal
-        classification of a failed stage (collection_limit / reasoning_loop /
-        truncated_json / invalid_json / commit_rejected / provider_error /
-        transport_error);
-        None for a committed stage or a legacy row.
+        """Append one stage drive to ``stage_runs`` (``ok=None`` if non-terminal).
+        ``wall_s``/``cpu_s`` are the stage's wall-clock duration and child-CPU
+        seconds (provider latency plus subprocess tool calls).
+        ``cost_usd`` mirrors settled spend for this drive; uncertain exposure
+        is not a charge. Neither is added to ``spend`` here; the per-POST
+        recorder already enforces the ceiling. ``failure_kind`` names the
+        failure or non-terminal outcome when known.
 
         Note: ``cpu_s`` comes from RUSAGE_CHILDREN, which is per-process, so it
         is only trustworthy when designs run serially — concurrent stages in the
@@ -533,13 +566,15 @@ class SpendGuard:
                 "INSERT INTO stage_runs (ts, run_id, stage, ok, attempts, rounds, "
                 "tool_calls, wall_s, cpu_s, cost_usd, failure_kind, "
                 "emitted_collection_count, expanded_component_count, work_units, "
-                "reused_work_units, aggregate_repair_rounds) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "reused_work_units, aggregate_repair_rounds, stage_drive_id, drafts, "
+                "repair_attempts, audit_calls, reconciliation_calls, provider_ok, "
+                "first_draft_accepted, execution_source, reader_contract_clean, uncertain_exposure_usd) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (
                     _utcnow_iso(),
                     run_id,
                     stage,
-                    int(bool(ok)),
+                    int(ok) if ok is not None else None,
                     int(attempts) if attempts is not None else None,
                     int(rounds) if rounds is not None else None,
                     int(tool_calls) if tool_calls is not None else None,
@@ -552,6 +587,16 @@ class SpendGuard:
                     int(work_units) if work_units is not None else None,
                     int(reused_work_units) if reused_work_units is not None else None,
                     int(aggregate_repair_rounds) if aggregate_repair_rounds is not None else None,
+                    stage_drive_id,
+                    drafts,
+                    repair_attempts,
+                    audit_calls,
+                    reconciliation_calls,
+                    provider_ok,
+                    first_draft_accepted,
+                    execution_source,
+                    reader_contract_clean,
+                    uncertain_exposure_usd,
                 ),
             )
 
@@ -563,6 +608,7 @@ class SpendGuard:
         attempt: int,
         call_mode: str,
         outcome: str,
+        stage_drive_id: str | None = None,
         model: str | None = None,
         provider: str | None = None,
         finish_reason: str | None = None,
@@ -588,6 +634,8 @@ class SpendGuard:
         failure_detail: str | None = None,
         response_chars: int | None = None,
         response_format_mode: str | None = None,
+        stream_error_code: int | None = None,
+        reasoning_mode: str | None = None,
     ) -> None:
         """Append redacted per-call facts; never stores prompts or responses."""
         codes = sorted({str(code) for code in diagnostic_codes if code})
@@ -600,8 +648,8 @@ class SpendGuard:
                 "unit_id,unit_attempt,aggregate_round,commit_gate_codes,offender_count,"
                 "rejection_signature,provider_profile,fallback_reason,candidate_retained,"
                 "reasoning_failure_kind,schema_error,failure_detail,response_chars,"
-                "response_format_mode)"
-                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "response_format_mode,stage_drive_id,stream_error_code,reasoning_mode)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (
                     _utcnow_iso(),
                     run_id,
@@ -618,7 +666,7 @@ class SpendGuard:
                     wall_s,
                     input_tokens,
                     output_tokens,
-                    float(cost_usd or 0.0),
+                    float(cost_usd) if cost_usd is not None else (0.0 if stage_drive_id is None else None),
                     json.dumps(codes, separators=(",", ":")),
                     unit_id,
                     int(unit_attempt) if unit_attempt is not None else None,
@@ -634,5 +682,8 @@ class SpendGuard:
                     failure_detail,
                     int(response_chars) if response_chars is not None else None,
                     response_format_mode,
+                    stage_drive_id,
+                    stream_error_code,
+                    reasoning_mode,
                 ),
             )

@@ -80,7 +80,14 @@ def drive_chain(
         extra = f" rounds={r['rounds']}" if r.get("rounds") else ""
         if r.get("tool_calls") is not None:
             extra += f" tools={r['tool_calls']}"
-        line = f"  [{tag}] {stage:<16} cost={cstr}  attempts={r.get('attempts', '-')}{extra}"
+        if r.get("drafts") is not None:
+            usage = (
+                f"{r['execution_source']} drafts={r['drafts']} repairs={r['repair_attempts']} "
+                f"audits={r['audit_calls']} reconciliations={r['reconciliation_calls']}"
+            )
+        else:
+            usage = f"legacy attempts={r['attempts']}" if r.get("attempts") is not None else ""
+        line = f"  [{tag}] {stage:<16} cost={cstr}{'  ' + usage if usage else ''}{extra}"
         if not r.get("commit_ok"):
             line += f"\n         -> {r.get('error') or r.get('commit')}"
             if r.get("reply_head"):

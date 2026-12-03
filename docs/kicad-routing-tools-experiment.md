@@ -169,6 +169,50 @@ branches, and retains reference, skew, transition, connectivity and clearance
 checks. The bounded policy does not enable whole-net independent routing fallback
 or fabrication release.
 
+Explicit four-layer intent with a canonical USB contract selects
+`jlc04161h-3313-usb-review-v1`. This calculated JLC04161H-3313 profile
+requires the stamped 1.6 mm native KiCad stack and an F.Cu-only, via-free
+USB path over one continuous, physically anchored In1.Cu GND island.
+In2.Cu is also GND; no signal trace or power pour uses either inner layer.
+The ordinary router uses F.Cu/B.Cu with conventional through vias.
+USB-only passes use the 0.025 mm grid and the profile's calculated gap
+and width; the tested nominal F.Cu values were 0.250 and 0.225 mm,
+respectively. Those are review calculations, not impedance measurements.
+
+Before the ordinary-net passes, the adapter reserves the accepted USB
+track projections from through drills. The native via-only rule accounts
+for the pair gap, via radius, and clearance; it does not block F.Cu/B.Cu
+tracks or fills. The adapter removes its temporary rule areas after
+routing. The saved and refilled PCB must still pass the independent
+reference-plane proof.
+
+Already stamped connector/ESD or series/MCU pad-local links are not a
+successful differential-router pass. The parent independently proves
+their declared contacts, narrow-link bounds and gap on the composed
+native board. Only the strict full-width main route can satisfy its
+coupled-main requirement.
+
+For the characterized USBLC6 and ESP32-S3-MINI chain, the parent can
+stage narrow pad escapes and straight starters in the native footprint
+frame. Strict routing joins the starter ends; KiCraft measures the
+saved coupled turns and both USB-C orientations, with no member
+fallback. Temporary drilled-contact exclusions and a paired bend
+correction leave room for the actual filled return plane. A nearby
+plated signal or supply pad can cut that plane even when front-side
+short and clearance DRC is clean.
+
+Acceptance requires both saved native fill and an independent KiCad
+refill, with unchanged project/custom rules;
+the same reference-island, layer, terminal and per-orientation skew
+checks apply to both. An unfilled, unrouted or rejected parent remains
+diagnostic output, never a review ZIP.
+
+The four-layer parent search checks a scratch copy after the same
+ownership-proved cleanup that promotion uses. A candidate with zero
+opens can still lose the USB reference or fail the rated copper
+contract; it is not ranked as a deliverable. The ordinary open-count
+seed-growth rule does not modify this profile's placement search.
+
 Coupled routing, copper custody, physical connectivity, skew, reference copper,
 return transitions, thermal and ordinary DRC checks remain required. Independent
 USB-member fallback is not accepted. Missing manufacturer confirmation alone
@@ -181,8 +225,10 @@ drill files. Fabrication approval stays false. Physical failures retain their ow
 exit codes; a partial preview is not a draft-ready result. Exit **0** remains
 success outside engineering-review mode, including a verified `--no-fab` replay.
 The web project reports **Draft ready — USB fabrication confirmation needed**,
-not Failed or fabrication-ready. A strict fabrication invocation requires genuine,
-stackup-bound approval.
+not Failed or fabrication-ready. The authenticated download checks the
+attempt-bound receipts and source bytes, including native design rules and
+the operating sheet when bench power or Qwiic contracts require it. A
+strict fabrication invocation requires genuine, stackup-bound approval.
 
 ## Verification
 

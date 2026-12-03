@@ -22,6 +22,7 @@ from pathlib import Path
 
 
 from kicraft.build_outcome import REVIEW_REQUIRED_RC
+from kicraft.design.models import StageDiagnostic
 from kicraft.design.stage_state import (
     downstream_stages as _downstream_stages,
     invalidate_downstream,
@@ -202,12 +203,15 @@ def read_state(ws) -> dict:
 def commit_slot(ws, stage: str, slot: dict, brief: str = "", project_stem=None):
     """Commit an edited slot to the workspace state.json via the deterministic CLI
     (which re-validates it). Returns (ok, out); out carries `errors` on rejection."""
+    from .stage_meter import StageMeter
     from .stage_state_io import commit_stage, stamp_stage_status
 
     state_path = Path(ws) / ".kicraft" / "state.json"
     ok, out = commit_stage(stage, dict(slot), state_path, brief, project_stem, Path(ws))
     if ok:  # a manual edit is a zero-cost commit; the stage is (re)done
-        stamp_stage_status(state_path, stage, True)
+        snapshot = StageMeter().snapshot(execution_source="manual")
+        stamp_stage_status(state_path, stage, True, **snapshot)
+        out.update(snapshot)
     return ok, out
 
 
@@ -1080,6 +1084,17 @@ class BuildFailure:
     refs: tuple[str, ...] = ()
     diagnostics: tuple[dict, ...] = ()
     user_required: bool = False
+    stage: str | None = None
+    diagnostic: dict | None = None
+
+    def cause(self) -> dict | None:
+        if self.diagnostic is None:
+            return None
+        return {
+            "kind": self.kind, "stage": self.stage, "owner_stage": self.owner_stage,
+            "message": self.reason, "diagnostic": self.diagnostic,
+            "retryable": False, "retry_action": None,
+        }
 
 
 @dataclass
@@ -1208,7 +1223,15 @@ def _utc_now() -> str:
     return dt.datetime.now(dt.timezone.utc).isoformat()
 
 
-def read_build_evidence(ws) -> tuple[list[dict], list[dict]]:
+def _synthesis_check_identity(ws: Path) -> tuple[int, int, int, int] | None:
+    try:
+        observed = (ws / ".kicraft" / "synthesis_check.json").stat()
+    except OSError:
+        return None
+    return observed.st_dev, observed.st_ino, observed.st_mtime_ns, observed.st_ctime_ns
+
+
+def read_build_evidence(ws, *, synthesis_current: bool = True) -> tuple[list[dict], list[dict]]:
     """Deterministic build failure evidence: (synthesis diagnostics, pcb errors).
 
     Synthesis rows are normalized StageDiagnostic dicts whose ``gate_codes``
@@ -1219,10 +1242,12 @@ def read_build_evidence(ws) -> tuple[list[dict], list[dict]]:
     ws = Path(ws)
     diagnostics: list[dict] = []
     checks_path = ws / ".kicraft" / "synthesis_check.json"
-    try:
-        summary = json.loads(checks_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        summary = None
+    summary = None
+    if synthesis_current:
+        try:
+            summary = json.loads(checks_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            pass
     if isinstance(summary, dict):
         for check in summary.get("checks") or []:
             if not isinstance(check, dict) or check.get("ok"):
@@ -1230,6 +1255,17 @@ def read_build_evidence(ws) -> tuple[list[dict], list[dict]]:
             name = str(check.get("name") or "")
             offenders = [str(o) for o in (check.get("offenders") or []) if str(o).strip()]
             code = _gate_code(name)
+            if isinstance(check.get("diagnostic"), dict):
+                try:
+                    diagnostic = StageDiagnostic.model_validate(check["diagnostic"])
+                except ValueError:
+                    pass
+                else:
+                    row = diagnostic.model_dump(exclude_none=True)
+                    if code and code not in row["gate_codes"]:
+                        row["gate_codes"].append(code)
+                    diagnostics.append(row)
+                    continue
             diagnostics.append(
                 {
                     "code": f"build_gate_{(code or 'unknown').replace('.', '_')}",
@@ -1343,10 +1379,35 @@ def _part_values(state: dict) -> dict[str, str]:
     return out
 
 
-def classify_build_failure(ws, *, rc: int | None = None) -> BuildFailure:
+def classify_build_failure(ws, *, rc: int | None = None, synthesis_current: bool = True) -> BuildFailure:
     """Attribute one failed build to the smallest choice that can change it."""
     ws = Path(ws)
-    diagnostics, pcb_errors = read_build_evidence(ws)
+    diagnostics, pcb_errors = read_build_evidence(ws, synthesis_current=synthesis_current)
+    for code, kind, owner, action in (
+        ("usb_contract_compiler_invariant", "compiler_defect", "compiler", "none"),
+        ("usb_contract_rebuild_required", "architecture_rebuild_required", "architecture", "none"),
+        ("usb_contract_binding_mismatch", "design_defect", "architecture", "backtrack_architecture"),
+        ("incomplete_usb_edge", "design_defect", "architecture", "backtrack_architecture"),
+    ):
+        diagnostic = next((row for row in diagnostics if row["code"] == code), None)
+        if diagnostic is None:
+            continue
+        coordinates = diagnostic.get("usb_context") or {}
+        endpoints = sorted((ep["ref"], ep["pin"]) for ep in coordinates.get("endpoints") or ())
+        fingerprint = hashlib.sha256(json.dumps([
+            code, coordinates.get("instance"), coordinates.get("peer_instance"),
+            coordinates.get("positive_net"), coordinates.get("negative_net"),
+            coordinates.get("segment"), endpoints,
+        ]).encode()).hexdigest()
+        requirement = diagnostic.get("requirement_id")
+        return BuildFailure(
+            kind=kind, action=action, owner_stage=owner, fingerprint=fingerprint,
+            reason=diagnostic["message"], evidence=tuple(diagnostic["evidence"]),
+            gate_codes=tuple(diagnostic["gate_codes"]),
+            requirement_ids=(requirement,) if requirement else (),
+            refs=tuple(sorted({ref for ref, _ in endpoints})), diagnostics=tuple(diagnostics),
+            stage="synthesize", diagnostic=diagnostic,
+        )
     try:
         state = json.loads(build_recovery_state_path(ws).read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
@@ -1624,14 +1685,18 @@ def _owner_choice_fingerprint(ws, owner: str | None) -> str | None:
     else:
         architecture = state.get("architecture") or {}
         payload = {
-            "requirements": sorted(
-                str(r.get("id")) for r in (architecture.get("requirements") or []) if isinstance(r, dict)
-            ),
-            "recipes": sorted(
-                f"{s.get('recipe')}@{s.get('instance')}"
-                for s in (architecture.get("recipe_selections") or [])
-                if isinstance(s, dict)
-            ),
+            "requirements": {
+                str(r.get("id")): {
+                    key: r.get(key) for key in ("sheet", "family", "exact_part", "ports", "parameters")
+                }
+                for r in architecture.get("requirements") or [] if isinstance(r, dict)
+            },
+            "recipes": {
+                str(s.get("instance")): {
+                    key: s.get(key) for key in ("recipe", "sheets", "port_bindings", "parameters")
+                }
+                for s in architecture.get("recipe_selections") or [] if isinstance(s, dict)
+            },
             "sheets": sorted(
                 str(s.get("name")) for s in (architecture.get("sheets") or []) if isinstance(s, dict)
             ),
@@ -1721,9 +1786,14 @@ def _emit_recovery_event(progress, *, action: str, reason: str, outcome: str,
             "outcome": outcome,
             "failure_kind": failure.kind if failure is not None else None,
             "owner_stage": failure.owner_stage if failure is not None else None,
+            "stage": failure.stage if failure else None,
+            "diagnostic": failure.diagnostic if failure else None,
+            **({"retryable": False, "retry_action": None}
+               if failure and failure.diagnostic and outcome in ("blocked", "exhausted") else {}),
         }
     )
-    progress({"kind": "build_log", "text": f"[recover] {action}: {reason}"[:500]})
+    if not (failure and failure.diagnostic and outcome in ("blocked", "exhausted")):
+        progress({"kind": "build_log", "text": f"[recover] {action}: {reason}"[:500]})
 
 
 def _record_recovery_event(
@@ -1748,6 +1818,8 @@ def _record_recovery_event(
         "requirement_ids": list(failure.requirement_ids),
         "evidence": list(failure.evidence)[:20],
         "diagnostics": list(failure.diagnostics),
+        "stage": failure.stage,
+        "owner_stage": failure.owner_stage,
     }
     if choice_fingerprint:
         event["choice_fingerprint"] = choice_fingerprint
@@ -1811,7 +1883,14 @@ def run_build_recovery(
     attempts = state.attempts
     seen_failures = state.failure_fingerprints
     seen_choices = set(state.choice_fingerprints)
-    rc = build()
+
+    def build_once():
+        before = _synthesis_check_identity(ws)
+        result = build()
+        after = _synthesis_check_identity(ws)
+        return result, after is not None and after != before
+
+    rc, synthesis_current = build_once()
     if rc in (0, REVIEW_REQUIRED_RC):
         write_build_recovery(
             ws,
@@ -1835,7 +1914,7 @@ def run_build_recovery(
         }
 
     while True:
-        failure = classify_build_failure(ws, rc=rc)
+        failure = classify_build_failure(ws, rc=rc, synthesis_current=synthesis_current)
         if failure.kind in ("infrastructure", "unattributable"):
             state = _record_recovery_event(
                 ws, failure=failure, action="none", outcome="blocked",
@@ -1850,7 +1929,7 @@ def run_build_recovery(
                 "status": "blocked", "failure_kind": failure.kind,
                 "events": state.events, "needs_input": False, "questions": [],
             }
-        if failure.kind in ("compiler_defect", "capability_gap"):
+        if failure.kind in ("compiler_defect", "capability_gap", "architecture_rebuild_required"):
             state = _record_recovery_event(
                 ws, failure=failure, action="none", outcome="exhausted",
                 choice_fingerprint=None, run_id=run_id, ok=False,
@@ -1863,6 +1942,7 @@ def run_build_recovery(
             return {
                 "rc": rc, "attempts": attempts, "max_attempts": max_attempts,
                 "status": "exhausted", "failure_kind": failure.kind,
+                "cause": failure.cause(),
                 "events": state.events, "needs_input": False, "questions": [],
             }
         if attempts >= max_attempts:
@@ -1879,6 +1959,7 @@ def run_build_recovery(
             return {
                 "rc": rc, "attempts": attempts, "max_attempts": max_attempts,
                 "status": "exhausted", "failure_kind": "recovery_exhausted",
+                "cause": failure.cause(),
                 "events": state.events, "needs_input": False, "questions": [],
             }
         if failure.fingerprint in seen_failures:
@@ -1895,6 +1976,7 @@ def run_build_recovery(
             return {
                 "rc": rc, "attempts": attempts, "max_attempts": max_attempts,
                 "status": "exhausted", "failure_kind": "recovery_repeated",
+                "cause": failure.cause(),
                 "events": state.events, "needs_input": False, "questions": [],
             }
         if not _budget_allows_recovery(client):
@@ -1911,6 +1993,7 @@ def run_build_recovery(
             return {
                 "rc": rc, "attempts": attempts, "max_attempts": max_attempts,
                 "status": "exhausted", "failure_kind": "budget_refused",
+                "cause": failure.cause(),
                 "events": state.events, "needs_input": False, "questions": [],
             }
 
@@ -1948,6 +2031,7 @@ def run_build_recovery(
             return {
                 "rc": rc, "attempts": attempts, "max_attempts": max_attempts,
                 "status": "exhausted", "failure_kind": "recovery_oscillation",
+                "cause": failure.cause(),
                 "events": state.events, "needs_input": False, "questions": [],
             }
         # The choice we are about to leave is recorded as tried-and-insufficient,
@@ -1976,6 +2060,7 @@ def run_build_recovery(
             return {
                 "rc": rc, "attempts": attempts, "max_attempts": max_attempts,
                 "status": "blocked", "failure_kind": "state_unreadable",
+                "cause": failure.cause(),
                 "events": state.events, "needs_input": False, "questions": [],
             }
 
@@ -2024,6 +2109,7 @@ def run_build_recovery(
                 "rc": rc, "attempts": attempts, "max_attempts": max_attempts,
                 "status": "blocked",
                 "failure_kind": (result or {}).get("failure_kind") or "redrive_failed",
+                "cause": failure.cause(),
                 "events": state.events, "needs_input": False, "questions": [],
             }
 
@@ -2053,9 +2139,10 @@ def run_build_recovery(
             return {
                 "rc": rc, "attempts": attempts, "max_attempts": max_attempts,
                 "status": "exhausted", "failure_kind": "recovery_stalled",
+                "cause": failure.cause(),
                 "events": state.events, "needs_input": False, "questions": [],
             }
-        rc = build()
+        rc, synthesis_current = build_once()
         if rc in (0, REVIEW_REQUIRED_RC):
             write_build_recovery(
                 ws, ok=True, run_id=run_id, attempts=attempts,
@@ -2065,7 +2152,7 @@ def run_build_recovery(
             _emit_recovery_event(
                 progress, action=failure.action,
                 reason=f"recovered: {failure.reason}", outcome="applied",
-                requirement_ids=failure.requirement_ids, failure=failure,
+                requirement_ids=failure.requirement_ids,
             )
             return {
                 "rc": rc, "attempts": attempts, "max_attempts": max_attempts,

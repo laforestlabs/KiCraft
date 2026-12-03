@@ -11,6 +11,8 @@ confident matches into sourcing_note (where fab_export reads the C#).
 """
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 
 import kicraft.design.cli_app as cli_app
@@ -18,7 +20,7 @@ from kicraft.design.cli_app import (
     _check_passive_array_mismatch, _resolve_bom_mpn_sourcing,
 )
 from kicraft.design.models import BOM, BomPart
-from kicraft.parts_library import jlcparts
+from kicraft.parts_library import jlcparts, loader
 from kicraft.parts_library.lcsc_retail import RetailUnavailable
 
 
@@ -116,11 +118,16 @@ class _FakeRetail:
         return info["stock"] >= need, info
 
 
+def _install_manifests(monkeypatch, *manifests):
+    by_name = {man.name: SimpleNamespace(manifest=man) for man in manifests}
+    monkeypatch.setattr(loader, "_find_part", lambda name, tiers: by_name.get(name))
+
+
 def _install(monkeypatch, catalog, retail=None):
     monkeypatch.setattr(cli_app, "jlcparts", catalog)
     monkeypatch.setattr(cli_app, "lcsc_retail", retail or _FakeRetail())
     # No library bundles in play: parts resolve purely by MPN in these tests.
-    monkeypatch.setattr(cli_app, "_load_library_parts", lambda root: ([], []))
+    _install_manifests(monkeypatch)
 
 
 def test_real_mpn_is_auto_pinned_into_sourcing_note(tmp_path, monkeypatch):
@@ -379,15 +386,39 @@ class _Man:
     sourcing = {"lcsc": "C9864"}
 
 
-class _Loaded:
-    manifest = _Man()
-
-
 def _install_bundle(monkeypatch, catalog, retail=None):
-    monkeypatch.setattr(cli_app, "jlcparts", catalog)
-    monkeypatch.setattr(cli_app, "lcsc_retail", retail or _FakeRetail())
-    monkeypatch.setattr(cli_app, "_load_library_parts",
-                        lambda root: ([_Loaded()], []))
+    _install(monkeypatch, catalog, retail)
+    _install_manifests(monkeypatch, _Man())
+
+
+def test_manifest_identity_shared_across_gates_but_retail_is_rechecked(tmp_path, monkeypatch):
+    cid = "C9864"
+    retail = _FakeRetail(by_lcsc={cid: {"stock": 20, "min_buy": 1}})
+    _install(monkeypatch, _FakeCatalog(by_lcsc={
+        cid: {"lcsc": cid, "model": "TPS5430DDAR", "stock": 148617, "joints": 3},
+    }), retail)
+    requested = []
+
+    def find(name, tiers):
+        requested.append(name)
+        assert name == "tps5430"
+        return SimpleNamespace(manifest=_Man())
+
+    monkeypatch.setattr(loader, "_find_part", find)
+    monkeypatch.setattr(cli_app, "_footprint_numbered_pads", lambda fp, root: ("1", "2"))
+    lookup = loader.PartManifestLookup(tmp_path)
+    bom = _bom(_bundle_part())
+    assert cli_app._unresolved_lcsc(bom, tmp_path, manifest_lookup=lookup) == []
+    warnings = cli_app.bom_position_mismatches(bom.parts, tmp_path, manifest_lookup=lookup)
+    assert len(warnings) == 1 and "3-pin part" in warnings[0]["message"]
+    assert _resolve_bom_mpn_sourcing(bom, tmp_path, manifest_lookup=lookup) == ([], [])
+    assert requested == ["tps5430"]
+
+    retail.by_lcsc[cid]["stock"] = 0
+    bad, warnings = _resolve_bom_mpn_sourcing(_bom(_bundle_part()), tmp_path, manifest_lookup=lookup)
+    assert not bad and len(warnings) == 1 and "retail storefront" in warnings[0]
+    assert requested == ["tps5430"]
+    assert retail.calls == [cid, cid]
 
 
 def _bundle_part():
@@ -496,13 +527,8 @@ def test_an_unnamed_out_of_stock_bundle_part_is_swapped_for_an_in_stock_carrier(
     )
     monkeypatch.setattr(sourcing_policy, "swap_candidates", lambda *a, **k: (fresh,))
 
-    class _Man:
-        name = "led-a"
-        mpn = "LED-A"
-        sourcing = {"lcsc": "C1"}
-
-    class _Loaded:
-        manifest = _Man()
+    stale_manifest = SimpleNamespace(name="led-a", mpn="LED-A", sourcing={"lcsc": "C1"})
+    fresh_manifest = SimpleNamespace(name="led-b", mpn="LED-B", sourcing={"lcsc": "C2"})
 
     _install(monkeypatch,
              _FakeCatalog(by_lcsc={
@@ -510,7 +536,7 @@ def test_an_unnamed_out_of_stock_bundle_part_is_swapped_for_an_in_stock_carrier(
                  "C2": {"lcsc": "C2", "model": "LED-B", "stock": 500},
              }),
              _FakeRetail(by_lcsc={"C1": {"stock": 0, "min_buy": 5}}))
-    monkeypatch.setattr(cli_app, "_load_library_parts", lambda root: ([_Loaded()], []))
+    _install_manifests(monkeypatch, stale_manifest, fresh_manifest)
     part = _part(ref="D1", mpn="LED-A", symbol="led-a:LED_0603_1608Metric",
                  footprint="led-a:LED_0603_1608Metric")
     bom = _bom(part)
@@ -521,6 +547,7 @@ def test_an_unnamed_out_of_stock_bundle_part_is_swapped_for_an_in_stock_carrier(
     assert "takes its place (defaulted)" in warns[0]
     assert (part.symbol, part.footprint) == (fresh.symbol, fresh.footprint)
     assert part.value == "led-b"
+    assert part.mpn == "LED-B"  # alternative was not among the input part's bundle prefixes
     assert part.lcsc == "C2"
     assert bom.substitutions and bom.substitutions[0].got == "led-b"
 
@@ -548,18 +575,12 @@ def test_a_brief_named_part_is_never_swapped(tmp_path, monkeypatch):
     )
     monkeypatch.setattr(sourcing_policy, "swap_candidates", lambda *a, **k: (fresh,))
 
-    class _Man:
-        name = "led-a"
-        mpn = "LED-A"
-        sourcing = {"lcsc": "C1"}
-
-    class _Loaded:
-        manifest = _Man()
+    stale_manifest = SimpleNamespace(name="led-a", mpn="LED-A", sourcing={"lcsc": "C1"})
 
     _install(monkeypatch,
              _FakeCatalog(by_lcsc={"C1": {"lcsc": "C1", "model": "LED-A", "stock": 500}}),
              _FakeRetail(by_lcsc={"C1": {"stock": 0, "min_buy": 5}}))
-    monkeypatch.setattr(cli_app, "_load_library_parts", lambda root: ([_Loaded()], []))
+    _install_manifests(monkeypatch, stale_manifest)
     part = _part(ref="D1", mpn="LED-A", symbol="led-a:LED_0603_1608Metric",
                  footprint="led-a:LED_0603_1608Metric")
     bom = _bom(part)
@@ -989,16 +1010,10 @@ def test_bundle_footprint_is_exempt_from_identity_heuristics(
     # A curated bundle's footprint is drawn for its own part; bundle naming
     # (e.g. 'ANT-TH_KH-BNC50-3511') doesn't follow stock conventions, so the
     # heuristics must not read it. Same elbow part, bundle footprint: passes.
-    class _Man:
-        name = "bnc-pcb-jack"
-        sourcing = {"lcsc": "C2837587"}
-
-    class _Loaded:
-        manifest = _Man()
+    manifest = SimpleNamespace(name="bnc-pcb-jack", sourcing={"lcsc": "C2837587"})
 
     _install(monkeypatch, _FakeCatalog(by_lcsc={"C2837587": _ELBOW_BNC}))
-    monkeypatch.setattr(cli_app, "_load_library_parts",
-                        lambda root: ([_Loaded()], []))
+    _install_manifests(monkeypatch, manifest)
     p = _part(ref="J1", mpn="", note="LCSC C2837587",
               symbol="bnc-pcb-jack:KH-BNC50-3511",
               footprint="bnc-pcb-jack:ANT-TH_KH-BNC50-3511")
@@ -1345,8 +1360,6 @@ def test_lcsc_model_legacy_pin_and_strict_shape():
 
 @pytest.mark.parametrize("source", ["typed", "note", "symbol", "footprint"])
 def test_conflicting_catalog_identities_rejected(tmp_path, monkeypatch, source):
-    from types import SimpleNamespace
-
     _install_bundle(monkeypatch, _FakeCatalog(by_lcsc={
         "C9864": {"lcsc": "C9864", "model": "TPS5430DDAR", "stock": 10000},
         "C9999": {"lcsc": "C9999", "model": "OTHER", "stock": 10000},
@@ -1360,8 +1373,7 @@ def test_conflicting_catalog_identities_rejected(tmp_path, monkeypatch, source):
         part.sourcing_note = "LCSC C9999"
     else:
         other = SimpleNamespace(name="other", mpn="OTHER", sourcing={"lcsc": "C9999"})
-        monkeypatch.setattr(cli_app, "_load_library_parts", lambda root: (
-            [_Loaded(), SimpleNamespace(manifest=other)], []))
+        _install_manifests(monkeypatch, _Man(), other)
         if source == "symbol":
             part.symbol = "other:OTHER"
         else:

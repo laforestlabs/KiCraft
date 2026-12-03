@@ -12,6 +12,7 @@ from kicraft.parts_library import (
     project_parts_dir,
     resolve_tier_dirs,
 )
+from kicraft.parts_library import loader
 
 from .conftest import write_valid_part
 
@@ -159,3 +160,60 @@ def test_edited_files_break_content_hash(isolated_home, clean_extras_env, tmp_pa
     active, _shadowed, broken = load_all_with_overrides(project)
     assert active == []
     assert any("content_hash" in b.reason for b in broken)
+
+
+def test_manifest_lookup_is_lazy_verified_and_scoped(
+    isolated_home, clean_extras_env, mask_vendored_tier, tmp_path, monkeypatch
+):
+    project = tmp_path / "project"
+    project_part = write_valid_part(project_parts_dir(project), name="widget")
+    vendored_part = write_valid_part(mask_vendored_tier, name="widget")
+    write_valid_part(mask_vendored_tier, name="unreferenced")
+    write_valid_part(isolated_home / ".kicraft" / "parts", name="widget")
+    symbol = project_part / "widget.kicad_sym"
+    original = symbol.read_bytes()
+    symbol.write_bytes(original + b"\n")
+
+    hashed = []
+    compute = loader.compute_content_hash
+
+    def record_hash(path):
+        hashed.append(path)
+        return compute(path)
+
+    monkeypatch.setattr(loader, "compute_content_hash", record_hash)
+    lookup = loader.PartManifestLookup(project)
+    found = lookup.get("widget")
+    assert found is not None
+    assert lookup.get("widget") is found
+    assert hashed == [project_part, vendored_part]
+
+    assert lookup.get("added-later") is None
+    added = write_valid_part(project_parts_dir(project), name="added-later")
+    symbol.write_bytes(original)
+    assert lookup.get("added-later") is not None
+    assert lookup.get("widget") is found
+    assert hashed == [project_part, vendored_part, added]
+
+    reopened = loader.PartManifestLookup(project)
+    assert reopened.get("widget") is not None
+    assert reopened.get("added-later") is not None
+    assert hashed == [project_part, vendored_part, added, project_part, added]
+
+
+def test_direct_lookup_rejects_path_like_and_noncanonical_names(
+    isolated_home, clean_extras_env, tmp_path, monkeypatch
+):
+    project = tmp_path / "project"
+    parts_dir = project_parts_dir(project)
+    write_valid_part(parts_dir, name="widget")
+    outside = write_valid_part(parts_dir.parent, name="widget")
+
+    def unexpected_load(*_args):
+        pytest.fail("invalid names must not reach the bundle loader")
+
+    monkeypatch.setattr(loader, "_load_one", unexpected_load)
+    lookup = loader.PartManifestLookup(project)
+    for name in (str(outside), "../widget", "./widget", "widget\n", "Widget"):
+        assert find_part(name, project) is None
+        assert lookup.get(name) is None

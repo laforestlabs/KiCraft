@@ -9,7 +9,9 @@ import re
 import resource
 import time
 from collections.abc import Mapping
+from contextlib import nullcontext
 from dataclasses import asdict, dataclass, replace
+from pathlib import Path
 from typing import Callable, Literal
 
 import requests
@@ -32,8 +34,12 @@ from kicraft.design.stage_semantics import (
     remove_mislabeled_architecture_defaults,
     remove_mislabeled_functional_defaults,
 )
+from kicraft.local_work import local_work
+from kicraft.parts_library.loader import PartManifestLookup
+
 from .config import (
     CONTRACT_LADDER_MODES,
+    DESIGN_PROFILES,
     STAGE_COLLECTION_BOUNDS,
     STAGE_SERIALIZATION_MAX_TOKENS,
     CollectionBound,
@@ -71,6 +77,7 @@ from .stage_work_units import (
     validate_unit_candidate,
 )
 from .reconciliation import resolve_demanded_classes, resolve_quantity_subjects
+from .stage_meter import StageMeter, current_drive_id, current_stage_meter
 from .stage_state_io import (
     KICRAFT,
     attach_questions,
@@ -143,6 +150,8 @@ def _record_stage_attempt(client, *, run_id, stage, **kw) -> None:
     if guard is None or not hasattr(guard, "record_stage_attempt"):
         return
     try:
+        if (drive_id := current_drive_id()) is not None:
+            kw["stage_drive_id"] = drive_id
         guard.record_stage_attempt(run_id=run_id, stage=stage, **kw)
     except Exception:
         pass
@@ -184,7 +193,12 @@ def _record_attempt_facts(
         wall_s=facts.wall_s if facts is not None else None,
         input_tokens=usage.get("prompt_tokens"),
         output_tokens=usage.get("completion_tokens"),
-        cost_usd=(facts.attempt_cost_usd if facts.attempt_cost_usd is not None else facts.cost_usd) if facts is not None else 0.0,
+        cost_usd=(
+            (facts.settled_post_cost_usd if facts is not None else errors.get("settled_cost_usd"))
+            if current_stage_meter() is not None else
+            ((facts.attempt_cost_usd if facts.attempt_cost_usd is not None else facts.cost_usd)
+             if facts is not None else 0.0)
+        ),
         provider_profile=getattr(getattr(client, "s", None), "design_profile", None),
         fallback_reason=fallback_reason,
         reasoning_failure_kind=_reasoning_failure_kind(facts),
@@ -207,6 +221,8 @@ def _record_attempt_facts(
             candidate_retained=candidate_retained,
         ),
         http_status=errors.get("http_status") if errors else (facts.http_status if facts is not None else None),
+        stream_error_code=errors.get("stream_error_code"),
+        reasoning_mode=errors.get("reasoning_mode"),
         error_code=errors.get("error_code"),
         request_id=errors.get("request_id") if errors else (facts.request_id if facts is not None else None),
     )
@@ -541,9 +557,9 @@ def _diagnostic_member_rows(row: dict | None) -> list[dict]:
         return []
     members = [row]
     for source in (row.get("findings") or [], row.get("evidence") or []):
-        members.extend(
-            item for item in source if isinstance(item, dict) and item.get("code")
-        )
+        for item in source:
+            if isinstance(item, dict) and item.get("code"):
+                members.extend(_diagnostic_member_rows(item))
     return members
 
 
@@ -552,50 +568,59 @@ def _diagnostic_codes(row: dict | None) -> list[str]:
     return [str(member["code"]) for member in _diagnostic_member_rows(row)]
 
 
+def _terminal_usb_failure(stage: str, *rows: dict | None) -> dict | None:
+    """Do not send compiler-owned, stale or upstream-owned USB faults to a model."""
+    upstream = None
+    for row in rows:
+        for finding in _diagnostic_member_rows(row):
+            code = finding.get("code")
+            if code in {"usb_contract_compiler_invariant", "usb_contract_rebuild_required"}:
+                return {
+                    "failure_kind": code,
+                    "error": finding["message"],
+                    "diagnostic": finding,
+                    "diagnostics": [row for row in rows if row is not None],
+                }
+            if upstream is None and stage == "wiring" and code in {
+                "usb_contract_binding_mismatch", "incomplete_usb_edge",
+            }:
+                upstream = finding
+    if upstream is None:
+        return None
+    return {
+        "failure_kind": "architecture_reconciliation_required",
+        "reconcile_target": "architecture",
+        "error": upstream["message"],
+        "diagnostic": upstream,
+        "diagnostics": [row for row in rows if row is not None],
+    }
+
+
+def _exception_diagnostic(exc: object) -> dict | None:
+    row = getattr(exc, "diagnostic", None)
+    if isinstance(row, models.StageDiagnostic):
+        return row.model_dump(exclude_none=True)
+    return row if isinstance(row, dict) else None
+
+
 def stage_telemetry(
     *,
-    ok: bool,
-    attempts: int,
     defect_codes: tuple[str, ...],
     outcome: dict,
     contract_rejections: int | None = None,
     semantic_repair_rounds: int | None = None,
 ) -> dict:
-    """The acceptance counters published on ``stage_done``.
-
-    See `docs/plans/architecture-constructive-slot-2026-09-14.md` §6: the primary
-    endpoint is the share of runs accepted with ZERO corrections, so `drafts` is
-    the number of provider calls that drafted a slot and `first_draft_accepted`
-    is true only when the first one already committed. `defect_codes` counts the
-    blocking classes that draft was rejected for, and the two architecture
-    counters keep an unsupported part (`unknown_part_refused`) and a declared
-    interface (`declared_interfaces`) distinguishable from instability.
-
-    `first_draft_accepted` counts a semantic repair round as a correction, and
-    `docs/plans/architecture-slot-next-steps-2026-09-14.md` §3 splits that: the
-    caller that knows the two correction kinds passes `contract_rejections`
-    (reader refusals) and `semantic_repair_rounds` (repair calls the driver
-    spent), and the endpoint then also reports `first_draft_contract_clean` —
-    the first draft reached the commit gates without a reader refusal, whether
-    or not a semantic round followed. A caller that does not know the kinds
-    (the work-unit stages) omits both and publishes no such counter, so its
-    `stage_done` keeps its shape instead of reporting a false zero.
-    """
+    """Architecture outcome diagnostics, separate from provider measurements."""
     codes = sorted({str(code) for code in defect_codes if code})
     slot = outcome.get("slot") if isinstance(outcome, dict) else None
     declared = slot.get("declared_interfaces") if isinstance(slot, dict) else None
     telemetry = {
-        "drafts": attempts,
-        "first_draft_accepted": bool(ok and attempts == 1),
         "defect_codes": codes,
         "declared_interfaces": len(declared or []),
         "unknown_part_refused": codes.count("unknown_part_refused"),
     }
     if contract_rejections is not None:
         telemetry["contract_rejections"] = contract_rejections
-        telemetry["first_draft_contract_clean"] = bool(
-            ok and contract_rejections == 0 and attempts >= 1
-        )
     if semantic_repair_rounds is not None:
         telemetry["semantic_repair_rounds"] = semantic_repair_rounds
     return telemetry
@@ -709,12 +734,17 @@ def _commit_rejection_diagnostics(commit_result: object) -> list[dict]:
         return []
     if commit_result.get("failure_kind") == "commit_process_failed":
         return []
+    diagnostics = [
+        row for row in commit_result.get("diagnostics") or []
+        if isinstance(row, dict) and row.get("code")
+    ]
     gate_codes, _offenders = _commit_rejection_signature(commit_result)
     errors = [re.sub(r"\s+", " ", str(item)).strip() for item in (commit_result.get("errors") or [])]
     offenders = [str(item)[:600] for item in (commit_result.get("offenders") or [])]
     if not errors and not offenders:
-        return []
+        return diagnostics
     return [
+        *diagnostics,
         {
             "code": "commit_gate_rejected",
             "severity": "fab_gate",
@@ -1359,7 +1389,11 @@ def _semantic_repair_message(
             "reading: state the chosen default in `assumptions`, ending '(defaulted)', and "
             "name the load whose power the board supplies."
         )
-    if any(d.code == "architecture_supply_exceeds_part_rating" for d in diagnostics):
+    if any(
+        d.code == "architecture_supply_exceeds_part_rating"
+        and "bound conversion" not in d.message
+        for d in diagnostics
+    ):
         # Catching the fault is not enough: the correction must have a concrete move, or the
         # stage spends its rounds restating the same electrical impossibility and parks. Live
         # walkthrough (2026-09-25): an 18 V rail on a DRV8833 (`vm` rated 10.8 V) survived the
@@ -1571,6 +1605,16 @@ class ProviderFacts:
     attempt_cost_usd: float | None = None
     http_status: int | None = None
     request_id: str | None = None
+    draft_ordinal: int | None = None
+    settled_post_cost_usd: float | None = None
+
+
+def _scoped_draft(perform, *args, meta_ctx, default_purpose="normal", **kwargs):
+    meter = current_stage_meter()
+    scope = meter.draft_scope(meta_ctx.get("draft_purpose", default_purpose)) if meter else nullcontext()
+    with scope as draft:
+        result = perform(*args, meta_ctx=meta_ctx, **kwargs)
+    return result, draft.ordinal if draft else None
 
 
 def call_stage_provider(
@@ -1589,7 +1633,8 @@ def call_stage_provider(
     """Make exactly one normal or tool-enabled provider call."""
     call_t0 = time.monotonic()
     if prepared.tools:
-        result = client.chat_with_tools(
+        result, ordinal = _scoped_draft(
+            client.chat_with_tools,
             messages,
             prepared.tools,
             prepared.executor,
@@ -1607,7 +1652,8 @@ def call_stage_provider(
         rounds = result.get("rounds")
         tool_calls = result.get("tool_calls")
     else:
-        result = client.chat(
+        result, ordinal = _scoped_draft(
+            client.chat,
             messages,
             max_tokens=max_tokens,
             temperature=temperature,
@@ -1639,6 +1685,8 @@ def call_stage_provider(
         attempt_cost_usd=result.get("last_call_cost_usd"),
         http_status=result.get("http_status"),
         request_id=result.get("request_id"),
+        draft_ordinal=ordinal,
+        settled_post_cost_usd=result.get("last_call_settled_cost_usd"),
     )
 
 
@@ -1655,8 +1703,10 @@ def run_serialization_recovery(
 ) -> ProviderFacts:
     """Make the one tool-free recovery call with the prepared full-slot contract."""
     call_t0 = time.monotonic()
-    result = client.chat(
+    result, ordinal = _scoped_draft(
+        client.chat,
         messages,
+        default_purpose="corrective" if meta_ctx.get("semantic_repair") else "serialization",
         max_tokens=int(prepared.policy.serialization_max_tokens),
         temperature=temperature,
         progress=progress,
@@ -1684,6 +1734,8 @@ def run_serialization_recovery(
         response_format_mode=result.get("response_format_mode") or ("json_schema" if response_format is not None else "none"),
         http_status=result.get("http_status"),
         request_id=result.get("request_id"),
+        draft_ordinal=ordinal,
+        settled_post_cost_usd=result.get("last_call_settled_cost_usd"),
     )
 
 
@@ -1743,7 +1795,7 @@ def decode_stage_response(
         }
         return AttemptOutcome(kind, payload)
     except StageSchemaError as exc:
-        diagnostic = getattr(exc, "diagnostic", None)
+        diagnostic = _exception_diagnostic(exc)
         # A StageSchemaError that carries a diagnostic is a semantic/recipe
         # contract refusing a schema-clean candidate, not malformed provider
         # output. Label it separately so the failure_kind, the ledger and the
@@ -1788,6 +1840,16 @@ def commit_candidate(prepared: PreparedStage, candidate: dict, state_path, brief
     return ok, result, slot
 
 
+def _diagnose_stage_locally(progress, stage: str, **kwargs):
+    with local_work(progress, stage, "semantic_validation") as mark_failed:
+        diagnostics = diagnose_stage(stage, **kwargs)
+        if progress is not None and any(
+            row.severity in {"repair_required", "fab_gate"} for row in diagnostics
+        ):
+            mark_failed()
+        return diagnostics
+
+
 def next_attempt(
     rejection: dict,
     prior_signature: tuple | None,
@@ -1818,10 +1880,29 @@ def finalize_stage(
     defect_codes: tuple[str, ...] = (),
     contract_rejections: int | None = None,
     semantic_repair_rounds: int | None = None,
+    whole_slot: bool = False,
+    reader_contract_clean: bool | None = None,
 ) -> dict:
     """Persist status and ledger once, then build the caller-visible result."""
     wall_s = round(time.monotonic() - t0, 3)
     cpu_s = round(_child_cpu_s() - cpu0, 3)
+    meter = current_stage_meter()
+    publication = {}
+    provider_ok = outcome.get("provider_ok")
+    if meter is not None:
+        source = outcome.get("execution_source")
+        measurement = meter.snapshot()
+        if source is None and not measurement["drafts"] and ok:
+            source = "mixed" if measurement["audit_calls"] or measurement["reconciliation_calls"] else "deterministic"
+        eligible = whole_slot and measurement["provider_ok"] is True
+        publication = meter.snapshot(
+            execution_source=source,
+            first_draft_accepted=(ok and measurement["drafts"] == 1) if eligible else None,
+            reader_contract_clean=reader_contract_clean,
+        )
+        cost_usd = publication.pop("cost_usd")
+        provider_ok = publication.pop("provider_ok")
+    legacy = {"attempts": attempts} if meter is None else {}
     # A refusal raised by a deterministic contract is not a draft defect, so it
     # carries a bare `diagnostic` rather than a `StageDiagnostic` row. Surface it
     # as this stage's one diagnostics row: the status, the event stream and every
@@ -1838,12 +1919,12 @@ def finalize_stage(
         stage,
         ok,
         cost_usd=cost_usd,
-        attempts=attempts,
+        **legacy,
         rounds=rounds,
         tool_calls=tool_calls,
         wall_s=wall_s,
         cpu_s=cpu_s,
-        provider_ok=outcome.get("provider_ok"),
+        provider_ok=provider_ok,
         schema_ok=outcome.get("schema_ok"),
         semantic_clean=outcome.get("semantic_clean"),
         repair_required=outcome.get("repair_required", False),
@@ -1856,13 +1937,14 @@ def finalize_stage(
         work_units=outcome.get("work_units"),
         reused_work_units=outcome.get("reused_work_units"),
         aggregate_repair_rounds=outcome.get("aggregate_repair_rounds"),
+        **publication,
     )
     _record_stage_ledger(
         client,
         run_id=run_id,
         stage=stage,
         ok=ok,
-        attempts=attempts,
+        **legacy,
         rounds=rounds,
         tool_calls=tool_calls,
         wall_s=wall_s,
@@ -1874,22 +1956,26 @@ def finalize_stage(
         work_units=outcome.get("work_units"),
         reused_work_units=outcome.get("reused_work_units"),
         aggregate_repair_rounds=outcome.get("aggregate_repair_rounds"),
+        provider_ok=provider_ok,
+        **publication,
     )
     if progress:
         for diagnostic in outcome.get("diagnostics") or []:
             progress({"kind": "stage_diagnostic", "stage": stage, **diagnostic})
-    if progress:
         progress(
             {
                 "kind": "stage_done",
                 "stage": stage,
                 "ok": ok,
                 "cost": cost_usd,
-                "attempts": attempts,
+                **legacy,
+                **publication,
+                "provider_ok": provider_ok,
                 "warning": bool(outcome.get("diagnostics")),
                 "semantic_clean": outcome.get("semantic_clean"),
                 "fab_safe": outcome.get("fab_safe"),
                 "failure_kind": outcome.get("failure_kind"),
+                "error": outcome.get("error"),
                 "schema_error": outcome.get("schema_error"),
                 "diagnostic": outcome.get("diagnostic"),
                 **({"collection_limit": outcome["collection_limit"]}
@@ -1904,8 +1990,6 @@ def finalize_stage(
                     else None
                 ),
                 **stage_telemetry(
-                    ok=ok,
-                    attempts=attempts,
                     defect_codes=defect_codes,
                     outcome=outcome,
                     contract_rejections=contract_rejections,
@@ -1917,7 +2001,7 @@ def finalize_stage(
         "stage": stage,
         "commit_ok": ok,
         "cost_usd": cost_usd,
-        "attempts": attempts,
+        **legacy,
         "rounds": rounds,
         "tool_calls": tool_calls,
         "wall_s": wall_s,
@@ -1925,6 +2009,8 @@ def finalize_stage(
         "emitted_collection_count": emitted_collection_count,
         "expanded_component_count": expanded_component_count,
         **outcome,
+        **publication,
+        "provider_ok": provider_ok,
     }
 
 
@@ -2284,7 +2370,8 @@ def _drive_work_unit_stage(
 ) -> dict:
     """Drive bounded BOM/wiring replacements, then normalize and commit once."""
     run_id = (meta_ctx or {}).get("run_id")
-    units = plan_stage_work_units(stage, prompt_state, extras)
+    with local_work(progress, stage, "unit_planning"):
+        units = plan_stage_work_units(stage, prompt_state, extras)
     unit_by_id = {unit.unit_id: unit for unit in units}
     repair_rounds = min(
         WORK_UNIT_MAX_REPAIR_ROUNDS,
@@ -2294,6 +2381,38 @@ def _drive_work_unit_stage(
     executor = build_bom_executor(workspace, run_design_cli, KICRAFT) if stage == "bom" else None
     candidates: dict[str, dict] = {}
     unit_sources: dict[str, str] = {}
+    validation_root = extras.get("_validation_project_root") if stage == "bom" else None
+    manifest_lookup = PartManifestLookup(Path(str(validation_root))) if validation_root else None
+
+    def work_source():
+        meter = current_stage_meter()
+        measurement = meter.snapshot() if meter else {}
+        local = {source for source in unit_sources.values() if source in {"reuse", "lowerer"}}
+        if measurement.get("drafts") or measurement.get("audit_calls") or measurement.get("reconciliation_calls"):
+            return "mixed" if local else "provider"
+        if local == {"reuse"} and len(unit_sources) == len(units):
+            return "reused"
+        return "deterministic" if local else "not_started"
+
+    def construct_unit(unit):
+        with local_work(progress, stage, "unit_construction", unit_id=unit.unit_id):
+            if stage == "bom":
+                return deterministic_bom_candidate(unit, prompt_state)
+            return deterministic_wiring_candidate(unit, prompt_state, extras)
+
+    def check_unit(unit, payload):
+        with local_work(progress, stage, "unit_validation", unit_id=unit.unit_id):
+            return validate_unit_candidate(
+                unit, payload, prompt_state, extras, decider=decider,
+                manifest_lookup=manifest_lookup,
+            )
+
+    def aggregate_units():
+        with local_work(progress, stage, "unit_aggregation"):
+            return aggregate_stage_work_units(
+                stage, units, candidates, prompt_state, unit_sources=unit_sources,
+            )
+
     contracts_by_unit = {
         unit.unit_id: build_stage_response_contract(
             stage,
@@ -2333,17 +2452,11 @@ def _drive_work_unit_stage(
         loaded = loaded_candidates.get(unit.unit_id)
         if loaded is None:
             continue
-        deterministic = (
-            deterministic_bom_candidate(unit, prompt_state)
-            if stage == "bom"
-            else deterministic_wiring_candidate(unit, prompt_state, extras)
-        )
+        deterministic = construct_unit(unit)
         if deterministic is not None:
             continue
         try:
-            candidates[unit.unit_id] = validate_unit_candidate(
-                unit, loaded, prompt_state, extras, decider=decider
-            )
+            candidates[unit.unit_id] = check_unit(unit, loaded)
             unit_sources[unit.unit_id] = "reuse"
         except (WorkUnitValidationError, TypeError, ValueError):
             candidates.clear()
@@ -2384,6 +2497,7 @@ def _drive_work_unit_stage(
                 }
             )
     def deterministic_construction_failure(unit: StageWorkUnit, exc: Exception) -> dict:
+        exception_row = _exception_diagnostic(exc)
         failure = (
             exc
             if isinstance(exc, WorkUnitValidationError)
@@ -2420,9 +2534,11 @@ def _drive_work_unit_stage(
             expanded_component_count=0,
             outcome={
                 "failure_kind": "deterministic_construction_invalid",
+                "execution_source": "deterministic",
                 "error": str(failure),
                 "schema_error": _redacted_schema_error(failure),
                 "diagnostic": diagnostic,
+                **(_terminal_usb_failure(stage, exception_row) or {}),
                 "provider_ok": False,
                 "schema_ok": False,
                 "work_units": len(units),
@@ -2462,11 +2578,7 @@ def _drive_work_unit_stage(
                 )
             continue
         try:
-            deterministic = (
-                deterministic_bom_candidate(unit, prompt_state)
-                if stage == "bom"
-                else deterministic_wiring_candidate(unit, prompt_state, extras)
-            )
+            deterministic = construct_unit(unit)
         except (WorkUnitValidationError, TypeError, ValueError) as exc:
             return deterministic_construction_failure(unit, exc)
         if deterministic is None:
@@ -2501,13 +2613,7 @@ def _drive_work_unit_stage(
             )
         deterministic["_trusted_deterministic_candidate"] = True
         try:
-            candidates[unit.unit_id] = validate_unit_candidate(
-                unit,
-                deterministic,
-                prompt_state,
-                extras,
-                decider=decider,
-            )
+            candidates[unit.unit_id] = check_unit(unit, deterministic)
         except (WorkUnitValidationError, TypeError, ValueError) as exc:
             return deterministic_construction_failure(unit, exc)
         unit_sources[unit.unit_id] = "lowerer"
@@ -2765,6 +2871,9 @@ def _drive_work_unit_stage(
                 "aggregate_round": aggregate_round,
                 "serialization": serialization,
                 "call_mode": call_mode,
+                "draft_purpose": ("serialization" if serialization else
+                                  "corrective" if feedback or pristine or unit_attempt > 1 else
+                                  "fallback" if fallback_spent else "normal"),
             }
             try:
                 if serialization:
@@ -2933,13 +3042,7 @@ def _drive_work_unit_stage(
                 # not part of the unit payload.
                 parsed = {key: value for key, value in parsed.items() if key != "questions"}
             try:
-                validated = validate_unit_candidate(
-                    unit,
-                    parsed,
-                    prompt_state,
-                    extras,
-                    decider=decider,
-                )
+                validated = check_unit(unit, parsed)
             except (WorkUnitValidationError, TypeError, ValueError) as exc:
                 record(
                     active_client,
@@ -3111,10 +3214,12 @@ def _drive_work_unit_stage(
                     if facts is not None and facts.finish == "collection_limit"
                     else unit_defect_diagnostic(error, error_text)
                     if isinstance(error, WorkUnitValidationError)
-                    else getattr(error, "diagnostic", None)
+                    else _exception_diagnostic(error)
                 ),
                 "collection_limit": facts.collection_limit if facts is not None else None,
             }
+            if terminal_usb := _terminal_usb_failure(stage, failure_detail["diagnostic"]):
+                return "terminal", {**failure_detail, **terminal_usb}
             serialization_errors = {
                 "collection_limit",
                 "truncated_json",
@@ -3281,6 +3386,7 @@ def _drive_work_unit_stage(
             "rounds": rounds_total,
             "tool_calls": tool_calls_total,
             "work_units": len(units),
+            "execution_source": work_source(),
             "reused_work_units": reused_work_units,
             "aggregate_repair_rounds": aggregate_repair_rounds,
         }
@@ -3308,23 +3414,19 @@ def _drive_work_unit_stage(
                 pin_to_unit,
                 ref_to_unit_ids,
                 expanded_component_count,
-            ) = aggregate_stage_work_units(
-                stage,
-                units,
-                candidates,
-                prompt_state,
-                unit_sources=unit_sources,
-            )
+            ) = aggregate_units()
             schema_ok = True
         except (StageSchemaError, TypeError, ValueError) as exc:
-            diagnostic = getattr(exc, "diagnostic", None)
+            diagnostic = _exception_diagnostic(exc)
             last = {
                 "failure_kind": "contract_rejected" if diagnostic else "invalid_schema",
                 "error": str(exc),
                 "schema_error": _redacted_schema_error(exc),
                 "diagnostic": diagnostic,
+                **(_terminal_usb_failure(stage, diagnostic) or {}),
             }
-    if last:
+
+    def failed(outcome: dict) -> dict:
         return finalize_stage(
             client,
             run_id=run_id,
@@ -3341,23 +3443,30 @@ def _drive_work_unit_stage(
             emitted_collection_count=0,
             expanded_component_count=expanded_component_count,
             outcome={
-                **last,
+                **outcome,
                 "provider_ok": provider_ok,
                 "schema_ok": schema_ok,
                 "work_units": len(units),
+                "execution_source": work_source(),
                 "reused_work_units": reused_work_units,
                 "aggregate_repair_rounds": aggregate_repair_rounds,
             },
         )
+
+    if last:
+        return failed(last)
 
     semantic_state = {
         **prompt_state,
         "_stage_answers": list(answers or []),
         "_stage_extras": extras,
     }
-    diagnostics = diagnose_stage(
-        stage, brief=brief, upstream_state=semantic_state, candidate=candidate
+    diagnostics = _diagnose_stage_locally(
+        progress, stage, brief=brief, upstream_state=semantic_state, candidate=candidate
     )
+    diagnostic_rows = [diagnostic.model_dump(exclude_none=True) for diagnostic in diagnostics]
+    if terminal_usb := _terminal_usb_failure(stage, *diagnostic_rows):
+        return failed(terminal_usb)
     severe = [
         diagnostic
         for diagnostic in diagnostics
@@ -3391,30 +3500,33 @@ def _drive_work_unit_stage(
             if kind == "questions":
                 return stop_for_question(payload)
             if kind != "candidate":
+                if payload and _terminal_usb_failure(stage, payload.get("diagnostic")):
+                    return failed(payload)
                 candidates = prior_candidates
                 break
             candidates[unit_id] = payload
             draft_store.save(draft_fingerprint, units, candidates)
         else:
-            (
-                repaired,
-                new_ref_map,
-                new_pin_map,
-                new_ref_units,
-                expanded_component_count,
-            ) = aggregate_stage_work_units(
-                stage,
-                units,
-                candidates,
-                prompt_state,
-                unit_sources=unit_sources,
-            )
-            repaired_diagnostics = diagnose_stage(
-                stage,
-                brief=brief,
+            try:
+                (
+                    repaired,
+                    new_ref_map,
+                    new_pin_map,
+                    new_ref_units,
+                    expanded_component_count,
+                ) = aggregate_units()
+            except (TypeError, ValueError) as exc:
+                if terminal_usb := _terminal_usb_failure(stage, _exception_diagnostic(exc)):
+                    return failed(terminal_usb)
+                raise
+            repaired_diagnostics = _diagnose_stage_locally(
+                progress, stage, brief=brief,
                 upstream_state=semantic_state,
                 candidate=repaired,
             )
+            repaired_rows = [d.model_dump(exclude_none=True) for d in repaired_diagnostics]
+            if terminal_usb := _terminal_usb_failure(stage, *repaired_rows):
+                return failed(terminal_usb)
             repaired_severe = [
                 diagnostic
                 for diagnostic in repaired_diagnostics
@@ -3451,6 +3563,7 @@ def _drive_work_unit_stage(
             "repair_required": bool(severe),
             "fab_safe": not any(diagnostic.severity == "fab_gate" for diagnostic in diagnostics),
             "work_units": len(units),
+            "execution_source": work_source(),
             "reused_work_units": reused_work_units,
             "aggregate_repair_rounds": aggregate_repair_rounds,
             "debug_context": {
@@ -3463,7 +3576,10 @@ def _drive_work_unit_stage(
 
     seen_commit_failures: set[tuple] = set()
     for aggregate_round in range(repair_rounds + 1):
-        ok, commit_result = commit_stage(stage, dict(candidate), state_path, brief, None, workspace)
+        ok, commit_result = commit_stage(
+            stage, dict(candidate), state_path, brief, None, workspace,
+            **({"progress": progress} if stage == "bom" and progress is not None else {}),
+        )
         if ok:
             draft_store.delete()
             return finalize_stage(
@@ -3493,10 +3609,13 @@ def _drive_work_unit_stage(
                     ),
                     "diagnostics": diagnostic_rows,
                     "work_units": len(units),
+                    "execution_source": work_source(),
                     "reused_work_units": reused_work_units,
                     "aggregate_repair_rounds": aggregate_repair_rounds,
                 },
             )
+        commit_rows = _commit_rejection_diagnostics(commit_result)
+        terminal_usb = _terminal_usb_failure(stage, *commit_rows)
         _record_attempt_facts(
             stage_client,
             run_id=run_id,
@@ -3509,6 +3628,7 @@ def _drive_work_unit_stage(
                 else "commit_rejected"
             ),
             commit_result=commit_result,
+            diagnostic_codes=_diagnostic_codes(terminal_usb["diagnostic"]) if terminal_usb else (),
             candidate_retained=True,
         )
         if commit_result.get("failure_kind") == "commit_process_failed":
@@ -3518,6 +3638,12 @@ def _drive_work_unit_stage(
                 "commit": commit_result,
             }
             break
+        if terminal_usb:
+            return failed({
+                "commit": commit_result,
+                **terminal_usb,
+                "diagnostics": diagnostic_rows + commit_rows,
+            })
         gate_codes = list(
             _redacted_rejection_facts(
                 commit_result,
@@ -3636,21 +3762,16 @@ def _drive_work_unit_stage(
                     pin_to_unit,
                     ref_to_unit_ids,
                     expanded_component_count,
-                ) = aggregate_stage_work_units(
-                    stage,
-                    units,
-                    candidates,
-                    prompt_state,
-                    unit_sources=unit_sources,
-                )
+                ) = aggregate_units()
             except (StageSchemaError, TypeError, ValueError) as exc:
                 candidates = prior_candidates
-                diagnostic = getattr(exc, "diagnostic", None)
+                diagnostic = _exception_diagnostic(exc)
                 last = {
                     "failure_kind": "contract_rejected" if diagnostic else "invalid_schema",
                     "error": str(exc),
                     "schema_error": _redacted_schema_error(exc),
                     "diagnostic": diagnostic,
+                    **(_terminal_usb_failure(stage, diagnostic) or {}),
                 }
                 break
             continue
@@ -3658,31 +3779,13 @@ def _drive_work_unit_stage(
         break
     else:
         last = {"failure_kind": "commit_rejected"}
-    return finalize_stage(
-        client,
-        run_id=run_id,
-        stage=stage,
-        state_path=state_path,
-        progress=progress,
-        ok=False,
-        t0=t0,
-        cpu0=cpu0,
-        cost_usd=total_cost,
-        attempts=attempts,
-        rounds=rounds_total,
-        tool_calls=tool_calls_total,
-        emitted_collection_count=0,
-        expanded_component_count=expanded_component_count,
-        outcome={
-            **last,
-            "provider_ok": provider_ok,
-            "schema_ok": schema_ok,
-            "diagnostics": diagnostic_rows + _commit_rejection_diagnostics(last.get("commit")),
-            "work_units": len(units),
-            "reused_work_units": reused_work_units,
-            "aggregate_repair_rounds": aggregate_repair_rounds,
-        },
-    )
+    return failed({
+        **last,
+        "diagnostics": (
+            diagnostic_rows + (last.get("diagnostics") or [])
+            + _commit_rejection_diagnostics(last.get("commit"))
+        ),
+    })
 
 
 
@@ -3704,6 +3807,57 @@ def drive_stage(
     review_before_commit: bool = False,
     auto_default_questions: bool | None = None,
     attempt_observer: Callable[[dict], None] | None = None,
+) -> dict:
+    """Separate budget admission from this drive's actual dispatch and spend."""
+    from .spend_guard import BudgetExceeded, KillSwitchEngaged
+
+    meter = StageMeter(
+        on_dispatch=(lambda row: progress({"kind": "provider_dispatch", "stage": stage, **row}))
+        if progress else None,
+    )
+    meta_ctx = dict(meta_ctx or {}, stage_drive_id=meter.stage_drive_id)
+    notify = (lambda row: progress({"stage_drive_id": meter.stage_drive_id, **row})) if progress else None
+    t0 = time.monotonic()
+    cpu0 = _child_cpu_s()
+
+    def record_nonterminal(result, reason):
+        measurement = meter.snapshot(execution_source=result.get("execution_source"),
+                                     reader_contract_clean=result.get("reader_contract_clean"))
+        result.pop("attempts", None)
+        result.update(measurement)
+        _record_stage_ledger(
+            client, run_id=meta_ctx.get("run_id"), stage=stage, ok=None,
+            rounds=result.get("rounds"), tool_calls=result.get("tool_calls"),
+            wall_s=result.get("wall_s", round(time.monotonic() - t0, 3)),
+            cpu_s=result.get("cpu_s", round(_child_cpu_s() - cpu0, 3)),
+            failure_kind=reason, work_units=result.get("work_units"),
+            reused_work_units=result.get("reused_work_units"),
+            aggregate_repair_rounds=result.get("aggregate_repair_rounds"), **measurement,
+        )
+        if notify:
+            notify({"kind": "stage_usage", "stage": stage, "status": reason, **measurement})
+
+    with meter.bind():
+        try:
+            result = _drive_stage(
+                client, stage, brief, state_path, workspace, max_tokens, max_retries, notify,
+                answers, instruction, meta_ctx, core_defaults, review_before_commit=review_before_commit,
+                auto_default_questions=auto_default_questions, attempt_observer=attempt_observer,
+            )
+        except (BudgetExceeded, KillSwitchEngaged):
+            record_nonterminal({}, "budget_refused")
+            raise
+        if "stage_drive_id" not in result:
+            reason = ("awaiting_input" if result.get("needs_input") else "awaiting_review"
+                      if result.get("needs_review") else result.get("failure_kind") or "debug")
+            record_nonterminal(result, reason)
+        return result
+
+
+def _drive_stage(
+    client, stage, brief, state_path, workspace, max_tokens, max_retries, progress, answers,
+    instruction, meta_ctx, core_defaults, *, review_before_commit, auto_default_questions,
+    attempt_observer,
 ) -> dict:
     run_id = (meta_ctx or {}).get("run_id")
     active_client = client
@@ -3733,65 +3887,14 @@ def drive_stage(
         progress({"kind": "stage_start", "stage": stage, "model": _client_model(client)})
 
     def operational_failure(failure_kind: str, error: str) -> dict:
-        wall_s = round(time.monotonic() - t0, 3)
-        cpu_s = round(_child_cpu_s() - cpu0, 3)
-        if not review_before_commit:
-            stamp_stage_status(
-                state_path,
-                stage,
-                False,
-                attempts=0,
-                wall_s=wall_s,
-                cpu_s=cpu_s,
-                error=error,
-                failure_kind=failure_kind,
-            )
-            _record_stage_ledger(
-                client,
-                run_id=run_id,
-                stage=stage,
-                ok=False,
-                attempts=0,
-                rounds=None,
-                tool_calls=None,
-                wall_s=wall_s,
-                cpu_s=cpu_s,
-                cost_usd=0.0,
-                failure_kind=failure_kind,
-            )
-            if progress:
-                # Carry the terminal reason. This event stream is what the stage tabs
-                # render and what per-brief failure attribution reads, so a bare
-                # {"ok": False} leaves a real failure with no cause anywhere the operator
-                # or the harness looks (state.json still has it, the stream did not).
-                progress(
-                    {
-                        "kind": "stage_done",
-                        "stage": stage,
-                        "ok": False,
-                        "cost": 0.0,
-                        "attempts": 0,
-                        "warning": False,
-                        "failure_kind": failure_kind,
-                        "error": error,
-                        "retryable": failure_kind == "provider_rate_limited",
-                        "retry_action": (
-                            "retry_stage"
-                            if failure_kind == "provider_rate_limited"
-                            else None
-                        ),
-                    }
-                )
-        return {
-            "stage": stage,
-            "commit_ok": False,
-            "cost_usd": 0.0,
-            "attempts": 0,
-            "wall_s": wall_s,
-            "cpu_s": cpu_s,
-            "error": error,
-            "failure_kind": failure_kind,
-        }
+        outcome = {"error": error, "failure_kind": failure_kind}
+        if review_before_commit:
+            return {"stage": stage, "commit_ok": False, **outcome}
+        return finalize_stage(
+            client, run_id=run_id, stage=stage, state_path=state_path, progress=progress,
+            ok=False, t0=t0, cpu0=cpu0, cost_usd=0.0, attempts=0, rounds=None, tool_calls=None,
+            emitted_collection_count=0, expanded_component_count=0, outcome=outcome,
+        )
 
     prep = prepare_stage(stage, state_path, workspace)
     if prep.returncode != 0:
@@ -4144,9 +4247,7 @@ def drive_stage(
     attempts = 0
     # Blocking defect classes this drive's drafts were rejected for (plan §6).
     defect_codes: list[str] = []
-    # Reader refusals, counted once per rejected ATTEMPT (not per code), so
-    # `first_draft_contract_clean` can tell a reader refusal apart from a
-    # semantic repair round (next-steps plan §3).
+    reader_contract_clean = None
     contract_rejections = 0
     rounds = None
     tool_calls_ct = None
@@ -4167,8 +4268,7 @@ def drive_stage(
     current_attempt_number = 0
     escalation_pending = False
     escalation_done = False
-    provider_fallback_spent = False
-    provider_fallback_active = False
+    fallback_reason = None
     auxiliary_budget_exhausted = False
 
     def reserve_architecture_decision(call_mode: str) -> int | bool:
@@ -4206,6 +4306,19 @@ def drive_stage(
                 "unknown_sheet_references": _unknown_sheet_references(prepared, candidate),
             }
         )
+
+    def record_terminal_semantic_diagnostic(
+        rows: list[models.StageDiagnostic], *, number: int, mode: str, facts: ProviderFacts
+    ) -> dict | None:
+        failure = _terminal_usb_failure(stage, *(d.model_dump(exclude_none=True) for d in rows))
+        if failure:
+            codes = [d.code for d in rows]
+            defect_codes.extend(codes)
+            _record_attempt_facts(
+                active_client, run_id=run_id, stage=stage, attempt=number, call_mode=mode,
+                outcome="contract_rejected", facts=facts, diagnostic_codes=codes,
+            )
+        return failure
 
     for attempt in range(max(4 if stage == "architecture" else 0, max_retries + 1 + _MAX_DESIGN_CONTRACT_REPAIR_ROUNDS)):
         if attempts >= provider_call_budget and native_candidate is None:
@@ -4252,6 +4365,7 @@ def drive_stage(
         call_messages = messages
         call_response_format = response_format
         transport_terminal = False
+        corrective = bool(attempt > 0 and messages is not base_messages)
         native_attempt = native_candidate is not None
         if native_candidate is not None:
             from .client import _StreamingCollectionGuard
@@ -4278,6 +4392,8 @@ def drive_stage(
             attempts += 1  # a call IS attempted even when it raises below
             current_attempt_number = attempts
             ctx["attempt"] = current_attempt_number
+            ctx["draft_purpose"] = ("corrective" if corrective or was_clean_slate else
+                                    "fallback" if fallback_reason else "normal")
             try:
                 facts = call_stage_provider(
                     active_client,
@@ -4332,7 +4448,7 @@ def drive_stage(
                     outcome=kind,
                     clean_slate_used=was_clean_slate,
                     escalated=escalation_done,
-                    provider_fallback=provider_fallback_active,
+                    provider_fallback=bool(fallback_reason),
                 )
                 _record_attempt_facts(
                     active_client,
@@ -4344,8 +4460,16 @@ def drive_stage(
                     error_facts={k: v for k, v in failure.items() if k != "failure_kind"},
                     diagnostic_codes=_diagnostic_codes(last_design_failure.get("diagnostic")),
                     commit_result=last_design_failure.get("commit"),
-                    fallback_reason=("provider_rate_limited" if provider_fallback_active else None),
+                    fallback_reason=fallback_reason,
                 )
+                fallback_trigger = kind if kind == "provider_rate_limited" else None
+                if (
+                    stage == "intent"
+                    and _client_model(active_client) == DESIGN_PROFILES["luna"]["model"]
+                    and failure.get("stream_error_code") == 400
+                    and failure.get("error_code") == "unsupported_reasoning"
+                ):
+                    fallback_trigger = "unsupported_reasoning"
                 fallback_profile = getattr(
                     getattr(active_client, "s", None),
                     "provider_fallback_profile",
@@ -4353,8 +4477,8 @@ def drive_stage(
                 )
                 switch_profile = getattr(active_client, "with_design_profile", None)
                 can_fallback = (
-                    kind == "provider_rate_limited"
-                    and not provider_fallback_spent
+                    fallback_trigger is not None
+                    and fallback_reason is None
                     and attempts < provider_call_budget
                     and fallback_profile
                     and fallback_profile
@@ -4364,14 +4488,13 @@ def drive_stage(
                 if not can_fallback:
                     transport_terminal = True
                     break
-                provider_fallback_spent = True
                 prior_model = _client_model(active_client)
                 prior_profile = getattr(getattr(active_client, "s", None), "design_profile", None)
                 prior_providers = list(
                     getattr(getattr(active_client, "s", None), "provider_order", ())
                 )
                 active_client = switch_profile(fallback_profile)
-                provider_fallback_active = True
+                fallback_reason = fallback_trigger
                 if progress:
                     progress(
                         {
@@ -4399,7 +4522,7 @@ def drive_stage(
                                 )
                             ),
                             "attempt": attempts + 1,
-                            "reason": "provider_rate_limited",
+                            "reason": fallback_reason,
                         }
                     )
         if transport_terminal:
@@ -4430,7 +4553,7 @@ def drive_stage(
                 facts=facts,
                 clean_slate_used=was_clean_slate,
                 escalated=escalation_done,
-                provider_fallback=provider_fallback_active,
+                provider_fallback=bool(fallback_reason),
             )
             _record_attempt_facts(
                 active_client,
@@ -4440,7 +4563,7 @@ def drive_stage(
                 call_mode="clean_slate" if was_clean_slate else "normal",
                 outcome="reasoning_loop",
                 facts=facts,
-                fallback_reason=("provider_rate_limited" if provider_fallback_active else None),
+                fallback_reason=fallback_reason,
             )
             reasoning_was_enabled = not (
                 isinstance(reasoning, dict) and reasoning.get("enabled") is False
@@ -4472,6 +4595,8 @@ def drive_stage(
             continue
 
         outcome = decode_stage_response(prepared, facts)
+        if facts.draft_ordinal == 1 and facts.finish not in {"reasoning_loop", "collection_limit"}:
+            reader_contract_clean = outcome.kind in {"candidate", "questions"}
         emit_candidate_decoded(
             outcome,
             provider_attempt=current_attempt_number,
@@ -4481,7 +4606,8 @@ def drive_stage(
         schema_error = outcome.payload.get("failure_kind") in _SCHEMA_REJECTION_KINDS
         schema_error_detail = outcome.payload.get("schema_error")
         kind = outcome.payload.get("failure_kind")
-        if native_attempt and outcome.kind not in {"candidate", "questions"}:
+        terminal_usb = _terminal_usb_failure(stage, outcome.payload.get("diagnostic"))
+        if native_attempt and not terminal_usb and outcome.kind not in {"candidate", "questions"}:
             last = {
                 "failure_kind": kind or "invalid_schema",
                 "error": _FAILURE_KIND_ERROR.get(kind, kind or "invalid_schema"),
@@ -4516,7 +4642,7 @@ def drive_stage(
                 facts=facts,
                 clean_slate_used=was_clean_slate,
                 escalated=escalation_done,
-                provider_fallback=provider_fallback_active,
+                provider_fallback=bool(fallback_reason),
             )
         if schema_error or kind in {"collection_limit", "truncated_json", "invalid_json"}:
             last = {
@@ -4547,6 +4673,9 @@ def drive_stage(
                 schema_error=_redacted_schema_error(schema_error_detail),
                 diagnostic_codes=rejection_codes,
             )
+            if terminal_usb:
+                last.update(terminal_usb)
+                break
             if progress:
                 progress(
                     {
@@ -4733,7 +4862,7 @@ def drive_stage(
                     outcome=skind,
                     clean_slate_used=was_clean_slate,
                     escalated=escalation_done,
-                    provider_fallback=provider_fallback_active,
+                    provider_fallback=bool(fallback_reason),
                 )
                 _record_attempt_facts(
                     active_client,
@@ -4800,7 +4929,7 @@ def drive_stage(
                     ),
                     clean_slate_used=was_clean_slate,
                     escalated=escalation_done,
-                    provider_fallback=provider_fallback_active,
+                    provider_fallback=bool(fallback_reason),
                 )
             if schema_error or skind in {
                 "collection_limit",
@@ -4818,6 +4947,9 @@ def drive_stage(
                     "schema_error": schema_error_detail,
                     "diagnostic": serialization_outcome.payload.get("diagnostic"),
                 }
+                if terminal_usb := _terminal_usb_failure(stage, last["diagnostic"]):
+                    last.update(terminal_usb)
+                    break
                 if stage == "architecture":
                     if skind == "contract_rejected":
                         last_design_failure = {"diagnostic": last.get("diagnostic")}
@@ -4896,7 +5028,7 @@ def drive_stage(
                     candidate=obj,
                     clean_slate_used=was_clean_slate,
                     escalated=escalation_done,
-                    provider_fallback=provider_fallback_active,
+                    provider_fallback=bool(fallback_reason),
                 )
             if _questions_need_input(
                 qs,
@@ -4943,9 +5075,14 @@ def drive_stage(
             stage, obj, brief, semantic_state, decider=decider
         )
         original_obj = obj
-        diagnostics = diagnose_stage(
-            stage, brief=brief, upstream_state=semantic_state, candidate=obj
+        diagnostics = _diagnose_stage_locally(
+            progress, stage, brief=brief, upstream_state=semantic_state, candidate=obj
         )
+        if terminal_usb := record_terminal_semantic_diagnostic(
+            diagnostics, number=current_attempt_number, mode=current_call_mode, facts=current_facts,
+        ):
+            last = terminal_usb
+            break
         if auxiliary_budget_exhausted:
             _record_attempt_facts(
                 active_client, run_id=run_id, stage=stage, attempt=current_attempt_number,
@@ -4974,12 +5111,18 @@ def drive_stage(
             completed_obj = complete_unsourced_external_rails(obj, diagnostics)
             if completed_obj is not obj:
                 obj = completed_obj
-                diagnostics = diagnose_stage(
-                    stage,
+                diagnostics = _diagnose_stage_locally(
+                    progress, stage,
                     brief=brief,
                     upstream_state=semantic_state,
                     candidate=obj,
                 )
+                if terminal_usb := record_terminal_semantic_diagnostic(
+                    diagnostics, number=current_attempt_number, mode=current_call_mode,
+                    facts=current_facts,
+                ):
+                    last = terminal_usb
+                    break
             # Construction has accepted this answer; review the original parsed draft.
             audit_findings = _audit_architecture_draft(
                 active_client, outcome.payload["parsed"], run_id=run_id,
@@ -5162,8 +5305,8 @@ def drive_stage(
                         decider=decider,
                     )
                     if stage == "architecture":
-                        initial_repaired_diagnostics = diagnose_stage(
-                            stage,
+                        initial_repaired_diagnostics = _diagnose_stage_locally(
+                            progress, stage,
                             brief=brief,
                             upstream_state=semantic_state,
                             candidate=repaired,
@@ -5172,9 +5315,14 @@ def drive_stage(
                             repaired,
                             initial_repaired_diagnostics,
                         )
-                    repaired_diagnostics = diagnose_stage(
-                        stage, brief=brief, upstream_state=semantic_state, candidate=repaired
+                    repaired_diagnostics = _diagnose_stage_locally(
+                        progress, stage, brief=brief, upstream_state=semantic_state, candidate=repaired
                     )
+                    if terminal_usb := record_terminal_semantic_diagnostic(
+                        repaired_diagnostics, number=repair_attempt_number, mode="semantic_repair",
+                        facts=repair_facts,
+                    ):
+                        break
                     if auxiliary_budget_exhausted:
                         _record_attempt_facts(
                             active_client, run_id=run_id, stage=stage, attempt=repair_attempt_number,
@@ -5283,6 +5431,11 @@ def drive_stage(
                     schema_error=_redacted_schema_error(repair_outcome.payload.get("schema_error")),
                     diagnostic_codes=_diagnostic_codes(repair_outcome.payload.get("diagnostic")),
                 )
+                if terminal_usb := _terminal_usb_failure(
+                    stage, repair_outcome.payload.get("diagnostic")
+                ):
+                    terminal_usb["schema_error"] = repair_outcome.payload.get("schema_error")
+                    break
                 if stage == "architecture" and repair_outcome.kind == "recoverable_failure":
                     last = {
                         "failure_kind": repair_kind,
@@ -5327,6 +5480,9 @@ def drive_stage(
                     transport_terminal = True
                 break
 
+        if terminal_usb:
+            last = terminal_usb
+            break
         if auxiliary_budget_exhausted:
             last = {
                 "failure_kind": "provider_call_budget_exhausted",
@@ -5376,6 +5532,8 @@ def drive_stage(
                 "wall_s": wall_s,
                 "cpu_s": cpu_s,
                 "provider_ok": provider_ok,
+                "reader_contract_clean": reader_contract_clean,
+                **({"execution_source": "deterministic"} if native_attempt else {}),
                 "schema_ok": schema_ok,
                 "semantic_clean": not diagnostics,
                 "repair_required": bool(severe),
@@ -5387,20 +5545,25 @@ def drive_stage(
                 ),
             }
         ok, out, obj = commit_candidate(prepared, obj, state_path, brief, workspace)
+        commit_rows = [] if ok else _commit_rejection_diagnostics(out)
+        terminal_usb = _terminal_usb_failure(stage, *commit_rows)
         if (
             stage != "architecture"
             and not ok
             and out.get("failure_kind") != "commit_process_failed"
             and semantic_repair_adopted
+            and terminal_usb is None
         ):
             semantic_repair_adopted = False
             obj = original_obj
-            diagnostics = diagnose_stage(
-                stage, brief=brief, upstream_state=semantic_state, candidate=obj
+            diagnostics = _diagnose_stage_locally(
+                progress, stage, brief=brief, upstream_state=semantic_state, candidate=obj
             )
             severe = [d for d in diagnostics if d.severity in {"repair_required", "fab_gate"}]
             diagnostic_rows = [d.model_dump(exclude_none=True) for d in diagnostics]
             ok, out, obj = commit_candidate(prepared, obj, state_path, brief, workspace)
+            commit_rows = [] if ok else _commit_rejection_diagnostics(out)
+            terminal_usb = _terminal_usb_failure(stage, *commit_rows)
         if not ok and out.get("failure_kind") == "commit_process_failed":
             if not original_attempt_recorded or current_attempt_number != original_attempt_number:
                 _record_attempt_facts(
@@ -5408,7 +5571,7 @@ def drive_stage(
                     attempt=current_attempt_number, call_mode=current_call_mode,
                     outcome="commit_process_failed", facts=current_facts,
                     commit_result=out, candidate_retained=True,
-                    fallback_reason=("provider_rate_limited" if provider_fallback_active else None),
+                    fallback_reason=fallback_reason,
                 )
             last = {
                 "failure_kind": "commit_process_failed",
@@ -5424,9 +5587,13 @@ def drive_stage(
                 active_client, run_id=run_id, stage=stage,
                 attempt=current_attempt_number, call_mode=current_call_mode,
                 outcome="candidate" if ok else "commit_rejected", facts=current_facts,
-                diagnostic_codes=provider_diagnostic_codes, commit_result=out if not ok else None,
+                diagnostic_codes=(
+                    [*provider_diagnostic_codes, *_diagnostic_codes(terminal_usb["diagnostic"])]
+                    if terminal_usb else provider_diagnostic_codes
+                ),
+                commit_result=out if not ok else None,
                 candidate_retained=True,
-                fallback_reason=("provider_rate_limited" if provider_fallback_active else None),
+                fallback_reason=fallback_reason,
             )
         if ok:
             _observe_attempt(
@@ -5441,7 +5608,7 @@ def drive_stage(
                 commit_result=out,
                 clean_slate_used=was_clean_slate,
                 escalated=escalation_done,
-                provider_fallback=provider_fallback_active,
+                provider_fallback=bool(fallback_reason),
             )
             fab_safe = not any(d.severity == "fab_gate" for d in diagnostics)
             return finalize_stage(
@@ -5461,6 +5628,8 @@ def drive_stage(
                 expanded_component_count=expanded_component_count,
                 defect_codes=tuple(defect_codes),
                 contract_rejections=contract_rejections,
+                whole_slot=True,
+                reader_contract_clean=reader_contract_clean,
                 semantic_repair_rounds=semantic_repair_rounds,
                 outcome={
                     "commit": out,
@@ -5481,13 +5650,14 @@ def drive_stage(
             "schema_ok": schema_ok,
             "repair_attempted": semantic_repair_attempted,
             "repair_adopted": semantic_repair_adopted,
-            "diagnostics": diagnostic_rows + _commit_rejection_diagnostics(out),
+            **(terminal_usb or {}),
+            "diagnostics": diagnostic_rows + commit_rows,
         }
         if stage == "architecture":
             last_design_failure = {"commit": out, "diagnostics": last["diagnostics"]}
         if native_attempt:
             break
-        if progress:
+        if progress and not terminal_usb:
             progress(
                 {
                     "kind": "retry",
@@ -5499,13 +5669,16 @@ def drive_stage(
                     "model": _client_model(active_client),
                 }
             )
-        signature, clean_slate_next, terminal = next_attempt(
-            out,
-            prior_rejection_signature,
-            was_clean_slate=was_clean_slate,
-            clean_slate_spent=clean_slate_spent,
-            clean_slate_armed_signature=clean_slate_armed_signature,
-        )
+        if terminal_usb:
+            signature, clean_slate_next, terminal = _commit_rejection_signature(out), False, True
+        else:
+            signature, clean_slate_next, terminal = next_attempt(
+                out,
+                prior_rejection_signature,
+                was_clean_slate=was_clean_slate,
+                clean_slate_spent=clean_slate_spent,
+                clean_slate_armed_signature=clean_slate_armed_signature,
+            )
         _observe_attempt(
             attempt_observer,
             client=active_client,
@@ -5520,8 +5693,10 @@ def drive_stage(
             clean_slate_armed=clean_slate_next,
             clean_slate_used=was_clean_slate,
             escalated=escalation_done,
-            provider_fallback=provider_fallback_active,
+            provider_fallback=bool(fallback_reason),
         )
+        if terminal_usb:
+            break
         if stage == "architecture":
             clean_slate_next = False
             if attempts >= provider_call_budget:
@@ -5602,6 +5777,8 @@ def drive_stage(
         expanded_component_count=expanded_component_count,
         defect_codes=tuple(defect_codes),
         contract_rejections=contract_rejections,
+        whole_slot=True,
+        reader_contract_clean=reader_contract_clean,
         semantic_repair_rounds=semantic_repair_rounds,
         outcome=last,
     )

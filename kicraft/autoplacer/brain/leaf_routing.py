@@ -43,6 +43,73 @@ from kicraft.autoplacer.kicad_routing_tools import (
 )
 
 
+def _place_review_usb_launches(components: dict[str, Component], cfg: dict) -> None:
+    """Fit characterized four-layer pad-local poses before copper is routed."""
+    from kicraft.pcb_layers import USB_FOUR_LAYER_PROFILE
+
+    if cfg.get("usb_stack_profile") != USB_FOUR_LAYER_PROFILE:
+        return
+    from kicraft.autoplacer.brain.placement_solver import _update_pad_positions, rotate_component_in_place
+
+    def move(component, point):
+        old = component.pos
+        component.pos = point
+        _update_pad_positions(component, old, component.rotation)
+
+    def fit_series(segment):
+        members = [segment[f"{polarity}_from"][0] for polarity in ("positive", "negative")]
+        targets = [segment[f"{polarity}_to"][0] for polarity in ("positive", "negative")]
+        resistors = [components.get(member["ref"]) for member in members]
+        mcu = components.get(targets[0]["ref"])
+        if (mcu is None or mcu.value != "ESP32-S3-MINI-1-N8"
+                or targets[1]["ref"] != mcu.ref or [row["pin"] for row in targets] != ["24", "23"]
+                or [row["pin"] for row in members] != ["1", "1"]
+                or not all(r is not None and r.value == "22R" and
+                           abs(min(r.width_mm, r.height_mm) - 1.55) < .01 and
+                           abs(max(r.width_mm, r.height_mm) - 3.05) < .01 for r in resistors)):
+            return
+        if mcu.layer != Layer.FRONT or mcu.rotation % 90 or any(r.layer != Layer.FRONT for r in resistors):
+            raise ValueError("reviewed ESP32 USB series launch requires front-side cardinal placement")
+        for resistor, terminal, lateral_mm in zip(resistors, targets, (.325, -.400), strict=True):
+            rotate_component_in_place(resistor, mcu.rotation - 90 - resistor.rotation)
+            pin = next(p for p in resistor.pads if p.pad_id == "1")
+            pad = next(p for p in mcu.pads if p.pad_id == terminal["pin"])
+            # The inward-facing pads sit 1.575 mm out from the module row.
+            # Opposite lateral offsets keep the resistor courtyards apart
+            # while fitting the two 0.950 mm local launch allowances.
+            desired = geometry.transform_point(Point(lateral_mm, 1.575), pad.pos, mcu.rotation)
+            move(resistor, Point(resistor.pos.x + desired.x - pin.pos.x,
+                                 resistor.pos.y + desired.y - pin.pos.y))
+
+    grid = 0.025
+    for contract in cfg.get("usb_routing_contracts", ()):
+        for segment in contract["segments"]:
+            if segment["id"] == "series_mcu":
+                fit_series(segment)
+                continue
+            if segment["id"] != "connector_esd":
+                continue
+            contact, clamp = segment["positive_from"][0], segment["positive_to"][0]
+            connector, esd = components.get(contact["ref"]), components.get(clamp["ref"])
+            if connector is None or esd is None:
+                continue
+            if (connector.value, esd.value) != ("TYPE-C-31-M-12", "USBLC6-2SC6"):
+                continue  # other circuit families get no unproved fixed pose
+            if connector.layer != Layer.FRONT or esd.layer != Layer.FRONT or connector.rotation % 90:
+                raise ValueError("reviewed USB launch requires front-side cardinal connector/ESD placement")
+            pad = next((pad for pad in connector.pads if pad.pad_id == contact["pin"]), None)
+            if pad is None:
+                raise ValueError("connector/ESD placement has no ordered front contact")
+            dx = round(pad.pos.x / grid) * grid - pad.pos.x
+            dy = round(pad.pos.y / grid) * grid - pad.pos.y
+            move(connector, Point(connector.pos.x + dx, connector.pos.y + dy))
+            rotate_component_in_place(esd, connector.rotation - esd.rotation)
+            # Relative pose for this stock land pattern: both USB orientations
+            # and the clamp fit the native bounded-launch and clearance audit.
+            move(esd, geometry.transform_point(Point(0, -5.370), connector.pos, connector.rotation))
+
+
+
 def _validate_leaf_current_contracts(
     board_path: str | Path, cfg: dict[str, Any], validation: dict[str, Any]
 ) -> None:
@@ -809,7 +876,7 @@ def _center_on_leaf_page(
     return Point(dx, dy), (Point(tl.x + dx, tl.y + dy), Point(br.x + dx, br.y + dy))
 
 
-def _deterministic_route_signature(board_state: Any, cfg: dict[str, Any]) -> str:
+def _deterministic_route_signature(board_state: Any, cfg: dict[str, Any], native_board: Path | None = None) -> str:
     """Stable hash of placement and non-timeout KRT routing options."""
     comps = sorted(board_state.components.values(), key=lambda c: c.ref)
     placement = [
@@ -820,6 +887,21 @@ def _deterministic_route_signature(board_state: Any, cfg: dict[str, Any]) -> str
     route_keys = {
         k: v for k, v in cfg.items() if k.startswith("kicad_routing_tools_") and "timeout" not in k
     }
+    stack_profile = cfg.get("usb_stack_profile")
+    if stack_profile:
+        from kicraft.pcb_layers import require_usb_four_layer_stack
+
+        if native_board is None:
+            raise ValueError("missing native input for a four-layer reviewed route cache key")
+        route_keys["native_stack"] = require_usb_four_layer_stack(native_board)
+        route_keys["native_rules"] = [
+            hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None
+            for suffix in (".kicad_pro", ".kicad_dru")
+            for path in (native_board.with_suffix(suffix),)
+        ]
+        route_keys["usb_routing_contracts"] = cfg.get("usb_routing_contracts")
+        route_keys["usb_geometry_mode"] = cfg.get("usb_geometry_mode")
+        route_keys["usb_review_allow_bounded_launches"] = cfg.get("usb_review_allow_bounded_launches")
     blob = json.dumps(
         [
             placement,
@@ -1195,6 +1277,7 @@ def _route_local_subcircuit_impl(
 
     route_input_board = copy.deepcopy(extraction.local_state)
     route_input_board.components = copy.deepcopy(repaired_components)
+    _place_review_usb_launches(route_input_board.components, cfg)
     route_input_board.traces = []
     route_input_board.vias = []
     # Silk is stamped post-route (after the autorouter) so the rounded
@@ -1519,12 +1602,15 @@ def _route_local_subcircuit_impl(
     _cache_pcb = None
     _cache_meta = None
     if leaf_is_fully_array(route_input_board.components, cfg.get("arrays", [])):
-        _sig = "router-origin-v1-" + _deterministic_route_signature(route_input_board, leaf_routing_cfg)
+        _sig = "router-origin-v1-" + _deterministic_route_signature(route_input_board, leaf_routing_cfg, pre_route_board)
         _cache_dir = Path(artifact_paths.artifact_dir) / "route_cache"
         _cache_pcb = _cache_dir / f"{_sig}.kicad_pcb"
         _cache_meta = _cache_dir / f"{_sig}.json"
     if _cache_pcb is not None and _cache_pcb.exists() and _cache_meta.exists():
-        shutil.copyfile(_cache_pcb, routed_board)
+        from kicraft.pcb_layers import preserve_usb_review_stamp
+
+        with preserve_usb_review_stamp(pre_route_board, routed_board, leaf_routing_cfg):
+            shutil.copyfile(_cache_pcb, routed_board)
         routing_stats = json.loads(_cache_meta.read_text())
         routing_stats["route_cache_hit"] = True
         if history is not None:

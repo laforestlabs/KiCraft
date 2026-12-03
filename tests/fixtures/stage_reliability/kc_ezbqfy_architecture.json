@@ -1,0 +1,413 @@
+{
+  "brief": "An MCP6002-based ambient-light amplifier board with a 24 V DC screw terminal, an 8-pin 0.1 inch header, and a trim potentiometer. Keep it under 100 x 100 mm.",
+  "intent": {
+    "goal": "Build an MCP6002-based board that amplifies an ambient-light signal.",
+    "constraints": [
+      "24 V DC input via screw terminal",
+      "One 8-pin header with 0.1 inch pitch",
+      "Include a trim potentiometer",
+      "PCB dimensions must be under 100 x 100 mm"
+    ],
+    "named_parts": [
+      "MCP6002"
+    ],
+    "inferred_expertise": "intermediate",
+    "assumptions": [],
+    "obligations": [
+      {
+        "kind": "physical",
+        "original_obligation_id": "screw-terminal",
+        "component_class": "screw-terminal"
+      },
+      {
+        "kind": "quantity",
+        "original_obligation_id": "screw-terminal-count",
+        "subject": "screw-terminal",
+        "minimum": 1
+      },
+      {
+        "kind": "physical",
+        "original_obligation_id": "header",
+        "component_class": "pin-header"
+      },
+      {
+        "kind": "quantity",
+        "original_obligation_id": "header-count",
+        "subject": "pin-header",
+        "minimum": 1
+      },
+      {
+        "kind": "quantitative",
+        "original_obligation_id": "header-pin-count",
+        "quantity": "header pins",
+        "relation": "equal",
+        "value": 8.0,
+        "unit": "pins"
+      },
+      {
+        "kind": "quantitative",
+        "original_obligation_id": "header-pitch",
+        "quantity": "header pin pitch",
+        "relation": "equal",
+        "value": 0.1,
+        "unit": "inch"
+      },
+      {
+        "kind": "physical",
+        "original_obligation_id": "trim-potentiometer",
+        "component_class": "trim-potentiometer"
+      },
+      {
+        "kind": "quantity",
+        "original_obligation_id": "trim-potentiometer-count",
+        "subject": "trim-potentiometer",
+        "minimum": 1
+      },
+      {
+        "kind": "quantitative",
+        "original_obligation_id": "board-dimensions",
+        "quantity": "PCB width and height",
+        "relation": "maximum",
+        "value": 100.0,
+        "unit": "mm"
+      },
+      {
+        "kind": "conversion",
+        "original_obligation_id": "ambient-light-amplification",
+        "input_kind": "ambient-light sensor signal",
+        "output_kind": "amplified analog signal",
+        "behavior": "Amplify the ambient-light signal"
+      }
+    ]
+  },
+  "functional_spec": {
+    "blocks": [
+      {
+        "name": "POWER_INPUT",
+        "category": "interface",
+        "purpose": "Accept the 24 V DC supply through the board's screw-terminal interface.",
+        "count": 1,
+        "obligation_ids": [
+          "screw-terminal",
+          "screw-terminal-count"
+        ]
+      },
+      {
+        "name": "POWER_CONDITIONING",
+        "category": "power",
+        "purpose": "Condition the 24 V DC input to provide suitable operating power for the amplifier.",
+        "count": 1,
+        "obligation_ids": []
+      },
+      {
+        "name": "AMBIENT_LIGHT_AMPLIFIER",
+        "category": "process",
+        "purpose": "Amplify the ambient-light sensor signal using the MCP6002-based amplifier function, with trim adjustment.",
+        "count": 1,
+        "obligation_ids": [
+          "ambient-light-amplification",
+          "trim-potentiometer",
+          "trim-potentiometer-count"
+        ]
+      },
+      {
+        "name": "HEADER_INTERFACE",
+        "category": "interface",
+        "purpose": "Provide the 8-pin, 0.1 inch-pitch interface for the ambient-light signal and amplified analog output.",
+        "count": 1,
+        "obligation_ids": [
+          "header",
+          "header-count",
+          "header-pin-count",
+          "header-pitch"
+        ]
+      },
+      {
+        "name": "BOARD_FORM_FACTOR",
+        "category": "mechanical",
+        "purpose": "Keep the PCB width and height under the specified maximum dimensions.",
+        "count": 1,
+        "obligation_ids": [
+          "board-dimensions"
+        ]
+      }
+    ],
+    "connections": [
+      {
+        "from_block": "POWER_INPUT",
+        "to_block": "POWER_CONDITIONING",
+        "signal_type": "power",
+        "description": "24 V DC supply input"
+      },
+      {
+        "from_block": "POWER_CONDITIONING",
+        "to_block": "AMBIENT_LIGHT_AMPLIFIER",
+        "signal_type": "power",
+        "description": "Conditioned supply for amplifier operation"
+      },
+      {
+        "from_block": "HEADER_INTERFACE",
+        "to_block": "AMBIENT_LIGHT_AMPLIFIER",
+        "signal_type": "analog",
+        "description": "Ambient-light sensor signal input"
+      },
+      {
+        "from_block": "AMBIENT_LIGHT_AMPLIFIER",
+        "to_block": "HEADER_INTERFACE",
+        "signal_type": "analog",
+        "description": "Amplified ambient-light signal output"
+      }
+    ],
+    "assumptions": [
+      "The trim potentiometer adjusts the amplifier response (defaulted)",
+      "The header carries the ambient-light signal input and amplified analog output; exact pin assignment is unspecified (defaulted)"
+    ],
+    "obligations": [
+      {
+        "kind": "physical",
+        "original_obligation_id": "screw-terminal",
+        "component_class": "screw-terminal"
+      },
+      {
+        "kind": "quantity",
+        "original_obligation_id": "screw-terminal-count",
+        "subject": "screw-terminal",
+        "minimum": 1
+      },
+      {
+        "kind": "physical",
+        "original_obligation_id": "header",
+        "component_class": "pin-header"
+      },
+      {
+        "kind": "quantity",
+        "original_obligation_id": "header-count",
+        "subject": "pin-header",
+        "minimum": 1
+      },
+      {
+        "kind": "quantitative",
+        "original_obligation_id": "header-pin-count",
+        "quantity": "header pins",
+        "relation": "equal",
+        "value": 8.0,
+        "unit": "pins"
+      },
+      {
+        "kind": "quantitative",
+        "original_obligation_id": "header-pitch",
+        "quantity": "header pin pitch",
+        "relation": "equal",
+        "value": 0.1,
+        "unit": "inch"
+      },
+      {
+        "kind": "physical",
+        "original_obligation_id": "trim-potentiometer",
+        "component_class": "trim-potentiometer"
+      },
+      {
+        "kind": "quantity",
+        "original_obligation_id": "trim-potentiometer-count",
+        "subject": "trim-potentiometer",
+        "minimum": 1
+      },
+      {
+        "kind": "quantitative",
+        "original_obligation_id": "board-dimensions",
+        "quantity": "PCB width and height",
+        "relation": "maximum",
+        "value": 100.0,
+        "unit": "mm"
+      },
+      {
+        "kind": "conversion",
+        "original_obligation_id": "ambient-light-amplification",
+        "input_kind": "ambient-light sensor signal",
+        "output_kind": "amplified analog signal",
+        "behavior": "Amplify the ambient-light signal"
+      }
+    ]
+  },
+  "architecture_draft": {
+    "topologies": {
+      "POWER": "Low-current linear regulation from 24 V DC to 5 V",
+      "AMPLIFIER": "Single-channel MCP6002 ambient-light amplification with on-board trim adjustment"
+    },
+    "comms_protocols": [],
+    "mcu_present": false,
+    "power": {
+      "rails": {
+        "+24V": {
+          "voltage": 24.0,
+          "from": "input.positive"
+        },
+        "+5V": {
+          "voltage": 5.0,
+          "from": "regulator.output"
+        }
+      }
+    },
+    "sheets": [
+      {
+        "name": "POWER INPUT",
+        "stem": "POWER_INPUT",
+        "role": "power_input",
+        "function": "Accept the 24 V DC input through a two-contact screw terminal."
+      },
+      {
+        "name": "POWER CONDITIONING",
+        "stem": "POWER_CONDITIONING",
+        "role": "power",
+        "function": "Provide a low-current 5 V supply from the 24 V input; linear-regulator dissipation depends on the actual load."
+      },
+      {
+        "name": "AMBIENT LIGHT AMPLIFIER",
+        "stem": "AMBIENT_LIGHT_AMPLIFIER",
+        "role": "analog_block",
+        "function": "Amplify the ambient-light signal using an MCP6002 with an on-board trim adjustment."
+      },
+      {
+        "name": "HEADER INTERFACE",
+        "stem": "HEADER_INTERFACE",
+        "role": "connector",
+        "function": "Provide an eight-contact, 0.1 inch-pitch interface for the amplified analog output, supply, and reference."
+      }
+    ],
+    "requirements": [
+      {
+        "id": "input",
+        "sheet": "POWER INPUT",
+        "role": "power_input",
+        "family": "screw-terminal",
+        "exact_part": "WJ126V-5.0-02P-14-00A",
+        "parameters": {
+          "rows": 1
+        },
+        "functional_blocks": [
+          "POWER_INPUT"
+        ],
+        "obligation_ids": [
+          "screw-terminal",
+          "screw-terminal-count"
+        ],
+        "ties": {
+          "negative": "GND"
+        }
+      },
+      {
+        "id": "regulator",
+        "sheet": "POWER CONDITIONING",
+        "role": "regulator",
+        "family": "linear-5v-regulator",
+        "exact_part": "L7805CV",
+        "parameters": {},
+        "supply": "+24V",
+        "functional_blocks": [
+          "POWER_CONDITIONING"
+        ],
+        "declared_ports": [
+          {
+            "key": "input",
+            "pin": "1",
+            "direction": "power",
+            "function": "24 V regulator input",
+            "supply_rail": "+24V"
+          },
+          {
+            "key": "gnd",
+            "pin": "2",
+            "direction": "power",
+            "function": "Regulator ground return",
+            "reference_domain": "GND"
+          },
+          {
+            "key": "output",
+            "pin": "3",
+            "direction": "power",
+            "function": "Regulated 5 V output"
+          }
+        ]
+      },
+      {
+        "id": "amplifier",
+        "sheet": "AMBIENT LIGHT AMPLIFIER",
+        "role": "analog_block",
+        "family": "analog-conditioner",
+        "exact_part": "MCP6002-I/SN",
+        "parameters": {
+          "channel_count": 1,
+          "topology": "ambient-light",
+          "sensor_type": "ambient-light",
+          "amplifier_exact_part": "MCP6002-I/SN",
+          "analog_rail_v": 5.0,
+          "trim": true
+        },
+        "supply": "+5V",
+        "functional_blocks": [
+          "AMBIENT_LIGHT_AMPLIFIER"
+        ],
+        "obligation_ids": [
+          "ambient-light-amplification",
+          "trim-potentiometer",
+          "trim-potentiometer-count"
+        ]
+      },
+      {
+        "id": "header",
+        "sheet": "HEADER INTERFACE",
+        "role": "connector",
+        "family": "pin-header",
+        "exact_part": "PM254V-11-08-H85",
+        "parameters": {
+          "rows": 1,
+          "gender": "female"
+        },
+        "functional_blocks": [
+          "HEADER_INTERFACE"
+        ],
+        "obligation_ids": [
+          "header",
+          "header-count",
+          "header-pin-count",
+          "header-pitch"
+        ],
+        "ties": {
+          "pin2": "+5V",
+          "pin3": "GND"
+        }
+      }
+    ],
+    "signals": [
+      {
+        "name": "AMPLIFIED_LIGHT",
+        "from": "amplifier.analog_out_1",
+        "to": "header.pin1"
+      }
+    ],
+    "assumptions": [
+      "The MCP6002 reviewed ambient-light conditioner includes the sensing element and trim potentiometer (defaulted)",
+      "The eight-pin header exposes amplified output on pin 1, +5 V on pin 2, and GND on pin 3; remaining contacts are spare (defaulted)",
+      "A low-current L7805CV linear regulator is used to derive 5 V from 24 V; verify regulator dissipation against the final load (defaulted)"
+    ]
+  },
+  "draft_deltas": [
+    {
+      "conditioner_id": "mcp6002",
+      "conditioner_exact_part": "MCP6002-I/SN",
+      "added_header_ties": {}
+    },
+    {
+      "conditioner_id": "mcp6002",
+      "conditioner_exact_part": "MCP6002",
+      "added_header_ties": {}
+    },
+    {
+      "conditioner_id": "mcp6002",
+      "conditioner_exact_part": "MCP6002-I/SN",
+      "added_header_ties": {
+        "pin8": "GND"
+      }
+    }
+  ]
+}

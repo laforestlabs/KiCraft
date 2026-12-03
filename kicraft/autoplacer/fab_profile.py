@@ -77,6 +77,8 @@ import math
 from pathlib import Path
 from typing import Any
 
+from kicraft.pcb_layers import USB_FOUR_LAYER_PROFILE
+
 __all__ = [
     "FAB_CAPABILITY",
     "NETCLASS_CLEARANCE_MM",
@@ -158,6 +160,8 @@ def fanout_via(cfg: dict[str, Any] | None = None) -> tuple[float, float]:
         block.update({k: float(v) for k, v in override.items() if v is not None})
     dia = float((cfg or {}).get("escape_via_size_mm") or block["min_via_diameter_mm"])
     drill = float((cfg or {}).get("escape_via_drill_mm") or block["min_via_drill_mm"])
+    if (cfg or {}).get("usb_stack_profile") == USB_FOUR_LAYER_PROFILE:
+        return max(dia, 0.50), max(drill, 0.25)
     return dia, drill
 
 
@@ -175,9 +179,12 @@ def stamp_fab_floors_into_pro(pro_path: str | Path, cfg: dict[str, Any] | None =
     Existing 1 oz replay behavior and the independently sized via class remain.
     """
     p = Path(pro_path)
+    four_layer_review = (cfg or {}).get("usb_stack_profile") == USB_FOUR_LAYER_PROFILE
+    if four_layer_review and requires_two_ounce(cfg):
+        raise ValueError("four-layer USB review is incompatible with 2 oz fabrication rules")
     if not p.is_file():
-        if requires_two_ounce(cfg):
-            raise ValueError(f"missing required 2 oz project rules: {p}")
+        if four_layer_review or requires_two_ounce(cfg):
+            raise ValueError(f"missing required native project rules: {p}")
         return False
     floors = fab_floors(cfg)
     via_d, via_dr = fanout_via(cfg)
@@ -197,8 +204,8 @@ def stamp_fab_floors_into_pro(pro_path: str | Path, cfg: dict[str, Any] | None =
     try:
         body = json.loads(p.read_text())
     except Exception:  # noqa: BLE001
-        if requires_two_ounce(cfg):
-            raise ValueError(f"cannot enforce required 2 oz rules in {p}")
+        if four_layer_review or requires_two_ounce(cfg):
+            raise ValueError(f"cannot enforce required native project rules in {p}")
         return False
     settings = body.setdefault("board", {}).setdefault("design_settings", {})
     rules = settings.setdefault("rules", {})
@@ -230,6 +237,11 @@ def stamp_fab_floors_into_pro(pro_path: str | Path, cfg: dict[str, Any] | None =
         changed = True
     for key, value in wanted.items():
         current = rules.get(key)
+        if four_layer_review:
+            if current is None or float(current) < value:
+                rules[key] = value
+                changed = True
+            continue
         if (current is None or
                 (heavy_copper and key in ("min_track_width", "min_clearance", "min_hole_to_hole")
                  and float(current) < value - 1e-9) or
@@ -241,7 +253,7 @@ def stamp_fab_floors_into_pro(pro_path: str | Path, cfg: dict[str, Any] | None =
         try:
             p.write_text(json.dumps(body, indent=2) + "\n")
         except OSError:
-            if heavy_copper:
+            if four_layer_review or heavy_copper:
                 raise
             return False
     return changed

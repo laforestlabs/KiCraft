@@ -287,7 +287,7 @@ async def test_failed_row_with_an_old_package_offers_no_download(harness):
     await u.should_see("Rebuild board")
 
 
-def _review_project(store, user_id, *, status="review_required"):
+def _review_project(store, user_id, *, status="review_required", bench=False):
     pid = seed_project(store, user_id, "USB controller")
     root = store.projects_dir / str(user_id) / str(pid)
     project = root / "generated" / "attempt-0" / "USB"
@@ -319,9 +319,18 @@ def _review_project(store, user_id, *, status="review_required"):
         "run_id": "layout-run", "run_started_at": 10.0,
     }), encoding="utf-8")
     archive = project / "USB_review.zip"
+    extra = []
+    notice = USB_REVIEW_WARNING + "\n"
+    if bench:
+        notice += "Restricted bench-supply design target; no transient or thermal bench qualification.\n"
+        operating = project / "operating_interfaces.txt"
+        operating.write_text("Bench input: 22.8–25.2 V. Qwiic: 3.3 V, 100 kHz.\n", encoding="utf-8")
+        rules = project / "USB.kicad_dru"
+        rules.write_text("(version 1)\n", encoding="utf-8")
+        extra = [operating, rules]
     with zipfile.ZipFile(archive, "w") as out:
-        out.writestr("DRAFT-NOT-FOR-FABRICATION.txt", USB_REVIEW_WARNING + "\n")
-        for path in (board, schematic, config, kicad_project, receipt, verification):
+        out.writestr("DRAFT-NOT-FOR-FABRICATION.txt", notice)
+        for path in (board, schematic, config, kicad_project, receipt, verification, *extra):
             out.write(path, path.name)
     state = {
         "project_stem": "USB",
@@ -330,16 +339,20 @@ def _review_project(store, user_id, *, status="review_required"):
         "artifacts": {"status": "review_required", "project_dir": str(project),
                       "routed_pcb": str(board), "review_zip": str(archive), "fab_zip": None},
     }
+    if bench:
+        state["architecture"] = {"bench_power_contract": {"source_net": "VIN24"},
+                                 "i2c_bus_contracts": [{"bus": "QWIIC"}]}
     (root / ".kicraft" / "state.json").write_text(json.dumps(state), encoding="utf-8")
     store.finish_project(pid, status, stem="USB", dir_path=str(root))
     return pid, root, board, archive, receipt, provenance
 
 
-async def test_review_draft_list_and_reopen(harness):
+@pytest.mark.parametrize("bench", [False, True])
+async def test_review_draft_list_and_reopen(harness, bench):
     from nicegui import ui
 
     u, _, store, acct = harness
-    pid, _, _, archive, _, _ = _review_project(store, acct.id)
+    pid, _, _, archive, _, _ = _review_project(store, acct.id, bench=bench)
     await _login(u)
     await u.open("/projects")
     await u.should_see("Draft ready — USB fabrication confirmation needed")
@@ -356,10 +369,13 @@ async def test_review_draft_list_and_reopen(harness):
 
 @pytest.mark.parametrize("damage", [
     "board", "receipt", "run", "generation", "archive", "source", "fabrication_member", "old_archive",
+    "changed_operating_notes", "changed_review_rules",
 ])
 async def test_review_draft_rejects_stale_evidence(harness, damage):
     u, _, store, acct = harness
-    pid, root, board, archive, receipt, provenance = _review_project(store, acct.id)
+    pid, root, board, archive, receipt, provenance = _review_project(
+        store, acct.id, bench=damage.startswith("changed_"),
+    )
     if damage == "board":
         board.write_bytes(b"changed board")
     elif damage == "receipt":
@@ -388,6 +404,10 @@ async def test_review_draft_rejects_stale_evidence(harness, damage):
             data = json.loads(path.read_text(encoding="utf-8"))
             data["run_id"] = "new-build"
             path.write_text(json.dumps(data), encoding="utf-8")
+    elif damage == "changed_operating_notes":
+        (board.parent / "operating_interfaces.txt").write_text("changed limits", encoding="utf-8")
+    elif damage == "changed_review_rules":
+        (board.parent / "USB.kicad_dru").write_text("(version 2)\n", encoding="utf-8")
     else:
         (board.parent / "USB.kicad_sch").write_text("changed schematic", encoding="utf-8")
     await _login(u)

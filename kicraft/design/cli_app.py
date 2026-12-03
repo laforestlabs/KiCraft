@@ -37,7 +37,7 @@ from typing import get_args
 
 from pydantic import ValidationError
 
-from kicraft.build_outcome import REVIEW_REQUIRED_RC, USB_REVIEW_WARNING
+from kicraft.build_outcome import REVIEW_REQUIRED_RC, USB_REVIEW_WARNING, review_archive_notice
 from kicraft.cli import artifact_paths
 from kicraft.fsutil import atomic_write_text
 from kicraft.parts_library import jlcparts, lcsc_retail
@@ -48,6 +48,7 @@ from kicraft.parts_library.jlcparts import (
     chip_value_matches,
     is_multi_element_array,
 )
+from kicraft.parts_library.loader import PartManifestLookup
 
 from .library import (
     ArchitectureLibraryError,
@@ -494,7 +495,9 @@ def _retail_manifest_identity_verified(manifest, part_mpn: str | None = None) ->
     )
 
 
-def _unresolved_lcsc(bom, project_root: Path) -> list[str]:
+def _unresolved_lcsc(
+    bom, project_root: Path, *, manifest_lookup: PartManifestLookup | None = None
+) -> list[str]:
     """Return library claims with no catalog or matching distributor identity.
 
     Existence and stock are separate decisions. A real bundle absent from the
@@ -503,15 +506,14 @@ def _unresolved_lcsc(bom, project_root: Path) -> list[str]:
     """
     if not jlcparts.available():
         return []  # can't verify — don't block
-    active, _broken = _load_library_parts(project_root)
-    manifest_by_name = {p.manifest.name: p.manifest for p in active}
+    manifest_lookup = manifest_lookup or PartManifestLookup(project_root)
     bad: list[str] = []
     for part in bom.parts or []:
         # Resolve the library name from the symbol or footprint prefix.
         lib = _lib_prefix(part.symbol) or _lib_prefix(part.footprint or "")
         if not lib:
             continue
-        man = manifest_by_name.get(lib)
+        man = manifest_lookup.get(lib)
         if not man:
             continue
         lcsc = (man.sourcing or {}).get("lcsc")
@@ -609,22 +611,24 @@ def _generic_chip_compatible(part, candidate: dict) -> bool:
     return True
 
 
-def _resolve_part_lcsc(part, manifest_by_name: dict) -> str | None:
+def _resolve_part_lcsc(part, manifest_lookup: PartManifestLookup) -> str | None:
     """The C# a BOM part resolves to: an explicit pin in ``sourcing_note``
     (via ``fab_export.extract_lcsc_pin``) wins; else the library-bundle
-    manifest's ``sourcing.lcsc`` (via ``_lib_prefix`` + ``manifest_by_name``),
+    manifest's ``sourcing.lcsc`` (via the library prefix),
     the same pattern ``_resolve_bom_mpn_sourcing`` follows."""
     pin = extract_lcsc_pin(part.sourcing_note or "")
     if pin:
         return pin
     lib = _lib_prefix(part.symbol) or _lib_prefix(part.footprint or "")
-    man = manifest_by_name.get(lib) if lib else None
+    man = manifest_lookup.get(lib)
     if man and (man.sourcing or {}).get("lcsc"):
         return str((man.sourcing or {}).get("lcsc")).strip().upper()
     return None
 
 
-def _check_passive_array_mismatch(bom, project_root: Path) -> list[str]:
+def _check_passive_array_mismatch(
+    bom, project_root: Path, *, manifest_lookup: PartManifestLookup | None = None
+) -> list[str]:
     """§9.28 — reject a multi-element array LCSC on a single-passive footprint.
 
     A 4-resistor 0603x4 array (8 joints) on a 2-pad R_0603 footprint can never
@@ -637,13 +641,12 @@ def _check_passive_array_mismatch(bom, project_root: Path) -> list[str]:
     """
     if not jlcparts.available():
         return []
-    active, _ = _load_library_parts(project_root)
-    manifest_by_name = {p.manifest.name: p.manifest for p in active}
+    manifest_lookup = manifest_lookup or PartManifestLookup(project_root)
     bad: list[str] = []
     for part in bom.parts or []:
         if not _is_single_passive_footprint(part.footprint or ""):
             continue
-        cid = _resolve_part_lcsc(part, manifest_by_name)
+        cid = _resolve_part_lcsc(part, manifest_lookup)
         if cid is None:
             continue
         hit = jlcparts.lookup(cid)
@@ -660,7 +663,9 @@ def _check_passive_array_mismatch(bom, project_root: Path) -> list[str]:
     return bad
 
 
-def bom_position_mismatches(bom_parts, project_root: Path) -> list[dict]:
+def bom_position_mismatches(
+    bom_parts, project_root: Path, *, manifest_lookup: PartManifestLookup | None = None
+) -> list[dict]:
     """Warn when a catalog contact count exceeds the numbered physical pad primitives.
 
     A footprint may repeat an electrical number on multiple physical contacts;
@@ -676,15 +681,14 @@ def bom_position_mismatches(bom_parts, project_root: Path) -> list[dict]:
     """
     if not jlcparts.available():
         return []
-    active, _ = _load_library_parts(project_root)
-    manifest_by_name = {p.manifest.name: p.manifest for p in active}
+    manifest_lookup = manifest_lookup or PartManifestLookup(project_root)
     out: list[dict] = []
     for part in bom_parts:
         fp = getattr(part, "footprint", None) or ""
         pads = _footprint_numbered_pads(fp, project_root)
         if pads is None:  # footprint unresolvable — owned by _unresolved_footprints
             continue
-        cid = _resolve_part_lcsc(part, manifest_by_name)
+        cid = _resolve_part_lcsc(part, manifest_lookup)
         if cid is None:
             continue
         hit = jlcparts.lookup(cid)
@@ -905,6 +909,7 @@ def _automatic_generic_pins(state_path: Path, bom, named_parts, brief: str) -> s
 def _resolve_bom_mpn_sourcing(
     bom, project_root: Path, receipt: list[dict] | None = None, *,
     named_parts: Iterable[str] = (), brief: str = "",
+    manifest_lookup: PartManifestLookup | None = None,
 ) -> tuple[list[str], list[str]]:
     """§9.26 — every BOM part must be a real part, and the board must still get made.
 
@@ -1071,8 +1076,7 @@ def _resolve_bom_mpn_sourcing(
         except Exception:
             return ""
 
-    active, _broken = _load_library_parts(project_root)
-    manifest_by_name = {p.manifest.name: p.manifest for p in active}
+    manifest_lookup = manifest_lookup or PartManifestLookup(project_root)
     bad: list[str] = []
 
     def _stock_ok(record) -> bool:
@@ -1103,9 +1107,9 @@ def _resolve_bom_mpn_sourcing(
         """
         from kicraft.design import part_identity, sourcing_policy
 
-        lib = next((name for name in (_lib_prefix(part.symbol), _lib_prefix(part.footprint or ""))
-                    if name in manifest_by_name), None)
-        man = manifest_by_name.get(lib) if lib else None
+        man = manifest_lookup.get(_lib_prefix(part.symbol)) or manifest_lookup.get(
+            _lib_prefix(part.footprint or "")
+        )
         record = part_identity.physical_inventory_record(
             mpn=part.mpn, symbol=part.symbol, footprint=part.footprint
         )
@@ -1124,7 +1128,7 @@ def _resolve_bom_mpn_sourcing(
         )
         if decision.alternative is not None:
             alternative = decision.alternative
-            alt_man = manifest_by_name.get(str(getattr(alternative, "bundle", "") or ""))
+            alt_man = manifest_lookup.get(str(getattr(alternative, "bundle", "") or ""))
             part.value = str(getattr(alternative, "identity", "") or part.value)
             part.mpn = str((alt_man.mpn if alt_man is not None else "") or part.mpn or "").strip() or None
             part.symbol = getattr(alternative, "symbol", None)
@@ -1169,14 +1173,15 @@ def _resolve_bom_mpn_sourcing(
                 receipt.append({"ref": part.ref, "verdict": "excluded_not_orderable"})
             continue
         note_cid = extract_lcsc_pin(note)
-        symbol_lib = _lib_prefix(part.symbol)
-        fp_lib = _lib_prefix(part.footprint or "")
+        symbol_manifest = manifest_lookup.get(_lib_prefix(part.symbol))
+        footprint_manifest = manifest_lookup.get(_lib_prefix(part.footprint or ""))
         identities = {
             "selected": part.lcsc,
             "sourcing note": note_cid,
         }
-        for source, lib in (("symbol manifest", symbol_lib), ("footprint manifest", fp_lib)):
-            manifest = manifest_by_name.get(lib)
+        for source, manifest in (
+            ("symbol manifest", symbol_manifest), ("footprint manifest", footprint_manifest)
+        ):
             if manifest is not None:
                 identities[source] = str((manifest.sourcing or {}).get("lcsc") or "").strip().upper() or None
         present = {key: value for key, value in identities.items() if value}
@@ -1192,9 +1197,8 @@ def _resolve_bom_mpn_sourcing(
             hit = jlcparts.lookup(cid)
             # Bundle footprints are drawn for their manifest's own part;
             # the identity heuristics read stock naming conventions only.
-            fp_lib = _lib_prefix(part.footprint or "")
-            fp_is_bundle = fp_lib in manifest_by_name
-            bundle_manifest = manifest_by_name.get(fp_lib) or manifest_by_name.get(symbol_lib)
+            fp_is_bundle = footprint_manifest is not None
+            bundle_manifest = footprint_manifest or symbol_manifest
             verified_missing_bundle = (
                 hit is None
                 and bundle_manifest is not None
@@ -1268,8 +1272,7 @@ def _resolve_bom_mpn_sourcing(
                                    "verify retail stock before committing")
                     _receipt(part, cid, hit, verdict, info, False)
             continue
-        lib = next((name for name in (symbol_lib, fp_lib) if name in manifest_by_name), None)
-        man = manifest_by_name.get(lib) if lib else None
+        man = symbol_manifest or footprint_manifest
         if man is not None and (man.sourcing or {}).get("lcsc"):
             # Curated/fetched bundle: existence is gated by _unresolved_lcsc;
             # stock (both inventories) is gated here.
@@ -1290,7 +1293,7 @@ def _resolve_bom_mpn_sourcing(
             if hit is not None and (hit.get("stock") or 0) < floor:
                 _out_of_stock(
                     part,
-                    label=lib,
+                    label=man.name,
                     cid=cid,
                     shortfall=(
                         f"in the LCSC catalog with only {hit.get('stock') or 0} in stock for "
@@ -1307,7 +1310,7 @@ def _resolve_bom_mpn_sourcing(
                 if verdict == "dry":
                     _out_of_stock(
                         part,
-                        label=lib,
+                        label=man.name,
                         cid=cid,
                         shortfall=(
                             f"out of stock at the lcsc.com retail storefront "
@@ -3845,10 +3848,22 @@ def _apply_slot(
         state.functional_spec = FunctionalSpec.model_validate(slot_data)
     elif stage == "architecture":
         from kicraft.design.architecture_intent import apply_authoritative_standard_form_factor
+        from kicraft.design.bench_power import BENCH_RECIPE, prepare_bench_power
+        from kicraft.design.qwiic import derive_qwiic_contracts
+        from kicraft.design.usb_identity import canonicalize_usb_identity
 
-        state.architecture = Architecture.model_validate(
+        architecture = canonicalize_usb_identity(Architecture.model_validate(
             apply_authoritative_standard_form_factor(slot_data, state.intent)
-        )
+        ))
+        architecture = prepare_bench_power(architecture, state.intent)
+        if architecture.bench_power_contract and not any(
+            row.recipe == BENCH_RECIPE and architecture.bench_power_contract.converter_requirement
+            in row.requirement_ids for row in architecture.recipe_selections
+        ):
+            from kicraft.design.recipes import apply_architecture_recipe_resolution
+
+            architecture = apply_architecture_recipe_resolution(architecture, state.intent)
+        state.architecture = derive_qwiic_contracts(architecture)
     elif stage == "bom":
         merged = dict(slot_data)
         if state.bom is not None:
@@ -4072,6 +4087,11 @@ def _cmd_stage_commit(args: argparse.Namespace) -> int:
     success or the specific validation failure so the LLM can self-correct.
     """
     stage = args.stage
+    from kicraft.local_work import COMMIT_PROGRESS_ENV, emit_commit_progress, local_work
+
+    commit_progress = (emit_commit_progress
+                       if stage == "bom" and os.environ.get(COMMIT_PROGRESS_ENV) == "1"
+                       else None)
     if stage not in KNOWN_STAGES:
         print(json.dumps({"ok": False, "errors": [f"unknown stage {stage!r}"]}, indent=2))
         return 2
@@ -4124,16 +4144,15 @@ def _cmd_stage_commit(args: argparse.Namespace) -> int:
     try:
         _apply_slot(state, stage, slot_data, project_stem=args.project_stem)
     except (ValueError, ValidationError) as e:
+        diagnostic = getattr(e, "diagnostic", None)
+        if hasattr(diagnostic, "model_dump"):
+            diagnostic = diagnostic.model_dump(exclude_none=True)
         print(
             json.dumps(
                 {
                     "ok": False,
                     "errors": [f"slot validation failed: {e}"],
-                    **(
-                        {"diagnostics": [e.diagnostic]}
-                        if getattr(e, "diagnostic", None) is not None
-                        else {}
-                    ),
+                    **({"diagnostics": [diagnostic]} if diagnostic is not None else {}),
                 },
                 indent=2,
                 default=str,
@@ -4615,6 +4634,11 @@ def _cmd_stage_commit(args: argparse.Namespace) -> int:
             state.architecture, state.bom, declared_interface_scope="model_owned",
         )
         failing = [check for check in checks if not check.ok]
+        diagnostics = [
+            c.diagnostic.model_dump(exclude_none=True)
+            for c in failing
+            if c.diagnostic is not None
+        ]
         if failing:
             # ALL failing wiring checks in one rejection: each retry costs one
             # of the stage's few commit attempts, so discovering these gate
@@ -4626,6 +4650,7 @@ def _cmd_stage_commit(args: argparse.Namespace) -> int:
                         "errors": [f"{c.name}: {c.message}" for c in failing],
                         "offenders": [o for c in failing for o in c.offenders[:20]],
                         "offenders_total": sum(len(c.offenders) for c in failing),
+                        **({"diagnostics": diagnostics} if diagnostics else {}),
                     },
                     indent=2,
                 )
@@ -4653,127 +4678,131 @@ def _cmd_stage_commit(args: argparse.Namespace) -> int:
     #   (KC-V8YWN8 / KC-B8NQEE).
     # - manifest LCSC: a fabricated C# in a bundle manifest can never be priced.
     if stage == "bom" and state.bom is not None:
-        project_root = state_path.resolve().parent.parent
-        size_check = check_bom_size(state.bom)
-        if not size_check.ok:
-            print(
-                json.dumps(
-                    {
-                        "ok": False,
-                        "errors": [f"{size_check.name}: {size_check.message}"],
-                        "offenders": list(size_check.offenders[:20]),
-                        "offenders_total": len(size_check.offenders),
-                    },
-                    indent=2,
+        with local_work(commit_progress, stage, "bom_identity") as mark_failed:
+            project_root = state_path.resolve().parent.parent
+            manifest_lookup = PartManifestLookup(project_root)
+            size_check = check_bom_size(state.bom)
+            if not size_check.ok:
+                print(
+                    json.dumps(
+                        {
+                            "ok": False,
+                            "errors": [f"{size_check.name}: {size_check.message}"],
+                            "offenders": list(size_check.offenders[:20]),
+                            "offenders_total": len(size_check.offenders),
+                        },
+                        indent=2,
+                    )
                 )
-            )
-            return 3
-        if state.architecture is not None:
-            # §9.24 normalizer (the KC-WFFXZ3 shape): the BOM model cannot edit
-            # architecture.sheets, so a single declared sheet whose connectors
-            # honestly demand opposite board edges (an Arduino shield's
-            # stacking headers) is an unwinnable contract at this stage — the
-            # model retries §9.24 to exhaustion (self-eval 2026-07-07 run_21).
-            # The same auto-split synthesis would run later fixes it HERE,
-            # before the gate, so §9.24 stays a safety net instead of a loop.
-            from kicraft.design.synthesis.array_decaps import (
-                isolate_opposite_edge_connectors,
-            )
+                mark_failed()
+                return 3
+            if state.architecture is not None:
+                # §9.24 normalizer (the KC-WFFXZ3 shape): the BOM model cannot edit
+                # architecture.sheets, so a single declared sheet whose connectors
+                # honestly demand opposite board edges (an Arduino shield's
+                # stacking headers) is an unwinnable contract at this stage — the
+                # model retries §9.24 to exhaustion (self-eval 2026-07-07 run_21).
+                # The same auto-split synthesis would run later fixes it HERE,
+                # before the gate, so §9.24 stays a safety net instead of a loop.
+                from kicraft.design.synthesis.array_decaps import (
+                    isolate_opposite_edge_connectors,
+                )
 
-            n_assumptions = len(state.bom.assumptions)
-            if isolate_opposite_edge_connectors(state.bom, state.architecture, verbose=False):
-                bom_normalizations = list(state.bom.assumptions[n_assumptions:])
-        identity_checks = [
-            check_capacitor_polarity_consistency(state.bom),
-            check_sheet_connector_edge_conflicts(state.bom),
-            # §9.29 part-presence half: an MCU BOM must carry a
-            # programming-access part (header / test pads / USB).
-            # connections are empty at BOM commit, so only the
-            # part check runs here; UPDI reachability gates the
-            # wiring commit below.
-            check_mcu_programming_access(state.bom, architecture=state.architecture),
-        ]
-        # §9.33/§9.34 (2026-07-27 fix-plan P2) are RECORD-class under the BLOCK-vs-RECORD bar
-        # (design-yield-recovery plan §4.3 B): a spec-named MPN or brief-stated mount type the
-        # BOM walks away from is a *legal* board whose swap was not proven to be the asked-for
-        # part -- the defect was the silence, so record the finding and keep building instead of
-        # killing the run. The offending part string stays in the record.
-        for record_advisory in (
-            check_spec_named_mpn_substitutions(
-                state.functional_spec, state.architecture, state.bom
-            ),
-            check_mount_type_consistency(state.intent, state.bom),
-        ):
-            if record_advisory.ok:
-                continue
-            line = advisory_line(
-                record_advisory.name,
-                record_advisory.message,
-                record_advisory.offenders or (),
-            )
-            if line not in state.bom.assumptions:
-                state.bom.assumptions.append(line)
-            bom_normalizations.append(line)
-        if state.architecture is not None:
-            identity_checks.append(check_sheets_have_parts(state.architecture, state.bom))
-            identity_checks.append(
-                check_bom_parts_reference_architecture_sheets(state.architecture, state.bom)
-            )
-            identity_checks.append(
-                check_requirement_physical_realization(
-                    state.architecture,
-                    state.bom,
-                    declared_interface_scope="recipe_owned",
+                n_assumptions = len(state.bom.assumptions)
+                if isolate_opposite_edge_connectors(state.bom, state.architecture, verbose=False):
+                    bom_normalizations = list(state.bom.assumptions[n_assumptions:])
+            identity_checks = [
+                check_capacitor_polarity_consistency(state.bom),
+                check_sheet_connector_edge_conflicts(state.bom),
+                # §9.29 part-presence half: an MCU BOM must carry a
+                # programming-access part (header / test pads / USB).
+                # connections are empty at BOM commit, so only the
+                # part check runs here; UPDI reachability gates the
+                # wiring commit below.
+                check_mcu_programming_access(state.bom, architecture=state.architecture),
+            ]
+            # §9.33/§9.34 (2026-07-27 fix-plan P2) are RECORD-class under the BLOCK-vs-RECORD bar
+            # (design-yield-recovery plan §4.3 B): a spec-named MPN or brief-stated mount type the
+            # BOM walks away from is a *legal* board whose swap was not proven to be the asked-for
+            # part -- the defect was the silence, so record the finding and keep building instead of
+            # killing the run. The offending part string stays in the record.
+            for record_advisory in (
+                check_spec_named_mpn_substitutions(
+                    state.functional_spec, state.architecture, state.bom
+                ),
+                check_mount_type_consistency(state.intent, state.bom),
+            ):
+                if record_advisory.ok:
+                    continue
+                line = advisory_line(
+                    record_advisory.name,
+                    record_advisory.message,
+                    record_advisory.offenders or (),
                 )
-            )
-        failures: list[tuple[str, list[str]]] = [
-            (f"{c.name}: {c.message}", list(c.offenders)) for c in identity_checks if not c.ok
-        ]
-        bad_fps = _unresolved_footprints(state.bom, project_root)
-        if bad_fps:
-            failures.append(("footprint(s) do not resolve to a real .kicad_mod", bad_fps))
-        bad_syms = _unresolved_symbols(state.bom)
-        if bad_syms:
-            failures.append(
-                (
-                    "symbol(s) do not resolve to a pin inventory; "
-                    "use the lookup tools to fix the BOM",
-                    bad_syms,
+                if line not in state.bom.assumptions:
+                    state.bom.assumptions.append(line)
+                bom_normalizations.append(line)
+            if state.architecture is not None:
+                identity_checks.append(check_sheets_have_parts(state.architecture, state.bom))
+                identity_checks.append(
+                    check_bom_parts_reference_architecture_sheets(state.architecture, state.bom)
                 )
-            )
-        bad_pins = _symbol_footprint_pin_mismatches(state.bom, project_root)
-        if bad_pins:
-            failures.append(
-                (
-                    "9.27 symbol pin numbers do not match the footprint's "
-                    "pads; nets on those pins can never bind to copper — "
-                    "pick a pin-number-compatible symbol/footprint pair",
-                    bad_pins,
+                identity_checks.append(
+                    check_requirement_physical_realization(
+                        state.architecture,
+                        state.bom,
+                        declared_interface_scope="recipe_owned",
+                    )
                 )
-            )
-        bad_lcsc = _unresolved_lcsc(state.bom, project_root)
-        if bad_lcsc:
-            failures.append(
-                (
-                    "part library LCSC identity could not be verified against "
-                    "the offline catalog or its live distributor; check the "
-                    "ordering code and supplier availability",
-                    bad_lcsc,
+            failures: list[tuple[str, list[str]]] = [
+                (f"{c.name}: {c.message}", list(c.offenders)) for c in identity_checks if not c.ok
+            ]
+            bad_fps = _unresolved_footprints(state.bom, project_root)
+            if bad_fps:
+                failures.append(("footprint(s) do not resolve to a real .kicad_mod", bad_fps))
+            bad_syms = _unresolved_symbols(state.bom)
+            if bad_syms:
+                failures.append(
+                    (
+                        "symbol(s) do not resolve to a pin inventory; "
+                        "use the lookup tools to fix the BOM",
+                        bad_syms,
+                    )
                 )
-            )
-        if failures:
-            print(
-                json.dumps(
-                    {
-                        "ok": False,
-                        "errors": [msg for msg, _ in failures],
-                        "offenders": [o for _, offs in failures for o in offs[:20]],
-                        "offenders_total": sum(len(offs) for _, offs in failures),
-                    },
-                    indent=2,
+            bad_pins = _symbol_footprint_pin_mismatches(state.bom, project_root)
+            if bad_pins:
+                failures.append(
+                    (
+                        "9.27 symbol pin numbers do not match the footprint's "
+                        "pads; nets on those pins can never bind to copper — "
+                        "pick a pin-number-compatible symbol/footprint pair",
+                        bad_pins,
+                    )
                 )
-            )
-            return 3
+            bad_lcsc = _unresolved_lcsc(state.bom, project_root, manifest_lookup=manifest_lookup)
+            if bad_lcsc:
+                failures.append(
+                    (
+                        "part library LCSC identity could not be verified against "
+                        "the offline catalog or its live distributor; check the "
+                        "ordering code and supplier availability",
+                        bad_lcsc,
+                    )
+                )
+            if failures:
+                print(
+                    json.dumps(
+                        {
+                            "ok": False,
+                            "errors": [msg for msg, _ in failures],
+                            "offenders": [o for _, offs in failures for o in offs[:20]],
+                            "offenders_total": sum(len(offs) for _, offs in failures),
+                        },
+                        indent=2,
+                    )
+                )
+                mark_failed()
+                return 3
 
     # §9.26: every part must be a real, orderable LCSC part — in stock both
     # for JLCPCB assembly (offline dump) and at the lcsc.com retail storefront
@@ -4783,73 +4812,78 @@ def _cmd_stage_commit(args: argparse.Namespace) -> int:
     bom_warnings: list[str] = []
     sourcing_receipt: list[dict] = []
     if stage == "bom" and state.bom is not None:
-        project_root = state_path.resolve().parent.parent
-        try:
-            brief_text = (project_root / "brief.txt").read_text(encoding="utf-8")
-        except OSError:
-            brief_text = ""
-        bad_mpn, bom_warnings = _resolve_bom_mpn_sourcing(
-            state.bom,
-            project_root,
-            sourcing_receipt,
-            # A part the brief names by its own order code belongs to the owner (they may hold
-            # stock or have a second source); the keep-or-swap rule reads both.
-            named_parts=tuple(getattr(state.intent, "named_parts", ()) or ()),
-            brief=brief_text,
-        )
-        from kicraft.design.sourcing_policy import validate_bom_accessories
-
-        accessory_bad, accessory_receipt = validate_bom_accessories(
-            state.bom, state.architecture)
-        bad_mpn.extend(accessory_bad)
-        sourcing_receipt.extend(accessory_receipt)
-        if bad_mpn:
-            print(
-                json.dumps(
-                    {
-                        "ok": False,
-                        "errors": [
-                            "9.26 BOM part(s) not orderable: each part must "
-                            "exist in the LCSC catalog with healthy stock for "
-                            "JLCPCB assembly AND be in stock at the lcsc.com "
-                            "retail storefront"
-                        ],
-                        "offenders": bad_mpn[:20],
-                        "offenders_total": len(bad_mpn),
-                    },
-                    indent=2,
-                )
+        with local_work(commit_progress, stage, "bom_sourcing") as mark_failed:
+            try:
+                brief_text = (project_root / "brief.txt").read_text(encoding="utf-8")
+            except OSError:
+                brief_text = ""
+            bad_mpn, bom_warnings = _resolve_bom_mpn_sourcing(
+                state.bom,
+                project_root,
+                sourcing_receipt,
+                # A part the brief names by its own order code belongs to the owner (they may hold
+                # stock or have a second source); the keep-or-swap rule reads both.
+                named_parts=tuple(getattr(state.intent, "named_parts", ()) or ()),
+                brief=brief_text,
+                manifest_lookup=manifest_lookup,
             )
-            return 3
+            from kicraft.design.sourcing_policy import validate_bom_accessories
 
-    # §9.28: an array LCSC on a single-passive footprint can't land — an
-    # 8-pin 0603x4 resistor array on a 2-pad R_0603 has fewer pads than pins.
-    if stage == "bom" and state.bom is not None:
-        bad_arrays = _check_passive_array_mismatch(state.bom, state_path.resolve().parent.parent)
-        if bad_arrays:
-            print(
-                json.dumps(
-                    {
-                        "ok": False,
-                        "errors": [
-                            "9.28 BOM part(s) are multi-element arrays on "
-                            "single-passive footprints — pick a single-element "
-                            "LCSC part with lookup_lcsc_id"
-                        ],
-                        "offenders": bad_arrays[:20],
-                        "offenders_total": len(bad_arrays),
-                    },
-                    indent=2,
+            accessory_bad, accessory_receipt = validate_bom_accessories(
+                state.bom, state.architecture)
+            bad_mpn.extend(accessory_bad)
+            sourcing_receipt.extend(accessory_receipt)
+            if bad_mpn:
+                print(
+                    json.dumps(
+                        {
+                            "ok": False,
+                            "errors": [
+                                "9.26 BOM part(s) not orderable: each part must "
+                                "exist in the LCSC catalog with healthy stock for "
+                                "JLCPCB assembly AND be in stock at the lcsc.com "
+                                "retail storefront"
+                            ],
+                            "offenders": bad_mpn[:20],
+                            "offenders_total": len(bad_mpn),
+                        },
+                        indent=2,
+                    )
                 )
-            )
-            return 3
+                mark_failed()
+                return 3
 
-    # Warn-only (never a rejection): a part whose LCSC pin count exceeds its
-    # footprint's pad count can't land — a 40-position strip on a 2-pad jumper
-    # (KC-6DCV66 J3/J4). Surfaced on the BOM tab, not a build blocker.
-    if stage == "bom" and state.bom is not None:
-        for m in bom_position_mismatches(state.bom.parts, state_path.resolve().parent.parent):
-            bom_warnings.append(m["message"])
+            # §9.28: an array LCSC on a single-passive footprint can't land — an
+            # 8-pin 0603x4 resistor array on a 2-pad R_0603 has fewer pads than pins.
+            bad_arrays = _check_passive_array_mismatch(
+                state.bom, project_root, manifest_lookup=manifest_lookup
+            )
+            if bad_arrays:
+                print(
+                    json.dumps(
+                        {
+                            "ok": False,
+                            "errors": [
+                                "9.28 BOM part(s) are multi-element arrays on "
+                                "single-passive footprints — pick a single-element "
+                                "LCSC part with lookup_lcsc_id"
+                            ],
+                            "offenders": bad_arrays[:20],
+                            "offenders_total": len(bad_arrays),
+                        },
+                        indent=2,
+                    )
+                )
+                mark_failed()
+                return 3
+
+            # Warn-only (never a rejection): a part whose LCSC pin count exceeds its
+            # footprint's pad count can't land — a 40-position strip on a 2-pad jumper
+            # (KC-6DCV66 J3/J4). Surfaced on the BOM tab, not a build blocker.
+            for m in bom_position_mismatches(
+                state.bom.parts, project_root, manifest_lookup=manifest_lookup
+            ):
+                bom_warnings.append(m["message"])
 
     if stage == "bom":
         state.wiring_complete = False
@@ -4859,34 +4893,35 @@ def _cmd_stage_commit(args: argparse.Namespace) -> int:
         if previous_status is not None and previous_status.ok is False:
             state.stage_status.pop("wiring", None)
 
-    state_path.parent.mkdir(parents=True, exist_ok=True)
-    atomic_write_text(state_path, state.model_dump_json(indent=2) + "\n")
-    if stage == "bom" and state.bom is not None and sourcing_receipt:
-        parts_payload = [part.model_dump() for part in state.bom.parts]
-        parts_digest = hashlib.sha256(
-            json.dumps(parts_payload, sort_keys=True, separators=(",", ":")).encode()
-        ).hexdigest()
-        atomic_write_text(
-            state_path.parent / "sourcing_validation.json",
-            json.dumps(
-                {
-                    "schema_version": 1,
-                    "checked_at": _dt.datetime.now(_dt.timezone.utc).isoformat(),
-                    "parts_digest": parts_digest,
-                    "policy": {
-                        "jlc_floor": _bom_stock_floor(),
-                        "retail_automatic_floor": lcsc_retail.retail_floor(),
-                        "min_buy_rule": "max(retail_min_buy, retail_floor) for automatic picks",
+    with local_work(commit_progress, stage, "bom_persist"):
+        state_path.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write_text(state_path, state.model_dump_json(indent=2) + "\n")
+        if stage == "bom" and state.bom is not None and sourcing_receipt:
+            parts_payload = [part.model_dump() for part in state.bom.parts]
+            parts_digest = hashlib.sha256(
+                json.dumps(parts_payload, sort_keys=True, separators=(",", ":")).encode()
+            ).hexdigest()
+            atomic_write_text(
+                state_path.parent / "sourcing_validation.json",
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "checked_at": _dt.datetime.now(_dt.timezone.utc).isoformat(),
+                        "parts_digest": parts_digest,
+                        "policy": {
+                            "jlc_floor": _bom_stock_floor(),
+                            "retail_automatic_floor": lcsc_retail.retail_floor(),
+                            "min_buy_rule": "max(retail_min_buy, retail_floor) for automatic picks",
+                        },
+                        "catalog_age_days": jlcparts.dump_age_days(),
+                        "parts": sourcing_receipt,
+                        "warnings": bom_warnings,
                     },
-                    "catalog_age_days": jlcparts.dump_age_days(),
-                    "parts": sourcing_receipt,
-                    "warnings": bom_warnings,
-                },
-                indent=2,
-                sort_keys=True,
+                    indent=2,
+                    sort_keys=True,
+                )
+                + "\n",
             )
-            + "\n",
-        )
 
     archive_warning: str | None = None
     if not args.no_archive:
@@ -4955,13 +4990,7 @@ def _persist_artifacts(state, state_path: Path | None, artifacts) -> None:
 
 
 def _write_build_gate(state_path: Path | None, gate: dict) -> None:
-    """Persist the routed-board verification gate next to the build state.
-
-    The gate (shorts, unconnected, courtyard, keepout, fab acceptability, form
-    factor, outline shape, reasons) is the only structured manufacturing verdict
-    the build produces; writing it lets independent acceptance read a fabrication
-    verdict instead of parsing the build log's prose.
-    """
+    """Persist the build verdict, including refusals that stopped at synthesis."""
     if state_path is None:
         return
     state_path.parent.mkdir(parents=True, exist_ok=True)
@@ -4988,6 +5017,10 @@ def _write_synthesis_check(
                 "offenders": r.offenders[:20],
                 "offenders_total": len(r.offenders),
                 **({"report_path": getattr(r, "report_path", None)} if r.name == "9.12 ERC" else {}),
+                **(
+                    {"diagnostic": r.diagnostic.model_dump(exclude_none=True)}
+                    if getattr(r, "diagnostic", None) is not None else {}
+                ),
             }
             for r in results
         ],
@@ -5006,10 +5039,23 @@ def _synthesis_attempt_id(project_dir: Path) -> str | None:
 
 
 def _run_synth_with_freshness(state, state_path: Path, project_dir: Path, **kwargs):
-    """Invalidate old success only if this attempt actually began emitting."""
+    """Record validation refusals without claiming old outputs as current."""
     before = _synthesis_attempt_id(project_dir)
     try:
         return run_synth(state, project_dir, **kwargs)
+    except SynthesisValidationError as exc:
+        # Pre-emission gates have no new artifacts. Keep the previous outputs,
+        # but report the current failure, not the previous attempt's verdict.
+        if exc.artifacts is not None:
+            _persist_artifacts(state, state_path, exc.artifacts)
+        _write_synthesis_check(state_path, state.project_stem, exc.results, ok=False)
+        _write_build_gate(state_path, {
+            "ok": False, "fab_acceptable": False, "reasons": ["synthesis_failed"],
+            "synthesis_check_sha256": hashlib.sha256(
+                (state_path.parent / "synthesis_check.json").read_bytes()).hexdigest(),
+            "state_sha256": hashlib.sha256(state_path.read_bytes()).hexdigest(),
+        })
+        raise
     except Exception as exc:
         after = _synthesis_attempt_id(project_dir)
         if after is not None and after != before:
@@ -5058,12 +5104,6 @@ def _cmd_synthesize(args: argparse.Namespace) -> int:
         print(f"synthesis input error: {e}", file=sys.stderr)
         return 4
     except SynthesisValidationError as e:
-        # Files were written before the checks ran; persist the artifact
-        # record (status="failed") and the check summary so the failure is
-        # inspectable, then surface it and exit non-zero.
-        if e.artifacts is not None:
-            _persist_artifacts(state, state_path, e.artifacts)
-        _write_synthesis_check(state_path, state.project_stem, e.results, ok=False)
         print(str(e), file=sys.stderr)
         return 5
 
@@ -6189,31 +6229,84 @@ def _layout_failure_evidence_text(failure_summary: dict) -> str:
 
 
 def _verify_usb_routes(pcb: Path, config: dict) -> dict:
-    """Bind native USB geometry proof to this exact promoted board."""
+    """Prove saved native USB copper and an independent native refill."""
+    from kicraft.pcb_layers import USB_FOUR_LAYER_PROFILE, preserve_usb_review_stamp
+
+    profile = config.get("usb_stack_profile")
     contracts = config.get("usb_routing_contracts", [])
-    if not contracts:
-        return {"ok": True, "errors": [], "contracts": []}
+    if not contracts and not profile:
+        return {"ok": True, "geometry_ok": True, "errors": [], "contracts": []}
     import tempfile
     from kicraft.autoplacer.routing_board import run_pcbnew_script
-    from kicraft.autoplacer.config import jsonable_config_value
+    from kicraft.autoplacer.config import DEFAULT_CONFIG, jsonable_config_value
 
+    # Synthesized project JSON carries electrical contracts, not host runtime
+    # paths. Resolve the same pinned defaults the layout preflight uses.
+    config = {
+        "kicad_routing_tools_path": DEFAULT_CONFIG["kicad_routing_tools_path"],
+        "kicad_routing_tools_python": DEFAULT_CONFIG["kicad_routing_tools_python"],
+        **config,
+    }
+
+    original = hashlib.sha256(pcb.read_bytes()).hexdigest()
     try:
+        if profile and (profile != USB_FOUR_LAYER_PROFILE or not contracts):
+            raise ValueError("missing or unsupported four-layer USB contract")
         with tempfile.TemporaryDirectory(prefix="kicraft-usb-contract-") as tmp:
             result = Path(tmp) / "audit.json"
-            run_pcbnew_script(
-                "import json, pcbnew\n"
-                "from pathlib import Path\n"
-                "from kicraft.autoplacer.hardware.usb_contract import audit_usb_routing\n"
-                f"board = pcbnew.LoadBoard({str(pcb)!r})\n"
-                f"config = json.loads({json.dumps(jsonable_config_value(config))!r})\n"
-                "receipt = audit_usb_routing(board, config['usb_routing_contracts'], config)\n"
-                f"Path({str(result)!r}).write_text(json.dumps(receipt))\n"
-            )
+            fresh = Path(tmp) / pcb.name
+            review_refill = ""
+            if profile:
+                shutil.copy2(pcb, fresh)
+                review_refill = (
+                    f"fresh = Path({str(fresh)!r})\n"
+                    "board = pcbnew.LoadBoard(str(fresh))\n"
+                    "for zone in board.Zones():\n"
+                    "    if not zone.GetIsRuleArea(): zone.UnFill()\n"
+                    "if not pcbnew.ZONE_FILLER(board).Fill(board.Zones()):\n"
+                    "    raise ValueError('independent KiCad zone refill failed')\n"
+                    "if not pcbnew.SaveBoard(str(fresh), board):\n"
+                    "    raise ValueError('could not save independent KiCad refill')\n"
+                    "board = pcbnew.LoadBoard(str(fresh))\n"
+                    "refill = audit_usb_routing(board, config['usb_routing_contracts'], dict(config, pcb_path=str(fresh)))\n"
+                    "if 'bench_power_contract' in config:\n"
+                    "    refill['bench_power'] = audit_bench_power_copper(board, config['bench_power_contract'], config['bench_power_copper_refs'])\n"
+                    "refill['board_sha256'] = hashlib.sha256(fresh.read_bytes()).hexdigest()\n"
+                    "receipt['native_refill'] = refill\n"
+                    "receipt['geometry_ok'] = receipt['geometry_ok'] and refill['geometry_ok']\n"
+                    "receipt['geometry_errors'].extend('native refill: ' + error for error in refill['geometry_errors'])\n"
+                )
+            with preserve_usb_review_stamp(pcb, fresh, config):
+                run_pcbnew_script(
+                    "import hashlib, json, pcbnew\n"
+                    "from pathlib import Path\n"
+                    "from kicraft.autoplacer.hardware.usb_contract import audit_usb_routing\n"
+                    f"board = pcbnew.LoadBoard({str(pcb)!r})\n"
+                    f"config = json.loads({json.dumps(jsonable_config_value(config))!r})\n"
+                    "receipt = audit_usb_routing(board, config['usb_routing_contracts'], config)\n"
+                    "if 'bench_power_contract' in config:\n"
+                    "    from kicraft.autoplacer.hardware.bench_power_contract import audit_bench_power_copper\n"
+                    "    receipt['bench_power'] = audit_bench_power_copper(board, config['bench_power_contract'], config['bench_power_copper_refs'])\n"
+                    + review_refill
+                    + f"Path({str(result)!r}).write_text(json.dumps(receipt))\n"
+                )
             receipt = json.loads(result.read_text())
+            if profile:
+                receipt["native_project_rules_sha256"] = {
+                    suffix: hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None
+                    for suffix in (".kicad_pro", ".kicad_dru") for path in (pcb.with_suffix(suffix),)
+                }
     except Exception as exc:
-        receipt = {"ok": False, "errors": [f"USB physical contract unverified: {exc}"],
-                   "contracts": []}
-    receipt["board_sha256"] = hashlib.sha256(pcb.read_bytes()).hexdigest()
+        message = f"USB physical contract unverified: {exc}"
+        receipt = {"ok": False, "geometry_ok": False, "errors": [message],
+                   "geometry_errors": [message], "contracts": []}
+    final = hashlib.sha256(pcb.read_bytes()).hexdigest()
+    if final != original:
+        message = "promoted USB board changed during native audit"
+        receipt.update(ok=False, geometry_ok=False)
+        receipt["geometry_errors"].append(message)
+        receipt["errors"].append(message)
+    receipt["board_sha256"] = original
     atomic_write_text(pcb.with_suffix(".usb-routing.receipt.json"),
                       json.dumps(receipt, indent=2) + "\n")
     return receipt
@@ -6362,6 +6455,18 @@ def _verify_routed_board(
         accepted = False
         reasons.extend(usb_receipt.get("geometry_errors", usb_receipt["errors"]) if review
                        else usb_receipt["errors"])
+    bench_ok = True
+    if physical_config.get("bench_power_contract"):
+        saved = usb_receipt.get("bench_power") or {}
+        refill = (usb_receipt.get("native_refill") or {}).get("bench_power") or {}
+        bench_ok = saved.get("ok") is True and refill.get("ok") is True
+        if not bench_ok:
+            accepted = False
+            if saved.get("ok") is not True:
+                reasons.extend(saved.get("errors") or ["bounded bench copper was not proven on the saved board"])
+            if refill.get("ok") is not True:
+                reasons.extend(f"native refill: {item}" for item in
+                               refill.get("errors") or ["bounded bench copper was not proven"])
     dangling_receipt = _verify_dangling_copper(
         pcb, evidence=physical_config.get("dangling_copper_evidence", []),
     )
@@ -6379,6 +6484,7 @@ def _verify_routed_board(
         and not illegal_geometry
         and not same_edge_violations
         and usb_ok
+        and bench_ok
         and dangling_receipt["ok"]
     )
     return {
@@ -7117,6 +7223,15 @@ def _configure_usb_geometry_mode(
     allow_bounded_launches: bool = False, require_fabrication_approval: bool = False,
 ) -> dict:
     """Resolve automatic draft geometry without inventing fabrication approval."""
+    from kicraft.pcb_layers import USB_FOUR_LAYER_PROFILE, require_usb_four_layer_stack
+
+    profile = config.get("usb_stack_profile")
+    if profile is not None:
+        if profile != USB_FOUR_LAYER_PROFILE or not config.get("usb_routing_contracts"):
+            raise ValueError("unsupported USB review stack profile")
+        if require_fabrication_approval or "usb_impedance_fabrication_approval" in config:
+            raise ValueError("the calculated four-layer USB stack is engineering-review only")
+        require_usb_four_layer_stack(project_dir / f"{stem}.kicad_pcb")
     mode = config.get("usb_geometry_mode", "fabrication")
     if mode not in {"fabrication", "engineering_review"}:
         raise ValueError(f"unknown USB geometry mode: {mode!r}")
@@ -7125,12 +7240,15 @@ def _configure_usb_geometry_mode(
         raise ValueError("bounded USB launch policy must be a boolean")
     if require_fabrication_approval and (engineering_review or allow_bounded_launches):
         raise ValueError("--require-fabrication-approval conflicts with engineering review")
+    bench_review = bool(config.get("bench_power_contract"))
+    if bench_review and (require_fabrication_approval or "usb_impedance_fabrication_approval" in config):
+        raise ValueError("the bounded bench power circuit is engineering-review only")
     approval_present = "usb_impedance_fabrication_approval" in config
     if approval_present and not engineering_review:
         from kicraft.autoplacer.kicad_routing_tools import require_usb_fabrication_approval
         require_usb_fabrication_approval(config)
     automatic_review = bool(config.get("usb_routing_contracts")) and not approval_present
-    review = engineering_review or (
+    review = bool(profile) or bench_review or engineering_review or (
         not require_fabrication_approval and (automatic_review or mode == "engineering_review")
         and not approval_present
     )
@@ -7166,10 +7284,37 @@ def _canonical_usb_for_config(state, config: dict) -> list[dict]:
                  for contract in usb_routing_contracts(state.architecture, state.bom)]
     if config.get("usb_routing_contracts", []) != canonical:
         raise ValueError("autoplacer USB contracts differ from current recipes; regenerate synthesis")
+    from kicraft.design.synthesize import _requested_copper_layers
+    from kicraft.pcb_layers import USB_FOUR_LAYER_PROFILE
+
+    profile = USB_FOUR_LAYER_PROFILE if canonical and _requested_copper_layers(state) == 4 else None
+    if config.get("usb_stack_profile") != profile:
+        raise ValueError("autoplacer USB stack differs from current layer intent; regenerate synthesis")
     return canonical
 
 
-def _archive_review_sources(project_dir: Path, stem: str, artifacts) -> Path:
+def _require_bench_power_authority(state, config: dict) -> bool:
+    """The sidecar can carry a bounded source contract, not invent or erase one."""
+    architecture = getattr(state, "architecture", None)
+    contract = getattr(architecture, "bench_power_contract", None)
+    canonical = contract.model_dump(mode="json") if contract is not None else None
+    if config.get("bench_power_contract") != canonical:
+        raise ValueError("bench power sidecar differs from the committed architecture; resynthesize")
+    if contract is None:
+        if "bench_power_copper_refs" in config:
+            raise ValueError("bench copper references require a committed architecture contract")
+        return False
+    if getattr(state, "bom", None) is None:
+        raise ValueError("bounded bench copper requires a committed BOM")
+    from kicraft.design.synthesis.bench_power import bench_power_copper_refs
+
+    if config.get("bench_power_copper_refs") != bench_power_copper_refs(architecture, state.bom):
+        raise ValueError("bench copper references differ from the committed circuit; resynthesize")
+    return True
+
+
+def _archive_review_sources(project_dir: Path, stem: str, artifacts, *, state=None,
+                            workspace: Path | None = None) -> Path:
     """Package this design's editable sources, never stale boards or fab output."""
     import tempfile
     import zipfile
@@ -7180,6 +7325,18 @@ def _archive_review_sources(project_dir: Path, stem: str, artifacts) -> Path:
         *artifacts.leaf_schs, artifacts.kicad_pro, artifacts.autoplacer_json,
     ]
     sources.extend(project_dir / name for name in ("sym-lib-table", "fp-lib-table"))
+    sources.append(project_dir / f"{stem}.kicad_dru")
+    if state is not None and state.architecture is not None and (
+        state.architecture.bench_power_contract or state.architecture.i2c_bus_contracts
+    ):
+        from .synthesis.fab_export import _write_operating_sheet
+
+        operating_notes = project_dir / "operating_interfaces.txt"
+        with tempfile.TemporaryDirectory(prefix=".review-operating-", dir=project_dir) as tmp:
+            notes = Path(tmp) / operating_notes.name
+            _write_operating_sheet(notes, state, workspace, {})
+            notes.replace(operating_notes)
+        sources.append(operating_notes)
     sources.extend(project_dir.glob("*.kicad_sym"))
     sources.extend(project_dir / f"{stem}{suffix}" for suffix in (
         ".verification.receipt.json", ".engineering-review.receipt.json",
@@ -7196,7 +7353,9 @@ def _archive_review_sources(project_dir: Path, stem: str, artifacts) -> Path:
     try:
         with os.fdopen(fd, "wb") as pending:
             with zipfile.ZipFile(pending, "w", compression=zipfile.ZIP_DEFLATED) as output:
-                output.writestr("DRAFT-NOT-FOR-FABRICATION.txt", USB_REVIEW_WARNING + "\n")
+                output.writestr("DRAFT-NOT-FOR-FABRICATION.txt", review_archive_notice(
+                    bench_power=bool(getattr(getattr(state, "architecture", None), "bench_power_contract", None)),
+                ))
                 for path in sorted(sources):
                     if path.is_file() and not path.is_symlink() and path.resolve().is_relative_to(project_dir.resolve()):
                         output.write(path, path.relative_to(project_dir))
@@ -7478,13 +7637,14 @@ def _promote_verify_fab(
     try:
         config = json.loads(config_path.read_text()) if config_path.is_file() else {}
         _canonical_usb_for_config(state, config)
+        _require_bench_power_authority(state, config)
         config = _configure_usb_geometry_mode(
             project_dir, stem, config,
             engineering_review=config.get("usb_geometry_mode") == "engineering_review",
         )
     except Exception as exc:
         config = {}
-        config_error = f"USB contract authority verification failed: {exc}"
+        config_error = f"physical contract authority verification failed: {exc}"
     engineering_review = config.get("usb_geometry_mode") == "engineering_review"
     if engineering_review:
         do_fab = False
@@ -7744,6 +7904,11 @@ def _promote_verify_fab(
         gate["review_required"] = physical_ok
         gate.setdefault("warnings", []).append(USB_REVIEW_WARNING)
         gate["ok"] = physical_ok
+    if config.get("bench_power_contract"):
+        gate["bench_power_review_only"] = True
+        gate.setdefault("warnings", []).append(
+            "Bounded bench power design target; transient and thermal validation not performed.",
+        )
     if verify_summary_out is not None:
         verify_summary_out.update(verify_summary)
 
@@ -7866,10 +8031,13 @@ def _promote_verify_fab(
         artifacts.step_file = None
         artifacts.board_3d_png = None
         artifacts.step_model_missing_refs = None
-        artifacts.review_zip = _archive_review_sources(project_dir, stem, artifacts)
+        artifacts.review_zip = _archive_review_sources(
+            project_dir, stem, artifacts, state=state,
+            workspace=state_path.parent.parent if state_path is not None else None,
+        )
         _persist_artifacts(state, state_path, artifacts)
         _write_build_gate(state_path, gate)
-        print(f"[build] DRAFT READY: {stem} — USB fabrication confirmation needed")
+        print(f"[build] DRAFT READY: {stem} — engineering review only, not for fabrication")
         print(f"  editable sources: {artifacts.review_zip}")
         return REVIEW_REQUIRED_RC
 
@@ -8052,6 +8220,7 @@ def _cmd_manual_route_impl(args: argparse.Namespace) -> int:
         config_path = project_dir / f"{stem}_autoplacer.json"
         config = json.loads(config_path.read_text()) if config_path.is_file() else {}
         _canonical_usb_for_config(state, config)
+        _require_bench_power_authority(state, config)
         config = _configure_usb_geometry_mode(
             project_dir, stem, config, engineering_review=False,
         )
@@ -8240,16 +8409,13 @@ def _cmd_build_impl(args: argparse.Namespace) -> int:
         print(f"synthesis input error: {e}", file=sys.stderr)
         return 4
     except SynthesisValidationError as e:
-        if e.artifacts is not None:
-            _persist_artifacts(state, state_path, e.artifacts)
-        _write_synthesis_check(state_path, state.project_stem, e.results, ok=False)
-        # The schematics ARE written (synthesis emits them before the check
-        # gate), so they remain viewable in the Synthesize tab. List each failed
-        # check and its offenders so the exact problem (which pin/wire/net) is
-        # visible in the live build log, not just a pass/fail count.
         print(
-            "synthesis checks failed (schematics were written and are viewable "
-            "in the Synthesize tab):",
+            (
+                "synthesis checks failed (schematics were written and are viewable "
+                "in the Synthesize tab):"
+                if e.artifacts is not None
+                else "synthesis checks failed before emitting schematics:"
+            ),
             file=sys.stderr,
         )
         for r in e.results or []:
@@ -8353,7 +8519,8 @@ def _layout_route_fab_impl(
     try:
         config_path = project_dir / f"{stem}_autoplacer.json"
         config = json.loads(config_path.read_text()) if config_path.is_file() else {}
-        if engineering_review and not route:
+        bench_review = _require_bench_power_authority(state, config)
+        if (engineering_review or bench_review) and not route:
             raise ValueError("--engineering-review requires routing, not --no-route")
         usb_contracts = _canonical_usb_for_config(state, config)
         config = _configure_usb_geometry_mode(

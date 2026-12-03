@@ -476,6 +476,12 @@ def export_fab(
     ``fab_layers`` defaults to the stack the board file itself declares, so a four-layer
     board plots four copper gerbers without the caller having to say so.
     """
+    architecture = ((state or {}).get("architecture") if isinstance(state, dict)
+                    else getattr(state, "architecture", None))
+    bench_scope = (architecture.get("bench_power_contract") if isinstance(architecture, dict)
+                   else getattr(architecture, "bench_power_contract", None))
+    if bench_scope is not None:
+        raise ValueError("the bounded bench power circuit is engineering-review only")
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".fab-export-", dir=out) as temporary:

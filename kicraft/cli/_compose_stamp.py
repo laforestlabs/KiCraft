@@ -52,6 +52,7 @@ def _stamp_parent_board(
     from kicraft.autoplacer.brain.subcircuit_artifacts import (
         serialize_components, serialize_traces, serialize_vias,
     )
+    from kicraft.pcb_layers import preserve_usb_review_stamp
 
     composition = state.composition
     if composition is None:
@@ -341,7 +342,8 @@ def _stamp_parent_board(
         with os.fdopen(tmp_fd, "w") as f:
             _json.dump(payload, f)
 
-        run_pcbnew_script_file(_PARENT_STAMP_SCRIPT_PATH, tmp_path)
+        with preserve_usb_review_stamp(pcb_path, output_pcb, cfg):
+            run_pcbnew_script_file(_PARENT_STAMP_SCRIPT_PATH, tmp_path)
     finally:
         try:
             os.unlink(tmp_path)

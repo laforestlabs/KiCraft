@@ -133,8 +133,9 @@ Slot shape:
   when you mean a specific numbered pin). Each independent signal needs a different `<id>`;
   `output_hub75_r0` and `output_hub75_g0` are different channels, not two uses of `output_0`.
   The pin allocator assigns each channel its own physical GPIO;
-- the lowerer's keyed ports for a lowerer family (`pin1` … `pinN` for `pin-header`, in physical
-  pin order — the pins are ordered by the order you bind them, so bind each connector pin once).
+- the lowerer's keyed ports for a lowerer family (`pinN` for `pin-header` is physical pad N
+  regardless of binding order). The owned exact contact count sizes the whole connector,
+  including trailing spares. Leave unused contacts unbound; each becomes a no-connect.
 
 **How the compiler binds ports.** A port key may be bound exactly once, and the compiler is the one
 that binds it:
@@ -146,6 +147,13 @@ that binds it:
   the same source pin different signal names; the compiler will not merge them silently.
 - A port a rail or ground already owns keeps that net; a signal out of it joins the peers to the
   rail instead of naming a second net.
+
+For a committed external analog input, bind a physical contact on the source block's connector
+to a public signal input on the receiving block on the same signal net. A return rail, feedback,
+an output to that connector or an on-board lowerer's private sensor nodes do not implement it.
+If the requested device has no reviewed external path, report the unsupported connection rather
+than silently using an on-board sensor or changing amplifiers. For an on-board source, expose
+the conditioned output and keep the sensor and feedback inside the reviewed circuit.
 
 A family whose port list has a single signal port (`switch-input`'s `signal`; `connector-bank`'s
 `signal0…signalN`) realises **one instance per requirement** — three microstep switches are three
@@ -303,12 +311,16 @@ TEMT6000 output still exceeds the reviewed ESP32-S3 ADC's 2.9 V input limit.
   `external_interface_protocols`, `interfaces`, `owned_parts`, `parameter_defaults`,
   `allocatable_capabilities`. Match external-interface obligations to the advertised protocols.
   Naming a listed family and part selects it; do not duplicate it in a selection field.
+  A conversion must fit the reviewed input operating range, actual output rail and any requested
+  load. Use `conversion_operating_contract`; an IC input rating is not proof of regulation or a
+  thermal/transient guarantee. An incompatible user-mandated device is not authorization to
+  substitute it. Selecting a verified recipe replaces any stale `declared_ports` of a different IC.
   Each recipe's `owned_parts` are already implemented inside it — do not add a second crystal
   or pull network for an owned role, and do not invent external ports for its internal nets.
 - `extras.circuit_lowerers`: generic connectors, passive networks and repeated simple channels.
   Prefer one when it fits; emit its `parameter_keys` and its advertised port keys, including every
-  `required_port_keys`. For `pin-header`, `rows` is 1 or 2 parallel contact rows, not the total pin
-  count, and the port keys are `pin1` … `pinN` in physical order.
+  `required_port_keys`. For `pin-header`, `rows` is 1 or 2 parallel contact rows, not total pins;
+  preserve the requested physical pitch and count without assigning artificial signals to spares.
 - `extras.core_defaults_block`: the curated default part per common block. Use it and name the
   default family in `assumptions` so the BOM adopts that exact part.
 - `extras.leaves_block`: pre-tested sheet implementations; reuse one when its interface fits.

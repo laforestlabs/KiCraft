@@ -5164,15 +5164,16 @@ def test_external_adc_contract_survives_recipe_resolution():
     assert any(row.code == "external_adc_requirement_unverified" for row in exc.value.diagnostics)
 
 
-def test_external_analog_source_is_restored_verbatim_across_stages():
+@pytest.mark.parametrize("conditions", [
+    {},
+    {"minimum_v": 0.0, "maximum_v": 5.0, "may_drive_unpowered": True,
+     "source_impedance_ohm": 12000.0, "minimum_sample_rate_hz": 500.0},
+])
+def test_external_analog_source_is_restored_verbatim_across_stages(conditions):
     from kicraft.design.models import IntentSlot
     from kicraft.server.stage_contracts import restore_source_obligations
 
-    source = {
-        "kind": "external_analog_source", "original_obligation_id": "sensor-input",
-        "minimum_v": 0.0, "maximum_v": 5.0, "may_drive_unpowered": True,
-        "source_impedance_ohm": 12000.0, "minimum_sample_rate_hz": 500.0,
-    }
+    source = {"kind": "external_analog_source", "original_obligation_id": "sensor-input", **conditions}
     intent = IntentSlot(goal="sensor interface", obligations=[source]).model_dump(exclude_none=True)
     spec = restore_source_obligations({"blocks": []}, {"intent": intent}, stage="functional_spec")
     arch = restore_source_obligations({}, {"intent": intent, "functional_spec": spec})

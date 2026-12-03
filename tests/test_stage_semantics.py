@@ -1777,6 +1777,15 @@ def test_prose_modifier_is_not_glued_onto_the_part_identity():
     assert completed["named_parts"] == ["LM358"]
 
 
+def test_intent_harvests_complete_slash_and_plus_order_codes():
+    from kicraft.design.stage_semantics import complete_intent_classification
+
+    completed = complete_intent_classification(
+        "A MCP6002-I/SN-based board using MAX31855KASA+ and MAX485ESA+T.", {"named_parts": []},
+    )
+    assert completed["named_parts"] == ["MCP6002-I/SN", "MAX31855KASA+", "MAX485ESA+T"]
+
+
 def test_intent_family_separator_spellings_do_not_duplicate_named_parts():
     from kicraft.design.stage_semantics import complete_intent_classification
 
@@ -2148,6 +2157,66 @@ def test_supply_over_rating_reads_the_derived_architecture_shape():
         ],
     }
     assert _architecture_supply_over_rating(within) == []
+
+
+@pytest.mark.parametrize("vin", [12, 24])
+def test_selected_converter_is_checked_in_authoring_normalization_and_direct_acceptance(vin, tmp_path):
+    from kicraft.design.stage_reference import architecture_recipe_summaries
+    from kicraft.design.stage_semantics import architecture_converter_rating_diagnostics
+    from kicraft.server.stage_contracts import (
+        StageSchemaError, _normalize_stage_response, _validate_constructed_architecture,
+    )
+
+    requirement = {
+        "id": "regulator", "sheet": "POWER", "role": "regulator",
+        "family": "linear-5v-regulator", "exact_part": "L7805CV",
+    }
+    authored = {
+        "requirements": [{**requirement, "supply": "VIN"}],
+        "power": {"rails": {"VIN": {"voltage": vin}, "VOUT": {"voltage": 5, "from": "regulator.output"}}},
+    }
+    declared = {
+        **authored, "requirements": [{**requirement, "declared_ports": [
+            {"key": "source", "direction": "power", "supply_rail": "VIN", "pin": "1"},
+        ]}],
+    }
+    canonical = {
+        "sheets": [{"name": "POWER", "stem": "POWER", "function": "Convert DC input"}],
+        "power_nets": ["VIN", "VOUT", "GND"], "inter_sheet_nets": [],
+        "rail_voltages": {"VIN": vin, "VOUT": 5, "GND": 0},
+        "requirements": [{**requirement, "ports": {"input": "VIN", "output": "VOUT", "gnd": "GND"}}],
+    }
+    expected_code = "architecture_supply_exceeds_part_rating"
+    if vin == 12:
+        assert not architecture_converter_rating_diagnostics(authored)
+        assert not architecture_converter_rating_diagnostics(declared)
+        _normalize_stage_response("architecture", canonical, {})
+        _validate_constructed_architecture(canonical, {}, project_root=str(tmp_path))
+        return
+
+    supply_error, = architecture_converter_rating_diagnostics(authored)
+    assert architecture_converter_rating_diagnostics(declared) == [supply_error]
+    assert supply_error.code == expected_code
+    assert (supply_error.requirement_id, supply_error.sheet) == ("regulator", "POWER")
+    assert "7 V to 18 V" in supply_error.evidence[0]
+    assert "24 V" in supply_error.evidence[0]
+    assert "'VOUT', 5 V" in supply_error.evidence[0]
+    assert any("qualified_candidate=ap63205-5v@2: AP63205WU-7" in row for row in supply_error.evidence)
+    mandatory, = architecture_converter_rating_diagnostics(authored, {"named_parts": ["L7805CV"]})
+    assert not any(row.startswith("qualified_candidate=") for row in mandatory.evidence)
+    assert "do not substitute" in mandatory.message
+    with pytest.raises(StageSchemaError) as normalize_failure:
+        _normalize_stage_response("architecture", canonical, {})
+    with pytest.raises(StageSchemaError) as direct_failure:
+        _validate_constructed_architecture(canonical, {}, project_root=str(tmp_path))
+    assert normalize_failure.value.diagnostic == direct_failure.value.diagnostic
+    assert direct_failure.value.diagnostic["code"] == expected_code
+    assert "remove the old device's declared_ports" in direct_failure.value.diagnostic["message"]
+    summary = next(row for row in architecture_recipe_summaries({}) if row["recipe"] == "ap63205-5v@2")
+    assert summary["conversion_operating_contract"] == {
+        "input_operating_range_v": [3.8, 32.0], "output_voltages_v": [5.0],
+        "output_current_ceiling_a": 2.0, "topology": "step-down",
+    }
 
 
 def test_a_drive_part_may_not_be_powered_from_the_logic_rail():

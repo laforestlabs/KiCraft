@@ -800,3 +800,44 @@ async def test_stage_owned_issue_details_and_navigation():
         await u.should_see("CC1 <missing>")
         await u.should_see("CC2 missing")
         await u.should_see("controller contact 7")
+
+
+@pytest.mark.anyio
+async def test_stage_tabs_keep_active_local_step_and_replay_failures():
+    holder = {}
+
+    def root():
+        holder["tabs"] = StageTabs()
+
+    base = {"kind": "local_work", "stage": "bom"}
+    unit = {**base, "step": "unit_validation", "unit_id": "bom-s000"}
+    sourcing = {**base, "step": "bom_sourcing"}
+    events = [
+        {"kind": "stage_start", "stage": "bom"},
+        {**unit, "phase": "start"},
+        {**sourcing, "phase": "start"},
+        {**unit, "phase": "done", "elapsed_s": 0.12},
+        {**sourcing, "phase": "failed", "elapsed_s": 2.5},
+        {"kind": "stage_done", "stage": "bom", "ok": False},
+    ]
+    async with user_simulation(root=root) as u:
+        await u.open("/")
+        tabs = holder["tabs"]
+        panel = tabs.panels["bom"]
+        with u:
+            for event in events[:4]:
+                tabs.push(event)
+            tabs.flush()
+        assert panel._outcome.text == "Working locally: Checking catalog and retail sourcing"
+        assert panel._chars == 0
+
+        with u:
+            tabs.reset()
+            tabs.begin_replay()
+            for event in events:
+                tabs.push(event)
+            tabs.end_replay("bom")
+            tabs.flush()
+        assert panel._outcome.text == "BOM failed"
+        await u.should_see("Checking catalog and retail sourcing · failed · 2.50s")
+        await u.should_see("Validating work unit · bom-s000 · done · 0.12s")

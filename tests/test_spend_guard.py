@@ -7,6 +7,7 @@ paths, so a SimpleNamespace stands in for a full Settings object.
 from __future__ import annotations
 
 import datetime as dt
+import json
 import sqlite3
 from types import SimpleNamespace
 
@@ -321,6 +322,8 @@ def test_stage_runs_schema_migrates_legacy_ledger_and_keeps_rows(tmp_path):
     legacy = next(r for r in rows if r["run_id"] == "p9-1")
     classified = next(r for r in rows if r["run_id"] == "p9-2")
     assert legacy["failure_kind"] is None  # old row stays readable, unclassified
+    assert legacy["drafts"] is None and legacy["first_draft_accepted"] is None
+    assert legacy["stage_drive_id"] is None and legacy["attempts"] == 4
     assert classified["failure_kind"] == "invalid_json"
     assert classified["attempts"] == 2
 
@@ -515,3 +518,69 @@ def test_work_unit_columns_migrate_legacy_stage_tables(tmp_path):
         }
     assert {"work_units", "reused_work_units", "aggregate_repair_rounds"} <= run_columns
     assert {"unit_id", "unit_attempt", "aggregate_round"} <= attempt_columns
+
+
+def test_metered_stage_rows_keep_legacy_unknowns_and_nonterminal_resources(tmp_path, capsys):
+    from kicraft.cli.web_cost_report import load_stage_attempts, load_stage_runs, main
+    from kicraft.server.stage_state_io import stamp_stage_status
+
+    path = tmp_path / "ledger.db"
+    guard = SpendGuard(SimpleNamespace(ledger_path=path))
+    snapshot = {
+        "stage_drive_id": "provider",
+        "drafts": 1,
+        "repair_attempts": 0,
+        "audit_calls": 1,
+        "reconciliation_calls": 0,
+        "provider_ok": True,
+        "first_draft_accepted": True,
+        "execution_source": "provider",
+        "reader_contract_clean": True,
+        "cost_usd": 0.009098058,
+        "uncertain_exposure_usd": 0.02,
+    }
+    common = {
+        "run_id": "same-run", "stage": "architecture",
+        "rounds": None, "tool_calls": None, "wall_s": 0.1, "cpu_s": 0.0,
+    }
+    guard.record_stage(**common, ok=True, **snapshot)
+    guard.record_stage(
+        **common, ok=True, stage_drive_id="local", drafts=0, repair_attempts=0,
+        audit_calls=0, reconciliation_calls=0, execution_source="deterministic",
+        cost_usd=0.0, uncertain_exposure_usd=0.0,
+    )
+    guard.record_stage(
+        **common, ok=None, stage_drive_id="park", drafts=1,
+        provider_ok=True, execution_source="provider", cost_usd=0.001,
+    )
+    guard.record_stage(**common, ok=False, attempts=4, cost_usd=0.008)
+    guard.record_stage_attempt(
+        run_id="same-run", stage="architecture", stage_drive_id="provider",
+        attempt=1, call_mode="normal", outcome="transport_timeout",
+    )
+
+    rows = load_stage_runs(path)
+    by_id = {entry["stage_drive_id"]: entry for entry in rows}
+    assert {field: by_id["provider"][field] for field in snapshot} == snapshot
+    assert by_id["provider"]["attempts"] is None
+    assert by_id["park"]["ok"] is None and by_id["park"]["first_draft_accepted"] is None
+    assert by_id[None]["attempts"] == 4 and by_id[None]["drafts"] is None
+    post, = load_stage_attempts(path)
+    assert post["stage_drive_id"] == "provider" and post["cost_usd"] is None
+
+    state_path = tmp_path / "state.json"
+    stamp_stage_status(state_path, "architecture", True, **snapshot)
+    state = json.loads(state_path.read_text())["stage_status"]["architecture"]
+    assert {field: state[field] for field in snapshot} == snapshot
+    assert "attempts" not in state
+
+    # A stage-only ledger must still produce its report without any spend rows.
+    assert main([str(path), "--json"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["total"]["cost"] == 0
+    rollup = report["stage_runs"]["architecture"]
+    assert (rollup["n"], rollup["terminal"], rollup["fails"]) == (4, 3, 1)
+    assert (rollup["drafts"], rollup["repair_attempts"], rollup["audit_calls"]) == (2, 0, 1)
+    assert rollup["first_draft_accepted"] == {"numerator": 1, "denominator": 1}
+    assert rollup["provider_ok"] == {"numerator": 2, "denominator": 2}
+    assert rollup["uncertain_exposure_usd"] == pytest.approx(0.02)

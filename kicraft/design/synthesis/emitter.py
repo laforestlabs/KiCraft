@@ -340,14 +340,16 @@ def _external_adc_notes(architecture: Architecture, bom: BOM) -> list[str]:
 
 
 def _reviewed_operating_notes(architecture: Architecture, bom: BOM) -> list[str]:
-    """Human-readable operating facts, only from verified recipe ownership."""
+    """Human-readable operating facts from verified recipe and lowerer wiring."""
     from .interface_facts import reviewed_interface_facts
 
     facts = reviewed_interface_facts(ConversationState(architecture=architecture, bom=bom))
     notes = []
     for fact in facts:
-        if fact["kind"] not in {"pd_power", "usb_programming", "hub75",
-                                "led_output", "speaker"}:
+        if fact["kind"] in {"qwiic", "power_input"}:
+            if not fact["notes"]:
+                continue  # a verified pinout alone is not an operating contract
+        elif fact["kind"] not in {"pd_power", "usb_programming", "hub75", "led_output", "speaker"}:
             continue
         notes.append(f"{fact['ref']}: " + "; ".join(fact["lines"]) + ".")
         notes.extend(f"{fact['ref']}: {note}" for note in fact.get("notes", []))

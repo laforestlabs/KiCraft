@@ -7,7 +7,6 @@ durable uncertain exposure counted against subsequent calls.
 
 from __future__ import annotations
 import json
-import math
 import os
 import re
 import time
@@ -17,6 +16,7 @@ from dataclasses import replace
 
 import requests
 
+from . import stage_meter
 from .config import CollectionBound, DESIGN_PROFILES, ReasoningGuardPolicy, Settings
 from .spend_guard import SpendGuard
 
@@ -36,20 +36,23 @@ def _safe_request_id(value):
 def classify_provider_exception(exc: BaseException) -> dict:
     """Return redacted stable provider/transport facts without response bodies."""
     response = getattr(exc, "response", None)
-    status = getattr(response, "status_code", None)
+    http_status = getattr(response, "status_code", None)
+    in_band = getattr(exc, "_kicraft_in_band", False)
+    stream_error_code = getattr(exc, "_kicraft_stream_error_code", None)
+    status = stream_error_code if in_band else http_status
     headers = getattr(response, "headers", {}) or {}
     request_id = (_safe_request_id(headers.get("x-request-id"))
                   or _safe_request_id(headers.get("x-openrouter-request-id"))
                   or _safe_request_id(getattr(exc, "_kicraft_request_id", None)))
     detail = str(exc).lower()
-    if response is not None:
+    if response is not None and not in_band:
         try:
             payload = response.json()
             detail += " " + json.dumps(payload, default=str).lower()
         except (AttributeError, ValueError, TypeError):
             pass
     text = detail
-    if status is None and isinstance(exc, requests.exceptions.HTTPError):
+    if status is None and not in_band and isinstance(exc, requests.exceptions.HTTPError):
         match = re.search(r"\b([1-5][0-9]{2})\b", text)
         if match:
             status = int(match.group(1))
@@ -85,12 +88,21 @@ def classify_provider_exception(exc: BaseException) -> dict:
         kind = "transport_stream_interrupted" if response is None else "provider_unknown"
     else:
         kind = "provider_unknown"
-    return {
+    facts = {
         "failure_kind": kind,
-        "http_status": status,
+        "http_status": http_status if in_band else status,
         "error_code": code if status is not None and 400 <= status < 500 and status not in {401, 403, 429} else None,
         "request_id": request_id,
     }
+    if in_band:
+        facts["stream_error_code"] = stream_error_code
+    reasoning_mode = getattr(exc, "_kicraft_reasoning_mode", None)
+    if reasoning_mode is not None:
+        facts["reasoning_mode"] = reasoning_mode
+    settled = getattr(exc, "_kicraft_settled_cost_usd", None)
+    if settled is not None:
+        facts["settled_cost_usd"] = settled
+    return facts
 
 
 # Conservative fallback prices (USD per million tokens, input/output). OpenRouter
@@ -110,6 +122,20 @@ _OPENROUTER_UNSUPPORTED_PARAMETERS = {
     "openai/gpt-6-luna": frozenset({"temperature", "parallel_tool_calls"}),
 }
 _FALLBACK_DEFAULT = (10.0, 30.0)  # unknown model: assume expensive
+
+
+def _reasoning_wire_mode(payload: dict) -> str:
+    if thinking := payload.get("thinking"):
+        return thinking["type"]
+    if not (reasoning := payload.get("reasoning")):
+        return "omitted"
+    if reasoning.get("enabled") is False or reasoning.get("effort") == "none":
+        return "disabled"
+    if "max_tokens" in reasoning:
+        return "token_budget"
+    if "effort" in reasoning:
+        return "effort"
+    return "enabled"
 
 
 def _has_open_schema_objects(node) -> bool:
@@ -695,6 +721,11 @@ def make_client(settings: Settings | None = None):
     return CappedOpenRouterClient(settings or Settings.from_env())
 
 
+def _usage_tokens(usage: dict, key: str, default=0):
+    value = usage.get(key)
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else default
+
+
 def estimate_cost(model: str, input_tokens, output_tokens) -> float:
     mid = (model or "").lower()
     inp, out = _FALLBACK_DEFAULT
@@ -864,6 +895,7 @@ class CappedOpenRouterClient:
             reservation = None
             try:
                 reservation = self.guard.reserve(call_ceiling_usd, run_id)
+                stage_meter.chat_dispatched()
                 resp = requests.post(
                     url,
                     headers=headers,
@@ -895,7 +927,7 @@ class CappedOpenRouterClient:
                 return resp
             except BaseException as e:
                 if reservation is not None:
-                    self.guard.mark_uncertain(reservation)
+                    stage_meter.mark_post_uncertain(self.guard, reservation, call_ceiling_usd)
                 if not isinstance(e, (*_RETRY_NETWORK_EXC, requests.exceptions.HTTPError)):
                     raise
                 # Only 5xx HTTP errors and network failures are retried here.
@@ -906,6 +938,7 @@ class CappedOpenRouterClient:
                     raise
                 if attempt >= max_retries:
                     raise
+                e._kicraft_reasoning_mode = _reasoning_wire_mode(payload)
                 self._record_retry_post(attempt_context, payload.get("model"), e)
                 time.sleep(backoff * (2**attempt))
 
@@ -914,12 +947,17 @@ class CappedOpenRouterClient:
         if not context or not context.get("stage") or not hasattr(self.guard, "record_stage_attempt"):
             return
         facts = classify_provider_exception(exc)
+        drive_id = stage_meter.current_drive_id()
         try:
             self.guard.record_stage_attempt(
                 run_id=context.get("run_id"), stage=context["stage"],
                 attempt=context.get("attempt", 0), call_mode=context.get("call_mode", "normal"),
                 model=model, outcome=facts["failure_kind"], http_status=facts["http_status"],
                 error_code=facts["error_code"], request_id=facts["request_id"],
+                stream_error_code=facts.get("stream_error_code"),
+                reasoning_mode=facts.get("reasoning_mode"),
+                cost_usd=facts.get("settled_cost_usd"),
+                **({"stage_drive_id": drive_id} if drive_id is not None else {}),
             )
         except Exception:
             pass
@@ -928,6 +966,7 @@ class CappedOpenRouterClient:
         if not context or not context.get("stage") or not hasattr(self.guard, "record_stage_attempt"):
             return
         usage = msg.get("usage") or {}
+        drive_id = stage_meter.current_drive_id()
         try:
             self.guard.record_stage_attempt(
                 run_id=context.get("run_id"), stage=context["stage"],
@@ -935,7 +974,9 @@ class CappedOpenRouterClient:
                 model=model or self.s.model, provider=msg.get("provider"), outcome="tool_round",
                 http_status=msg.get("http_status"), request_id=msg.get("request_id"),
                 input_tokens=usage.get("prompt_tokens"), output_tokens=usage.get("completion_tokens"),
-                cost_usd=cost, finish_reason=msg.get("finish_reason"),
+                cost_usd=msg.get("last_call_settled_cost_usd") if drive_id is not None else cost,
+                finish_reason=msg.get("finish_reason"),
+                **({"stage_drive_id": drive_id} if drive_id is not None else {}),
             )
         except Exception:
             pass
@@ -994,6 +1035,13 @@ class CappedOpenRouterClient:
         if getattr(self.s, "backend", "openrouter") == "openrouter":
             for parameter in _OPENROUTER_UNSUPPORTED_PARAMETERS.get(payload["model"], ()):
                 payload.pop(parameter, None)
+            # Luna's explicit off switch produced incomplete Intent streams.
+            # Omit only that control; keep callers' deliberate reasoning settings.
+            if (
+                payload["model"] == DESIGN_PROFILES["luna"]["model"]
+                and payload.get("reasoning") == {"enabled": False}
+            ):
+                del payload["reasoning"]
         prov = self._provider_block()
         if prov:
             payload["provider"] = prov
@@ -1017,6 +1065,7 @@ class CappedOpenRouterClient:
         # Translate OpenRouter reasoning control to DeepSeek's thinking toggle
         # AFTER the ceiling reservation (which still reads the `reasoning` dict).
         self._apply_deepseek_thinking(payload)
+        reasoning_mode = _reasoning_wire_mode(payload)
         # DeepSeek has no OpenAI structured-outputs (`json_schema`) mode -- it
         # accepts `json_object` only. Keep the full schema for the in-stream
         # property guard and telemetry, but send the looser form. The schema
@@ -1049,14 +1098,17 @@ class CappedOpenRouterClient:
         architecture_call = meta_ctx.get("stage") == "architecture"
         max_stream_retries = 0 if architecture_call else max(0, int(getattr(self.s, "llm_max_retries", 0)))
         stream_backoff = float(getattr(self.s, "llm_retry_backoff_s", 1.0))
+        settled_retry_cost = 0.0
         for stream_attempt in range(max_stream_retries + 1):
             content, reasoning = [], []
             answer_started = False
             tool_calls: dict = {}
             finish = None
+            saw_done = False
             provider = None
             generation_id = None
             usage: dict = {}
+            receipt_cost = None
             loop_abort_reason = None
             collection_limit = None
             reasoning_chars = 0
@@ -1082,6 +1134,7 @@ class CappedOpenRouterClient:
                             continue
                         data = raw[5:].strip()
                         if data == "[DONE]":
+                            saw_done = True
                             break
                         try:
                             chunk = json.loads(data)
@@ -1091,6 +1144,9 @@ class CappedOpenRouterClient:
                             generation_id = _safe_request_id(chunk.get("id")) or generation_id
                         else:
                             continue
+                        if isinstance(chunk.get("usage"), dict):
+                            usage.update(chunk["usage"])
+                            receipt_cost = stage_meter.reported_cost(chunk["usage"]) or receipt_cost
                         if chunk.get("error"):
                             error = chunk["error"]
                             detail = error.get("message") if isinstance(error, dict) else str(error)
@@ -1099,20 +1155,16 @@ class CappedOpenRouterClient:
                                 status = int(status)
                             except (TypeError, ValueError):
                                 status = None
-                            error_response = None
-                            if status is not None and 100 <= status <= 599:
-                                error_response = requests.Response()
-                                error_response.status_code = status
+                            if status is not None and not 100 <= status <= 599:
+                                status = None
                             stream_error = requests.exceptions.HTTPError(
-                                f"OpenRouter stream error: {detail}",
-                                response=error_response,
+                                f"Provider stream error: {detail}", response=resp
                             )
                             stream_error._kicraft_in_band = True
+                            stream_error._kicraft_stream_error_code = status
                             raise stream_error
                         if chunk.get("provider"):
                             provider = chunk["provider"]
-                        if isinstance(chunk.get("usage"), dict):
-                            usage = chunk["usage"]
                         for ch in chunk.get("choices") or []:
                             if ch.get("finish_reason"):
                                 finish = ch["finish_reason"]
@@ -1177,12 +1229,13 @@ class CappedOpenRouterClient:
                 exc._kicraft_request_id = (_safe_request_id(headers.get("x-request-id"))
                                             or _safe_request_id(headers.get("x-openrouter-request-id"))
                                             or generation_id)
-                status = getattr(getattr(exc, "response", None), "status_code", None)
+                exc._kicraft_reasoning_mode = reasoning_mode
+                stream_error_code = getattr(exc, "_kicraft_stream_error_code", None)
                 in_band = isinstance(exc, requests.exceptions.HTTPError) and getattr(
                     exc, "_kicraft_in_band", False
                 )
                 retryable = isinstance(exc, _RETRY_NETWORK_EXC) or (
-                    in_band and (status is None or status >= 500)
+                    in_band and (stream_error_code is None or stream_error_code >= 500)
                 )
                 # A response already opened can have incurred charges even if
                 # a callback cancels or the provider emits a terminal error.
@@ -1194,25 +1247,46 @@ class CappedOpenRouterClient:
                         time.sleep(stream_backoff * (2**stream_attempt))
                         continue
                     raise
-                prompt_chars = len(
-                    json.dumps(
-                        payload.get("messages") or [],
-                        ensure_ascii=False,
-                        separators=(",", ":"),
+                reservation = resp._kicraft_reservation
+                if receipt_cost is not None:
+                    stage_meter.settle_post(
+                        self.guard, reservation, payload["model"],
+                        _usage_tokens(usage, "prompt_tokens"),
+                        _usage_tokens(usage, "completion_tokens"),
+                        receipt_cost,
+                        meta={
+                            **meta_ctx,
+                            "phase": meta_phase,
+                            "provider": provider,
+                            "finish_reason": finish,
+                            "stream_interrupted": True,
+                        },
                     )
-                )
-                retry_input_tokens = max(1, prompt_chars // 4)
-                retry_output_tokens = max(1, (reasoning_chars + received_content_chars + 3) // 4)
-                retry_cost = self._estimated_cost(
-                    payload["model"], retry_input_tokens, retry_output_tokens
-                )
-                self.guard.mark_uncertain(resp._kicraft_reservation, retry_cost)
+                    exc._kicraft_settled_cost_usd = receipt_cost
+                    settled_retry_cost += receipt_cost
+                else:
+                    prompt_chars = len(
+                        json.dumps(payload.get("messages") or [], ensure_ascii=False, separators=(",", ":"))
+                    )
+                    retry_input_tokens = max(1, prompt_chars // 4)
+                    retry_output_tokens = max(1, (reasoning_chars + received_content_chars + 3) // 4)
+                    retry_cost = self._estimated_cost(
+                        payload["model"], retry_input_tokens, retry_output_tokens
+                    )
+                    stage_meter.mark_post_uncertain(self.guard, reservation, call_ceiling_usd, retry_cost)
                 if not retryable or stream_attempt >= max_stream_retries:
                     raise
                 self._record_retry_post(meta_ctx, payload.get("model"), exc)
                 time.sleep(stream_backoff * (2**stream_attempt))
                 continue
             break  # stream ended cleanly or by a client-owned policy abort
+
+        # A provider finish is independent of our reader rejecting the payload.
+        # A local cutoff without a terminal frame, or a tool turn, is not a draft completion.
+        provider_completed = not tool_calls and (
+            (isinstance(finish, str) and finish not in {"error", "tool_calls", "function_call"})
+            or (finish is None and saw_done and bool(content or reasoning))
+        )
 
         content_text = "".join(content)
         bounded_completion = _complete_bounded_wiring_json(
@@ -1232,6 +1306,9 @@ class CappedOpenRouterClient:
             "content": content_text or None,
             "reasoning": "".join(reasoning) or None,
             "finish_reason": finish,
+            "provider_completed": provider_completed,
+            "settled_cost_usd": settled_retry_cost + (receipt_cost or 0.0),
+            "last_call_settled_cost_usd": receipt_cost,
         }
         if loop_abort_reason:
             msg["loop_detected"] = True
@@ -1266,11 +1343,8 @@ class CappedOpenRouterClient:
         msg["reasoning_policy_name"] = reasoning_guard.name if reasoning_guard else None
         msg["collection_counts"] = collection_guard.counts()
 
-        in_tok, out_tok = usage.get("prompt_tokens"), usage.get("completion_tokens")
-        if not isinstance(in_tok, int) or isinstance(in_tok, bool) or in_tok < 0:
-            in_tok = None
-        if not isinstance(out_tok, int) or isinstance(out_tok, bool) or out_tok < 0:
-            out_tok = None
+        in_tok = _usage_tokens(usage, "prompt_tokens", default=None)
+        out_tok = _usage_tokens(usage, "completion_tokens", default=None)
         if in_tok is None:
             prompt_chars = len(
                 json.dumps(payload.get("messages") or [], ensure_ascii=False, separators=(",", ":"))
@@ -1287,12 +1361,8 @@ class CappedOpenRouterClient:
             cached = details.get("cached_tokens") if isinstance(details, dict) else 0
         if not isinstance(cached, int) or isinstance(cached, bool) or cached < 0:
             cached = 0
-        try:
-            receipt_cost = float(usage.get("cost") or 0.0)
-        except (TypeError, ValueError, OverflowError):
-            receipt_cost = 0.0
-        has_receipt = math.isfinite(receipt_cost) and receipt_cost > 0.0
-        cost = receipt_cost if has_receipt else max(
+        has_receipt = receipt_cost is not None
+        cost = receipt_cost if receipt_cost is not None else max(
             call_ceiling_usd, self._estimated_cost(payload["model"], in_tok, out_tok)
         )
         response_policy = (response_format_guard or {}).get("json_schema") or {}
@@ -1318,12 +1388,12 @@ class CappedOpenRouterClient:
             "collection_counts": collection_guard.counts(),
         }
         reservation = resp._kicraft_reservation
-        if has_receipt:
-            self.guard.settle_reservation(
-                reservation, payload["model"], in_tok, out_tok, cost, meta=rec_meta
+        if receipt_cost is not None:
+            stage_meter.settle_post(
+                self.guard, reservation, payload["model"], in_tok, out_tok, receipt_cost, meta=rec_meta
             )
         else:
-            self.guard.mark_uncertain(reservation, cost)
+            stage_meter.mark_post_uncertain(self.guard, reservation, call_ceiling_usd, cost)
         return msg, cost
 
     @staticmethod
@@ -1373,6 +1443,8 @@ class CappedOpenRouterClient:
         if response_format:
             body["response_format"] = response_format
         msg, cost = self._stream(body, on_delta=self._delta_progress(progress))
+        if msg.get("provider_completed"):
+            stage_meter.draft_completed()
         return {
             "text": msg.get("content") or "",
             "reasoning": msg.get("reasoning"),
@@ -1380,6 +1452,9 @@ class CappedOpenRouterClient:
             "model": model or self.s.model,
             "usage": msg.get("usage") or {},
             "cost_usd": cost,
+            "settled_cost_usd": msg.get("settled_cost_usd") or 0.0,
+            "last_call_settled_cost_usd": msg.get("last_call_settled_cost_usd"),
+            "provider_completed": bool(msg.get("provider_completed")),
             "guard": self.guard.status(),
             "loop_detected": bool(msg.get("loop_detected")),
             "loop_abort_reason": msg.get("loop_abort_reason"),
@@ -1422,6 +1497,7 @@ class CappedOpenRouterClient:
         completion.
         """
         total_cost = 0.0
+        settled_cost = 0.0
         n_tool_calls = 0
         seen: dict[str, int] = {}  # (name, args) signature -> times requested
         cache: dict[str, tuple[str, bool | None]] = {}  # signature -> (result, ok)
@@ -1469,6 +1545,7 @@ class CappedOpenRouterClient:
                 body["response_format"] = response_format
             msg, cost = self._stream(body, on_delta=on_delta)
             total_cost += cost
+            settled_cost += msg.get("settled_cost_usd") or 0.0
 
             assistant = {"role": "assistant", "content": msg.get("content")}
             # DeepSeek requires prior reasoning_content to be passed back on every
@@ -1491,10 +1568,15 @@ class CappedOpenRouterClient:
                 continue
 
             if not tcs or msg.get("collection_limit"):
+                if msg.get("provider_completed"):
+                    stage_meter.draft_completed()
                 return {
                     "text": msg.get("content") or "",
                     "cost_usd": total_cost,
                     "last_call_cost_usd": cost,
+                    "settled_cost_usd": settled_cost,
+                    "last_call_settled_cost_usd": msg.get("last_call_settled_cost_usd"),
+                    "provider_completed": bool(msg.get("provider_completed")),
                     "http_status": msg.get("http_status"),
                     "response_format_mode": msg.get("response_format_mode"),
                     "request_id": msg.get("request_id"),
@@ -1628,6 +1710,9 @@ class CappedOpenRouterClient:
             body["response_format"] = response_format
         msg, cost = self._stream(body, on_delta=on_delta)
         total_cost += cost
+        settled_cost += msg.get("settled_cost_usd") or 0.0
+        if msg.get("provider_completed") and not msg.get("tool_calls"):
+            stage_meter.draft_completed()
         final_assistant = {"role": "assistant", "content": msg.get("content")}
         if getattr(self.s, "backend", "openrouter") == "deepseek" and msg.get("reasoning"):
             final_assistant["reasoning_content"] = msg["reasoning"]
@@ -1636,6 +1721,9 @@ class CappedOpenRouterClient:
             "text": msg.get("content") or "",
             "cost_usd": total_cost,
             "last_call_cost_usd": cost,
+            "settled_cost_usd": settled_cost,
+            "last_call_settled_cost_usd": msg.get("last_call_settled_cost_usd"),
+            "provider_completed": bool(msg.get("provider_completed") and not msg.get("tool_calls")),
             "http_status": msg.get("http_status"),
             "response_format_mode": msg.get("response_format_mode"),
             "request_id": msg.get("request_id"),

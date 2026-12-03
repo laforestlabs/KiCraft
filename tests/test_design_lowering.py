@@ -672,8 +672,8 @@ def test_header_accepts_a_declared_contact_subset_as_no_connects():
     Live runs 4 (seed 21) and the seed-18 pair declared only the contacts their circuit
     uses -- an "8-pin 0.1 inch header" arriving as ``pin1,pin2,pin3,pin4,pin8`` -- and
     `pin-header@1` refused every draft because it required contiguous ``pin1..pinN``.
-    The physical size is the highest declared contact; the undeclared positions are that
-    part's no-connects, and the artifact says which ones they are.
+    Without an exact part or a stated width, the highest bound position sizes the
+    header. Any gaps are individual no-connects.
     """
     requirement = _requirement(
         "pin-header",
@@ -1273,18 +1273,38 @@ def test_i2c_pullup_lowerer_accepts_bus_capacitance_boundaries(capacitance):
     )
     assert lower_requirement(requirement) is not None
 
-@pytest.mark.parametrize("speed,capacitance,value", [
-    (400000, 100, "2.2k"),
-    (100000, 100, "10k"),
-    (100000, 200, "4.7k"),
+
+@pytest.mark.parametrize("speed,capacitance,resistance,rise_limit_us", [
+    (400000, 100, 2200, 0.3),
+    (100000, 100, 10000, 1.0),
+    (100000, 117, 4700, 1.0),  # nominal 10k fits, but its tolerance corner does not
+    (100000, 200, 4700, 1.0),
+    (100000, 400, 2200, 1.0),
 ])
-def test_i2c_pullup_emits_exact_selected_resistance(speed, capacitance, value):
+def test_i2c_pullup_value_meets_rise_time_and_sink_limits(speed, capacitance, resistance, rise_limit_us):
+    from kicraft.design.synthesis.validation import _resistance_ohms
+
     artifact = lower_requirement(_requirement(
         "i2c-pullups",
-        parameters={"speed_hz": speed, "bus_capacitance_pf": capacitance, "voltage": 3.3},
+        parameters={"speed_hz": speed, "bus_capacitance_pf": capacitance,
+                    "voltage": 3.3, "rail_max_v": 3.55},
         ports={"vdd": "3V3", "sda": "SDA", "scl": "SCL"},
     ))
-    assert artifact.groups[0].value == value
+    (group,) = artifact.groups
+    (calculation,) = artifact.calculations
+    assert group.quantity == 2
+    assert group.footprint == "Resistor_SMD:R_0603_1608Metric"
+    assert _resistance_ohms(group.value) == resistance
+    assert group.value.split()[1:] == ["1%"]
+    assert calculation.chosen_value == group.value
+    low = calculation.inputs["resistance_min_ohm"]
+    high = calculation.inputs["resistance_max_ohm"]
+    assert (low, high) == pytest.approx((0.985 * resistance, 1.015 * resistance))
+    assert (3.55 - 0.4) / low <= 0.003
+    assert (0.8473 * high * capacitance * 1e-12) <= rise_limit_us * 1e-6
+    assert {(pin.index, pin.pin, pin.net) for pin in artifact.pins} == {
+        (0, "1", "3V3"), (0, "2", "SDA"), (1, "1", "3V3"), (1, "2", "SCL"),
+    }
 
 
 @pytest.mark.parametrize("speed,capacitance", [(400000, 400), (1000000, 400)])
@@ -1306,6 +1326,118 @@ def test_i2c_pullup_lowerer_rejects_out_of_range_capacitance(capacitance):
     )
     with pytest.raises(ValueError):
         lower_requirement(requirement)
+
+
+def test_i2c_pullup_rejects_rail_peak_that_exhausts_sink_budget():
+    requirement = _requirement(
+        "i2c-pullups",
+        parameters={"speed_hz": 100000, "bus_capacitance_pf": 400, "voltage": 5, "rail_max_v": 7},
+        ports={"vdd": "VDD", "sda": "SDA", "scl": "SCL"},
+    )
+    with pytest.raises(ValueError, match="no supported value fits with tolerance"):
+        lower_requirement(requirement)
+
+
+@pytest.mark.parametrize("policy", ["board", "external"])
+def test_qwiic_lowerer_accepts_operating_request_without_owning_bias(policy):
+    artifact = lower_requirement(_requirement(
+        "qwiic-i2c-connector",
+        parameters={"pullup_policy": policy, "speed_hz": 100000, "bus_capacitance_pf": 400},
+        ports={"vcc": "+3V3", "ground": "GND", "sda": "DATA", "scl": "CLOCK"},
+    ))
+    assert [(group.role, group.quantity) for group in artifact.groups] == [("connector", 1)]
+    assert {pin.pin: pin.net for pin in artifact.pins} == {
+        "1": "GND", "2": "+3V3", "3": "DATA", "4": "CLOCK",
+    }
+
+
+@pytest.mark.parametrize("parameters", [
+    {"pullup_policy": "none"}, {"speed_hz": 400000}, {"bus_capacitance_pf": 401},
+    {"bus_capacitance_pf": True}, {"verified": True},
+])
+def test_qwiic_lowerer_rejects_unsupported_requests_and_authored_verification(parameters):
+    requirement = _requirement(
+        "qwiic-i2c-connector", parameters=parameters,
+        ports={"vcc": "+3V3", "ground": "GND", "sda": "DATA", "scl": "CLOCK"},
+    )
+    with pytest.raises(ValueError):
+        lower_requirement(requirement)
+
+
+@pytest.mark.parametrize("policy", ["board", "external"])
+def test_qwiic_operating_notes_follow_proved_wiring_and_stay_off_silkscreen(policy):
+    from kicraft.design.models import Architecture, BOM, ConversationState
+    from kicraft.design.qwiic import derive_qwiic_contracts
+    from kicraft.design.recipes import apply_architecture_recipe_resolution
+    from kicraft.design.synthesis.emitter import _reviewed_operating_notes
+    from kicraft.design.synthesis.interface_facts import reviewed_interface_facts
+    from kicraft.design.synthesis.silk_plan import required_labels
+    from kicraft.server.stage_work_units import probe_architecture_construction
+    from kicraft.server.web import _project_assurance
+
+    architecture = Architecture.model_validate({
+        "mcu_present": True,
+        "rail_voltages": {"+3V3": 3.3, "GND": 0.0, "VBUS": 5.0},
+        "power_nets": ["+3V3", "GND", "VBUS"],
+        "inter_sheet_nets": [],
+        "sheets": [{"name": "MAIN", "stem": "MAIN", "function": "Qwiic controller"}],
+        "requirements": [
+            {"id": "mcu", "sheet": "MAIN", "role": "mcu_core",
+             "family": "esp32-s3-module", "exact_part": "ESP32-S3-MINI-1-N8",
+             "interfaces": ["i2c_controller", "usb_device"],
+             "ports": {"vdd": "+3V3", "gnd": "GND", "i2c_sda": "DATA", "i2c_scl": "CLOCK",
+                       "usb_dm": "USB_DM", "usb_dp": "USB_DP"}},
+            {"id": "usb", "sheet": "MAIN", "role": "connector",
+             "family": "usb-c-usb2-device", "exact_part": "USB-C-USB2-DEVICE",
+             "ports": {"vbus": "VBUS", "gnd": "GND", "usb_dm": "USB_DM", "usb_dp": "USB_DP"}},
+            {"id": "qwiic", "sheet": "MAIN", "role": "connector",
+             "family": "qwiic-i2c-connector", "parameters": {"pullup_policy": policy},
+             "ports": {"vcc": "+3V3", "ground": "GND", "sda": "DATA", "scl": "CLOCK"}},
+        ],
+    })
+    architecture = derive_qwiic_contracts(apply_architecture_recipe_resolution(architecture))
+    bom = BOM.model_validate(probe_architecture_construction({"architecture": architecture.model_dump()}))
+    state = ConversationState(architecture=architecture, bom=bom, wiring_complete=True)
+    (fact,) = [fact for fact in reviewed_interface_facts(state) if fact["kind"] == "qwiic"]
+    handling = "No dedicated Qwiic ESD protection; connect with power off under controlled handling."
+    notes = " ".join(fact["notes"])
+    assert "100 kHz and 400 pF total per line" in notes
+    assert "3 mA at 0.4 V" in notes
+    assert "temperature allowance" in notes
+    assert handling in fact["notes"]
+    if policy == "board":
+        assert architecture.i2c_bus_contracts[0].bias_owners[0] in notes
+        assert "combined equivalent resistance" in notes
+    else:
+        assert "External bias required on the assembled bus: pull up both SDA and SCL" in notes
+    assert f"{fact['ref']}: {handling}" in _reviewed_operating_notes(architecture, bom)
+    labels = [label for label in required_labels(state) if label.anchor.ref == fact["ref"]]
+    assert [label.text for label in labels] == ["I2C / QWIIC", ""]
+    assurance = _project_assurance(
+        status="done", derived={"wiring": "done"}, signals={"state": state.model_dump(mode="json")},
+    )
+    assert f"Qwiic {fact['ref']}: {handling}" in assurance["assumptions"]
+
+    broken_bom = bom.model_copy(deep=True)
+    controller_ref = next(part.ref for part in bom.parts if part.recipe_role == "mcu")
+    data_net = next(net for net in broken_bom.connections if net.net_name == "DATA")
+    data_net.endpoints = [endpoint for endpoint in data_net.endpoints if endpoint.ref != controller_ref]
+    broken = state.model_copy(update={"bom": broken_bom})
+    (broken_fact,) = [row for row in reviewed_interface_facts(broken) if row["kind"] == "qwiic"]
+    assert broken_fact["pins"] == fact["pins"]
+    assert not broken_fact["notes"]
+
+    # Pinout remains readable for old artifacts but no unproved ratings are shown.
+    legacy = state.model_copy(update={"architecture": architecture.model_copy(update={
+        "i2c_bus_contracts": [],
+    })})
+    (legacy_fact,) = [row for row in reviewed_interface_facts(legacy) if row["kind"] == "qwiic"]
+    assert legacy_fact["pins"] == fact["pins"]
+    assert not legacy_fact["notes"]
+    assurance = _project_assurance(
+        status="done", derived={"wiring": "done"}, signals={"state": legacy.model_dump(mode="json")},
+    )
+    assert any("Qwiic operating limits are unproven" in line for line in assurance["assumptions"])
 
 
 def test_r2r_bom_provenance_drives_wiring_from_the_same_artifact():
@@ -2611,6 +2743,113 @@ def test_a_stated_contact_count_sizes_the_header_the_circuit_only_partly_uses(re
     assert lower_requirement(
         requirement.model_copy(update={"obligations": [], "ports": {"pin1": "A", "pin2": "B"}})
     ).groups[0].symbol == "Connector_Generic:Conn_01x02"
+
+
+@pytest.mark.parametrize("exact_part", [None, "PM254V-11-08-H85"])
+def test_sparse_female_header_retains_ordered_physical_pads_and_inch_pitch(exact_part):
+    from pathlib import Path
+
+    import pcbnew
+
+    from kicraft.design.synthesis.footprint_library import load_footprint
+
+    requirement = CircuitRequirement(
+        id="light-header", sheet="MAIN", role="connector", family="pin-header",
+        exact_part=exact_part, parameters={"gender": "female", "pitch_mm": 2.54},
+        ports={"pin3": "GND", "pin1": "CONDITIONED", "pin2": "+5V"},
+        obligations=[
+            {"kind": "quantitative", "original_obligation_id": "header-width",
+             "quantity": "header pins", "relation": "equal", "value": 8, "unit": "pins"},
+            {"kind": "quantitative", "original_obligation_id": "header-pitch",
+             "quantity": "header pitch", "relation": "equal", "value": 0.1, "unit": "inch"},
+        ],
+    )
+    artifact = lower_requirement(requirement)
+    (group,) = artifact.groups
+    assert group.quantity == 1 and group.mpn.casefold() == "pm254v-11-08-h85"
+    assert {pin.pin: pin.net for pin in artifact.pins} == {
+        "1": "CONDITIONED", "2": "+5V", "3": "GND",
+    }
+    assert {pin.pin for pin in artifact.no_connects} == {"4", "5", "6", "7", "8"}
+    footprint, _ = load_footprint(pcbnew, *group.footprint.split(":"), project_root=Path("."))
+    pads = {pad.GetNumber(): pad.GetPosition() for pad in footprint.Pads()}
+    assert set(pads) == {str(pin) for pin in range(1, 9)}
+    assert sorted((
+        len({position.x for position in pads.values()}),
+        len({position.y for position in pads.values()}),
+    )) == [1, 8]
+    for pin in range(1, 8):
+        first, second = pads[str(pin)], pads[str(pin + 1)]
+        pitch = math.hypot(pcbnew.ToMM(second.x - first.x), pcbnew.ToMM(second.y - first.y))
+        assert pitch == pytest.approx(2.54)
+
+    if exact_part:
+        # The reviewed SKU has eight actual positions even if no width was requested
+        # or the requested width was only a lower bound.
+        minimum = requirement.obligations[0].model_copy(update={"relation": "minimum", "value": 6})
+        for obligations in ([], [minimum]):
+            fixed = lower_requirement(requirement.model_copy(update={"obligations": obligations}))
+            assert {pin.pin for pin in fixed.no_connects} == {"4", "5", "6", "7", "8"}
+
+
+@pytest.mark.parametrize(
+    ("relation", "count", "rows", "part", "last_pin", "expected"),
+    [
+        ("equal", 8, 1, None, 9, "pin9 exceeds"),
+        ("equal", 8, 1, "PM254V-11-08-H85", 9, "pin9 exceeds"),
+        ("equal", 6, 1, "PM254V-11-08-H85", 2, "needs exactly 6"),
+        ("equal", 8, 1, "PM254V-11-04-H85", 2, "needs exactly 8"),
+        ("equal", 7, 2, None, 2, "needs exactly 7"),
+        ("minimum", 6, 1, "PM254V-11-08-H85", 9, "pin9 is outside"),
+        ("minimum", 6, 1, None, 8, "Conn_01x08"),
+        ("minimum", 7, 2, None, 2, "Conn_02x04_Odd_Even"),
+    ],
+)
+def test_pin_header_position_limits_apply_to_the_physical_carrier(
+    relation, count, rows, part, last_pin, expected,
+):
+    requirement = CircuitRequirement(
+        id="header", sheet="MAIN", role="connector", family="pin-header", exact_part=part,
+        parameters={"rows": rows}, ports={"pin1": "SIGNAL", f"pin{last_pin}": "GND"},
+        obligations=[{
+            "kind": "quantitative", "original_obligation_id": "header-width",
+            "quantity": "header pins", "relation": relation, "value": count, "unit": "count",
+        }],
+    )
+    if expected.startswith("Conn_"):
+        artifact = lower_requirement(requirement)
+        assert artifact.groups[0].symbol == f"Connector_Generic:{expected}"
+        assert {pin.pin: pin.net for pin in artifact.pins} == {"1": "SIGNAL", str(last_pin): "GND"}
+        assert {pin.pin for pin in artifact.no_connects} == {str(n) for n in range(2, 9) if n != last_pin}
+    else:
+        diagnostic = lowerer_contract_diagnostic(requirement)
+        assert diagnostic is not None and expected in diagnostic.message
+
+
+@pytest.mark.parametrize("exact_part", [None, "PM254V-11-08-H85"])
+def test_pin_header_refuses_incompatible_retained_pitch(exact_part):
+    requirement = CircuitRequirement(
+        id="header", sheet="MAIN", role="connector", family="pin-header", exact_part=exact_part,
+        ports={"pin1": "SIGNAL", "pin2": "GND"},
+        obligations=[{
+            "kind": "quantitative", "original_obligation_id": "header-pitch",
+            "quantity": "header contact pitch", "relation": "equal", "value": 0.05, "unit": "in",
+        }],
+    )
+    diagnostic = lowerer_contract_diagnostic(requirement)
+    assert "0.05 in" in diagnostic.message and "2.54 mm" in diagnostic.message
+
+
+def test_pin_header_refuses_a_declared_remap_of_a_numbered_pad():
+    requirement = CircuitRequirement(
+        id="header", sheet="MAIN", role="connector", family="pin-header",
+        ports={"pin1": "SIGNAL", "pin2": "GND"},
+        declared_interface={"ports": [
+            {"key": "pin1", "pin": "2", "direction": "passive", "function": "signal"},
+            {"key": "pin2", "pin": "1", "direction": "passive", "function": "return"},
+        ]},
+    )
+    assert "pin1 means physical pad 1, not pad 2" in lowerer_contract_diagnostic(requirement).message
 
 
 def test_r2r_ladder_takes_its_published_output_spelling_with_the_expanded_bits():

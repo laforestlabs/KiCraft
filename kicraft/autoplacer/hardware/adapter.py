@@ -958,23 +958,19 @@ class KiCadAdapter:
         subprocess so that accumulated SWIG C++ objects from repeated calls
         cannot cause memory corruption or segfaults in the parent process.
         """
+        from kicraft.pcb_layers import preserve_usb_review_stamp
+
         if output_path:
             Path(output_path).parent.mkdir(parents=True, exist_ok=True)
-        if self.use_subprocess:
-            return self.stamp_subcircuit_board_subprocess(
+        stamp = self.stamp_subcircuit_board_subprocess if self.use_subprocess else self._stamp_subcircuit_board_inprocess
+        with preserve_usb_review_stamp(self.pcb_path, output_path or self.pcb_path, self.cfg):
+            return stamp(
                 state,
                 output_path,
                 clear_existing_tracks=clear_existing_tracks,
                 clear_existing_zones=clear_existing_zones,
                 remove_unmapped_footprints=remove_unmapped_footprints,
             )
-        return self._stamp_subcircuit_board_inprocess(
-            state,
-            output_path,
-            clear_existing_tracks=clear_existing_tracks,
-            clear_existing_zones=clear_existing_zones,
-            remove_unmapped_footprints=remove_unmapped_footprints,
-        )
 
     def stamp_subcircuit_board_subprocess(
         self,

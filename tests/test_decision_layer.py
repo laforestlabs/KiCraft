@@ -16,6 +16,7 @@ from kicraft.server.decision_layer import (
 )
 from kicraft.server.config import Settings
 from kicraft.server.spend_guard import SpendGuard
+from kicraft.server.stage_meter import StageMeter
 
 _CHOICE_PAYLOAD = {
     "model": "typesafe/jev-1.13-20260917",
@@ -397,3 +398,46 @@ def test_architecture_audit_records_actual_decision_model_and_budget_slot(monkey
     assert (receipt["meta"]["attempt"], receipt["meta"]["call_mode"], receipt["model"]) == (
         row["attempt"], row["call_mode"], row["model"]
     )
+
+
+def test_meter_counts_auxiliary_dispatches_and_keeps_drives_isolated(monkeypatch, tmp_path):
+    monkeypatch.setattr("kicraft.server.decision_layer._api_key", lambda: "k")
+    guard = SpendGuard(Settings(api_key="k", ledger_path=tmp_path / "ledger.db"))
+    session = _FakeSession(_FakeResponse({"answers": {}, "usage": {"cost": 1e-6}}))
+    events = []
+    outer = StageMeter(events.append)
+    inner = StageMeter()
+
+    def call(call_mode, reserve_call, http=session):
+        return decide(
+            {}, _questions()[:1], guard=guard, run_id="shared-run", stage="architecture",
+            call_mode=call_mode, reserve_call=reserve_call, session=http,
+        )
+
+    with outer.bind():
+        with pytest.raises(DecisionUnavailable, match="budget exhausted"):
+            call("draft_audit", lambda: False)
+        assert events == [] and session.calls == []
+        call("draft_audit", lambda: 4)
+        with inner.bind():
+            call("name_reconciliation", lambda: 1)
+        call("name_reconciliation", lambda: 5, _FakeSession(_FakeResponse({"answers": {}})))
+
+    assert [(e["audit_calls"], e["reconciliation_calls"]) for e in events] == [(1, 0), (1, 1)]
+    snapshot = outer.snapshot()
+    assert snapshot["drafts"] == 0 and snapshot["provider_ok"] is None
+    assert snapshot["first_draft_accepted"] is None
+    assert snapshot["cost_usd"] == pytest.approx(1e-6)
+    assert inner.snapshot()["cost_usd"] == pytest.approx(1e-6)
+    assert guard.spent_for_run("shared-run") == pytest.approx(2e-6)
+    assert snapshot["uncertain_exposure_usd"] == guard.status()["uncertain_exposure_usd"] > 0
+    assert inner.snapshot()["uncertain_exposure_usd"] == 0
+    with guard._conn() as conn:
+        rows = conn.execute(
+            "SELECT stage_drive_id, call_mode, attempt, cost_usd FROM stage_attempts ORDER BY rowid"
+        ).fetchall()
+    assert [tuple(row) for row in rows] == [
+        (outer.stage_drive_id, "draft_audit", 4, 1e-6),
+        (inner.stage_drive_id, "name_reconciliation", 1, 1e-6),
+        (outer.stage_drive_id, "name_reconciliation", 5, None),
+    ]

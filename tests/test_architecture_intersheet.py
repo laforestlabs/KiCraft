@@ -7,6 +7,8 @@ inter-sheet nets (the historical DTR/RTS->ESP32 and RESET/D0->PROTO defects)
 and architectures that silently omit functional blocks.
 """
 
+import pytest
+
 from kicraft.design.models import (
     Architecture,
     BlockConnection,
@@ -698,6 +700,195 @@ def test_direction_words_are_valid_net_names_when_explicitly_bound():
         ],
     )
     assert check_fs_connections_mapped(fs, arch).ok
+
+
+def _analog_crossing(net):
+    return InterSheetNet(
+        name=net, endpoints=[
+            SheetPin(sheet="SOURCE", direction="output"),
+            SheetPin(sheet="RECEIVER", direction="input"),
+        ],
+    )
+
+
+def _external_analog_case(*, same_sheet=False):
+    fs = _fs(
+        FunctionalBlock(name="HEADER", category="interface", purpose="Accept external signal"),
+        FunctionalBlock(name="BUFFER", category="process", purpose="Buffer external signal"),
+        connections=[BlockConnection(from_block="HEADER", to_block="BUFFER", signal_type="analog")],
+    )
+    receiver = "SOURCE" if same_sheet else "RECEIVER"
+    header = _requirement("header", "SOURCE", "HEADER", ports={"pin1": "SIGNAL", "pin2": "GND"})
+    follower = CircuitRequirement(
+        id="follower", sheet=receiver, role="analog_block", family="mcp6001-follower",
+        exact_part="MCP6001T-I/OT", functional_blocks=["BUFFER"],
+        ports={"input": "SIGNAL", "output": "BUFFERED", "feedback": "BUFFERED",
+               "vdd": "+5V", "gnd": "GND"},
+    )
+    arch = _arch(
+        [Sheet(name=name, stem=name, function=name) for name in dict.fromkeys(("SOURCE", receiver))],
+        [] if same_sheet else [_analog_crossing("SIGNAL")],
+        requirements=[header, follower],
+    )
+    arch.recipe_selections = [
+        RecipeSelection(
+            recipe="mcp6001-follower@1", instance="follower", sheets={"power": receiver},
+            requirement_ids=["follower"], port_bindings=dict(follower.ports),
+        )
+    ]
+    return fs, arch
+
+
+@pytest.mark.parametrize("same_sheet", (False, True))
+def test_external_analog_ingress_accepts_follower_input(same_sheet):
+    fs, arch = _external_analog_case(same_sheet=same_sheet)
+    result = check_fs_connections_mapped(fs, arch)
+    assert result.ok, result.offenders
+
+
+@pytest.mark.parametrize("fault", (
+    "output_only", "feedback_short", "missing_crossing", "power_rail", "reference_domain",
+    "fake_contact", "unrelated_source", "unrelated_receiver", "same_sheet_unrelated_receiver",
+))
+def test_external_analog_ingress_rejects_false_witnesses(fault):
+    fs, arch = _external_analog_case(same_sheet=fault == "same_sheet_unrelated_receiver")
+    header, follower = arch.requirements
+    selection, = arch.recipe_selections
+    if fault == "output_only":
+        header.ports["pin1"] = "BUFFERED"
+        arch.inter_sheet_nets = [_analog_crossing("BUFFERED")]
+    elif fault == "feedback_short":
+        follower.ports.update(output="SIGNAL", feedback="SIGNAL")
+        selection.port_bindings.update(output="SIGNAL", feedback="SIGNAL")
+    elif fault == "missing_crossing":
+        header.ports["pin2"] = "BUFFERED"
+        arch.inter_sheet_nets = [_analog_crossing("BUFFERED")]
+    elif fault == "power_rail":
+        arch.rail_voltages["SIGNAL"] = 5
+    elif fault == "reference_domain":
+        arch.requirements.append(CircuitRequirement(
+            id="reference", sheet="RECEIVER", role="analog_block", family="declared-analog",
+            functional_blocks=["BUFFER"], ports={"reference": "SIGNAL"},
+            declared_interface={"ports": [
+                {"key": "reference", "direction": "input", "function": "Reference",
+                 "reference_domain": "SIGNAL", "pin": "2"},
+            ]},
+        ))
+    elif fault == "fake_contact":
+        header.ports = {"input": "SIGNAL", "pin2": "GND"}
+    else:
+        witness, block = (header, "HEADER") if fault == "unrelated_source" else (follower, "BUFFER")
+        witness.functional_blocks = ["OTHER"]
+        fs.blocks.append(FunctionalBlock(name="OTHER", category="process", purpose="Unrelated"))
+        arch.requirements.append(_requirement("other", witness.sheet, block, ports={"stub": "GND"}))
+    result = check_fs_connections_mapped(fs, arch)
+    assert not result.ok
+    assert any("'HEADER'→'BUFFER' (analog) has no reviewed external analog ingress" in offender
+               for offender in result.offenders)
+
+
+def _conditioner(sensor_type="ambient-light"):
+    sensor_net = "LOAD_RETURN" if sensor_type == "current-sense" else "ONBOARD_SENSOR"
+    requirement = CircuitRequirement(
+        id="conditioner", sheet="RECEIVER", role="analog_block", family="analog-conditioner",
+        exact_part="MCP6002-I/SN", functional_blocks=["BUFFER"],
+        parameters={"channel_count": 1, "sensor_type": sensor_type, "analog_rail_v": 5.0,
+                    "trim": sensor_type == "ambient-light", "amplifier_exact_part": "MCP6002-I/SN"},
+        ports={"vplus": "+5V", "vminus": "GND", "analog_out_1": "BUFFERED",
+               "analog_out_return": "GND", "conditioned_1": "BUFFERED",
+               "sensor_1_signal": sensor_net, "sensor_1_return": "GND"},
+    )
+    if sensor_type == "current-sense":
+        requirement.ports.update(load_return_in_1=sensor_net, load_return_out_1="GND")
+    return requirement
+
+
+@pytest.mark.parametrize("other_port", ("analog_out_1", "sensor_1_signal"))
+def test_external_analog_ingress_rejects_onboard_conditioner_with_upstream_revision(other_port):
+    from kicraft.design.lowering import lower_requirement
+
+    fs, arch = _external_analog_case()
+    header = arch.requirements[0]
+    conditioner = _conditioner()
+    arch.requirements[1] = conditioner
+    arch.recipe_selections.clear()
+    # The otherwise real construction only exposes an output, and neither it
+    # nor the compiler-wired on-board sensor node can witness an external input.
+    assert lower_requirement(conditioner) is not None
+    header.ports["pin1"] = conditioner.ports[other_port]
+    arch.inter_sheet_nets = [_analog_crossing(header.ports["pin1"])]
+    fs.connections.append(BlockConnection(from_block="BUFFER", to_block="HEADER", signal_type="analog"))
+    result = check_fs_connections_mapped(fs, arch)
+    assert not result.ok
+    offender, = result.offenders
+    assert "'HEADER'→'BUFFER'" in offender and "revise the upstream functional spec" in offender
+
+
+def test_external_analog_ingress_accepts_allocated_adc_not_generic_gpio():
+    from kicraft.design.recipes import apply_architecture_recipe_resolution
+
+    fs, arch = _external_analog_case()
+    arch.recipe_selections.clear()
+    arch.power_nets = ["+3V3", "GND"]
+    arch.rail_voltages = {"+3V3": 3.3, "GND": 0.0}
+    arch.requirements[1] = CircuitRequirement(
+        id="mcu", sheet="RECEIVER", role="mcu_core", family="stm32g0", exact_part="STM32G030K6T6",
+        interfaces=["adc"], functional_blocks=["BUFFER"],
+        ports={"vdd": "+3V3", "gnd": "GND", "adc_0": "SIGNAL"},
+    )
+    resolved = apply_architecture_recipe_resolution(arch, {"goal": "Digitize an external signal"})
+    result = check_fs_connections_mapped(fs, resolved)
+    assert result.ok, result.offenders
+    for selection in resolved.recipe_selections:
+        for allocation in selection.pin_allocations:
+            if allocation.net == "SIGNAL":
+                allocation.capability = "input"
+    assert not check_fs_connections_mapped(fs, resolved).ok
+
+
+def test_external_analog_ingress_accepts_a_declared_signal_input_not_just_a_port_name():
+    fs, arch = _external_analog_case()
+    arch.recipe_selections.clear()
+    requirement = arch.requirements[1] = CircuitRequirement(
+        id="receiver", sheet="RECEIVER", role="analog_block", family="declared-analog",
+        functional_blocks=["BUFFER"], ports={"input": "SIGNAL"},
+        declared_interface={"ports": [
+            {"key": "input", "direction": "input", "function": "Analog signal input", "pin": "3"},
+        ]},
+    )
+    result = check_fs_connections_mapped(fs, arch)
+    assert result.ok, result.offenders
+    requirement.declared_interface = None
+    assert not check_fs_connections_mapped(fs, arch).ok
+
+
+def test_external_analog_ingress_preserves_passive_rc_input():
+    fs, arch = _external_analog_case()
+    arch.recipe_selections.clear()
+    arch.requirements[0] = CircuitRequirement(
+        id="bnc", sheet="SOURCE", role="connector", family="bnc-connector",
+        functional_blocks=["HEADER"], ports={"signal": "SIGNAL", "gnd": "GND"},
+    )
+    arch.requirements[1] = CircuitRequirement(
+        id="filter", sheet="RECEIVER", role="analog_block", family="rc-lowpass",
+        functional_blocks=["BUFFER"], ports={"input": "SIGNAL", "output": "FILTERED", "gnd": "GND"},
+        parameters={"resistance_ohm": 10_000, "cutoff_hz": 1591.5},
+    )
+    result = check_fs_connections_mapped(fs, arch)
+    assert result.ok, result.offenders
+
+
+def test_external_analog_ingress_allows_passive_current_sense_shunt_contact():
+    fs, arch = _external_analog_case()
+    arch.recipe_selections.clear()
+    arch.requirements[0].ports["pin1"] = "LOAD_RETURN"
+    arch.requirements[1] = _conditioner("current-sense")
+    arch.inter_sheet_nets = [InterSheetNet(name="LOAD_RETURN", endpoints=[
+        SheetPin(sheet="SOURCE", direction="passive"),
+        SheetPin(sheet="RECEIVER", direction="passive"),
+    ])]
+    result = check_fs_connections_mapped(fs, arch)
+    assert result.ok, result.offenders
 
 
 def _measurement_case():

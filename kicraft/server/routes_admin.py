@@ -18,12 +18,14 @@ import os
 import re
 import subprocess
 import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import quote
 
 from nicegui import ui
 
 from kicraft.cli.artifact_paths import LEAF_ROUTED, artifact_root
+from kicraft.cli.web_cost_report import STAGE_YIELD_FIELDS, load_stage_runs, summarize_stage_runs
 
 from . import billing
 from . import routing_config
@@ -2663,11 +2665,14 @@ def admin_overview_page():
         ledger_by_day = _guard.spent_by_day(30)
         stage_attempt_rows = _guard.stage_attempt_aggregates(30)
         stage_diagnostic_rows = _guard.stage_diagnostic_aggregates(30)
+        cutoff = (datetime.now(timezone.utc) - timedelta(days=30)).isoformat()
+        stage_run_rows = summarize_stage_runs(load_stage_runs(_guard.path, since=cutoff))
     except Exception:
         ledger_total = None
         ledger_by_day = store.spend_per_day(30)
         stage_attempt_rows = []
         stage_diagnostic_rows = []
+        stage_run_rows = {}
     ui.dark_mode().enable()
     ui.query("body").style("background:var(--kc-bg)")
     _admin_header("overview")
@@ -2753,6 +2758,42 @@ def admin_overview_page():
         ui.label("LLM stage reliability (30d, redacted)").classes(
             "text-base font-semibold text-white mt-2"
         )
+        if stage_run_rows:
+            ui.table(
+                columns=[
+                    {"name": name, "label": label, "field": name}
+                    for name, label in (
+                        ("stage", "Stage"), ("n", "Drives"), ("drafts", "Drafts"),
+                        ("repair_attempts", "Repairs"), ("audit_calls", "Audits"),
+                        ("reconciliation_calls", "Reconciliation"),
+                        ("provider_ok", "Provider completion"),
+                        ("first_draft_accepted", "First draft accepted"),
+                        ("reader_contract_clean", "Reader-contract clean"),
+                        ("cost", "Settled spend"), ("uncertain_exposure_usd", "Uncertain exposure"),
+                    )
+                ],
+                rows=[
+                    {
+                        **counts,
+                        "stage": stage,
+                        "cost": f"${counts['cost']:.6f}",
+                        "uncertain_exposure_usd": (
+                            "—" if counts["uncertain_exposure_usd"] is None
+                            else f"${counts['uncertain_exposure_usd']:.6f}"
+                        ),
+                        **{
+                            field: (
+                                f"{counts[field]['numerator']}/{counts[field]['denominator']}"
+                                if counts[field]["denominator"] else "—"
+                            )
+                            for field in STAGE_YIELD_FIELDS
+                        },
+                    }
+                    for stage, counts in sorted(stage_run_rows.items())
+                ],
+                row_key="stage",
+            ).classes("w-full").props("dark dense flat")
+        ui.label("Provider POST and diagnostic trace (not draft counts)").classes("text-xs")
         with ui.row().classes("w-full flex-wrap gap-4"):
             with ui.card().classes("flex-1").style(_admin_card_style()):
                 ui.table(
@@ -2762,7 +2803,7 @@ def admin_overview_page():
                         {"name": "provider", "label": "Provider", "field": "provider"},
                         {"name": "outcome", "label": "Outcome", "field": "outcome"},
                         {"name": "error_code", "label": "Code", "field": "error_code"},
-                        {"name": "attempts", "label": "N", "field": "attempts"},
+                        {"name": "attempts", "label": "Trace rows", "field": "attempts"},
                         {"name": "cost_usd", "label": "Cost", "field": "cost_usd"},
                         {"name": "avg_wall_s", "label": "Avg s", "field": "avg_wall_s"},
                     ],

@@ -67,8 +67,7 @@ while burning 900–1300 s/round.
 (`local_solver_config`), grid branch in
 `kicraft/autoplacer/brain/placement_solver.py:405-470`, search itself in
 `kicraft/autoplacer/brain/leaf_grid_assignment.py`.
-Context: `docs/plans/placement-reconsider-connectivity-first-handoff.md` (the handoff already
-says "needs assignment-search tuning").
+The assignment search still needed tuning.
 
 **Fix.** Fix at the source — tune the assignment search, don't mask:
 1. Score-guard the search: never return an assignment whose connectivity/legality score is

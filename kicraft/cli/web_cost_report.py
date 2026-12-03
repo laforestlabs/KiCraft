@@ -41,6 +41,13 @@ DEFAULT_LEDGER = Path.home() / ".kicraft" / "spend_ledger.db"
 DEFAULT_SPIKE_THRESHOLD = 0.50
 _GAP_SECONDS = 300  # legacy rows (no run_id): a >5min gap starts a new run
 
+STAGE_COUNT_FIELDS = ("drafts", "repair_attempts", "audit_calls", "reconciliation_calls")
+STAGE_YIELD_FIELDS = ("provider_ok", "first_draft_accepted", "reader_contract_clean")
+STAGE_METRIC_FIELDS = (
+    "stage_drive_id", "execution_source", *STAGE_COUNT_FIELDS, *STAGE_YIELD_FIELDS,
+    "uncertain_exposure_usd",
+)
+
 
 def _parse_meta(meta) -> dict:
     """A ledger ``meta`` cell -> dict. JSON object as-is; bare string -> {phase}."""
@@ -222,28 +229,24 @@ def format_report(summary, by="run") -> str:
 
 
 def load_stage_runs(db_path, since=None) -> list[dict]:
-    """Per-stage resource rows from the ledger's ``stage_runs`` table (a stage's
-    wall_s/cpu_s/rounds/tool_calls/cost, one row per completed stage). Older
-    ledgers predate the table -> returns []; ledgers that predate the
-    ``failure_kind`` column return rows with ``failure_kind`` unset (legacy
-    rows stay readable as unclassified)."""
+    """Load per-drive resources, including non-terminal drives (``ok=None``).
+
+    Optional columns absent from an old ledger read as unknown, not zeros.
+    """
     conn = sqlite3.connect(str(db_path))
     try:
         cols = {r[1] for r in conn.execute("PRAGMA table_info(stage_runs)")}
         if not cols:  # no stage_runs table on this ledger
             return []
-        optional = [
-            name
-            for name in (
-                "failure_kind",
-                "emitted_collection_count",
-                "expanded_component_count",
-                "work_units",
-                "reused_work_units",
-                "aggregate_repair_rounds",
-            )
-            if name in cols
-        ]
+        optional = (
+            "failure_kind",
+            "emitted_collection_count",
+            "expanded_component_count",
+            "work_units",
+            "reused_work_units",
+            "aggregate_repair_rounds",
+            *STAGE_METRIC_FIELDS,
+        )
         base = [
             "ts",
             "run_id",
@@ -256,27 +259,20 @@ def load_stage_runs(db_path, since=None) -> list[dict]:
             "cpu_s",
             "cost_usd",
         ]
-        q = f"SELECT {', '.join(base + optional)} FROM stage_runs"
+        projection = base + [name if name in cols else f"NULL AS {name}" for name in optional]
+        q = f"SELECT {', '.join(projection)} FROM stage_runs"
         params: tuple = ()
         if since:
             q += " WHERE ts >= ?"
             params = (since,)
-        q += " ORDER BY ts"
+        q += " ORDER BY ts, id"
         rows = []
         for values in conn.execute(q, params).fetchall():
-            row = dict(zip(base + optional, values))
-            rows.append(
-                {
-                    **row,
-                    "ok": bool(row["ok"]),
-                    "failure_kind": row.get("failure_kind"),
-                    "emitted_collection_count": row.get("emitted_collection_count"),
-                    "expanded_component_count": row.get("expanded_component_count"),
-                    "work_units": row.get("work_units"),
-                    "reused_work_units": row.get("reused_work_units"),
-                    "aggregate_repair_rounds": row.get("aggregate_repair_rounds"),
-                }
-            )
+            row = dict(zip((*base, *optional), values, strict=True))
+            for field in ("ok", *STAGE_YIELD_FIELDS):
+                if row[field] is not None:
+                    row[field] = bool(row[field])
+            rows.append(row)
         return rows
     except sqlite3.OperationalError:  # no stage_runs table on this ledger
         return []
@@ -296,6 +292,7 @@ def load_stage_attempts(db_path, since=None) -> list[dict]:
             for name in (
                 "ts",
                 "run_id",
+                "stage_drive_id",
                 "stage",
                 "attempt",
                 "call_mode",
@@ -304,6 +301,8 @@ def load_stage_attempts(db_path, since=None) -> list[dict]:
                 "finish_reason",
                 "outcome",
                 "http_status",
+                "stream_error_code",
+                "reasoning_mode",
                 "error_code",
                 "request_id",
                 "wall_s",
@@ -333,6 +332,7 @@ def load_stage_attempts(db_path, since=None) -> list[dict]:
         rows = []
         for values in conn.execute(query, params):
             row = dict(zip(selected, values))
+            row.setdefault("stage_drive_id", None)
             for field in ("diagnostic_codes", "commit_gate_codes"):
                 try:
                     row[field] = json.loads(row.get(field) or "[]")
@@ -406,7 +406,7 @@ def summarize_stage_attempts(rows: list[dict]) -> dict:
             bucket["occurrences"] += 1
             bucket["cost"] += cost
         unit_id = row.get("unit_id")
-        if unit_id and mode != "deterministic_commit":
+        if unit_id and mode != "deterministic_commit" and row.get("candidate_retained") is not None:
             aggregate_round = row.get("aggregate_round")
             unit_attempt = int(row.get("unit_attempt") or 1)
             if aggregate_round is not None:
@@ -441,7 +441,7 @@ def summarize_stage_attempts(rows: list[dict]) -> dict:
 def format_stage_attempts(summary: dict) -> str:
     if not summary.get("by_full_dimension"):
         return ""
-    out = ["", "  " + "-" * 68, "  Paid attempts by stage/profile:"]
+    out = ["", "  " + "-" * 68, "  Provider POST trace by stage/profile:"]
     for key, bucket in sorted(
         summary["by_stage_profile"].items(),
         key=lambda item: (-item[1]["cost"], item[0]),
@@ -454,7 +454,7 @@ def format_stage_attempts(summary: dict) -> str:
                 f"    {gate:<20} ${bucket['cost']:>8.4f}  "
                 f"{bucket['rejections']:>4} rejects  {bucket['repair_calls']:>4} repairs"
             )
-    out.append("  Paid attempts by terminal outcome:")
+    out.append("  Provider POST trace by outcome:")
     for key, bucket in sorted(
         summary["by_terminal_outcome"].items(),
         key=lambda item: (-item[1]["cost"], item[0]),
@@ -481,12 +481,11 @@ def format_stage_attempts(summary: dict) -> str:
 
 
 def summarize_stage_runs(rows) -> dict:
-    """Aggregate stage_runs into per-stage {n, wall_s, cpu_s, cost, rounds,
-    tool_calls, attempts, fails, failure_kinds}. This is the resource breakdown
-    that lets you see which stages burn wall time vs CPU vs LLM tokens side by
-    side, plus the terminal failure-kind distribution (why stages fail:
-    invalid_json vs truncated_json vs commit_rejected vs ...). Legacy rows
-    without a failure_kind contribute to fails but not to any kind bucket."""
+    """Aggregate resource usage and yield from observed facts only.
+
+    Historical generic attempts do not describe design drafts. Non-terminal
+    drives still contribute resources but not terminal success/failure.
+    """
     agg: dict[str, dict] = {}
     for r in rows:
         s = agg.setdefault(
@@ -498,7 +497,13 @@ def summarize_stage_runs(rows) -> dict:
                 "cost": 0.0,
                 "rounds": 0,
                 "tool_calls": 0,
-                "attempts": 0,
+                **dict.fromkeys((*STAGE_COUNT_FIELDS, "uncertain_exposure_usd")),
+                **{
+                    field: {"numerator": 0, "denominator": 0}
+                    for field in STAGE_YIELD_FIELDS
+                },
+                "execution_sources": {},
+                "terminal": 0,
                 "fails": 0,
                 "failure_kinds": {},
             },
@@ -509,8 +514,19 @@ def summarize_stage_runs(rows) -> dict:
         s["cost"] += r["cost_usd"] or 0.0
         s["rounds"] += r["rounds"] or 0
         s["tool_calls"] += r["tool_calls"] or 0
-        s["attempts"] += r["attempts"] or 0
-        if not r["ok"]:
+        for field in (*STAGE_COUNT_FIELDS, "uncertain_exposure_usd"):
+            if r.get(field) is not None:
+                s[field] = (s[field] or 0) + r[field]
+        for field in STAGE_YIELD_FIELDS:
+            if isinstance(r.get(field), bool):
+                s[field]["numerator"] += int(r[field])
+                s[field]["denominator"] += 1
+        source = r.get("execution_source")
+        if source is not None:
+            s["execution_sources"][source] = s["execution_sources"].get(source, 0) + 1
+        if r["ok"] is not None:
+            s["terminal"] += 1
+        if r["ok"] is False:
             s["fails"] += 1
             kind = r.get("failure_kind")
             if kind:
@@ -549,6 +565,19 @@ def format_stage_runs(rows) -> str:
                 "", cpu_pct, (s["wall_s"] / s["n"]) if s["n"] else 0.0
             )
         )
+        if s["drafts"] is not None:
+            counts = "  ".join(f"{name}={s[name]}" for name in STAGE_COUNT_FIELDS)
+            sources = ", ".join(f"{k}={v}" for k, v in sorted(s["execution_sources"].items()))
+            out.append(f"      {counts}  ({sources})")
+            out.append(
+                "      " + "  ".join(
+                    f"{name}={s[name]['numerator']}/{s[name]['denominator']}"
+                    if s[name]["denominator"] else f"{name}=n/a"
+                    for name in STAGE_YIELD_FIELDS
+                )
+            )
+            if s["uncertain_exposure_usd"] is not None:
+                out.append(f"      uncertain exposure: ${s['uncertain_exposure_usd']:.6f}")
         kinds = s["failure_kinds"]
         if kinds:
             out.append(
@@ -598,15 +627,15 @@ def main(argv=None) -> int:
         print(f"error: ledger not found: {args.ledger}", file=sys.stderr)
         return 2
     rows = load_rows(args.ledger, since=args.since)
-    if not rows:
-        print(
-            "no spend rows found" + (f" since {args.since}" if args.since else ""), file=sys.stderr
-        )
+    stage_runs = load_stage_runs(args.ledger, since=args.since)
+    attempt_rows = load_stage_attempts(args.ledger, since=args.since)
+    if not (rows or stage_runs or attempt_rows):
+        print("no spend or stage rows found" + (f" since {args.since}" if args.since else ""),
+              file=sys.stderr)
         return 0
     summary = summarize(rows, spike_threshold=args.spike_threshold)
-    stage_runs = load_stage_runs(args.ledger, since=args.since)
     summary["stage_runs"] = summarize_stage_runs(stage_runs)
-    stage_attempts = summarize_stage_attempts(load_stage_attempts(args.ledger, since=args.since))
+    stage_attempts = summarize_stage_attempts(attempt_rows)
     summary["stage_attempts"] = stage_attempts
     if args.json:
         print(json.dumps(summary, indent=2, default=str))

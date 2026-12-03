@@ -232,6 +232,44 @@ def _plane_layers(layer_ids: dict[str, int], layers: tuple[str, ...]) -> tuple[s
     return tuple(dict.fromkeys([*layers, *inner]))
 
 
+_USB_POUR_ONLY_PREFIX = "kicraft-usb-front-pour-clearance:"
+
+
+def _review_usb_fill_frame(board, cfg):
+    """Recreate pour-only F.Cu clearance in the final native coordinate frame."""
+    from kicraft.autoplacer.hardware.keepout_extract import review_esp_antenna_keepout
+
+    review_esp_antenna_keepout(board)
+    for zone in list(board.Zones()):
+        if zone.GetIsRuleArea() and zone.GetZoneName().startswith(_USB_POUR_ONLY_PREFIX):
+            board.Delete(zone)
+    nets = {segment[key] for row in cfg.get("usb_routing_contracts", ())
+            for segment in row["segments"] for key in ("positive_net", "negative_net")}
+    if not nets:
+        return
+    union = pcbnew.SHAPE_POLY_SET()
+    for track in board.GetTracks():
+        if (isinstance(track, (pcbnew.PCB_VIA, pcbnew.PCB_ARC)) or track.GetLayer() != pcbnew.F_Cu
+                or track.GetNetname() not in nets):
+            continue
+        capsule = pcbnew.SHAPE_POLY_SET()
+        track.TransformShapeToPolygon(capsule, pcbnew.F_Cu, pcbnew.FromMM(0.360),
+                                      pcbnew.FromMM(0.002), pcbnew.ERROR_OUTSIDE)
+        union.BooleanAdd(capsule)
+    for index in range(union.OutlineCount()):
+        zone = pcbnew.ZONE(board)
+        zone.SetZoneName(f"{_USB_POUR_ONLY_PREFIX}{index}")
+        zone.SetLayer(pcbnew.F_Cu)
+        zone.SetIsRuleArea(True)
+        zone.SetDoNotAllowCopperPour(True)
+        zone.SetDoNotAllowTracks(False)
+        zone.SetDoNotAllowVias(False)
+        zone.SetDoNotAllowPads(False)
+        zone.SetDoNotAllowFootprints(False)
+        zone.AddPolygon(union.Outline(index))
+        board.Add(zone)
+
+
 _THERMAL_ZONE_PREFIX = "kicraft-thermal-ground:"
 
 
@@ -394,10 +432,23 @@ def pour_gnd_planes(
     A board with inner copper layers also gets the GND plane on those layers.
     """
     cfg = cfg or {}
+    from kicraft.pcb_layers import USB_FOUR_LAYER_PROFILE, preserve_usb_review_stamp
+
+    if cfg.get("usb_stack_profile") == USB_FOUR_LAYER_PROFILE:
+        with preserve_usb_review_stamp(pcb_path, pcb_path, cfg):
+            return _pour_gnd_planes(pcb_path, cfg, layers, four_layer_review=True)
+    return _pour_gnd_planes(pcb_path, cfg, layers)
+
+
+def _pour_gnd_planes(
+    pcb_path: str, cfg: dict[str, Any], layers: tuple[str, ...], *, four_layer_review: bool = False,
+) -> dict[str, Any]:
     gnd_name = cfg.get("gnd_zone_net", "GND")
     if not gnd_name:
         return {"zones": 0}
     board = pcbnew.LoadBoard(pcb_path)
+    if four_layer_review:
+        _review_usb_fill_frame(board, cfg)
     from kicraft.autoplacer.hardware.history_geometry import capture_board
     capture_board(board, phase="ground_plane_input")
     gnd_net = board.GetNetInfo().GetNetItem(gnd_name)
@@ -411,6 +462,18 @@ def pour_gnd_planes(
     y2 = rect.GetY() + rect.GetHeight() - margin
     layer_ids = _copper_layer_ids(board)
     layers = _plane_layers(layer_ids, tuple(layers))
+    if four_layer_review:
+        references = {row["reference_net"] for row in cfg.get("usb_routing_contracts", ())}
+        if len(references) != 1:
+            raise ValueError("four-layer USB review requires one shared reference")
+        reference = next(iter(references))
+        if gnd_name != reference:
+            layers = tuple(name for name in layers if name in ("F.Cu", "B.Cu"))
+        for zone in board.Zones():
+            if not zone.GetIsRuleArea() and zone.GetNetname() != reference and any(
+                zone.IsOnLayer(layer_ids[name]) for name in ("In1.Cu", "In2.Cu")
+            ):
+                raise ValueError("non-reference pour occupies a reserved USB review plane")
 
     zones = 0
     for lname in layers:
@@ -434,6 +497,8 @@ def pour_gnd_planes(
             zone.SetIsRuleArea(False)
             zone.SetMinThickness(pcbnew.FromMM(float(cfg.get("zone_min_thickness_mm", 0.25))))
             _apply_gnd_pad_connection(zone, cfg)
+            if four_layer_review and lname in ("In1.Cu", "In2.Cu"):
+                zone.SetPadConnection(pcbnew.ZONE_CONNECTION_FULL)
             zone.SetAssignedPriority(0)
             board.Add(zone)
             try:
@@ -578,6 +643,10 @@ def _pour_power_planes(
         return summary
 
     board = pcbnew.LoadBoard(pcb_path)
+    from kicraft.pcb_layers import USB_FOUR_LAYER_PROFILE
+
+    if cfg.get("usb_stack_profile") == USB_FOUR_LAYER_PROFILE and set(layers) - {"F.Cu", "B.Cu"}:
+        raise ValueError("power pours cannot occupy four-layer USB review reference planes")
     from kicraft.autoplacer.hardware.history_geometry import capture_board
     capture_board(board, phase="power_plane_input")
     power_nets = _detect_power_nets(board, cfg)

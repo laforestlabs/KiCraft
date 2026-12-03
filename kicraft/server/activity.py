@@ -36,11 +36,12 @@ from functools import lru_cache
 # Event taxonomy
 # --------------------------------------------------------------------------- #
 
-#: Execution-provenance kinds: which recipe / work unit produced a candidate.
+#: Execution provenance: recipe selection, work units and measured local work.
 #: Defined once here; web.py and stagetabs.py both import it (they used to
 #: carry byte-identical duplicates that could drift apart).
 PROVENANCE_EVENT_KINDS = frozenset(
-    {"recipe_selected", "work_unit_plan", "work_unit_attempt", "work_unit_done"}
+    {"recipe_selected", "work_unit_plan", "work_unit_attempt", "work_unit_done", "local_work",
+     "provider_dispatch", "stage_usage"}
 )
 
 #: The explicit structural subset journaled to ``provenance.jsonl`` WHILE a run
@@ -68,6 +69,7 @@ DURABLE_ACTIVITY_KINDS = frozenset(
         "queue",
         "build_log",
         "build_done",
+        "recovery_action",
         "run_error",
     }
 )
@@ -217,6 +219,64 @@ def stage_activity(stage: str | None) -> str:
     return _STAGE_ACTIVITY.get(str(stage), f"Working on {stage_label(stage)}")
 
 
+_LOCAL_WORK_LABELS = {
+    "unit_planning": "Planning work units",
+    "unit_construction": "Constructing work unit",
+    "unit_validation": "Validating work unit",
+    "unit_aggregation": "Combining work units",
+    "semantic_validation": "Checking design semantics",
+    "bom_identity": "Checking BOM part identities",
+    "bom_sourcing": "Checking catalog and retail sourcing",
+    "bom_persist": "Saving BOM and sourcing evidence",
+}
+
+
+def local_work_key(event: dict) -> tuple[str, str, str | None] | None:
+    stage, step, unit = event.get("stage"), event.get("step"), event.get("unit_id")
+    if not isinstance(stage, str) or not isinstance(step, str) or step not in _LOCAL_WORK_LABELS:
+        return None
+    if unit is not None and not isinstance(unit, str):
+        return None
+    if event.get("phase") not in ("start", "done", "failed"):
+        return None
+    return stage, step, unit
+
+
+def local_work_text(event: dict) -> str:
+    key = local_work_key(event)
+    if key is None:
+        return ""
+    _, step, unit = key
+    label = _LOCAL_WORK_LABELS[step]
+    if unit:
+        label += f" · {unit}"
+    phase = event["phase"]
+    if phase == "start":
+        return f"Working locally: {label}"
+    elapsed = event.get("elapsed_s")
+    duration = f" · {elapsed:.2f}s" if type(elapsed) in (int, float) and 0 <= elapsed < 1e12 else ""
+    return f"{label} · {phase}{duration}"
+
+
+def stage_measurement_label(row: dict) -> str:
+    if not row.get("stage_drive_id") or type(row.get("drafts")) is not int:
+        return ""
+    source = {"deterministic": "Deterministic", "manual": "Manual", "reused": "Reused",
+              "mixed": "Mixed", "not_started": "No provider work"}.get(row.get("execution_source"))
+    parts = [source] if source else []
+    for key, label in (("drafts", "draft"), ("repair_attempts", "repair"),
+                       ("audit_calls", "audit"), ("reconciliation_calls", "reconciliation")):
+        value = row.get(key)
+        if type(value) is int and value >= 0:
+            parts.append(f"{value} {label}{'s' if value != 1 else ''}")
+    return " · ".join(parts)
+
+
+def active_local_work_text(activity: dict) -> str:
+    active = activity.get("local_work")
+    return local_work_text(active[next(reversed(active))]) if active else ""
+
+
 def build_substage(text: str) -> str | None:
     """Which build sub-phase a ``[build] N/5`` log line belongs to.
 
@@ -308,6 +368,10 @@ def _truncate_at_word(text: str, limit: int) -> str:
 _MAX_TOOLS = 200
 _MAX_ISSUES = 50
 _ISSUE_SEVERITIES = ("error", "warning", "info")
+_USB_DIAGNOSTIC_CODES = frozenset({
+    "usb_contract_binding_mismatch", "incomplete_usb_edge",
+    "usb_contract_compiler_invariant", "usb_contract_rebuild_required",
+})
 
 
 def blank_activity() -> dict:
@@ -326,6 +390,7 @@ def blank_activity() -> dict:
         "tools": [],
         "planned_units": set(),
         "completed_units": set(),
+        "local_work": {},
         "queue": None,
         "build_attempt": None,
     }
@@ -340,7 +405,8 @@ def reduce_activity(previous: dict | None, event: dict) -> dict:
 
     Returns an activity with ``run_id``, ``mode``, ``stage``, ``phase_status``,
     ``started_at``, ``last_event_at``, ``last_activity``, ``failure``,
-    ``issues``, ``tools``, ``planned_units`` / ``completed_units`` id sets, and
+    ``issues``, ``tools``, ``planned_units`` / ``completed_units`` id sets,
+    the active ``local_work`` scopes (independent of the last activity sentence), and
     the last observed ``queue`` / ``build_attempt`` facts. Unknown event kinds
     update only the freshness timestamp: an unrecognized event can never change
     the run's outcome.
@@ -365,15 +431,39 @@ def reduce_activity(previous: dict | None, event: dict) -> dict:
             started_at=event.get("ts") or now_iso(),
             finished_at=None,
             failure=None,
+            issues=[],
             last_activity="Starting the design run",
             planned_units=set(),
             completed_units=set(),
+            local_work={},
         )
         return act
 
     if event.get("run_id") and not act.get("run_id"):
         act["run_id"] = event.get("run_id")
     stage = event.get("stage")
+    if kind == "local_work":
+        if key := local_work_key(event):
+            active = dict(act.get("local_work") or {})
+            if event["phase"] == "start":
+                active[key] = event
+                if not act.get("stage"):
+                    act["stage"] = stage
+            else:
+                active.pop(key, None)
+                if stage == act.get("stage"):
+                    act["last_activity"] = local_work_text(event)
+            act["local_work"] = active
+        return act
+
+    if kind in ("stage_start", "stage_done", "question", "run_error", "run_finished"):
+        active = act.get("local_work")
+        if active:
+            act["local_work"] = (
+                {} if kind in ("run_error", "run_finished") else
+                {key: row for key, row in active.items() if key[0] != (stage or act.get("stage"))}
+            )
+
     if stage and stage != act.get("stage"):
         act.update(stage=stage, planned_units=set(), completed_units=set())
 
@@ -391,9 +481,22 @@ def reduce_activity(previous: dict | None, event: dict) -> dict:
         if event.get("stage"):
             act["stage"] = event.get("stage")
         failure_kind = event.get("failure_kind")
-        if status == "review_required":
+        typed_failure = build_failure_from_event(event)
+        prior_failure = act.get("failure") or {}
+        if (not typed_failure and status == "failed"
+                and failure_kind == prior_failure.get("kind")
+                and event.get("stage") == prior_failure.get("stage")
+                and is_usb_diagnostic(prior_failure.get("diagnostic"))):
+            typed_failure = prior_failure
+        if typed_failure:
+            _set_build_failure(act, typed_failure)
+        elif status in ("ok", "review_required", "awaiting_input"):
+            _clear_build_failure(act)
             act["failure"] = None
-        elif (status and status != "ok") or failure_kind:
+        elif status or failure_kind:
+            # A later abort must not inherit an older build's diagnostic.
+            if is_usb_diagnostic((act.get("failure") or {}).get("diagnostic")):
+                _clear_build_failure(act)
             # The cause a structured event already recorded ("BOM failed")
             # outranks whatever the activity line holds at that moment: the last
             # line can be a driver's raw stdout dump, which is not a cause. Only
@@ -429,12 +532,24 @@ def reduce_activity(previous: dict | None, event: dict) -> dict:
         if (act.get("failure") or {}).get("stage") == stage:
             act["failure"] = None
         act["phase_status"] = "running"
+        if event.get("stage_drive_id"):
+            act["last_activity"] = "Preparing locally"
+            return act
         act["last_activity"] = stage_activity(stage)
+        return act
+
+    if kind in {"provider_dispatch", "stage_usage"}:
+        if label := stage_measurement_label(event):
+            act.setdefault("stage_measurements", {})[stage] = label
+            if kind == "provider_dispatch":
+                act["last_activity"] = ("Provider dispatch · " if event.get("drafts") else "Independent provider check · ") + label
         return act
 
     if kind == "stage_done":
         ok = bool(event.get("ok"))
         stage = act.get("stage")
+        if label := stage_measurement_label(event):
+            act.setdefault("stage_measurements", {})[stage] = label
         act["issues"] = [i for i in act["issues"] if i.get("stage") != stage]
         if (act.get("failure") or {}).get("stage") == stage:
             act["failure"] = None
@@ -460,6 +575,7 @@ def reduce_activity(previous: dict | None, event: dict) -> dict:
             act["last_activity"] = act["failure"]["message"]
             if not findings:
                 detail = (human_failure_text(event.get("schema_error"))
+                          or human_failure_text(event.get("error"))
                           or human_failure_text(event.get("errors"))
                           or act["failure"]["message"])
                 findings = [{"severity": "error", "stage": stage,
@@ -502,6 +618,7 @@ def reduce_activity(previous: dict | None, event: dict) -> dict:
         return act
 
     if kind == "run_error":
+        _clear_build_failure(act)
         failure_kind = str(event.get("failure_kind") or "run_error")
         message = str(event.get("message") or _humanize_kind(failure_kind))
         act["phase_status"] = "failed"
@@ -527,6 +644,7 @@ def reduce_activity(previous: dict | None, event: dict) -> dict:
         return act
 
     if kind == "build_start":
+        _clear_build_failure(act)
         act["phase_status"] = "running"
         act["build_attempt"] = {
             "job_id": event.get("job_id"),
@@ -552,10 +670,22 @@ def reduce_activity(previous: dict | None, event: dict) -> dict:
             act["phase_status"] = "running"
         return act
 
+    if kind == "recovery_action":
+        failure = build_failure_from_event(event)
+        if failure:
+            _set_build_failure(act, failure)
+        elif event.get("outcome") == "applied" and is_usb_diagnostic(event.get("diagnostic")):
+            _clear_build_failure(act)
+            act["phase_status"] = "running"
+        return act
+
     if kind == "build_done":
         if event.get("review_required"):
+            _clear_build_failure(act)
             act["last_activity"] = "Checking draft verification"
         elif not event.get("ok"):
+            if is_usb_diagnostic((act.get("failure") or {}).get("diagnostic")):
+                return act
             message = "Board build failed"
             stage = act.get("stage")
             if stage:
@@ -580,6 +710,7 @@ def reduce_activity(previous: dict | None, event: dict) -> dict:
                 },
             )
         else:
+            _clear_build_failure(act)
             act["last_activity"] = "Board build finished"
         return act
 
@@ -743,6 +874,72 @@ def _failure_fact(*, kind, stage, retryable=None, retry_action=None, message=Non
     return fact
 
 
+def is_usb_diagnostic(diagnostic) -> bool:
+    code = diagnostic.get("code") if isinstance(diagnostic, dict) else None
+    return isinstance(code, str) and code in _USB_DIAGNOSTIC_CODES
+
+
+def build_failure_from_event(event: dict) -> dict | None:
+    """Project current typed evidence, not an intermediate recovery decision."""
+    if event.get("kind") == "run_finished" and event.get("status") == "failed":
+        message = event.get("message")
+    elif (event.get("kind") == "recovery_action"
+          and event.get("outcome") in ("blocked", "exhausted")):
+        message = None  # the recovery reason may only say why further repair stopped
+    else:
+        return None
+    diagnostic = event.get("diagnostic")
+    if (event.get("stage") != "synthesize" or not event.get("owner_stage")
+            or not is_usb_diagnostic(diagnostic)):
+        return None
+    return {
+        "kind": event.get("failure_kind"),
+        "stage": event["stage"],
+        "retryable": bool(event.get("retryable")),
+        "retry_action": event.get("retry_action"),
+        "message": human_failure_text(message) or human_failure_text(diagnostic.get("message")),
+        "owner_stage": event["owner_stage"],
+        "diagnostic": diagnostic,
+    }
+
+
+def build_failure_issues(failure: dict) -> list[dict]:
+    """Show the classified cause at the failing stage, not the owning stage."""
+    diagnostic = failure.get("diagnostic")
+    if not is_usb_diagnostic(diagnostic):
+        return []
+    diagnostic = {**diagnostic, "message": failure.get("message") or diagnostic.get("message")}
+    issues = diagnostic_issues(failure.get("stage"), diagnostic, severity="error")
+    if owner := failure.get("owner_stage"):
+        for issue in issues:
+            issue["evidence"].append(f"owner={stage_label(owner)}")
+    return issues
+
+
+def _clear_build_failure(act: dict) -> None:
+    failure = act.get("failure") or {}
+    typed = is_usb_diagnostic(failure.get("diagnostic"))
+    if typed or failure.get("kind") == "build_failed":
+        act["failure"] = None
+        if act.get("last_activity") == failure.get("message"):
+            act["last_activity"] = None
+    codes = {issue["code"] for issue in build_failure_issues(failure)} if typed else set()
+    act["issues"] = [
+        issue for issue in act["issues"]
+        if issue.get("code") != "build_failed"
+        and not (typed and issue.get("stage") == failure.get("stage")
+                 and issue.get("code") in codes)
+    ]
+
+
+def _set_build_failure(act: dict, failure: dict) -> None:
+    _clear_build_failure(act)
+    act.update(stage=failure["stage"], failure=failure, phase_status="failed",
+               last_activity=failure.get("message"))
+    for issue in build_failure_issues(failure):
+        _add_issue(act, issue)
+
+
 def _add_issue(act: dict, issue: dict) -> None:
     """Append an issue, deduplicated by its visible identity (newest wins)."""
     issue = {
@@ -798,6 +995,20 @@ def diagnostic_issues(stage: str | None, diagnostic: dict | None, *, severity: s
     for key in ("requirement_id", "sheet"):
         if diagnostic.get(key):
             evidence.append(f"{key}={diagnostic[key]}")
+    if is_usb_diagnostic(diagnostic):
+        if recipe := diagnostic.get("recipe"):
+            evidence.append(f"recipe={recipe}")
+        if gates := diagnostic.get("gate_codes"):
+            evidence.append("checks: " + ", ".join(str(code) for code in gates))
+        context = diagnostic.get("usb_context")
+        if isinstance(context, dict):
+            evidence.extend(f"{key}={context[key]}" for key in (
+                "instance", "peer_instance", "positive_net", "negative_net", "segment",
+            ) if context.get(key))
+            endpoints = [f"{ep['ref']}.{ep['pin']}" for ep in context.get("endpoints") or []
+                         if isinstance(ep, dict) and ep.get("ref") and ep.get("pin")]
+            if endpoints:
+                evidence.append("contacts: " + ", ".join(endpoints))
     return [{"severity": severity, "stage": stage,
              "code": str(diagnostic.get("code") or "semantic_finding"),
              "message": str(message), "evidence": evidence}]

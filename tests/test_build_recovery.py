@@ -14,6 +14,7 @@ import json
 from pathlib import Path
 
 from kicraft.build_outcome import REVIEW_REQUIRED_RC
+from kicraft.fsutil import atomic_write_text
 from kicraft.server.session import (
     BUILD_RECOVERY_MAX_ATTEMPTS,
     classify_build_failure,
@@ -101,7 +102,13 @@ class _Script:
 
     def build(self) -> int:
         self.builds += 1
-        return self.rcs.pop(0) if self.rcs else 0
+        rc = self.rcs.pop(0) if self.rcs else 0
+        receipt = self.ws / ".kicraft" / "synthesis_check.json"
+        if rc == 5 and receipt.is_file():
+            # Tests configure the native check's next result; a synthesis
+            # failure writes it during this callback, even within one second.
+            atomic_write_text(receipt, receipt.read_text(encoding="utf-8"))
+        return rc
 
     def redrive(self, stages, instruction: str) -> dict:
         self.redrives.append((list(stages), instruction))
@@ -660,3 +667,41 @@ def test_headless_pipeline_returns_review_required(tmp_path, monkeypatch):
                              client=object())
     assert result["build_rc"] == REVIEW_REQUIRED_RC
     assert result["build_recovery"]["status"] == "review_required"
+
+
+def test_usb_architecture_backtrack_accepts_a_binding_only_change(tmp_path):
+    accepted = _state(tmp_path)
+    old = accepted["architecture"]["requirements"][0]
+    old["ports"] = {"usb_dp": "X_DP", "usb_dm": "WRONG_DM"}
+    _put(tmp_path, "state.json", accepted)
+    builds = 0
+
+    def build():
+        nonlocal builds
+        builds += 1
+        if builds > 1:
+            _passing(tmp_path)
+            return REVIEW_REQUIRED_RC
+        _put(tmp_path, "synthesis_check.json", {
+            "status": "failed", "checked_at": "same-display-timestamp",
+            "checks": [{"ok": False, "name": "USB routing contract", "diagnostic": {
+                "code": "usb_contract_binding_mismatch", "message": "USB binding is inconsistent",
+                "requirement_id": "power_buck", "usb_context": {
+                    "instance": "socket", "positive_net": "X_DP", "negative_net": "WRONG_DM",
+                },
+            }}],
+        })
+        return 5
+
+    def redrive(stages, _):
+        assert stages == ["architecture", "bom", "wiring"]
+        old["ports"]["usb_dm"] = "X_DM"
+        _put(tmp_path, "state.json", accepted)
+        return {"status": "ok"}
+
+    result = run_build_recovery(tmp_path, "USB", build, redrive=redrive)
+    assert builds == 2
+    assert result["status"] == "review_required"
+    assert result["attempts"] == 1
+    assert not result.get("cause")
+    assert read_build_recovery(tmp_path).ok is True

@@ -278,3 +278,55 @@ def test_workspace_assurance_keeps_artifact_fact_without_repeating_stage_cause()
     assert compact["limitations"] == ["No ERC result is recorded"]
     assert assurance["limitations"][0].endswith("CC1 missing")
     assert web._workspace_assurance(assurance, "intent", issues) is assurance
+
+
+def test_typed_usb_failure_survives_reopen_at_the_native_stage_only(store, user_id):
+    pid = seed_project(store, user_id, "a USB device")
+    root = store.projects_dir / str(user_id) / str(pid)
+    meta = root / ".kicraft"
+    meta.mkdir(parents=True, exist_ok=True)
+    generated = root / "generated" / "attempt-1" / "USB_BOARD"
+    generated.mkdir(parents=True)
+    (meta / "state.json").write_text(json.dumps({
+        "project_stem": "USB_BOARD",
+        "stage_status": {s: {"ok": True} for s in
+                         ("intent", "functional_spec", "architecture", "bom", "wiring")},
+        "bom": {"connections": [{"net_name": "USB_DP", "endpoints": []}]},
+    }))
+    finding = {
+        "code": "usb_contract_compiler_invariant",
+        "message": "U1.24 does not match its reviewed USB contact",
+        "usb_context": {"instance": "core", "endpoints": [{"ref": "U1", "pin": "24"}]},
+    }
+    (meta / "synthesis_check.json").write_text(json.dumps({"status": "failed",
+        "checks": [{"ok": False, "name": "USB routing contract", "diagnostic": finding}],
+    }))
+    events = [
+        {"kind": "run_started", "run_id": "compiled"},
+        {"kind": "build_start", "stage": "synthesize", "run_id": "compiled"},
+        {"kind": "build_done", "ok": False, "run_id": "compiled"},
+        {"kind": "recovery_action", "stage": "synthesize", "owner_stage": "compiler",
+         "outcome": "exhausted", "failure_kind": "compiler_defect",
+         "reason": finding["message"], "diagnostic": finding, "run_id": "compiled"},
+        {"kind":  "run_finished", "status": "failed", "stage": "synthesize",
+         "failure_kind": "compiler_defect", "retryable": False, "run_id": "compiled"},
+    ]
+    (root / "events.jsonl").write_text("".join(json.dumps(row) + "\n" for row in events))
+    store.finish_project(pid, "failed", dir_path=str(root), stem="USB_BOARD")
+    live = None
+    for event in events:
+        live = activity.reduce_activity(live, event)
+    assert live["failure"]["kind"] == "compiler_defect"
+    assert live["failure"]["message"] == finding["message"]
+    project = store.get_project(pid)
+    reopened = web._project_presentation(project)
+    assert reopened["stage"] == "synthesize"
+    assert reopened["action"] != "rebuild"
+    assert [row["code"] for row in reopened["issues"] if row["severity"] == "error"] == [
+        finding["code"],
+    ]
+    with (root / "events.jsonl").open("a") as stream:
+        for row in ({"kind": "run_started", "run_id": "new"},
+                    {"kind": "run_finished", "status": "ok", "run_id": "new"}):
+            stream.write(json.dumps(row) + "\n")
+    assert not web._durable_attempt_outcome(root).get("failure")

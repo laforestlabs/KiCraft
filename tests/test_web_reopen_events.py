@@ -323,3 +323,62 @@ def test_reopened_history_matches_current_live_findings(tmp_path):
     assert len(reopened["issues"]) == 2
     assert all(i["stage"] == "architecture" for i in reopened["issues"])
     assert any(e["kind"] == "retry" for e in web._load_events(tmp_path))
+
+
+def test_local_work_is_durable_and_overlap_does_not_hide_active_step(root):
+    state = _state()
+    web._record_progress_event(state, {"kind": "stage_start", "stage": "bom"})
+    base = {"kind": "local_work", "stage": "bom"}
+    unit = {**base, "step": "unit_validation", "unit_id": "bom-s000"}
+    sourcing = {**base, "step": "bom_sourcing"}
+    for event in [
+        {**unit, "phase": "start"},
+        {**sourcing, "phase": "start"},
+        {**unit, "phase": "done", "elapsed_s": 0.12},
+    ]:
+        web._record_progress_event(state, event)
+    active_line = "Working locally: Checking catalog and retail sourcing"
+    assert activity.active_local_work_text(state["activity"]) == active_line
+    trace = web._load_events(root)
+    assert _kinds(trace) == ["stage_start", "local_work", "local_work", "local_work"]
+    assert activity.active_local_work_text(web._reduce_attempt_activity(trace)) == active_line
+
+    web._record_progress_event(state, {**sourcing, "phase": "failed", "elapsed_s": 2.5})
+    reopened = web._reduce_attempt_activity(web._load_events(root))
+    assert activity.active_local_work_text(reopened) == ""
+    assert reopened["last_activity"] == "Checking catalog and retail sourcing · failed · 2.50s"
+    assert reopened["failure"] is None  # A local refusal is not a run's final outcome.
+
+
+def test_interruption_clears_local_work_even_without_a_step_end():
+    act = activity.reduce_activity(None, {
+        "kind": "local_work", "stage": "bom", "step": "bom_persist", "phase": "start",
+    })
+    assert activity.active_local_work_text(act)
+    activity.reduce_activity(act, {"kind": "run_finished", "status": "interrupted"})
+    assert activity.active_local_work_text(act) == ""
+
+
+def test_cli_native_compiler_failure_reopens_only_with_current_gate_digests(tmp_path):
+    import hashlib
+
+    meta = tmp_path / ".kicraft"
+    meta.mkdir()
+    state = meta / "state.json"
+    state.write_text('{"project_stem":"SAFE"}')
+    check = meta / "synthesis_check.json"
+    check.write_text(json.dumps({"status": "failed", "checks": [{
+        "name": "USB routing contract", "ok": False,
+        "diagnostic": {"code": "usb_contract_compiler_invariant", "message": "missing circuit contact",
+                       "severity": "repair_required", "usb_context": {"instance": "receptacle"}},
+    }]}))
+    digest = lambda path: hashlib.sha256(path.read_bytes()).hexdigest()
+    (meta / "build_gate.json").write_text(json.dumps({
+        "ok": False, "reasons": ["synthesis_failed"], "state_sha256": digest(state),
+        "synthesis_check_sha256": digest(check),
+    }))
+    failure = web._durable_attempt_outcome(tmp_path)["failure"]
+    assert failure["kind"] == "compiler_defect" and failure["owner_stage"] == "compiler"
+    assert failure["stage"] == "synthesize" and failure["retryable"] is False
+    state.write_text('{"project_stem":"CURRENT"}')
+    assert "failure" not in web._durable_attempt_outcome(tmp_path)

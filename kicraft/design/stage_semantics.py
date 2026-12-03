@@ -2073,7 +2073,133 @@ def _requirement_supply_rails(requirement: dict) -> list[str]:
     return rails
 
 
-def _architecture_supply_over_rating(candidate: dict) -> list[StageDiagnostic]:
+def architecture_converter_rating_diagnostics(
+    candidate: dict, intent: dict | None = None,
+) -> list[StageDiagnostic]:
+    """Check a selected converter at its actual input and sourced output rails."""
+    from kicraft.design.models import QuantitativeObligation
+    from kicraft.design.part_identity import (
+        matches_emitted_part,
+        reviewed_identity_for_order_code,
+        reviewed_part,
+        reviewed_supply_voltage_limits,
+    )
+    from kicraft.design.recipes import registered_recipes
+    from kicraft.design.recipes.resolver import converter_recipe_facts, qualified_converter_alternatives
+
+    rails = _architecture_rail_voltages(candidate)
+    diagnostics = []
+    for row in candidate.get("requirements") or []:
+        if not isinstance(row, dict) or row.get("role") != "regulator" or not (exact := row.get("exact_part")):
+            continue
+        record = reviewed_part(reviewed_identity_for_order_code(exact))
+        if record is None:
+            continue
+        limits = record.operating_limits or {}
+        low = limits.get("regulated_input_min_v", limits.get("input_voltage_min_v", limits.get("vin_min_v")))
+        high = limits.get("input_voltage_max_v", limits.get("vin_max_v"))
+        fixed_output = limits.get("output_voltage_v")
+        if low is None and high is None:
+            domains = reviewed_supply_voltage_limits(record)
+            if len(domains) == 1:
+                _, low, high = domains[0]
+        if high is None and low is None and fixed_output is None:
+            continue
+        ports = row.get("ports") or {}
+        declarations = row.get("declared_ports") or (row.get("declared_interface") or {}).get("ports") or ()
+        declared_supply = next(
+            (p for p in declarations if p.get("supply_rail") and not p.get("reference_domain")), {},
+        )
+        input_net = next((ports[p] for p in ("input", "vin", "input_positive") if p in ports), None)
+        input_net = input_net or ports.get(declared_supply.get("key")) or declared_supply.get("supply_rail") or row.get("supply")
+        output_net = next((ports[p] for p in ("output", "vout", "out") if p in ports), None)
+        if output_net is None:
+            output_net = next(
+                (net for net, rail in ((candidate.get("power") or {}).get("rails") or {}).items()
+                 if str((rail or {}).get("from") or "").partition(".")[0] == row.get("id")),
+                None,
+            )
+        input_v, output_v = rails.get(input_net), rails.get(output_net)
+        if input_v is None:
+            continue
+        out_of_range = (low is not None and input_v < low) or (high is not None and input_v > high)
+        wrong_output = output_v is not None and fixed_output is not None and abs(output_v - fixed_output) > 0.05
+        no_headroom = (
+            output_v is not None and record.family.startswith(("buck-", "linear-"))
+            and input_v <= output_v
+        )
+        if not (out_of_range or wrong_output or no_headroom):
+            continue
+        target = f"{output_net!r}, {output_v:g} V" if output_v is not None else "not bound"
+        bounds = " to ".join(f"{v:g} V" for v in (low, high) if v is not None)
+        if low is None:
+            bounds = "at most " + bounds
+        elif high is None:
+            bounds = "at least " + bounds
+        evidence = [
+            f"requirement={row.get('id')!r}; sheet={row.get('sheet')!r}; part={exact}; "
+            f"input {input_net!r}={input_v:g} V; reviewed input operating bound {bounds}; "
+            f"requested output: {target}"
+        ]
+        if wrong_output:
+            evidence.append(f"reviewed fixed output: {fixed_output:g} V")
+        if no_headroom:
+            evidence.append("A step-down converter requires input above output.")
+        intent = intent or {}
+        named = [*(intent.get("named_parts") or []), *named_part_tokens(
+            [intent.get("goal", ""), *(intent.get("constraints") or [])]
+        ).values()]
+        mandate = next((part for part in named if matches_emitted_part(part, exact)), None)
+        bound_ports = {"input": "power", "output": "power", "gnd": "power"}
+        for port in declarations:
+            key = port["key"]
+            if key not in bound_ports and key != declared_supply.get("key") and not port.get("reference_domain"):
+                bound_ports[key] = port["direction"]
+        for key in ports.keys() - bound_ports.keys() - {
+            "vin", "input_positive", "vout", "out", "ground", declared_supply.get("key"),
+        }:
+            bound_ports[key] = "input" if key == "enable" else "power"
+        quantitative = [
+            QuantitativeObligation.model_validate(obl)
+            for obl in (row.get("obligations") or intent.get("obligations") or [])
+            if obl.get("kind") == "quantitative"
+            and (not row.get("obligation_ids") or obl["original_obligation_id"] in row["obligation_ids"])
+        ] if row.get("obligations") or row.get("obligation_ids") else []
+        message = (
+            f"{exact} cannot establish this bound conversion. Preserve the input and output "
+            "rails and their loads; do not insert an upstream rail just to feed this converter."
+        )
+        if mandate:
+            message += f" The user required {mandate!r}; do not substitute it. Report the incompatible operating point."
+        elif output_v is not None:
+            alternatives = qualified_converter_alternatives(
+                registered_recipes(), input_v=input_v, output_v=output_v,
+                bound_ports=bound_ports, obligations=quantitative,
+            )
+            for definition in alternatives:
+                facts = converter_recipe_facts(definition)
+                lo, hi = facts["input_operating_range_v"]
+                evidence.append(
+                    f"qualified_candidate={definition.recipe}: {definition.exact_part}, "
+                    f"{lo:g}–{hi:g} V input, {output_v:g} V output, "
+                    f"{facts['output_current_ceiling_a']:g} A reviewed ceiling"
+                )
+            if alternatives:
+                message += (
+                    " Explicitly select a qualified recipe and its exact part, keep the rail "
+                    "bindings, and remove the old device's declared_ports. The ceiling is "
+                    "not a thermal, transient, or connector-load guarantee."
+                )
+        diagnostics.append(StageDiagnostic(
+            code=("architecture_supply_exceeds_part_rating" if out_of_range
+                  else "architecture_converter_operating_point_mismatch"),
+            severity="repair_required", message=message, evidence=evidence,
+            requirement_id=row.get("id"), sheet=row.get("sheet"),
+        ))
+    return diagnostics
+
+
+def _architecture_supply_over_rating(candidate: dict, intent: dict | None = None) -> list[StageDiagnostic]:
     """A rail a requirement is powered from that exceeds every supply rating its part publishes.
 
     The reviewed records carry the ratings (the DRV8833's ``motor_supply_max_v`` 10.8 V against
@@ -2085,10 +2211,12 @@ def _architecture_supply_over_rating(candidate: dict) -> list[StageDiagnostic]:
     from kicraft.design.part_identity import reviewed_part, reviewed_supply_voltage_limits
 
     rails = _architecture_rail_voltages(candidate)
-    diagnostics: list[StageDiagnostic] = []
+    diagnostics = architecture_converter_rating_diagnostics(candidate, intent)
     for requirement in candidate.get("requirements") or []:
         if not isinstance(requirement, dict):
             continue
+        if requirement.get("role") == "regulator":
+            continue  # An input bound to a converter is not a load-rail repair.
         exact = str(requirement.get("exact_part") or "").strip()
         record = reviewed_part(exact) if exact else None
         if record is None:
@@ -2665,6 +2793,10 @@ def _architecture_obligation_family_mismatch(candidate: dict) -> list[StageDiagn
     return diagnostics
 
 
+def _reviewed_drive_supply_domain(label: str) -> bool:
+    return bool(re.search(r"\b(?:motor|load|coil|actuator)\b", label, re.I))
+
+
 def _logic_rails(candidate: dict) -> set[str]:
     """The rails that power the logic this board is controlled by (MCU, sensors, buses)."""
     from kicraft.design.architecture_intent import _supply_port_name
@@ -3001,6 +3133,8 @@ def _complete_load_supply_rails(candidate: dict) -> dict:
         if not isinstance(requirement, dict):
             continue
         role = str(requirement.get("role") or "")
+        if role == "regulator":
+            continue
         exact = str(requirement.get("exact_part") or "").strip()
         record = reviewed_part(exact) if exact else None
         if record is None:
@@ -3017,7 +3151,6 @@ def _complete_load_supply_rails(candidate: dict) -> dict:
             (float(low) for _label, low, _high in limits if low is not None),
             default=None,
         )
-        logic_rails = _logic_rails(candidate)
         supplied = _requirement_supply_rails(requirement)
         if len(supplied) != 1 or supplied[0] not in rails:
             continue
@@ -3025,14 +3158,14 @@ def _complete_load_supply_rails(candidate: dict) -> dict:
         under = [
             rail for rail in supplied if minimum is not None and rails[rail] < minimum
         ]
-        # A drive or analog load riding the logic rail needs its own supply even when its
-        # voltage limit permits that rail; other roles are adapted only for an actual
-        # reviewed over/undervoltage violation.
-        on_logic = (
-            [rail for rail in supplied if rail in logic_rails]
-            if role in {"driver", "analog_block"}
-            else []
-        )
+        # An in-range analog/logic load is not a separate drive domain. It
+        # contributes to logic_rails itself, which cannot justify moving it.
+        on_logic: list[str] = []
+        if not (over or under) and role == "driver" and any(
+            _reviewed_drive_supply_domain(label) for label, _, _ in limits
+        ):
+            logic_rails = _logic_rails(candidate)
+            on_logic = [rail for rail in supplied if rail in logic_rails]
         if not over and not under and not on_logic:
             continue
         if under:
@@ -3425,7 +3558,7 @@ def _architecture_drive_on_logic_rail(
         if record is None:
             return False
         return any(
-            re.search(r"\b(?:motor|load|coil|actuator)\b", str(label), re.I)
+            _reviewed_drive_supply_domain(label)
             for label, _low, high in reviewed_supply_voltage_limits(record)
             if high is not None
         )
@@ -4309,7 +4442,7 @@ def _architecture(upstream: dict, candidate: dict, brief: str = "") -> list[Stag
     diagnostics.extend(_architecture_bound_load_budget(upstream, candidate, brief))
     diagnostics.extend(_speaker_architecture_diagnostics(brief, upstream, candidate))
     diagnostics.extend(architecture_conversion_output_diagnostics(upstream, candidate))
-    diagnostics.extend(_architecture_supply_over_rating(candidate))
+    diagnostics.extend(_architecture_supply_over_rating(candidate, upstream.get("intent")))
     diagnostics.extend(_architecture_motor_clamp_standoff(candidate))
     diagnostics.extend(_architecture_drive_on_logic_rail(upstream, candidate))
     diagnostics.extend(_architecture_obligation_family_mismatch(candidate))

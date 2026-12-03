@@ -14,8 +14,11 @@ from typing import Callable, Literal, Mapping
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from kicraft.design.models import BOM, BOMAccessory, CircuitRequirement, JsonScalar, RequirementObligation
-from kicraft.design.part_identity import quantity_subject_binds, reviewed_part
+from kicraft.design.models import (
+    BOM, BOMAccessory, CircuitRequirement, JsonScalar, QuantitativeObligation, RequirementObligation,
+)
+from kicraft.design.part_identity import quantity_subject_binds, reviewed_header_geometry, reviewed_part
+from kicraft.design.qwiic import LOW_V, MIN_SINK_A, QWIIC_FAMILIES, STANDARD_RISE_S, TOTAL_CAPACITANCE_PF
 
 POWER_OUTPUT_HEADER_PROTOCOL = "5v-gnd-output-header"
 DEFAULT_MOMENTARY_BUTTON = "KMR232NGULCLFS"
@@ -462,10 +465,17 @@ def lowerer_contract_diagnostic(
     requirement: CircuitRequirement,
 ) -> LoweringContractDiagnostic | None:
     """Explain why a registered lowerer cannot own a claimed requirement."""
+    return inspect_lowerer(requirement)[1]
+
+
+def inspect_lowerer(
+    requirement: CircuitRequirement,
+) -> tuple[LoweringArtifact | None, LoweringContractDiagnostic | None]:
+    """Build once, returning either the artifact or its structured refusal."""
 
     lowerer_id = _FAMILIES.get(requirement.family)
     if lowerer_id is None:
-        return None
+        return None, None
     lowerer = _REGISTRY[lowerer_id]
     unknown_ports = sorted(
         name for name in requirement.ports
@@ -475,8 +485,9 @@ def lowerer_contract_diagnostic(
     failure = None
     if not unknown_ports and not parameter_diagnostics:
         try:
-            if lower_requirement(requirement) is not None:
-                return None
+            artifact = lower_requirement(requirement)
+            if artifact is not None:
+                return artifact, None
         except ValueError as exc:
             failure = str(exc)
     required_ports = lowerer.required_port_keys
@@ -570,7 +581,31 @@ def lowerer_contract_diagnostic(
         key for key in required_ports if str(key).lower() not in bound
     )
     unpublished_parameters = sorted(set(requirement.parameters) - set(lowerer.parameter_keys))
-    if conditioner_errors:
+    selected_amplifier = requirement.parameters.get("amplifier_exact_part")
+    if (
+        lowerer_id == "analog-conditioner@1"
+        and failure
+        and isinstance(selected_amplifier, str)
+        and selected_amplifier.casefold() in {part.casefold() for part in lowerer.reviewed_exact_parts}
+        and requirement.exact_part
+        and requirement.exact_part.casefold() != selected_amplifier.casefold()
+    ):
+        from kicraft.design.part_identity import matches_emitted_part
+
+        if matches_emitted_part(requirement.exact_part, selected_amplifier):
+            message = (
+                f"Set exact_part to {selected_amplifier!r}, the same reviewed ordering code "
+                "already selected in parameters.amplifier_exact_part. Keep the requirement, "
+                "sensor, rail, trim and signal bindings unchanged; the compiler owns its "
+                "internal sensor, conditioned and return nets."
+            )
+        else:
+            message = (
+                f"exact_part={requirement.exact_part!r} conflicts with "
+                f"parameters.amplifier_exact_part={selected_amplifier!r}; select the reviewed "
+                "ordering code that implements the user-requested device in both fields."
+            )
+    elif conditioner_errors:
         message = f"known lowerer {lowerer_id}: " + "; ".join(conditioner_errors)
     elif not requirement.ports and (
         required_ports or lowerer.port_directions or lowerer.port_patterns
@@ -582,6 +617,8 @@ def lowerer_contract_diagnostic(
         wanted = (
             "bind every contact — " + ", ".join(required_ports) + " —"
             if required_ports
+            else "bind the contacts the circuit uses as pinN (physical pad N)"
+            if lowerer_id == "pin-header@1"
             else "bind every contact using its published port contract (see evidence)"
         )
         message = (
@@ -690,7 +727,7 @@ def lowerer_contract_diagnostic(
                 )
             )
         )
-    return LoweringContractDiagnostic(
+    return None, LoweringContractDiagnostic(
         requirement_id=requirement.id,
         sheet=requirement.sheet,
         family=requirement.family,
@@ -1448,30 +1485,18 @@ def _reviewed_terminal_part(identity: str) -> tuple[int, str, str, str] | None:
     return len(record.contacts), record.identity.upper(), record.symbol, record.footprint
 
 
-def _connector(
-    requirement: CircuitRequirement,
-    *,
-    terminal: bool = False,
-    assumptions: tuple[str, ...] = (),
-) -> LoweringArtifact | None:
+def _screw_terminal(requirement: CircuitRequirement) -> LoweringArtifact | None:
     if not requirement.ports or len(requirement.ports) > 40:
         return None
-    try:
-        rows = int(requirement.parameters.get("rows", 1))
-    except (TypeError, ValueError):
-        return None
-    if terminal:
-        semantic_order = (
-            ("positive", "negative")
-            if len(requirement.ports) == 2
-            else ("positive", "common", "negative")
-        )
-        if set(requirement.ports) == set(semantic_order):
-            ordered_nets = tuple(requirement.ports[key] for key in semantic_order)
-        else:
-            ordered_nets = _contact_nets(requirement.ports)
+    semantic_order = (
+        ("positive", "negative")
+        if len(requirement.ports) == 2
+        else ("positive", "common", "negative")
+    )
+    if set(requirement.ports) == set(semantic_order):
+        ordered_nets = tuple(requirement.ports[key] for key in semantic_order)
     else:
-        ordered_nets = _contact_nets(requirement.ports, prefixes=("pin",))
+        ordered_nets = _contact_nets(requirement.ports)
     if ordered_nets is None:
         # These ports and parameters ARE the published contract (the caller checks that first), so
         # this is the one refusal left: the declared contacts cannot be numbered. Saying so is what
@@ -1484,168 +1509,89 @@ def _connector(
             + ", ".join(sorted(requirement.ports))
         )
     count = len(ordered_nets)
-    if count % rows:
-        raise ValueError(f"{count} declared contacts do not divide into rows={rows}")
-    per_row = count // rows
-    mpn: str | None = None
-    # How many physical parts of `block_contacts` contacts realize the declared contacts: one
-    # for a single part that exactly covers them, `ceil(count / block_contacts)` when the part
-    # the draft pinned carries fewer positions than it declares (an eight-contact demand on a
-    # four-position block is two blocks). The last block's surplus positions are reserved
-    # unconnected, exactly as a fixed reviewed part with unused contacts is handled elsewhere.
-    blocks = 1
-    block_contacts = count
-    if terminal:
-        if not 2 <= count <= 12:
-            raise ValueError(
-                f"a screw terminal block carries 2 to 12 contacts and this requirement declares "
-                f"{count}; "
-                + (
-                    # No reviewed block is larger than twelve positions, so a bigger demand is a
-                    # composition: several reviewed blocks whose positions cover it. Naming the
-                    # realizable shape is what lets the draft repair itself (the sixteen-input
-                    # held-out brief declares 16 analog inputs plus ground).
-                    "split the demand across several terminal requirements, each a reviewed "
-                    "block of at most 12 contacts, so that their positions cover it"
-                    if count > 12
-                    else "spell a two-wire terminal as `positive`/`negative`, or an N-position "
-                    "block as `pin1..pinN`"
-                )
+    if not 2 <= count <= 12:
+        raise ValueError(
+            f"a screw terminal block carries 2 to 12 contacts and this requirement declares "
+            f"{count}; "
+            + (
+                "split the demand across several terminal requirements, each a reviewed "
+                "block of at most 12 contacts, so that their positions cover it"
+                if count > 12
+                else "spell a two-wire terminal as `positive`/`negative`, or an N-position "
+                "block as `pin1..pinN`"
             )
-        lowerer_id = "screw-terminal@1"
-        if requirement.exact_part is not None:
-            selected = _reviewed_terminal_part(str(requirement.exact_part))
-            if selected is None:
-                raise ValueError(
-                    f"{requirement.exact_part!r} is not a reviewed screw terminal; name a reviewed "
-                    "ordering code or omit `exact_part` for the generic part"
-                )
-            # A reviewed position-array block IS its contacts, so a requirement declaring more
-            # contacts than one block carries is a composition of that block, and one declaring
-            # fewer leaves the surplus positions reserved. Refusing the width mismatch made the
-            # recorded held-out drafts unrepairable (r3 rp2040-dual-adc-usb: an eight-contact
-            # `terminals` requirement pinning the four-position WJ126V-5.0-04P, and a two-contact
-            # `terminal-ground` pinning the three-position WJ126V-5.0-03P). Nothing is invented:
-            # the draft's own pinned reviewed part is instantiated as many times as its positions
-            # require, the same way `test-points@1`/`connector_bank` publish N parts in one group.
-            block_contacts = selected[0]
-            blocks = -(-count // block_contacts)
-            _, mpn, symbol, footprint = selected
-            value = mpn
-        else:
-            # A quantity obligation counts positions, not housings. Preserve any
-            # contacts without declared nets as explicit no-connects rather than
-            # inventing signals. The exact-part branch above never substitutes a
-            # different housing for a pinned ordering code.
-            positions = max(
+        )
+    assumptions: tuple[str, ...] = ()
+    if requirement.exact_part is not None:
+        selected = _reviewed_terminal_part(str(requirement.exact_part))
+        if selected is None:
+            raise ValueError(
+                f"{requirement.exact_part!r} is not a reviewed screw terminal; name a reviewed "
+                "ordering code or omit `exact_part` for the generic part"
+            )
+        # A position-array block can be instantiated repeatedly to cover a wider
+        # demand, or leave some positions open for a narrower one.
+        block_contacts, mpn, symbol, footprint = selected
+        blocks = -(-count // block_contacts)
+    else:
+        # A quantity obligation counts positions, not housings.
+        positions = max(
+            count,
+            max(
                 (row.minimum for row in requirement.obligations
                  if row.kind == "quantity"
                  and quantity_subject_binds(row.subject, _SCREW_TERMINAL_FAMILY)),
                 default=count,
-            )
-            positions = max(count, positions)
-            default_identity = (
-                "WJ126V-5.0-03P-14-00A" if positions % 3 == 0 and positions % 2
-                else "WJ126V-5.0-02P-14-00A"
-            )
-            selected = _reviewed_terminal_part(default_identity)
-            if selected is None:
-                raise ValueError("the reviewed generic screw terminal is unavailable")
-            block_contacts, mpn, symbol, footprint = selected
-            blocks = -(-positions // block_contacts)
-            if blocks > 500:
-                raise ValueError("the screw-terminal bank exceeds 500 housings")
-            value = mpn
-    else:
-        gender = str(requirement.parameters.get("gender", "male")).lower()
-        if gender not in ("male", "female"):
-            return None
-        selected_header = None
-        male_parts = {
-            2: "tsw-102-07-g-s",
-            3: "2.54-1*3p针",
-            4: "b-2100s04p-a110",
-            6: "68000-406hlf",
-        }
-        female_parts = {
-            2: "pm254v-11-02-h85",
-            4: "pm254v-11-04-h85",
-            8: "pm254v-11-08-h85",
-        }
-        header_parts = male_parts if gender == "male" else female_parts
-        if requirement.exact_part is not None:
-            selected_header = reviewed_part(str(requirement.exact_part))
-            from kicraft.design.part_identity import reviewed_header_geometry
-
-            geometry = reviewed_header_geometry(selected_header) if selected_header else None
-            if geometry is None or len(selected_header.contacts) != count:
-                return None
-            record_rows, record_gender = geometry
-            if (
-                ("rows" in requirement.parameters and rows != record_rows)
-                or ("gender" in requirement.parameters and gender != record_gender)
-            ):
-                return None
-            rows, gender = record_rows, record_gender
-            per_row = count // rows
-        elif rows == 1 and count in header_parts:
-            selected_header = reviewed_part(header_parts[count])
-        if selected_header is not None:
-            mpn = selected_header.identity
-            symbol = selected_header.symbol
-            footprint = selected_header.footprint
-            value = selected_header.identity
-        else:
-            symbol = f"Connector_Generic:Conn_{rows:02d}x{per_row:02d}"
-            if rows == 2 and per_row > 1:
-                symbol += "_Odd_Even"
-            if gender == "female":
-                footprint = f"Connector_PinSocket_2.54mm:PinSocket_{rows}x{per_row:02d}_P2.54mm_Vertical"
-                value = f"PinSocket_{rows}x{per_row:02d}"
-            else:
-                footprint = f"Connector_PinHeader_2.54mm:PinHeader_{rows}x{per_row:02d}_P2.54mm_Vertical"
-                value = f"PinHeader_{rows}x{per_row:02d}"
-        lowerer_id = "pin-header@1"
+            ),
+        )
+        default_identity = (
+            "WJ126V-5.0-03P-14-00A" if positions % 3 == 0 and positions % 2
+            else "WJ126V-5.0-02P-14-00A"
+        )
+        selected = _reviewed_terminal_part(default_identity)
+        if selected is None:
+            raise ValueError("the reviewed generic screw terminal is unavailable")
+        block_contacts, mpn, symbol, footprint = selected
+        blocks = -(-positions // block_contacts)
+        if blocks > 500:
+            raise ValueError("the screw-terminal bank exceeds 500 housings")
     group = LoweringGroup(
         role="connector",
         reference_prefix="J",
         quantity=blocks,
-        value=value,
+        value=mpn,
         symbol=symbol,
         footprint=footprint,
         mpn=mpn,
     )
-    # Each declared contact binds to one contact of one block; a block's surplus trailing
-    # positions are reserved unconnected, exactly as a reviewed fixed-size part's unused
-    # contacts already are.
-    placements: list[LoweringPin | LoweringNoConnect] = []
-    for number in range(1, blocks * block_contacts + 1):
-        index, contact = divmod(number - 1, block_contacts)
-        net = ordered_nets[number - 1] if number <= count else "NC"
-        if net == "NC":
-            placements.append(
-                LoweringNoConnect(
-                    role="connector",
-                    index=index,
-                    pin=str(contact + 1),
-                    reason="reserved contact is intentionally unconnected",
-                )
-            )
-        else:
-            placements.append(
-                LoweringPin(role="connector", index=index, pin=str(contact + 1), net=net)
-            )
-    pins = tuple(item for item in placements if isinstance(item, LoweringPin))
-    no_connects = tuple(item for item in placements if isinstance(item, LoweringNoConnect))
     if blocks > 1 or block_contacts != count:
         assumptions = (
-            *assumptions,
             f"{count} declared contact(s) are realized by {blocks} reviewed "
-            f"{value} block(s) of {block_contacts} position(s) each",
+            f"{mpn} block(s) of {block_contacts} position(s) each",
         )
+    pins, no_connects = _connector_contacts(ordered_nets, block_contacts, blocks)
     return _artifact(
-        lowerer_id, requirement, (group,), pins, no_connects=no_connects, assumptions=assumptions
+        "screw-terminal@1", requirement, (group,), pins, no_connects=no_connects, assumptions=assumptions
     )
+
+
+def _connector_contacts(
+    ordered_nets: tuple[str, ...], contacts: int, blocks: int = 1,
+) -> tuple[tuple[LoweringPin, ...], tuple[LoweringNoConnect, ...]]:
+    pins: list[LoweringPin] = []
+    no_connects: list[LoweringNoConnect] = []
+    for offset in range(blocks * contacts):
+        index, contact = divmod(offset, contacts)
+        net = ordered_nets[offset] if offset < len(ordered_nets) else "NC"
+        if net == "NC":
+            no_connects.append(LoweringNoConnect(
+                role="connector", index=index, pin=str(contact + 1),
+                reason="reserved contact is intentionally unconnected",
+            ))
+        else:
+            pins.append(LoweringPin(role="connector", index=index, pin=str(contact + 1), net=net))
+    return tuple(pins), tuple(no_connects)
+
 
 def _reviewed_jst_xh_connector(requirement: CircuitRequirement) -> LoweringArtifact | None:
     """Select the exact-width reviewed carrier; unwired spare positions stay open."""
@@ -1714,6 +1660,9 @@ def _qwiic_connector(requirement: CircuitRequirement) -> LoweringArtifact | None
         return None
     if len(set(ports.values())) != 4:
         raise ValueError("Qwiic supply, return, SDA and SCL must use four distinct nets")
+    capacitance = requirement.parameters.get("bus_capacitance_pf", TOTAL_CAPACITANCE_PF)
+    if type(capacitance) not in (int, float) or not 10 <= capacitance <= TOTAL_CAPACITANCE_PF:
+        raise ValueError("Qwiic bus_capacitance_pf must be 10–400 pF total per line")
     group = LoweringGroup(
         role="connector", reference_prefix="J", value=record.identity.upper(),
         symbol=record.symbol, footprint=record.footprint, mpn=record.identity.upper(),
@@ -1923,21 +1872,15 @@ def _usb_c_breakout(requirement: CircuitRequirement) -> LoweringArtifact | None:
     )
 
 
-def _stated_contact_count(obligations: list[RequirementObligation]) -> int:
-    """The contact count the requirement's own obligations state, or 0.
+_CONTACT_COUNT_UNITS = frozenset({"count", "pin", "pins", "contact", "contacts", "position", "positions"})
 
-    A brief's "6-pin 0.1 inch header" reaches the parts step as a quantitative row owned by the
-    header requirement ("header pins = 6"). The connector's physical size otherwise comes from the
-    contacts the circuit happens to use -- two of six here, so the parts step emitted a 2-way
-    header for a brief that demands six, and no gate anywhere said a word (live 2026-09-25).
-    Equality and minimum rows about the connector's own contacts set its minimum size.
-    """
+
+def _stated_contact_count(obligations: list[RequirementObligation]) -> int:
+    """Legacy sizing hint for carrier selection, not an exact-width contract."""
     for row in obligations:
         if row.kind != "quantitative" or row.relation not in {"equal", "minimum"} or row.value is None:
             continue
-        if str(row.unit or "").strip().casefold() not in {
-            "count", "pin", "pins", "contact", "contacts", "position", "positions",
-        }:
+        if str(row.unit or "").strip().casefold() not in _CONTACT_COUNT_UNITS:
             continue
         quantity = str(row.quantity or "").casefold()
         if not any(term in quantity for term in ("pin", "contact", "position")):
@@ -1951,71 +1894,155 @@ def _stated_contact_count(obligations: list[RequirementObligation]) -> int:
     return 0
 
 
-def _numbered_connector_ports(
-    requirement: CircuitRequirement, *, fill_gaps: bool = False, minimum: int = 0
-) -> dict[str, str] | None:
-    """``pin1..pinN`` for a generic header, or None when the numbering is ambiguous.
+_PIN_HEADER_PITCH_MM = 2.54
+_MAX_STOCK_HEADER_CONTACTS = 40
+_HEADER_PITCH_UNIT_MM = {
+    "mm": 1, "millimeter": 1, "millimeters": 1, "millimetre": 1, "millimetres": 1,
+    "cm": 10, "m": 1000, "mil": 0.0254, "mils": 0.0254,
+    "in": 25.4, "inch": 25.4, "inches": 25.4, '"': 25.4,
+}
+_DEFAULT_HEADER_PARTS = {
+    "male": {
+        2: "tsw-102-07-g-s", 3: "2.54-1*3p针", 4: "b-2100s04p-a110", 6: "68000-406hlf",
+    },
+    "female": {2: "pm254v-11-02-h85", 4: "pm254v-11-04-h85", 8: "pm254v-11-08-h85"},
+}
 
-    JSON objects have no physical ordering, so only explicit ``pinN`` bindings establish
-    contact numbers. The header's physical size is its **highest declared contact**: a
-    draft that declares only the positions its circuit uses (the corpus's "8-pin header"
-    arriving as ``pin1,pin2,pin3,pin4,pin8``) describes the same part as one that spelled
-    out every position, and the undeclared positions are that part's no-connects.
-    ``fill_gaps`` is what accepts such a draft -- it emits the missing positions as
-    ``NC``, which `_connector` turns into no-connects. Without it the numbering must be
-    exactly ``1..N`` and any gap is undecidable, so the family refuses. ``minimum`` is the
-    size the requirement's own obligations state, which the part may be larger than.
-    """
-    indexed = _contact_net_map(requirement.ports, prefixes=("pin",))
-    if indexed is None:
-        return None
-    highest = max({*indexed, int(minimum or 0)} or {0})
-    if not fill_gaps and set(indexed) != set(range(1, highest + 1)):
-        return None
-    return {f"pin{index}": indexed.get(index, "NC") for index in range(1, highest + 1)}
+
+def _quantitative_bounds(row: QuantitativeObligation) -> tuple[float | None, float | None]:
+    if row.relation == "range":
+        return row.minimum, row.maximum
+    return (
+        row.value if row.relation != "maximum" else None,
+        row.value if row.relation != "minimum" else None,
+    )
+
+
+def _header_contact_bounds(obligations: list[RequirementObligation]) -> tuple[int, int | None]:
+    """Intersect retained contact counts; an equality sets both bounds."""
+    minimum = 1
+    maximum = None
+    for row in obligations:
+        if row.kind != "quantitative" or row.unit.strip().casefold() not in _CONTACT_COUNT_UNITS:
+            continue
+        quantity = re.sub(r"\bpin[-\s]+headers?\b", "header", row.quantity.casefold().replace("_", " "))
+        if not re.search(r"\b(?:pin|contact|position)s?\b", quantity):
+            continue
+        lower, upper = _quantitative_bounds(row)
+        if lower is not None:
+            minimum = max(minimum, math.ceil(lower))
+        if upper is not None:
+            limit = math.floor(upper)
+            maximum = limit if maximum is None else min(maximum, limit)
+    return minimum, maximum
+
+
+def _check_header_pitch(obligations: list[RequirementObligation]) -> None:
+    for row in obligations:
+        if row.kind != "quantitative" or "pitch" not in re.findall(r"[a-z]+", row.quantity.casefold()):
+            continue
+        factor = _HEADER_PITCH_UNIT_MM.get(row.unit.strip().casefold())
+        lower, upper = _quantitative_bounds(row)
+        if (
+            factor is None
+            or (lower is not None and lower * factor > _PIN_HEADER_PITCH_MM + 1e-9)
+            or (upper is not None and upper * factor < _PIN_HEADER_PITCH_MM - 1e-9)
+        ):
+            target = f"{row.value:g}" if row.value is not None else f"{row.minimum:g}–{row.maximum:g}"
+            raise ValueError(
+                f"the {row.quantity} obligation ({row.relation} {target} {row.unit}) "
+                f"is incompatible with the {_PIN_HEADER_PITCH_MM:g} mm header"
+            )
 
 
 def _pin_header(requirement: CircuitRequirement) -> LoweringArtifact | None:
-    stated = _stated_contact_count(requirement.obligations)
-    ports = _numbered_connector_ports(requirement, fill_gaps=True, minimum=stated)
-    if ports is None:
+    indexed = _contact_net_map(requirement.ports, prefixes=("pin",))
+    if indexed is None:
         return None
+    _check_header_pitch(requirement.obligations)
+    minimum, maximum = _header_contact_bounds(requirement.obligations)
+    if maximum is not None and minimum > maximum:
+        raise ValueError("the retained header contact counts do not allow a common whole width")
+    largest = max(indexed)
+    if maximum is not None and largest > maximum:
+        raise ValueError(f"pin{largest} exceeds the retained {maximum}-contact header limit")
+
+    rows = int(requirement.parameters.get("rows", 1))
+    gender = requirement.parameters.get("gender", "male")
+    selected = None
+    if requirement.exact_part is not None:
+        selected = reviewed_part(requirement.exact_part)
+        geometry = reviewed_header_geometry(selected) if selected is not None else None
+        if selected is None or geometry is None:
+            raise ValueError(f"{requirement.exact_part!r} is not a reviewed 2.54 mm header")
+        count = len(selected.contacts)
+        record_rows, record_gender = geometry
+        if (
+            ("rows" in requirement.parameters and rows != record_rows)
+            or ("gender" in requirement.parameters and gender != record_gender)
+        ):
+            raise ValueError(
+                f"{selected.identity!r} is a {record_rows}-row {record_gender} header; "
+                "its rows and gender cannot be changed"
+            )
+        if largest > count:
+            raise ValueError(f"pin{largest} is outside the {count}-contact header {selected.identity!r}")
+    else:
+        count = max(minimum, largest)
+        count += -count % rows
+        if count > _MAX_STOCK_HEADER_CONTACTS:
+            raise ValueError(f"stock headers support up to {_MAX_STOCK_HEADER_CONTACTS} contacts")
+        if rows == 1 and (identity := _DEFAULT_HEADER_PARTS[gender].get(count)):
+            selected = reviewed_part(identity)
+    if count < minimum or (maximum is not None and count > maximum):
+        carrier = repr(selected.identity) if selected is not None else f"a {rows}-row header"
+        target = (
+            f"exactly {minimum}" if minimum == maximum
+            else f"between {minimum} and {maximum}" if maximum is not None
+            else f"at least {minimum}"
+        )
+        raise ValueError(f"the requirement needs {target} contacts, but {carrier} has {count}")
+
+    if requirement.declared_interface is not None:
+        for port in requirement.declared_interface.ports:
+            match = _CONTACT_KEY_RE.fullmatch(port.key)
+            if (
+                match is not None and match["prefix"] == "pin"
+                and port.pin is not None and port.pin != match["index"]
+            ):
+                raise ValueError(f"{port.key} means physical pad {match['index']}, not pad {port.pin}")
     if requires_power_output_header(requirement) and (
-        set(ports) != {"pin1", "pin2"} or len(set(ports.values())) != 2
-        or "NC" in ports.values()
+        count != 2 or indexed.keys() != {1, 2} or len(set(indexed.values())) != 2
+        or "NC" in indexed.values()
     ):
         raise ValueError("the 5 V/GND output header must use exactly two distinct wired contacts")
-    filled = tuple(
-        index for index in range(1, len(ports) + 1) if f"pin{index}" not in requirement.ports
-    )
-    declared = max(
-        (
-            int(key[3:])
-            for key in requirement.ports
-            if key.startswith("pin") and key[3:].isdigit()
-        ),
-        default=0,
-    )
-    notes: list[str] = []
-    if stated > declared:
-        notes.append(
-            f"the header is sized to the {stated} contacts its own requirement states, "
-            f"which the circuit uses {declared} of"
-        )
-    if filled:
-        notes.append(
-            f"the header's physical size is its highest declared contact ({len(ports)}); "
-            f"undeclared contact(s) {', '.join(str(index) for index in filled)} are "
-            "emitted as no-connects"
-        )
-    return _connector(
-        requirement.model_copy(update={"ports": ports}),
-        assumptions=tuple(notes),
-    )
 
-
-def _screw_terminal(requirement: CircuitRequirement) -> LoweringArtifact | None:
-    return _connector(requirement, terminal=True)
+    if selected is not None:
+        mpn = value = selected.identity
+        symbol, footprint = selected.symbol, selected.footprint
+    else:
+        mpn = None
+        per_row = count // rows
+        symbol = f"Connector_Generic:Conn_{rows:02d}x{per_row:02d}"
+        if rows == 2 and per_row > 1:
+            symbol += "_Odd_Even"
+        kind = "PinSocket" if gender == "female" else "PinHeader"
+        value = f"{kind}_{rows}x{per_row:02d}"
+        pitch = f"{_PIN_HEADER_PITCH_MM:g}mm"
+        footprint = f"Connector_{kind}_{pitch}:{value}_P{pitch}_Vertical"
+    group = LoweringGroup(
+        role="connector", reference_prefix="J", value=value, symbol=symbol, footprint=footprint, mpn=mpn,
+    )
+    ordered_nets = tuple(indexed.get(index, "NC") for index in range(1, count + 1))
+    pins, no_connects = _connector_contacts(ordered_nets, count)
+    unused = count - len(indexed)
+    assumptions = (
+        (f"The {count}-contact header leaves {unused} unbound position(s) as individual no-connects.",)
+        if unused else ()
+    )
+    return _artifact(
+        "pin-header@1", requirement, (group,), pins, no_connects=no_connects, assumptions=assumptions
+    )
 
 
 def _test_points(requirement: CircuitRequirement) -> LoweringArtifact | None:
@@ -2068,7 +2095,7 @@ def _connector_bank(requirement: CircuitRequirement) -> LoweringArtifact | None:
 def _fpc_connector(requirement: CircuitRequirement) -> LoweringArtifact | None:
     """Lower the reviewed 24-contact FPC connector, never a hidden header pair."""
 
-    ports = _numbered_connector_ports(requirement)
+    ports = _contact_nets(requirement.ports, prefixes=("pin",))
     if (
         ports is None
         or len(ports) != 24
@@ -2089,7 +2116,7 @@ def _fpc_connector(requirement: CircuitRequirement) -> LoweringArtifact | None:
     )
     pins = tuple(
         LoweringPin(role="fpc", pin=str(index), net=net)
-        for index, net in enumerate(ports.values(), 1)
+        for index, net in enumerate(ports, 1)
     )
     return _artifact("fpc-connector@1", requirement, (fpc,), pins)
 
@@ -2432,27 +2459,40 @@ def _rc_filter(requirement: CircuitRequirement) -> LoweringArtifact | None:
 
 
 def _i2c_pullups(requirement: CircuitRequirement) -> LoweringArtifact | None:
+    from kicraft.design.qwiic import resistance_bounds
+
     ports = _require_ports(requirement, ("vdd", "sda", "scl"))
     try:
-        speed = int(requirement.parameters.get("speed_hz", 0))
+        speed = float(requirement.parameters.get("speed_hz", 0))
         capacitance = float(requirement.parameters.get("bus_capacitance_pf", 0))
         voltage = float(requirement.parameters.get("voltage", 0))
+        rail_max = float(requirement.parameters.get("rail_max_v", voltage))
     except (TypeError, ValueError):
         return None
     if (
         ports is None
+        or len(set(ports.values())) != 3
         or voltage not in (1.8, 3.3, 5.0)
+        or not math.isfinite(rail_max)
+        or rail_max < voltage
         or speed not in (100000, 400000, 1000000)
-        or not 10 <= capacitance <= 400
+        or not 10 <= capacitance <= TOTAL_CAPACITANCE_PF
     ):
         return None
-    max_r = (1000e-9 if speed == 100000 else 300e-9 if speed == 400000 else 120e-9) / (
-        0.8473 * capacitance * 1e-12
-    )
-    chosen = next((value for value in (10000, 4700, 2200) if value <= max_r), None)
-    if chosen is None:
-        return None
-    group = _passive("pullup", "R", _resistance(chosen), quantity=2)
+    rise_time_max = {100000: STANDARD_RISE_S, 400000: 300e-9, 1000000: 120e-9}[speed]
+    max_r = rise_time_max / (0.8473 * capacitance * 1e-12)
+    min_r = (rail_max - LOW_V) / MIN_SINK_A
+    for value in ("10k 1%", "4.7k 1%", "2.2k 1%"):
+        resistance_min, resistance_max = resistance_bounds(value)
+        if min_r <= resistance_min and resistance_max <= max_r:
+            break
+    else:
+        raise ValueError(
+            f"I2C pull-ups need {min_r:.0f}–{max_r:.0f} ohms per line at "
+            f"{speed:g} Hz, {capacitance:g} pF and {rail_max:g} V maximum; "
+            "no supported value fits with tolerance and temperature reserve"
+        )
+    group = _passive("pullup", "R", value, quantity=2)
     pins = tuple(
         pin
         for index, signal in enumerate(("sda", "scl"))
@@ -2463,10 +2503,14 @@ def _i2c_pullups(requirement: CircuitRequirement) -> LoweringArtifact | None:
     )
     calc = LoweringCalculation(
         output="pullup_resistance",
-        equation="Rp(max)=tr/(0.8473*Cbus)",
-        inputs={"speed_hz": speed, "bus_capacitance_pf": capacitance, "voltage": voltage},
+        equation="(Vrail(max)−VOL(max))/IOL(min) ≤ Rp ≤ tr(max)/(0.8473*Cbus)",
+        inputs={
+            "speed_hz": speed, "bus_capacitance_pf": capacitance,
+            "voltage": voltage, "rail_max_v": rail_max, "vol_max_v": LOW_V, "iol_min_a": MIN_SINK_A,
+            "resistance_min_ohm": resistance_min, "resistance_max_ohm": resistance_max,
+        },
         chosen_value=group.value,
-        tolerance="standard conservative value below rise-time maximum",
+        tolerance="±1% initial tolerance plus 0.5 percentage-point temperature reserve",
     )
     return _artifact("i2c-pullups@1", requirement, (group,), pins, calculations=(calc,))
 
@@ -4401,15 +4445,21 @@ for _lowerer in (
             }
         ),
         _pin_header,
-        ("rows", "gender"),
+        ("rows", "gender", "pitch_mm"),
         (
-            "<pin1..pinN: explicit physical pin numbers; the highest declared contact sets "
-            "the physical size, and every undeclared position becomes a no-connect>",
+            "<pinN: physical pad N regardless of binding order; use NC or omit unused contacts. "
+            "Unbound positions, including trailing spares, become individual no-connects>",
         ),
-        parameter_choices=(("rows", (1, 2)), ("gender", ("male", "female"))),
+        parameter_choices=(
+            ("rows", (1, 2)), ("gender", ("male", "female")), ("pitch_mm", (_PIN_HEADER_PITCH_MM,)),
+        ),
         port_patterns=((r"pin[1-9][0-9]*", "bidirectional"),),
         external_interface_protocols=(POWER_OUTPUT_HEADER_PROTOCOL,),
         parameter_constraints=(
+            "A retained equal contact count fixes the physical width; a minimum is a lower "
+            "bound. A reviewed exact part fixes its own width. Otherwise the highest bound "
+            "pad sets the minimum width. Do not add a binding just to size the header.",
+            f"The supported pitch is {_PIN_HEADER_PITCH_MM:g} mm (0.1 inch).",
             "A 5v-gnd-output-header must have exactly two contacts bound to a sourced "
             "5 V rail and its return. If other 5 V rails exist, explicitly select this "
             "connector's rail using supply or a numbered contact.",
@@ -4427,11 +4477,13 @@ for _lowerer in (
     ),
     RegisteredLowerer(
         "qwiic-i2c-connector@1",
-        frozenset({"qwiic-i2c-connector", "qwiic-receptacle", "qwiic-header"}),
+        QWIIC_FAMILIES,
         _qwiic_connector,
-        (),
+        ("pullup_policy", "speed_hz", "bus_capacitance_pf"),
         ("ground", "vcc", "sda", "scl"),
         required_port_keys=("ground", "vcc", "sda", "scl"),
+        parameter_choices=(("pullup_policy", ("board", "external")), ("speed_hz", (100000,))),
+        parameter_constraints=("bus_capacitance_pf is the 10–400 pF total load per line.",),
         reference_port_keys=("ground",),
         port_directions=(
             ("ground", "bidirectional"), ("vcc", "input"),
@@ -4603,9 +4655,13 @@ for _lowerer in (
         "i2c-pullups@1",
         frozenset({"i2c-pullups"}),
         _i2c_pullups,
-        ("speed_hz", "bus_capacitance_pf", "voltage"),
+        ("speed_hz", "bus_capacitance_pf", "voltage", "rail_max_v"),
         ("vdd", "sda", "scl"),
         required_port_keys=("vdd", "sda", "scl"),
+        parameter_constraints=(
+            "rail_max_v is the maximum bus supply, not its nominal voltage. "
+            "Choose a capacitance and speed supportable by 3 mA sinks at 0.4 V.",
+        ),
     ),
     RegisteredLowerer(
         "open-drain-pullup@1",

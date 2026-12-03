@@ -2665,6 +2665,57 @@ def test_short_named_part_cannot_be_replaced_by_a_different_amplifier(requested)
     )
 
 
+@pytest.mark.parametrize(
+    ("requirement_id", "requested", "exact", "amplifier", "outcome"),
+    [
+        ("conditioner", "MCP6002", "MCP6002-I/SN", "MCP6002-I/SN", "owned"),
+        ("light_amplifier", "MCP6002", "MCP6002-I/SN", "MCP6002-I/SN", "owned"),
+        ("light_amplifier", "MCP6002-I/SN", "MCP6002-I/SN", "MCP6002-I/SN", "owned"),
+        ("conditioner", "MCP6002T-I/SN", "MCP6002-I/SN", "MCP6002-I/SN", "owned"),
+        ("conditioner", "LM358", "LM358DR", "LM358DR", "owned"),
+        ("mcp6002", "MCP6002", "LM358DR", "LM358DR", "wrong"),
+        ("conditioner", "MCP6002", "MCP6002", "MCP6002-I/SN", "refused"),
+        ("conditioner", "MCP6002-E/SN", "MCP6002-I/SN", "MCP6002-I/SN", "missing"),
+        ("conditioner", "MCP6002-I/MS", "MCP6002-I/SN", "MCP6002-I/SN", "missing"),
+        ("conditioner", "MCP6002-ISN", "MCP6002-I/SN", "MCP6002-I/SN", "missing"),
+    ],
+)
+def test_named_conditioner_ownership_uses_built_mpn(requirement_id, requested, exact, amplifier, outcome):
+    from kicraft.design.recipes.resolver import resolve_architecture_recipes
+
+    architecture = {
+        "sheets": [{"name": "ANALOG", "stem": "ANALOG", "function": "Light sensing"}],
+        "inter_sheet_nets": [],
+        "power_nets": ["+5V", "GND"], "rail_voltages": {"+5V": 5},
+        "requirements": [{
+            "id": requirement_id, "sheet": "ANALOG", "role": "analog_block",
+            "family": "analog-conditioner", "exact_part": exact,
+            "ports": {"vplus": "+5V", "vminus": "GND", "analog_out_1": "AOUT",
+                      "sensor_1_signal": "SENSOR", "sensor_1_return": "GND",
+                      "conditioned_1": "AOUT", "analog_out_return": "GND"},
+            "parameters": {"sensor_type": "ambient-light", "channel_count": 1,
+                           "amplifier_exact_part": amplifier, "trim": True},
+        }],
+    }
+    result = resolve_architecture_recipes(architecture, {"goal": f"Use {requested}-based sensing"})
+    if outcome == "owned":
+        assert not result.blocking
+        return
+    missing, = [row for row in result.blocking if row.code == "missing_recipe_requirement"]
+    assert requested in missing.evidence
+    if outcome == "wrong":
+        assert (missing.requirement_id, missing.sheet) == (requirement_id, "ANALOG")
+        assert {"actual_mpn=LM358DR", "eligible_reviewed_member=MCP6002-I/SN"} <= set(missing.evidence)
+    else:
+        assert missing.requirement_id is None
+        assert not any(row.startswith("actual_mpn=") for row in missing.evidence)
+    if outcome == "refused":
+        refusal, = [row for row in result.blocking if row.code == "unsupported_lowerer_contract"]
+        assert "Set exact_part to 'MCP6002-I/SN'" in refusal.message
+        assert "parameters.amplifier_exact_part" in refusal.message
+        assert "omit" not in refusal.message
+
+
 def test_can_capability_cannot_fall_back_to_generic_gpio():
     from kicraft.design.models import CircuitRequirement
     from kicraft.design.recipes.pin_allocator import allocate_requirement_pins

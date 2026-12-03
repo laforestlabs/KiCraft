@@ -186,3 +186,77 @@ def test_web_cost_report_aggregates_stage_resources():
     txt = format_stage_runs(rows)
     assert "By stage" in txt and "bom" in txt and "wiring" in txt
     assert "cpu/wall" in txt  # the wall/cpu ratio line
+
+
+def test_bom_commit_streams_only_allowed_phases_before_refused_child_exits(tmp_path, monkeypatch):
+    import sys
+    from pathlib import Path
+
+    from kicraft.local_work import COMMIT_PROGRESS_ENV, COMMIT_PROGRESS_PREFIX
+    from kicraft.server import stage_state_io
+
+    child = tmp_path / "commit_child.py"
+    child.write_text(
+        f"""\
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+assert os.environ.get({COMMIT_PROGRESS_ENV!r}) == "1"
+slot = Path(sys.argv[sys.argv.index("--slot-file") + 1])
+assert json.loads(slot.read_text()) == {{"parts": []}}
+base = {{"kind": "local_work", "stage": "bom", "step": "bom_sourcing"}}
+def emit(**fields):
+    print({COMMIT_PROGRESS_PREFIX!r} + json.dumps(base | fields), file=sys.stderr, flush=True)
+
+# Fill more than a pipe buffer before the first event; stdout is one object.
+sys.stdout.write('{{"padding":"' + 'x' * 262144 + '",')
+sys.stdout.flush()
+print({COMMIT_PROGRESS_PREFIX!r} + "not JSON", file=sys.stderr)
+emit(step=["malformed"], phase="start")
+emit(step="unexpected_step", phase="start")
+emit(phase="unexpected_phase")
+emit(phase="start", text="untrusted public text")
+emit(phase="done", elapsed_s=0.25)  # Wrong order.
+emit(phase="start")
+deadline = time.monotonic() + 10
+while not Path("ack").is_file():
+    if time.monotonic() >= deadline:
+        raise RuntimeError("parent never received start before exit")
+    time.sleep(0.01)
+emit(phase="failed", elapsed_s=True)
+emit(phase="failed", elapsed_s=0.25)
+print("ordinary gate stderr", file=sys.stderr)
+Path("exited").write_text(str(slot))
+print('"ok":false,"errors":["stock refusal"]}}')
+sys.exit(3)
+""",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(stage_state_io, "KICRAFT", [sys.executable, str(child)])
+    events = []
+
+    def progress(event):
+        events.append(event)
+        if event["phase"] == "start":
+            assert not (tmp_path / "exited").exists()
+            (tmp_path / "ack").touch()
+
+    ok, result = stage_state_io.commit_stage(
+        "bom", {"parts": []}, tmp_path / "state.json", "", workspace=tmp_path, progress=progress,
+    )
+
+    assert ok is False
+    assert result["errors"] == ["stock refusal"]
+    assert len(result["padding"]) == 262144
+    assert all(msg in result["process_stderr"] for msg in (
+        "not JSON", "unexpected_step", "unexpected_phase", "ordinary gate stderr",
+    ))
+    assert events == [
+        {"kind": "local_work", "stage": "bom", "step": "bom_sourcing", "phase": "start"},
+        {"kind": "local_work", "stage": "bom", "step": "bom_sourcing", "phase": "failed",
+         "elapsed_s": 0.25},
+    ]
+    assert not Path((tmp_path / "exited").read_text()).parent.exists()

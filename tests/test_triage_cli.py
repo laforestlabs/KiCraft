@@ -675,6 +675,31 @@ def test_ladder_infers_rungs_on_artifacts_without_call_mode(tmp_path):
     assert term["terminal_by_policy"] is True
 
 
+def test_metered_ladder_shows_dispatch_counts_without_budget_inference(tmp_path):
+    metrics = {
+        "stage_drive_id": "drive-one", "execution_source": "provider",
+        "drafts": 1, "repair_attempts": 0, "audit_calls": 1, "reconciliation_calls": 0,
+        "provider_ok": True, "first_draft_accepted": True,
+        "reader_contract_clean": True, "cost_usd": 0.009098058,
+        "uncertain_exposure_usd": 0.0,
+    }
+    run = make_stage_run(
+        tmp_path,
+        status={"architecture": {"ok": True, **metrics}},
+        events=[
+            {"kind": "retry", "stage": "architecture", "stage_drive_id": "previous",
+             "call_mode": "clean_slate", "failure_kind": "invalid_schema"},
+            {"kind": "stage_done", "stage": "architecture", "ok": True, **metrics},
+        ],
+    )
+    stage, = triage.collect_stages(run)["stages"]
+    assert {key: stage[key] for key in metrics} == metrics
+    assert stage["attempts"] is None and stage["attempt_budget_floor"] is None
+    assert stage["ladder"]["rungs"] == []
+    assert not stage["budget_spent"] and not stage["terminal_by_policy"]
+    assert triage._stage_usage_text(stage) == "provider drafts=1 repairs=0 audits=1 reconciliations=0"
+
+
 
 
 

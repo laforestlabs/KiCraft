@@ -655,7 +655,7 @@ def _ap63203_contract(*, vin=5.0, vout=3.3, load=0.8):
 
 
 def test_converter_diagnostic_uses_bound_rails_and_reports_only_qualified_alternatives():
-    architecture = _ap63203_contract(vout=5.0)
+    architecture = _ap63203_contract(vin=24, vout=5.0)
     result = resolve_architecture_recipes(architecture)
     diagnostic = next(d for d in result.blocking if d.code == "incompatible_converter")
     assert diagnostic.requirement_id == "reg"
@@ -668,12 +668,46 @@ def test_converter_diagnostic_uses_bound_rails_and_reports_only_qualified_altern
 
 
 def test_converter_alternatives_without_load_still_have_reviewed_current_ratings():
-    result = resolve_architecture_recipes(_ap63203_contract(vout=5.0, load=None))
+    result = resolve_architecture_recipes(_ap63203_contract(vin=24, vout=5.0, load=None))
     diagnostic = next(d for d in result.blocking if d.code == "incompatible_converter")
     candidates = [value.split("=", 1)[1] for value in diagnostic.evidence
                   if value.startswith("qualified_candidate=")]
     assert candidates
     assert all(get_recipe(candidate).rated_output_current_a is not None for candidate in candidates)
+
+
+@pytest.mark.parametrize(
+    ("vin", "relation", "quantity", "extra_port", "mandate", "qualifies"),
+    [
+        (24, "minimum", "output current", None, None, False),
+        (24, "maximum", "output current", None, None, True),
+        (24, "minimum", "output current per pin", None, None, True),
+        (5, "maximum", "output current", None, None, False),
+        (4.5, "maximum", "output current", None, None, False),
+        (24, "maximum", "output current", "power_good", None, False),
+        (24, "maximum", "output current", None, "L7805CV", False),
+    ],
+)
+def test_buck_repair_preserves_only_applicable_converter_contracts(
+    vin, relation, quantity, extra_port, mandate, qualifies,
+):
+    from kicraft.design.models import QuantitativeObligation
+    from kicraft.design.recipes.registry import registered_recipes
+    from kicraft.design.recipes.resolver import qualified_converter_alternatives
+
+    bound_ports = {"input": "power", "output": "power", "gnd": "power"}
+    if extra_port:
+        bound_ports[extra_port] = "output"
+    alternatives = qualified_converter_alternatives(
+        registered_recipes(), input_v=vin, output_v=5, bound_ports=bound_ports,
+        obligations=[QuantitativeObligation(
+            kind="quantitative", original_obligation_id="load", relation=relation,
+            quantity=quantity, unit="A", value=2.1,
+        )],
+        mandated_part=mandate,
+    )
+    assert any(row.recipe == "ap63205-5v@2" for row in alternatives) is qualifies
+    assert all(row.recipe != "ap63203-3v3@1" for row in alternatives)
 
 
 @pytest.mark.parametrize(("vin", "incompatible"), [(3.79, True), (3.8, False), (32.0, False), (32.01, True)])

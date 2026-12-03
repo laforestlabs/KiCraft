@@ -1476,6 +1476,7 @@ STM32F103C8T6_MINIMAL = STM32F103C8T6_MINIMAL.model_copy(
     update={
         "parameter_defaults": {"can_remap": "pb8-pb9"},
         "allowed_parameters": {"can_remap": ("pb8-pb9",)},
+        "placement_constraints": (*STM32F103C8T6_MINIMAL.placement_constraints, usb_pair_placement("mcu")),
         "source_documents": (
             *STM32F103C8T6_MINIMAL.source_documents,
             SourceDocument(

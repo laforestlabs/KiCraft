@@ -12,6 +12,7 @@ equivalent that the synthesis stage runs unconditionally before returning.
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import subprocess
@@ -26,11 +27,16 @@ from kicraft.design.models import (
     GND_NET_PATTERNS,
     POWER_NET_PATTERNS,
     Architecture,
+    BOM,
+    BomPart,
+    CircuitRequirement,
     FunctionalSpec,
     InterSheetNet,
     NetConnection,
     PinEndpoint,
+    RecipeSelection,
     SheetPin,
+    StageDiagnostic,
     is_power_or_ground_name,
     obligation_requires_requirement_owner,
 )
@@ -65,6 +71,7 @@ class CheckResult:
     message: str = ""
     offenders: list[str] = field(default_factory=list)
     report_path: str | None = None
+    diagnostic: StageDiagnostic | None = None
 
 
 class SynthesisValidationError(RuntimeError):
@@ -2973,6 +2980,9 @@ def check_reviewed_input_operating_ranges(architecture, bom) -> CheckResult:
         architecture, bom, info, nets, rail_voltages,
     )
     bad.extend(recipe_bad)
+    from .bench_power import bench_power_defects
+
+    bad.extend(bench_power_defects(architecture, bom, transfer=False))
     # A qualified fixed module also supplies internal recipe nets, which are
     # deliberately absent from architecture rail_voltages.
     for converter in bom.parts:
@@ -3218,6 +3228,335 @@ def check_reviewed_i2c_address_assignments(architecture, bom) -> CheckResult:
     if gaps:
         message = f"{message}; {len(gaps)} device(s) without reviewed address data: " + "; ".join(gaps)
     return CheckResult("9.43 reviewed I2C address assignments", not bad, message, bad)
+
+
+def _qwiic_controller_pins(
+    selection: RecipeSelection, sda: str, scl: str,
+) -> tuple[set[str], set[str]]:
+    """Resolve controller pads from reviewed logical contacts and allocations."""
+    from kicraft.design.recipes.pin_allocator import FIXED_INTERFACES
+    from kicraft.design.recipes.registry import get_recipe
+
+    definition = get_recipe(selection.recipe)
+    pads = []
+    for (aliases, capability), net in zip(FIXED_INTERFACES["i2c_controller"], (sda, scl), strict=True):
+        fixed = {
+            pin for port, pin in (definition.fixed_port_pins or {}).items() if port in aliases
+        }
+        static = {
+            spec.pin for spec in definition.pins
+            if spec.role == "mcu" and spec.net in aliases
+            and selection.port_bindings.get(spec.net) == net
+        }
+        static.update(
+            pin for port, pin in (definition.fixed_port_pins or {}).items()
+            if port in aliases and selection.port_bindings.get(port) == net
+        )
+        allocatable = {
+            pin.pin for pin in definition.allocatable_pins if pin.role == "mcu"
+            and capability in pin.capabilities and not pin.reserved and not pin.input_only
+        }
+        allocated = {
+            row.pin for row in selection.pin_allocations
+            if row.net == net and row.capability == capability and row.pin in allocatable
+        }
+        pins = static | allocated
+        pads.append(pins if not fixed or pins == fixed else set())
+    return pads[0], pads[1]
+
+
+def _qwiic_resistor(part: BomPart) -> bool:
+    return (
+        part.footprint.startswith(("Resistor_SMD:", "Resistor_THT:"))
+        or _ref_prefix(part.ref) in {"R", "RN"}
+        or (part.symbol.startswith("Device:") and (
+            part.symbol == "Device:R" or part.symbol.startswith("Device:R_")
+        ))
+    )
+
+
+def _qwiic_catalog_mismatch(
+    part: BomPart, candidate: dict | None, parameters: dict | None,
+    specified_bounds: tuple[float, float],
+) -> str | None:
+    from kicraft.design.qwiic import resistance_bounds
+    from kicraft.parts_library.jlcparts import is_multi_element_array
+
+    if candidate is None or parameters is None:
+        return "no verified local catalog part and parametric record"
+    package = re.search(r"_(\d{3,4})(?:_|$)", part.footprint.split(":", 1)[-1])
+    if not package or candidate.get("package") != package[1] or is_multi_element_array(candidate):
+        return "catalog package is not the reviewed single resistor footprint"
+    attributes = parameters["attributes"]
+    nominal = _resistance_ohms(str(attributes.get("Resistance", "")))
+    if nominal is None or nominal != _resistance_ohms(part.value):
+        return "catalog resistance does not match the fitted value"
+    tolerance = re.fullmatch(r"±\s*(\d+(?:\.\d+)?)\s*%", str(attributes.get("Tolerance", "")).strip())
+    if not tolerance or not 0 < float(tolerance[1]) <= 5:
+        return "catalog initial tolerance is not verified"
+    r_min, r_max = resistance_bounds(f"{nominal:g} {tolerance[1]}%")
+    if r_min < specified_bounds[0] or r_max > specified_bounds[1]:
+        return "catalog initial tolerance exceeds the planned component tolerance"
+    # The review envelope reserves 0.5 percentage points for temperature.
+    # 100 ppm/°C covers a 50 °C element-temperature change from characterization.
+    tcr = re.fullmatch(
+        r"±\s*(\d+(?:\.\d+)?)\s*ppm\s*/\s*(?:°C|℃|K)",
+        str(attributes.get("Temperature Coefficient", "")).strip(), re.I,
+    )
+    if not tcr or float(tcr[1]) > 100:
+        return "catalog temperature coefficient is outside the reviewed drift allowance"
+    return None
+
+
+def _qwiic_catalog_part(lcsc: str) -> tuple[dict | None, dict | None]:
+    import sqlite3
+
+    from kicraft.parts_library import jlcparts
+
+    try:
+        return jlcparts.lookup(lcsc), jlcparts.parameters(lcsc)
+    except sqlite3.Error:
+        return None, None
+
+
+def check_qwiic_bus_contracts(architecture: Architecture, bom: BOM) -> CheckResult:
+    """Reprove the reviewed bus against actual fitted parts, pad nets and ownership."""
+    from kicraft.design.qwiic import (
+        LOW_V, MIN_SINK_A, QWIIC_FAMILIES, STANDARD_RISE_S, QwiicContractError,
+        derive_qwiic_contracts, resistance_bounds,
+    )
+
+    name = "Qwiic bus contracts"
+
+    def failed(message: str) -> CheckResult:
+        return CheckResult(name, False, "Qwiic bus construction is unproven", [message])
+
+    rows = architecture.i2c_bus_contracts
+    if not rows:
+        if any(req.family in QWIIC_FAMILIES for req in architecture.requirements) or any(
+            part.resolution_id == "qwiic-i2c-connector@1" for part in bom.parts
+        ):
+            return failed("E_QWIIC_CONTRACT_MISSING: reconstruct the architecture and regenerate BOM/wiring")
+        return CheckResult(name, True, "No reviewed Qwiic bus")
+
+    try:
+        compiled = derive_qwiic_contracts(architecture)
+    except QwiicContractError as exc:
+        return CheckResult(name, False, str(exc), diagnostic=exc.diagnostic)
+    except (KeyError, ValueError) as exc:
+        return failed(f"E_QWIIC_CONTRACT_INVALID: {exc}")
+    if compiled.i2c_bus_contracts != rows or compiled.requirements != architecture.requirements:
+        return failed("E_QWIIC_CONTRACT_CHANGED: compiled bus or bias owners differ; "
+                      "recommit the architecture and regenerate BOM/wiring")
+
+    from kicraft.design.lowering import verified_lowering
+    from kicraft.design.recipes.registry import complete_unused_published_ports, expand_selections
+
+    owners = {
+        owner for row in rows for owner in
+        (row.controller_requirement, *row.connector_requirements, *row.bias_owners)
+    }
+    requirements = {req.id: req for req in architecture.requirements if req.id in owners}
+    by_ref = {part.ref: part for part in bom.parts}
+    if len(by_ref) != len(bom.parts):
+        return failed("E_QWIIC_OWNER_INVALID: duplicate BOM references")
+    # Counters, not last-write-wins net maps: duplicate, crossed, NC+connected
+    # and extra contacts must all fail, including on the controller's return pads.
+    contacts: dict[str, Counter[tuple[str, str | None, str]]] = defaultdict(Counter)
+    for connection in bom.connections:
+        for ep in connection.endpoints:
+            contacts[ep.ref][ep.pin, connection.net_name, connection.sheet] += 1
+    for ep in bom.no_connect_pins:
+        if ep.ref in by_ref:
+            contacts[ep.ref][ep.pin, None, by_ref[ep.ref].sheet] += 1
+    recipe_manifests = defaultdict(list)
+    for manifest in bom.recipe_ownership:
+        recipe_manifests[manifest.instance].append(manifest)
+    lowerer_pins = defaultdict(Counter)
+    for pin in bom.lowerer_ownership:
+        lowerer_pins[pin.requirement_id][pin.ref, pin.pin, pin.net, pin.owner, pin.owner_id] += 1
+
+    # The BOM allocates recipe references first, in architecture selection
+    # order. Replay that exact expansion, including implicit no-connects.
+    try:
+        expansions = complete_unused_published_ports(
+            (expansion for expansion in expand_selections(architecture.recipe_selections)
+             if owners.intersection(expansion.selection.requirement_ids)),
+            architecture,
+        )
+    except (KeyError, ValueError) as exc:
+        return failed(f"E_QWIIC_OWNER_INVALID: {exc}")
+    owner_parts: dict[str, list[BomPart]] = {}
+    controller_selections = {}
+    for expansion in expansions:
+        selection = expansion.selection
+        own = owners.intersection(selection.requirement_ids)
+        manifests = recipe_manifests[selection.instance]
+        if len(own) != 1 or own.intersection(owner_parts) or len(manifests) != 1:
+            return failed(f"E_QWIIC_OWNER_INVALID: {selection.instance!r} has ambiguous recipe ownership")
+        (owner,) = own
+        (manifest,) = manifests
+        expected = expansion.ownership
+        if (
+            manifest.recipe != expected.recipe
+            or manifest.requirement_ids != expected.requirement_ids
+            or Counter(manifest.refs) != Counter(expected.refs)
+            or manifest.port_bindings != expected.port_bindings
+            or manifest.pin_allocations != expected.pin_allocations
+            or {(pin.ref, pin.pin): pin for pin in manifest.pins}
+            != {(pin.ref, pin.pin): pin for pin in expected.pins}
+            or len(manifest.pins) != len(expected.pins)
+        ):
+            return failed(f"E_QWIIC_OWNER_INVALID: {owner!r} recipe contact manifest differs")
+        sheets = {part.ref: part.sheet for part in expansion.parts}
+        expected_contacts = defaultdict(Counter)
+        for pin in expected.pins:
+            expected_contacts[pin.ref][pin.pin, pin.net, sheets[pin.ref]] += 1
+        fitted = []
+        for expected_part in expansion.parts:
+            ref = expected_part.ref
+            part = by_ref.get(ref)
+            if part is None or any(
+                getattr(part, field) != getattr(expected_part, field) for field in (
+                    "resolution_source", "resolution_id", "recipe_id", "recipe_instance",
+                    "recipe_role", "value", "symbol", "footprint", "mpn", "sheet", "assembly",
+                )
+            ):
+                return failed(f"E_QWIIC_OWNER_INVALID: {owner!r} expected fitted {ref} "
+                              f"({expected_part.recipe_role}, {expected_part.value})")
+            wanted = expected_contacts[ref]
+            if contacts[ref] != wanted:
+                missing = sorted(f"{ref}.{pin}={net}" for pin, net, _ in wanted - contacts[ref])
+                extra = sorted(f"{ref}.{pin}={net}" for pin, net, _ in contacts[ref] - wanted)
+                return failed(f"E_QWIIC_CONTACT_INVALID: {owner!r} missing {missing[:6]}, "
+                              f"unexpected {extra[:6]}")
+            fitted.append(part)
+        owner_parts[owner] = fitted
+        controller_selections[owner] = selection
+
+    for owner in sorted(owners - owner_parts.keys()):
+        lowered = verified_lowering(requirements[owner], bom)
+        if lowered is None:
+            refs = [p.ref for p in bom.parts if p.lowering_requirement_id == owner]
+            return failed(f"E_QWIIC_CONTACT_INVALID: {owner!r} fitted parts or contacts differ "
+                          f"from its lowerer ({', '.join(refs) or 'no fitted refs'})")
+        artifact, refs = lowered
+        expected_pins = Counter(
+            (refs[pin.role, pin.index], pin.pin, pin.net, "lowerer", artifact.lowerer_id)
+            for pin in artifact.pins
+        )
+        expected_pins.update(
+            (refs[pin.role, pin.index], pin.pin, None, "lowerer", artifact.lowerer_id)
+            for pin in artifact.no_connects
+        )
+        if lowerer_pins[owner] != expected_pins:
+            return failed(f"E_QWIIC_OWNER_INVALID: {owner!r} lowerer contact manifest differs")
+        owner_parts[owner] = [by_ref[ref] for ref in refs.values()]
+
+    transfers = {net.name: {ep.sheet for ep in net.endpoints} for net in architecture.inter_sheet_nets}
+    catalog_parts: dict[str, tuple[dict | None, dict | None]] = {}
+    for row in rows:
+        lines = (row.sda, row.scl)
+        owner = row.controller_requirement
+        selection = controller_selections.get(owner)
+        controllers = [part for part in owner_parts[owner] if part.recipe_role == "mcu"]
+        if selection is None or len(controllers) != 1:
+            return failed(f"E_QWIIC_CONTROLLER_INVALID: {owner!r} needs one reviewed fitted controller")
+        (controller,) = controllers
+        controller_pins = defaultdict(set)
+        for pin, net, _ in contacts[controller.ref]:
+            controller_pins[net].add(pin)
+        for line, expected in zip(lines, _qwiic_controller_pins(selection, *lines), strict=True):
+            if len(expected) != 1 or controller_pins[line] != expected:
+                return failed(f"E_QWIIC_CONTROLLER_INVALID: {controller.ref} lacks a unique "
+                              f"reviewed assignment for {line!r}")
+        if not all(controller_pins[net] for net in (row.supply_net, row.reference_net)):
+            return failed(f"E_QWIIC_CONTROLLER_INVALID: {controller.ref} lacks the Qwiic supply or return")
+
+        connector_refs = set()
+        line_sheets = {controller.sheet}
+        for connector in row.connector_requirements:
+            fitted = owner_parts[connector]
+            if len(fitted) != 1 or fitted[0].resolution_id != "qwiic-i2c-connector@1":
+                return failed(f"E_QWIIC_CONNECTOR_INVALID: {connector!r} lacks its reviewed connector")
+            (part,) = fitted
+            wanted = Counter(
+                (pin, net, part.sheet) for pin, net in zip(
+                    ("1", "2", "3", "4"), (row.reference_net, row.supply_net, *lines), strict=True
+                )
+            )
+            if contacts[part.ref] != wanted:
+                return failed(f"E_QWIIC_CONNECTOR_INVALID: {part.ref} must carry return, supply, "
+                              "SDA and SCL on contacts 1–4 respectively")
+            connector_refs.add(part.ref)
+            line_sheets.add(part.sheet)
+
+        expected_bias = {
+            part.ref: owner for owner in row.bias_owners for part in owner_parts[owner]
+            if _qwiic_resistor(part)
+        }
+        bias = {line: [] for line in lines}
+        bias_owners = set()
+        bias_sheets = {line: set(line_sheets) for line in lines}
+        for ref, pins in contacts.items():
+            actual_nets = {net for _, net, _ in pins}
+            touched = actual_nets.intersection(lines)
+            if not touched:
+                continue
+            part = by_ref.get(ref)
+            if part is None:
+                return failed(f"E_QWIIC_CONTACT_INVALID: {ref} on {sorted(touched)} is not fitted")
+            if ref != controller.ref and part.recipe_role == "mcu":
+                return failed(f"E_QWIIC_CONTROLLER_INVALID: unplanned controller {ref} on {sorted(touched)}")
+            if part.resolution_id == "qwiic-i2c-connector@1" and ref not in connector_refs:
+                return failed(f"E_QWIIC_CONNECTOR_INVALID: unplanned port {ref} on {sorted(touched)}")
+            if not _qwiic_resistor(part):
+                continue
+            if ref not in expected_bias:
+                return failed(f"E_QWIIC_BIAS_UNPLANNED: {ref} across {sorted(touched)} "
+                              "has no declared deterministic pull-up owner")
+            if (
+                not part.assembly or len(touched) != 1 or len(pins) != 2
+                or {pin for pin, _, _ in pins} != {"1", "2"}
+                or actual_nets != touched | {row.supply_net}
+            ):
+                return failed(f"E_QWIIC_BIAS_INVALID: {ref} needs one path from SDA or SCL to {row.supply_net!r}")
+            (line,) = touched
+            try:
+                bounds = resistance_bounds(part.value)
+            except ValueError as exc:
+                return failed(f"E_QWIIC_BIAS_INVALID: {ref}: {exc}")
+            # Construction probes have no sourcing result yet. If one exists,
+            # a generic BOM specification cannot override the actual SKU.
+            if part.lcsc:
+                if part.lcsc not in catalog_parts:
+                    catalog_parts[part.lcsc] = _qwiic_catalog_part(part.lcsc)
+                if mismatch := _qwiic_catalog_mismatch(part, *catalog_parts[part.lcsc], bounds):
+                    return failed(f"E_QWIIC_BIAS_CATALOG: {part.ref} {part.lcsc}: {mismatch}")
+            bias[line].append(bounds)
+            bias_owners.add(expected_bias[ref])
+            bias_sheets[line].add(part.sheet)
+        for line, sheets in bias_sheets.items():
+            if len(sheets) > 1 and not sheets <= transfers.get(line, set()):
+                return failed(f"E_QWIIC_CONTACT_INVALID: {line!r} has no joined hierarchy "
+                              f"for {', '.join(sorted(sheets))}")
+
+        if row.pullup_policy == "external":
+            if any(bias.values()):
+                return failed("E_QWIIC_BIAS_INVALID: external-only bus has fitted board pull-ups")
+            continue
+        if bias_owners != set(row.bias_owners) or not all(bias.values()):
+            return failed(f"E_QWIIC_BIAS_INVALID: {lines!r} have missing fitted pull-up owners or paths")
+        low = min(1 / math.fsum(1 / r_min for r_min, _ in pulls) for pulls in bias.values())
+        high = max(1 / math.fsum(1 / r_max for _, r_max in pulls) for pulls in bias.values())
+        if (
+            low != row.resistance_min_ohm or high != row.resistance_max_ohm
+            or low < (row.rail_max_v - LOW_V) / MIN_SINK_A
+            or 0.8473 * high * row.capacitance_pf * 1e-12 > STANDARD_RISE_S
+        ):
+            return failed(f"E_QWIIC_BIAS_INVALID: {lines!r} fitted worst-case equivalent "
+                          f"{low:g}–{high:g} Ω does not meet the declared bus envelope")
+    return CheckResult(name, True, f"{len(rows)} reviewed Qwiic bus contract(s) proven")
 
 
 # A datasheet limit is compared against a typed rail: an input exactly at the
@@ -3498,6 +3837,9 @@ def check_reviewed_power_transfer(architecture, bom) -> CheckResult:
         for source_net, dest_net in _recipe_transfer_pairs(requirement, bom):
             graph[source_net].add(dest_net)
     bad: list[str] = []
+    from .bench_power import bench_power_defects
+
+    bad.extend(bench_power_defects(architecture, bom, transfer=True))
     nets = _nets_by_ref(bom)
     for requirement in architecture.requirements:
         if requirement.family.casefold() != "k7803m-3v3-reverse-blocked":
@@ -6647,7 +6989,7 @@ def check_named_part_substitutions(intent, bom) -> CheckResult:
 # real upper-case order-code suffix (`-WROOM-1-N16R8`, `-TR`) stays whole.
 _MPN_TOKEN_RE = re.compile(
     r"\b(?:(?i:ESP32[ _-][CS]\d|(?:ATtiny|ATmega)[ _-]?[0-9]{2,}|[A-Z]{2,4}[0-9]{2,}))"
-    r"(?:[A-Za-z0-9.]|-(?=[A-Z0-9]))*",
+    r"(?:[A-Za-z0-9.]|[-/](?=[A-Z0-9])|\+(?![0-9]))*",
 )
 _MPN_STOPWORD_RE = re.compile(
     r"^(?:USB|COM|GPIO|ADC|DAC|TIM|UART|USART|SPI|I2C|I2S|CAN|PWM|AIN|AOUT|"
@@ -7076,19 +7418,195 @@ def check_every_block_has_sheet(functional_spec: FunctionalSpec, architecture) -
     )
 
 
+@dataclass
+class _FunctionalAnalogPorts:
+    contacts: set[str] = field(default_factory=set)
+    inputs: set[str] = field(default_factory=set)
+    outputs: set[str] = field(default_factory=set)
+    shunts: set[str] = field(default_factory=set)
+
+
+def _functional_analog_ports(
+    architecture: Architecture,
+) -> tuple[dict[str, _FunctionalAnalogPorts], set[str]]:
+    """Read public pins from the chosen construction, not from port or sheet prose."""
+    from kicraft.design.analog_conditioner import (
+        ANALOG_CONDITIONER_LOWERER,
+        conditioner_sensor_type,
+    )
+    from kicraft.design.architecture_intent import _reference_port_name, _supply_port_name
+    from kicraft.design.lowering import (
+        lower_requirement,
+        lowerer_canonical_port_name,
+        lowerer_port_direction,
+        registered_lowerers,
+    )
+    from kicraft.design.part_identity import reviewed_part
+    from kicraft.design.recipes.registry import get_recipe
+
+    rails = set(architecture.power_nets) | architecture.rail_voltages.keys()
+    lowerers = {family: row for row in registered_lowerers() for family in row.families}
+    selections = defaultdict(list)
+    for selection in architecture.recipe_selections:
+        for owner in selection.requirement_ids:
+            selections[owner].append(selection)
+
+    by_owner = {}
+    for requirement in architecture.requirements:
+        evidence = by_owner[requirement.id] = _FunctionalAnalogPorts()
+        connector = requirement.role == "connector"
+        ports = requirement.ports
+        declared = (
+            {port.key: port for port in requirement.declared_interface.ports}
+            if requirement.declared_interface is not None else {}
+        )
+        for key, port in declared.items():
+            if key in ports and (
+                port.direction == "power" or port.supply_rail is not None
+                or port.reference_domain is not None
+            ):
+                rails.add(ports[key])
+
+        def record(key: str, net: str, direction: str, *, contact: bool = False) -> None:
+            if direction == "power":
+                rails.add(net)
+            elif contact:
+                if key not in declared or declared[key].direction not in {"output", "power"}:
+                    evidence.contacts.add(net)
+            elif not connector:
+                if direction == "input":
+                    evidence.inputs.add(net)
+                elif direction == "output":
+                    evidence.outputs.add(net)
+
+        if requirement.id in selections:
+            for selection in selections[requirement.id]:
+                try:
+                    definition = get_recipe(selection.recipe)
+                except (KeyError, ValueError):
+                    continue  # An unknown selection cannot witness hardware.
+                groups = {
+                    part.role: part for part in definition.parts
+                    if part.assembly and selection.sheets.get(part.sheet_role) == requirement.sheet
+                }
+                physical = {pin.net for pin in definition.pins if pin.role in groups}
+                contacts = {
+                    pin.net for pin in definition.pins
+                    if pin.role in groups and groups[pin.role].reference_prefix in _CONNECTOR_PREFIXES
+                }
+                adc_pins = {
+                    pin.pin for pin in definition.allocatable_pins
+                    if pin.role in groups and not pin.reserved and "adc" in pin.capabilities
+                }
+                physical.update(
+                    key for key, number in (definition.fixed_port_pins or {}).items()
+                    if any(pin.pin == number and pin.role in groups for pin in definition.allocatable_pins)
+                )
+                for port in definition.ports:
+                    net = selection.port_bindings.get(port.name)
+                    if net is not None and net == ports.get(port.name) and port.name in physical:
+                        record(port.name, net, port.direction, contact=connector and port.name in contacts)
+                if not connector:
+                    evidence.inputs.update(
+                        allocation.net for allocation in selection.pin_allocations
+                        if allocation.capability == "adc" and allocation.pin in adc_pins
+                        and allocation.net in ports.values()
+                    )
+            continue
+
+        lowerer = lowerers.get(requirement.family)
+        if lowerer is not None:
+            try:
+                artifact = lower_requirement(requirement)
+            except ValueError:
+                continue  # A refused lowerer cannot fall back to an authored pin claim.
+            wired = {pin.net for pin in artifact.pins}
+            contact_roles = {
+                group.role for group in artifact.groups
+                if group.reference_prefix in _CONNECTOR_PREFIXES
+            }
+            contacts = {pin.net for pin in artifact.pins if pin.role in contact_roles}
+            conditioner = lowerer is ANALOG_CONDITIONER_LOWERER
+            for key, net in ports.items():
+                canonical = lowerer_canonical_port_name(lowerer, key)
+                direction = lowerer_port_direction(lowerer, canonical)
+                if direction is None or net not in wired:
+                    continue
+                if (
+                    canonical in lowerer.reference_port_keys or _reference_port_name(canonical)
+                    or canonical in lowerer.supply_port_keys
+                    or (not connector and _supply_port_name(canonical))
+                    or (conditioner and canonical == "isolation_vdd")
+                ):
+                    rails.add(net)
+                elif conditioner and direction == "input":
+                    # The on-board conditioner publishes power and reset/isolation control,
+                    # not an external amplifier input. Its sensor nodes are private.
+                    continue
+                elif (
+                    conditioner and canonical.startswith("load_return_in_")
+                    and conditioner_sensor_type(requirement.parameters) == "current-sense"
+                ):
+                    evidence.shunts.add(net)
+                else:
+                    record(key, net, direction, contact=connector and net in contacts)
+            continue
+
+        # An uncurated receiver may explicitly declare a signal input; pin inventory
+        # and wiring subsequently verify that claim. A connector contact needs a
+        # physical pin in the reviewed part's contact inventory even at this stage.
+        reviewed = reviewed_part(requirement.exact_part) if connector and requirement.exact_part else None
+        for key, port in declared.items():
+            if key in ports:
+                record(
+                    key, ports[key], port.direction,
+                    contact=bool(reviewed and reviewed.is_portable_candidate and port.pin in reviewed.contacts),
+                )
+    return by_owner, rails
+
+
+def _has_functional_analog_ingress(
+    sources: Iterable[CircuitRequirement], destinations: Iterable[CircuitRequirement], *,
+    by_owner: dict[str, _FunctionalAnalogPorts], crossings: dict[str, set[str]],
+    rails: set[str], driven: set[str],
+) -> bool:
+    for source in sources:
+        source_ports = by_owner[source.id]
+        external = source.role == "connector"
+        nets = source_ports.contacts if external else source_ports.outputs
+        for destination in destinations:
+            if source.id == destination.id:
+                continue
+            destination_ports = by_owner[destination.id]
+            for net in nets & (destination_ports.inputs | destination_ports.shunts):
+                if net in rails or is_power_or_ground_name(net) or (external and net in driven):
+                    continue
+                sheets = crossings.get(net, ())
+                if source.sheet == destination.sheet or (
+                    source.sheet in sheets and destination.sheet in sheets
+                ):
+                    return True
+    return False
+
+
 def check_fs_connections_mapped(functional_spec: FunctionalSpec, architecture) -> CheckResult:
     """Require explicit endpoint ownership and a sheet crossing for each signal.
 
     Power/ground may use global nets, but still require mapped block endpoints.
-    Every declared net endpoint, including power/ground, must bind its exact net
-    name through a requirement on that sheet, regardless of implementation owner.
-    A shared bus may cover several pairs, and multiple owners allow a connection
-    through any of the block's implementing sheets.
+    Every declared net endpoint must bind its exact net through a requirement on
+    that sheet. A shared bus may cover several pairs. Connector-sourced analog
+    ingress additionally needs a physical contact and receiving input on the
+    same signal net, including when both blocks share a sheet.
     """
     block_sheets, bad = _functional_block_sheets(functional_spec, architecture)
     bound_nets: dict[str, set[str]] = defaultdict(set)
+    owners_by_block = defaultdict(list)
+    known_sheets = {sheet.name for sheet in architecture.sheets}
     for requirement in architecture.requirements:
         bound_nets[requirement.sheet].update(requirement.ports.values())
+        if requirement.sheet in known_sheets:
+            for block in requirement.functional_blocks:
+                owners_by_block[block].append(requirement)
     for net in architecture.inter_sheet_nets:
         for endpoint in net.endpoints:
             if net.name not in bound_nets.get(endpoint.sheet, set()):
@@ -7096,9 +7614,11 @@ def check_fs_connections_mapped(functional_spec: FunctionalSpec, architecture) -
                     f"inter-sheet net {net.name!r} endpoint on sheet {endpoint.sheet!r} "
                     "has no requirement.ports value bound to that exact net name"
                 )
-    endpoint_sets = [
-        {endpoint.sheet for endpoint in net.endpoints} for net in architecture.inter_sheet_nets
-    ]
+    crossings = {
+        net.name: {endpoint.sheet for endpoint in net.endpoints}
+        for net in architecture.inter_sheet_nets
+    }
+    by_owner = None
     for conn in functional_spec.connections:
         from_sheets = block_sheets.get(conn.from_block, set())
         to_sheets = block_sheets.get(conn.to_block, set())
@@ -7108,10 +7628,39 @@ def check_fs_connections_mapped(functional_spec: FunctionalSpec, architecture) -
                 f"({conn.signal_type}) has an unknown or unmapped block endpoint"
             )
             continue
+        if conn.signal_type == "analog":
+            source_owners = owners_by_block[conn.from_block]
+            connectors = [owner for owner in source_owners if owner.role == "connector"]
+            if connectors:
+                if by_owner is None:
+                    by_owner, rails = _functional_analog_ports(architecture)
+                    driven = {net for ports in by_owner.values() for net in ports.outputs}
+                # A combined sensing block can own the load connector and the on-board
+                # producer (e.g. a current-sense shunt and amplifier). Its output→ADC
+                # signal is not external ingress. An explicit external source cannot
+                # use that alternative, even when another producer shares its block.
+                sources = source_owners
+                if any(row.kind == "external_analog_source"
+                       for owner in connectors for row in owner.obligations):
+                    sources = connectors
+                if not _has_functional_analog_ingress(
+                    sources, owners_by_block[conn.to_block],
+                    by_owner=by_owner, crossings=crossings, rails=rails, driven=driven,
+                ):
+                    bad.append(
+                        f"connection {conn.from_block!r}→{conn.to_block!r} (analog) has no "
+                        "reviewed external analog ingress: bind a physical source connector "
+                        "contact to a public receiving signal input on the destination owner, "
+                        "on the same non-power net with an exact crossing if on different sheets. "
+                        "If no reviewed path can meet the committed functional spec, revise the "
+                        "upstream functional spec to reconcile the sensor source with the brief; "
+                        "do not substitute a required device or replace an explicit off-board source."
+                    )
+                continue
         if conn.signal_type in ("power", "ground") or from_sheets & to_sheets:
             continue
         covered = any(
-            from_sheets & endpoints and to_sheets & endpoints for endpoints in endpoint_sets
+            from_sheets & endpoints and to_sheets & endpoints for endpoints in crossings.values()
         )
         if not covered:
             bad.append(
@@ -7148,6 +7697,14 @@ def check_composed_wiring(
         check_reviewed_device_support_networks(bom),
     ]
     if architecture is not None:
+        from kicraft.design.usb_identity import USBContractError
+        from kicraft.design.synthesis.autoplacer import usb_routing_contracts
+
+        try:
+            usb_routing_contracts(architecture, bom)
+        except USBContractError as exc:
+            checks.append(CheckResult("USB routing contract", False, str(exc),
+                                      diagnostic=exc.diagnostic))
         checks.extend([
             check_inter_sheet_nets_realized(architecture, bom),
             check_external_adc_driver_ownership(architecture, bom),
@@ -7155,6 +7712,7 @@ def check_composed_wiring(
             check_reviewed_input_operating_ranges(architecture, bom),
             check_reviewed_analog_input_ranges(architecture, bom),
             check_reviewed_i2c_address_assignments(architecture, bom),
+            check_qwiic_bus_contracts(architecture, bom),
             check_reviewed_power_transfer(architecture, bom),
             check_typed_passive_crossover_values(architecture, bom),
             check_reviewed_constant_current_led_feedback(architecture, bom),

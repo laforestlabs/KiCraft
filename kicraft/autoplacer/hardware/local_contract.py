@@ -211,7 +211,7 @@ def _pad_contains(shape, hole, point, margin=0):
     return shape.Collide(p, margin) and not (hole and hole.Collide(p, hole_margin))
 
 
-def _copper_graph(board, net, *, copper=None):
+def _copper_graph(board, net, *, copper=None, redundant_contact_floor=None):
     """Return adjacency and pad nodes; optionally prove a read-only copper subset."""
     tracks, vias, pads = [], [], []
     for item in board.GetTracks() if copper is None else copper:
@@ -248,7 +248,7 @@ def _copper_graph(board, net, *, copper=None):
                 if width > 0:
                     cuts[i].add(first)
                     cuts[j].add(second)
-                    contacts.append(((first, layer), (second, layer), distance, width))
+                    contacts.append(((first, layer), (second, layer), distance, width, True))
         for via in vias:
             if not via.IsOnLayer(layer):
                 continue
@@ -260,7 +260,7 @@ def _copper_graph(board, net, *, copper=None):
                 # A via's drill removes copper from the nominal disk.  Keep
                 # offset contacts for connectivity, but do not claim a
                 # current-carrying width without proving the annular overlap.
-                contacts.append(((closest, layer), (point, layer), distance, 0))
+                contacts.append(((closest, layer), (point, layer), distance, 0, False))
                 if distance:
                     proof = _track_via_annular_contact(
                         a, b, track.GetWidth(), point,
@@ -271,7 +271,7 @@ def _copper_graph(board, net, *, copper=None):
                         cuts[i].add(contact)
                         contacts.append((
                             (contact, layer), (point, layer),
-                            math.dist(contact, point), width,
+                            math.dist(contact, point), width, False,
                         ))
         for index, (_, _, pad) in enumerate(pads):
             if not pad.IsOnLayer(layer):
@@ -362,9 +362,28 @@ def _copper_graph(board, net, *, copper=None):
     # skipped hole segments cannot establish coverage.
     # A finite-width contact remains unless the same physical centreline is
     # already covered by equally wide native track copper.
+    components = {}
+    if redundant_contact_floor is not None:
+        # Close wide native paths before adding inferred overlap edges. A
+        # shortcut between two points already joined by wide track is not
+        # an additional physical neckdown. Keep every native narrow track
+        # and every overlap on which the current path actually depends.
+        for node in graph:
+            if node in components:
+                continue
+            components[node] = node
+            pending = [node]
+            while pending:
+                for other, _, width in graph[pending.pop()]:
+                    if (other not in components
+                            and (width == -2.0 or width + 1e-6 >= redundant_contact_floor)):
+                        components[other] = node
+                        pending.append(other)
     contacts = [(first, second, distance, width)
-                for first, second, distance, width in contacts
+                for first, second, distance, width, track_overlap in contacts
                 if first != second
+                and not (track_overlap and components.get(first) is not None
+                         and components[first] == components.get(second))
                 and not has_straight_track(first, second, pcbnew.ToMM(width))]
     for first, second, distance, width in contacts:
         connect(first, second, pcbnew.ToMM(round(distance)), pcbnew.ToMM(width))
@@ -686,9 +705,7 @@ def audit_local_copper(board, specs):
                                   f"{float(spec['max_route_length_mm']):.3f} mm")
         net = spec.get("current_carrying_net")
         if net:
-            if net not in cache:
-                cache[net] = _copper_graph(board, net)
-            graph, _, pads = cache[net]
+            graph, _, pads = _copper_graph(board, net, redundant_contact_floor=0.5)
             if _unqualified_narrow_run(graph, pads, 0.5):
                 errors.append(f"current net {net}: narrow copper exceeds 1.5 mm pad escape")
     return errors

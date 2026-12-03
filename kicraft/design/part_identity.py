@@ -7402,3 +7402,27 @@ def matches_part_identity(requested: str, candidate: str) -> bool:
     if requested_key == candidate_key:
         return True
     return candidate_key in _DEVICE_MEMBERS.get(requested_key, ())
+
+
+_EMITTED_SHIPPING_EQUIVALENTS = {
+    "max485esa+t": "max485esa+",
+    "attiny402-ssnr": "attiny402-ssn",
+}
+
+
+def matches_emitted_part(requested: str, emitted: str) -> bool:
+    """Directional device membership, with no concrete-order-code deviations."""
+    demand = reviewed_identity_for_order_code(requested)
+    actual = reviewed_identity_for_order_code(emitted)
+    demand = _EMITTED_SHIPPING_EQUIVALENTS.get(demand, demand)
+    actual = _EMITTED_SHIPPING_EQUIVALENTS.get(actual, actual)
+    if not demand or not actual:
+        return False
+    if demand in _FAMILY_MEMBERS:
+        return actual in _FAMILY_MEMBERS[demand]
+    if demand == actual:
+        return True
+    return (
+        actual in _DEVICE_MEMBERS.get(demand, ())
+        and reviewed_part(demand) is None
+    )

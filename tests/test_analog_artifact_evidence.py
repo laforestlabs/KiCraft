@@ -523,6 +523,7 @@ def _expanded_s3_light_acquisition(*, direct=False):
 
 
 def test_expanded_temt6000_ads1115_s3_acquisition_has_real_power_and_bus():
+    from kicraft.design.synthesis.validation import _resistance_ohms
     from kicraft.design.part_identity import reviewed_part
 
     architecture, bom, pads = _expanded_s3_light_acquisition()
@@ -541,8 +542,14 @@ def test_expanded_temt6000_ads1115_s3_acquisition_has_real_power_and_bus():
                   and p.get("recipe_id") == "ads1115-i2c-adc@1")
     assert bypass["value"] == "100nF"
     assert {pads[bypass["ref"], "1"], pads[bypass["ref"], "2"]} == {"+3V3", "GND"}
-    for value, nets in (("4.7k", {"+3V3", "SDA"}), ("4.7k", {"+3V3", "SCL"})):
-        assert any(p.get("value") == value and {pads.get((p["ref"], "1")), pads.get((p["ref"], "2"))} == nets for p in parts)
+    for line in ("SDA", "SCL"):
+        (pullup,) = [p for p in parts if p.get("lowering_requirement_id") == "pullups"
+                     and (pads[p["ref"], "1"], pads[p["ref"], "2"]) == ("+3V3", line)]
+        value, tolerance = pullup["value"].split()
+        resistance = _resistance_ohms(value)
+        assert tolerance == "1%"
+        assert 0.8473 * 1.015 * resistance * 50e-12 <= 300e-9
+        assert (3.3 - 0.4) / (0.985 * resistance) <= 0.003
     domain = reviewed_part("ADS1115IDGSR").support_network["analog_input"]
     assert domain["recommended_min_above_ground_v"] == domain["recommended_max_above_reference_v"] == 0
     assert domain["above_reference_margin_v"] == domain["below_ground_margin_v"] == 0.3
@@ -578,8 +585,8 @@ def test_expanded_s3_adc_acquisition_rejects_broken_physical_path(fault):
     elif fault == "wrong_supply":
         pads[adc, "8"] = "OTHER_SUPPLY"
     else:
-        pullup = next(p["ref"] for p in parts if p.get("value") == "4.7k"
-                      and {pads.get((p["ref"], "1")), pads.get((p["ref"], "2"))} == {"+3V3", "SDA"})
+        pullup = next(p["ref"] for p in parts if p.get("lowering_requirement_id") == "pullups"
+                      and pads[p["ref"], "2"] == "SDA")
         pads[pullup, "1"] = "OPEN"
     facts = temt6000_readout_facts(
         parts, {}, pads,

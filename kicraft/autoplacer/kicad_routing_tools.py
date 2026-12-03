@@ -10,13 +10,20 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 from collections import Counter
+from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Any
 
-from kicraft.pcb_layers import OUTER_COPPER_LAYERS, declared_copper_layers
+from kicraft.pcb_layers import (
+    OUTER_COPPER_LAYERS,
+    USB_FOUR_LAYER_PROFILE,
+    declared_copper_layers,
+    require_usb_four_layer_stack,
+)
 
 
 KICAD_ROUTING_TOOLS_VERSION = "0.20.2"
@@ -32,6 +39,14 @@ _KICAD_DEFAULT_MIN_HOLE_CLEARANCE_MM = 0.25
 _NPTH_KEEPOUT_ZONE_NAME = "KiCraft NPTH hole clearance"
 _NPTH_KEEPOUT_POLYGON_SIDES = 32
 _PAD_VIA_KEEPOUT_ZONE_NAME = "KiCraft assembly pad via exclusion"
+_REVIEW_VIA_DIAMETER_MM = 0.50
+_REVIEW_VIA_DRILL_MM = 0.25
+_REVIEW_GRID_MM = 0.025
+# The bounded front-only launch needs the 0.475 mm nominal centerline pitch.
+# Qualify this one candidate against native floors and the pinned solver.
+_REVIEW_MAIN_WIDTH_MM = 0.225
+_REVIEW_MAIN_GAP_MM = 0.250
+_RULE_SIDECARS = (".kicad_pro", ".kicad_dru")
 
 
 
@@ -224,6 +239,9 @@ def _project_routing_floors(project: Path, config: dict[str, Any]) -> dict[str, 
     capability = fab_floors(config)
     via_diameter, via_drill = fanout_via(config)
     via_diameter, via_drill = number(via_diameter), number(via_drill)
+    if config.get("usb_stack_profile") == USB_FOUR_LAYER_PROFILE:
+        via_diameter = max(via_diameter, _REVIEW_VIA_DIAMETER_MM)
+        via_drill = max(via_drill, _REVIEW_VIA_DRILL_MM)
     default_clearance = number(default["clearance"])
     class_clearances = [
         default_clearance if item.get("clearance") is None else number(item["clearance"])
@@ -375,7 +393,7 @@ def _propagate_sibling_project_rules(src_pcb_path: str, dst_pcb_path: str) -> No
     """Carry authoritative KiCad project and custom-rule sidecars."""
     src_stem = os.path.splitext(src_pcb_path)[0]
     dst_stem = os.path.splitext(dst_pcb_path)[0]
-    for suffix in (".kicad_pro", ".kicad_dru"):
+    for suffix in _RULE_SIDECARS:
         src_rules = src_stem + suffix
         dst_rules = dst_stem + suffix
         if os.path.abspath(src_rules) == os.path.abspath(dst_rules):
@@ -384,6 +402,61 @@ def _propagate_sibling_project_rules(src_pcb_path: str, dst_pcb_path: str) -> No
             shutil.copy2(src_rules, dst_rules)
         else:
             Path(dst_rules).unlink(missing_ok=True)
+
+
+def _rule_digests(board: Path) -> dict[str, str | None]:
+    result = {}
+    for suffix in _RULE_SIDECARS:
+        path = board.with_suffix(suffix)
+        result[suffix] = hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None
+    return result
+
+
+def _require_rule_custody(board: Path, expected: dict[str, str | None], *, router_output=False) -> None:
+    actual = _rule_digests(board)
+    # With --no-fix-drc-settings, KRT normally does not emit sidecars. If it
+    # does, a mutated sidecar is evidence, not something to overwrite first.
+    if any(value != expected[suffix] and not (router_output and value is None)
+           for suffix, value in actual.items()):
+        raise ValueError(f"USB review project/custom-rule custody mismatch for {board}")
+
+
+def _require_review_copper(board: Path, usb_nets: set[str], floors: dict[str, float]) -> None:
+    """Check saved native arcs, tracks and full via spans before lossy import."""
+    from kicraft.autoplacer.routing_board import run_pcbnew_script
+
+    script = f"""
+import pcbnew
+board = pcbnew.LoadBoard({str(board)!r})
+usb = {sorted(usb_nets)!r}
+outer = (pcbnew.F_Cu, pcbnew.B_Cu)
+min_diameter = pcbnew.FromMM({floors['via_diameter']!r})
+min_drill = pcbnew.FromMM({floors['via_drill']!r})
+min_annular = pcbnew.FromMM({floors['annular']!r})
+for item in board.GetTracks():
+    net = item.GetNetname()
+    if isinstance(item, pcbnew.PCB_VIA):
+        if net in usb:
+            raise ValueError(f'USB review forbids all USB-net vias: {{net}}')
+        if item.GetViaType() != pcbnew.VIATYPE_THROUGH or (item.TopLayer(), item.BottomLayer()) != outer:
+            raise ValueError(f'USB review requires conventional through vias: {{net}}')
+        diameter, drill = item.GetWidth(pcbnew.F_Cu), item.GetDrillValue()
+        if diameter < min_diameter or drill < min_drill or diameter - drill < 2 * min_annular:
+            raise ValueError(f'USB review via is below the native/profile through-via floors: {{net}}')
+    elif item.GetLayer() not in outer:
+        raise ValueError(f'USB review forbids inner copper tracks/arcs: {{net}}')
+    elif net in usb and item.GetLayer() != pcbnew.F_Cu:
+        raise ValueError(f'USB review forbids off-front USB copper: {{net}}')
+for zone in board.Zones():
+    if zone.GetIsRuleArea():
+        continue
+    net = zone.GetNetname()
+    if net in usb:
+        raise ValueError(f'USB review forbids USB copper zones: {{net}}')
+    if net != 'GND' and (zone.IsOnLayer(pcbnew.In1_Cu) or zone.IsOnLayer(pcbnew.In2_Cu)):
+        raise ValueError(f'USB review reserves inner copper zones for GND: {{net}}')
+"""
+    run_pcbnew_script(script)
 
 
 def _project_min_hole_clearance(project: Path) -> float:
@@ -605,7 +678,7 @@ def _stage_npth_keepouts(
     )
     return staged_board, summary
 
-def _stamp_pad_via_keepouts(board_path: Path, zone_name: str) -> dict[str, int]:
+def _stamp_pad_via_keepouts(board_path: Path, zone_name: str, *, thermal_vip=True) -> dict[str, int]:
     """Expose assembly mask openings to KRT as temporary via-only rule areas.
 
     KRT inflates rule areas by its via copper radius plus routing clearance,
@@ -637,7 +710,7 @@ for fp in board.Footprints():
             pcbnew.PAD_ATTRIB_SMD, pcbnew.PAD_ATTRIB_CONN, pcbnew.PAD_ATTRIB_PTH
         ):
             continue
-        if _authorized_thermal_pad(fp, pad):
+        if {thermal_vip!r} and _authorized_thermal_pad(fp, pad):
             authorized += 1
             continue
         openings = []
@@ -845,7 +918,52 @@ if removed:
                 path.write_bytes(content)
 
 
-def _reject_drills_in_assembly_openings(board_path: Path) -> None:
+def _reserve_usb_reference_drills(
+    source: Path, target: Path, config: dict, zone_name: str, usb_nets: set[str],
+    margin_mm: float, deadline: float,
+) -> None:
+    """Reserve the native F.Cu projection from through drills during ordinary routing."""
+    from kicraft.autoplacer.routing_board import run_pcbnew_script
+    from kicraft.pcb_layers import preserve_usb_review_stamp
+
+    shutil.copy2(source, target)
+    script = f"""
+import pcbnew
+from kicraft.autoplacer.hardware.usb_contract import _shape_polygon
+board = pcbnew.LoadBoard({str(target)!r})
+projection = pcbnew.SHAPE_POLY_SET()
+nets = {sorted(usb_nets)!r}
+margin = pcbnew.FromMM({margin_mm!r})
+layers = pcbnew.LSET()
+layers.AddLayer(pcbnew.F_Cu)
+layers.AddLayer(pcbnew.B_Cu)
+for track in board.GetTracks():
+    if track.GetNetname() in nets:
+        projection.BooleanAdd(_shape_polygon(
+            track, pcbnew.F_Cu, track.GetWidth() + margin, outside=True))
+for index in range(projection.OutlineCount()):
+    zone = pcbnew.ZONE(board)
+    zone.SetIsRuleArea(True)
+    zone.SetZoneName({zone_name!r})
+    zone.SetLayerSet(layers)
+    zone.SetDoNotAllowVias(True)
+    zone.SetDoNotAllowTracks(False)
+    zone.SetDoNotAllowPads(False)
+    zone.SetDoNotAllowFootprints(False)
+    zone.SetDoNotAllowCopperPour(False)
+    zone.AddPolygon(projection.Outline(index))
+    board.Add(zone)
+if not board.Save({str(target)!r}):
+    raise ValueError("could not save USB reference drill reservation")
+"""
+    try:
+        with preserve_usb_review_stamp(source, target, config):
+            run_pcbnew_script(script, deadline=deadline)
+    except subprocess.TimeoutExpired as exc:
+        raise KicadRoutingToolsTimeoutError("timed out reserving the USB reference from drills") from exc
+
+
+def _reject_drills_in_assembly_openings(board_path: Path, *, thermal_vip=True) -> None:
     """Reject via and footprint drills through ordinary assembly openings."""
     from kicraft.autoplacer.routing_board import run_pcbnew_script
 
@@ -866,7 +984,7 @@ for item in board.GetTracks():
                 pcbnew.PAD_ATTRIB_SMD, pcbnew.PAD_ATTRIB_CONN, pcbnew.PAD_ATTRIB_PTH
             ):
                 continue
-            if pad.GetNetCode() == item.GetNetCode() and _authorized_thermal_pad(fp, pad):
+            if {thermal_vip!r} and pad.GetNetCode() == item.GetNetCode() and _authorized_thermal_pad(fp, pad):
                 continue
             expansions = [
                 pad.GetSolderMaskExpansion(layer)
@@ -889,7 +1007,7 @@ for hole_fp in board.Footprints():
             for pad in fp.Pads():
                 if pad.GetAttribute() not in (pcbnew.PAD_ATTRIB_SMD, pcbnew.PAD_ATTRIB_CONN):
                     continue
-                if (hole.GetNetCode() != 0 and hole.GetNetCode() == pad.GetNetCode()
+                if ({thermal_vip!r} and hole.GetNetCode() != 0 and hole.GetNetCode() == pad.GetNetCode()
                         and _authorized_thermal_pad(fp, pad)):
                     continue
                 layers = (pcbnew.F_Mask, pcbnew.B_Mask)
@@ -970,6 +1088,12 @@ board.Save({str(board_path)!r})
 
 def _routing_project(input_board: Path, config: dict[str, Any]) -> Path:
     expected = input_board.with_suffix(".kicad_pro")
+    if config.get("usb_stack_profile") == USB_FOUR_LAYER_PROFILE:
+        if not expected.is_file():
+            raise KicadRoutingToolsUnavailableError(
+                f"USB review requires the board's exact sibling project: {expected}"
+            )
+        return expected
     candidates: list[Path] = []
     configured = str(config.get("pcb_path", "") or "").strip()
     if configured:
@@ -982,6 +1106,61 @@ def _routing_project(input_board: Path, config: dict[str, Any]) -> Path:
             f"{input_board}"
         )
     return project
+
+
+def _four_layer_usb_review(config: dict[str, Any]) -> bool:
+    profile = config.get("usb_stack_profile")
+    if profile is None:
+        return False
+    if profile != USB_FOUR_LAYER_PROFILE:
+        raise ValueError(f"unsupported USB stack profile: {profile!r}")
+    from kicraft.autoplacer.fab_profile import requires_two_ounce
+
+    if (config.get("usb_geometry_mode") != "engineering_review" or
+            config.get("usb_impedance_fabrication_approval") is not None or requires_two_ounce(config)):
+        raise ValueError("four-layer USB stack profile is engineering-review only, without fabrication approval or 2 oz")
+    layers = config.get("kicad_routing_tools_layers")
+    if layers and tuple(layers) != OUTER_COPPER_LAYERS:
+        raise ValueError("four-layer USB requires the outer pair for unrelated nets")
+    if config.get("gnd_zone_net", "GND") != "GND":
+        raise ValueError("four-layer USB reserves In1.Cu and In2.Cu for GND")
+    return True
+
+
+def _review_native_stack_and_rules(
+    board: Path, config: dict[str, Any], usb_nets: set[str],
+) -> dict[str, Any]:
+    stack = require_usb_four_layer_stack(board)
+    project = _routing_project(board, config)
+    body = json.loads(project.read_text(encoding="utf-8"))
+    routing = body.get("kicad_routing_tools", {})
+    saved_impedance = routing.get("net_impedance", {}) if isinstance(routing, dict) else None
+    if not isinstance(saved_impedance, dict) or any(
+        fnmatchcase(net, selector) for net in usb_nets for selector in saved_impedance
+    ):
+        raise ValueError(f"conflicting stored USB impedance override in {project}")
+    settings = body.get("net_settings", {})
+    classes = settings.get("classes", [])
+    defaults = [row for row in classes if row.get("name") == "Default"]
+    if len(defaults) != 1 or any(
+        isinstance(defaults[0].get(key), bool) or
+        not isinstance(defaults[0].get(key), (int, float)) or
+        not math.isfinite(defaults[0][key]) or defaults[0][key] < minimum
+        for key, minimum in (("via_diameter", 0.60), ("via_drill", 0.30))
+    ):
+        raise ValueError(f"USB review requires normal vias of at least 0.60/0.30 mm: {project}")
+    rules = body.get("board", {}).get("design_settings", {}).get("rules", {})
+    if rules.get("allow_blind_buried_vias") or rules.get("allow_microvias"):
+        raise ValueError(f"USB review project enables non-through vias: {project}")
+    dru = board.with_suffix(".kicad_dru")
+    if dru.is_file():
+        # KRT does not enforce KiCad custom conditions. Preserve an empty rule
+        # file, but do not route copper against unknown effective constraints.
+        text = "\n".join(line for line in dru.read_text(encoding="utf-8").splitlines()
+                         if not line.lstrip().startswith("#")).strip()
+        if text and not re.fullmatch(r"\(version\s+1\s*\)", text):
+            raise ValueError(f"custom rules conflict with USB review routing: {dru}")
+    return stack
 
 
 def net_class_geometry(
@@ -1125,13 +1304,14 @@ with contextlib.redirect_stdout(sys.stderr):
         if expanded != group:
             raise ValueError(f'ambiguous net selection for ground={ground}, width {width}: intended {sorted(group)!r}, expanded {sorted(expanded)!r}')
     result = [[width, sorted(group)] for (ground, width), group in sorted(groups.items(), key=lambda item: (item[0][0], -item[0][1]))]
-    if not result:
+    if not result and sys.argv[4] == '0':
         result = [[max(floor, default), ['*']]]
 print(json.dumps(result))
 """
     try:
         result = subprocess.run(
-            [runtime["python"], "-c", script, str(board), str(floor), json.dumps(sorted(ground_nets))],
+            [runtime["python"], "-c", script, str(board), str(floor), json.dumps(sorted(ground_nets)),
+             "1" if config.get("usb_stack_profile") == USB_FOUR_LAYER_PROFILE else "0"],
             cwd=Path(runtime["root"]) / "py_router",
             capture_output=True, text=True, check=True, timeout=timeout,
         )
@@ -1171,6 +1351,8 @@ def require_usb_fabrication_approval(
 
 def _usb_pairs(config: dict[str, Any]) -> list[tuple[dict[str, Any], dict[str, Any]]]:
     """Flatten contracts without allowing ambiguous or repeated member nets."""
+    from kicraft.design.usb_identity import canonical_usb_pair
+
     pairs = []
     seen: set[str] = set()
     for contract in config.get("usb_routing_contracts", []) or []:
@@ -1186,8 +1368,8 @@ def _usb_pairs(config: dict[str, Any]) -> list[tuple[dict[str, Any], dict[str, A
         for segment in contract["segments"]:
             p, n = segment.get("positive_net"), segment.get("negative_net")
             if (not isinstance(p, str) or not isinstance(n, str) or
-                    not p.endswith("_DP") or n != p[:-3] + "_DM" or
-                    any(c in p + n for c in "*?[]") or p.startswith("-") or n.startswith("-") or
+                    not canonical_usb_pair(p, n) or p == contract["reference_net"] or
+                    n == contract["reference_net"] or
                     p in seen or n in seen):
                 raise ValueError(f"invalid or repeated USB differential members: {p!r}, {n!r}")
             seen.update((p, n))
@@ -1197,32 +1379,69 @@ def _usb_pairs(config: dict[str, Any]) -> list[tuple[dict[str, Any], dict[str, A
 
 def _usb_stackup(board: Path, runtime: dict[str, str], floors: dict[str, float],
                  contract: dict[str, Any], nets: list[str], timeout: float,
-                 *, calculate: bool = False) -> dict[str, Any]:
-    """Validate native stackup and either verify or calculate symmetric geometry."""
+                 *, calculate: bool = False, four_layer: bool = False) -> dict[str, Any]:
+    """Verify or solve geometry using the pinned router's native stackup model."""
     script = """
 import contextlib, json, math, sys
 from kicad_parser import parse_kicad_pcb, extract_stackup
-from net_queries import expand_net_patterns, resolve_return_net_id
+from net_queries import expand_net_patterns, extract_diff_pair_base, find_differential_pairs, resolve_return_net_id
 from impedance import calculate_impedance_for_layer, calculate_width_for_impedance
 path, gap, width, target, tol, nets, reference, calculate, segments = sys.argv[1], float(sys.argv[2]), float(sys.argv[3]), float(sys.argv[4]), float(sys.argv[5]), json.loads(sys.argv[6]), sys.argv[7], sys.argv[8] == '1', json.loads(sys.argv[9])
+four_layer = sys.argv[10] == '1'
 launch_gap, launch_width = gap, width
 with contextlib.redirect_stdout(sys.stderr):
     pcb = parse_kicad_pcb(path)
     layers = extract_stackup(open(path, encoding='utf-8').read())
-    if [x.name for x in layers if x.layer_type == 'copper'] != ['F.Cu', 'B.Cu']:
-        raise ValueError('USB requires an explicitly specified two-layer stackup')
-    if len(layers) != 3 or layers[1].layer_type not in ('core', 'prepreg'):
-        raise ValueError('unsupported USB stackup dielectric structure')
-    if any(not math.isfinite(x.thickness) or x.thickness <= 0 for x in layers) or not math.isfinite(layers[1].epsilon_r) or layers[1].epsilon_r <= 1:
-        raise ValueError('USB stackup must specify copper thickness, dielectric thickness and epsilon_r')
+    signal_layers = ('F.Cu',) if four_layer else ('F.Cu', 'B.Cu')
+    copper = [x.name for x in layers if x.layer_type == 'copper']
+    if four_layer:
+        if not calculate or copper != ['F.Cu', 'In1.Cu', 'In2.Cu', 'B.Cu'] or len(layers) != 7:
+            raise ValueError('unsupported four-layer USB stackup')
+        front, dielectric = layers[:2]
+        if (dielectric.layer_type != 'prepreg' or dielectric.material != '3313'
+                or dielectric.thickness != 0.0994 or dielectric.epsilon_r != 4.1
+                or front.thickness != 0.035 or layers[2].name != 'In1.Cu'):
+            raise ValueError('USB microstrip model did not resolve the native F.Cu/In1.Cu structure')
+    else:
+        if copper != list(signal_layers):
+            raise ValueError('USB requires an explicitly specified two-layer stackup')
+        if len(layers) != 3 or layers[1].layer_type not in ('core', 'prepreg'):
+            raise ValueError('unsupported USB stackup dielectric structure')
+        if any(not math.isfinite(x.thickness) or x.thickness <= 0 for x in layers) or not math.isfinite(layers[1].epsilon_r) or layers[1].epsilon_r <= 1:
+            raise ValueError('USB stackup must specify copper thickness, dielectric thickness and epsilon_r')
     if set(expand_net_patterns(pcb, nets)) != set(nets):
         raise ValueError('USB net selection is absent or ambiguous')
+    halves = {}
+    for net_id, net in pcb.nets.items():
+        found = extract_diff_pair_base(net.name) if net_id else None
+        if found:
+            halves.setdefault((found[0], found[2]), []).append(net.name)
+    expected = list(zip(nets[::2], nets[1::2], strict=True))
+    for positive, negative in expected:
+        p, n = map(extract_diff_pair_base, (positive, negative))
+        if not p or not n or not p[1] or n[1] or (p[0], p[2]) != (n[0], n[2]):
+            raise ValueError('USB names are not one ordered router pair')
+        members = halves.get((p[0], p[2]), [])
+        if sorted(members) != sorted((positive, negative)):
+            raise ValueError('ambiguous half under USB router base/style: ' + repr(members))
+    discovered = [(pair.p_net_name, pair.n_net_name)
+                  for pair in find_differential_pairs(pcb, nets).values()]
+    if sorted(discovered) != sorted(expected):
+        raise ValueError('USB selector discovery differs from ordered contracts: ' + repr(discovered))
     for name in nets:
         ids = [nid for nid, net in pcb.nets.items() if net.name == name]
         if len(ids) != 1 or resolve_return_net_id(pcb, ids[0])[1] != reference:
             raise ValueError('USB reference net does not match router return domain for ' + name)
     pcb.board_info.stackup = layers
-    if calculate:
+    if four_layer:
+        main_width, main_gap = map(float, sys.argv[11:13])
+        if width > main_width or gap > main_gap:
+            raise ValueError('native routing floors conflict with the reviewed four-layer USB geometry')
+        # These dimensions are on the 1 µm manufacturing grid. The final
+        # impedance check below re-evaluates them against the native stack.
+        width, gap = main_width, main_gap
+        launch_gap = gap
+    elif calculate:
         # The router has one width/gap for both layers. Search widths using
         # the same nominal-stackup impedance function used for verification.
         # The bounded gap search includes the floor and logarithmically spans
@@ -1273,7 +1492,7 @@ with contextlib.redirect_stdout(sys.stderr):
         else:
             raise ValueError('no symmetric USB geometry within routing floors and impedance tolerance')
     result = {}
-    for layer in ('F.Cu', 'B.Cu'):
+    for layer in signal_layers:
         z = calculate_impedance_for_layer(pcb, layer, width, spacing=gap).get('zdiff', 0)
         if not math.isfinite(z) or z <= 0 or abs(z - target) > target * tol:
             raise ValueError('USB geometry is outside impedance tolerance on ' + layer)
@@ -1344,7 +1563,8 @@ print(json.dumps({'layers': [vars(x) for x in layers], 'planned_geometry': resul
             [runtime["python"], "-c", script, str(board), str(floors["clearance"]),
              str(floors["track_width"]), str(contract.get("impedance_ohm", 90)),
              str(contract.get("impedance_tolerance", 0.1)), json.dumps(nets), contract["reference_net"],
-             "1" if calculate else "0", json.dumps(contract.get("segments", []))],
+             "1" if calculate else "0", json.dumps(contract.get("segments", [])),
+             "1" if four_layer else "0", str(_REVIEW_MAIN_WIDTH_MM), str(_REVIEW_MAIN_GAP_MM)],
             cwd=Path(runtime["root"]) / "py_router", capture_output=True, text=True,
             check=True, timeout=timeout,
         )
@@ -1378,6 +1598,16 @@ def calculate_usb_review_geometry(
             not math.isfinite(tolerance) or not 0 < tolerance <= 0.1):
         raise ValueError("USB review geometry requires 90 ohms and at most 10% tolerance")
     board = Path(board)
+    four_layer = _four_layer_usb_review(config)
+    if four_layer:
+        if contract.get("reference_net") != "GND":
+            raise ValueError("four-layer USB requires GND as its reference net")
+        native = _review_native_stack_and_rules(board, config, set(nets))
+        native_floors = _project_routing_floors(_routing_project(board, config), config)
+        if floors is None:
+            floors = native_floors
+    elif len(declared_copper_layers(board)) > 2:
+        raise ValueError("USB on a multilayer board requires an explicit reviewed stack profile")
     if runtime is None:
         runtime = preflight_kicad_routing_tools(config)
     if floors is None:
@@ -1386,9 +1616,15 @@ def calculate_usb_review_geometry(
         value = floors.get(key)
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
             raise ValueError(f"invalid USB routing floor {key}")
+        if four_layer and value < native_floors[key]:
+            raise ValueError(f"USB routing floor {key} weakens native project rules")
     if timeout is None:
         timeout = float(config.get("kicad_routing_tools_timeout_s", 120))
-    stackup = _usb_stackup(board, runtime, floors, contract, nets, timeout, calculate=True)
+    stackup = _usb_stackup(board, runtime, floors, contract, nets, timeout, calculate=True,
+                           **({"four_layer": True} if four_layer else {}))
+    if four_layer:
+        # Use the validated native material list, including mask, for custody.
+        stackup["layers"] = native["layers"]
     geometry = stackup["planned_geometry"]
     profile = {
         "provenance": "calculated_unconfirmed",
@@ -1407,12 +1643,24 @@ def calculate_usb_review_geometry(
             "1.0 mm return-via distance is an engineering criterion, not fabricator approval.",
         ],
     }
+    if four_layer:
+        profile.update(
+            stack_profile=USB_FOUR_LAYER_PROFILE,
+            reference_by_signal_layer=native["reference_by_signal_layer"],
+            project_rule_sha256=_rule_digests(board),
+            geometry_search_bounds_mm={"width": 0.30, "gap": 0.25},
+            route_grid_mm=_REVIEW_GRID_MM,
+        )
+        profile["assumptions"][-1] = (
+            "F.Cu only, with no USB vias; In1.Cu must provide the sole continuous GND reference. "
+            "The isolated microstrip model assumes no same-face pour within 0.350 mm of main copper."
+        )
     if bounded_launches:
         main = geometry["F.Cu"]
         profile["launch_policy"] = {
             "mode": "bounded_uncontrolled",
             "width_mm": floors["track_width"],
-            "gap_mm": floors["clearance"],
+            "gap_mm": main["gap_mm"] if four_layer else floors["clearance"],
             "max_length_mm": 2 * (main["width_mm"] + main["gap_mm"]),
             "contact_join_bounds": stackup["contact_join_bounds"],
             "provenance": "uncontrolled_launch",
@@ -1421,7 +1669,7 @@ def calculate_usb_review_geometry(
 
 
 def _require_krt_strict_coupled(runtime: dict[str, str], timeout: float, *,
-                                bounded_launches: bool = False) -> None:
+                                bounded_launches: bool = False, front_only: bool = False) -> None:
     """Check the installed frontend before attempting any USB pair route."""
     root = Path(runtime["root"])
     try:
@@ -1443,6 +1691,12 @@ def _require_krt_strict_coupled(runtime: dict[str, str], timeout: float, *,
         raise KicadRoutingToolsUnavailableError(
             "KiCadRoutingTools lacks --usb-bounded-launch-policy; bounded USB "
             "review launches cannot be routed by this native checkout"
+        )
+    if front_only and any(flag not in result.stdout for flag in (
+        "--layers", "--no-stub-layer-swap", "--no-gnd-vias",
+    )):
+        raise KicadRoutingToolsUnavailableError(
+            "KiCadRoutingTools lacks the front-only USB layer/via controls"
         )
 
 
@@ -1610,6 +1864,61 @@ print(json.dumps([[p.component_ref, str(p.pad_number), p.net_name] for fp in pcb
             available.append((contract, segment))
     return available, deferred
 
+
+def _stamped_local_usb(board: Path, segment: dict, profile: dict, deadline: float) -> dict | None:
+    from .routing_board import run_pcbnew_script
+
+    with tempfile.TemporaryDirectory(prefix="kicraft-stamped-usb-") as tmp:
+        result = Path(tmp) / "result.json"
+        run_pcbnew_script(
+            "import json, pcbnew\n"
+            "from pathlib import Path\n"
+            "from kicraft.autoplacer.hardware.usb_contract import _certify_stamped_local_usb\n"
+            f"board = pcbnew.LoadBoard({str(board)!r})\n"
+            "try:\n"
+            f"    proof = _certify_stamped_local_usb(board, {segment!r}, {profile!r})\n"
+            "except ValueError as error:\n"
+            "    response = {'error': str(error)}\n"
+            "else:\n"
+            "    response = {'proof': proof}\n"
+            f"Path({str(result)!r}).write_text(json.dumps(response))\n",
+            deadline=deadline,
+        )
+        response = json.loads(result.read_text())
+    if "error" in response:
+        raise ValueError(f"USB {segment['id']} stamped local copper: {response['error']}")
+    return response["proof"]
+
+
+def _stock_usb_native_board(source, target, config, contract, profile, zone_name, deadline, *, routed=None):
+    from .routing_board import run_pcbnew_script
+    from kicraft.pcb_layers import preserve_usb_review_stamp
+
+    actual = source if routed is None else routed
+    shutil.copy2(actual, target)
+    _propagate_sibling_project_rules(str(source), str(target))
+    with tempfile.TemporaryDirectory(prefix="kicraft-stock-usb-") as tmp:
+        result = Path(tmp) / "proof.json"
+        prepare = (f"proof = _stage_stock_parent(board, {contract!r}, {profile!r}, {zone_name!r})"
+                   if routed is None else
+                   f"proof = _finish_stock_parent(pcbnew.LoadBoard({str(source)!r}), board, "
+                   f"{contract!r}, {profile!r}, {zone_name!r})")
+        with preserve_usb_review_stamp(source, target, config):
+            run_pcbnew_script(
+                "import json, pcbnew\n"
+                "from pathlib import Path\n"
+                "from kicraft.autoplacer.hardware.usb_stock_launch import "
+                "_stage_stock_parent, _finish_stock_parent\n"
+                f"board = pcbnew.LoadBoard({str(actual)!r})\n"
+                f"{prepare}\n"
+                f"if proof is not None and not board.Save({str(target)!r}):\n"
+                "    raise ValueError('could not save qualified stock USB copper')\n"
+                f"Path({str(result)!r}).write_text(json.dumps(proof))\n",
+                deadline=deadline,
+            )
+        return json.loads(result.read_text())
+
+
 def route_with_kicad_routing_tools(
     kicad_pcb_path: str, output_path: str, config: dict[str, Any], *, history=None
 ) -> dict[str, Any]:
@@ -1619,15 +1928,33 @@ def route_with_kicad_routing_tools(
     if input_board == output_board:
         raise ValueError("KiCadRoutingTools input and output board paths must be distinct")
     _usb_bounded_launches_enabled(config)
+    four_layer = _four_layer_usb_review(config)
+    usb_pairs = _usb_pairs(config)
+    usb_nets = {segment[key] for _, segment in usb_pairs for key in ("positive_net", "negative_net")}
+    if four_layer:
+        if not usb_pairs or any(contract["reference_net"] != "GND" for contract, _ in usb_pairs):
+            raise ValueError("four-layer USB review requires canonical USB contracts referencing GND")
+        review_stack = _review_native_stack_and_rules(input_board, config, usb_nets)
+        rule_digests = _rule_digests(input_board)
+    elif usb_pairs:
+        layers = config.get("kicad_routing_tools_layers")
+        if (layers and tuple(layers) != OUTER_COPPER_LAYERS) or len(declared_copper_layers(input_board)) > 2:
+            raise ValueError("USB on a multilayer board requires an explicit reviewed stack profile")
     output_board.unlink(missing_ok=True)
     runtime = preflight_kicad_routing_tools(config)
     project = _routing_project(input_board, config)
     floors = _project_routing_floors(project, config)
     timeout = float(config.get("kicad_routing_tools_timeout_s", 120))
     started = time.monotonic()
+    if four_layer:
+        _require_review_copper(input_board, usb_nets, floors)
+        if _board_has_assembly_pads(input_board):
+            _reject_drills_in_assembly_openings(input_board, thermal_vip=False)
     staged = output_board.with_name(f"{output_board.stem}.krt-width-input.kicad_pcb")
     shutil.copy2(input_board, staged)
     _propagate_sibling_project_rules(str(project.with_suffix(".kicad_pcb")), str(staged))
+    if four_layer:
+        _require_rule_custody(staged, rule_digests)
     remaining = timeout - (time.monotonic() - started)
     if remaining <= 0:
         raise KicadRoutingToolsTimeoutError(
@@ -1635,12 +1962,8 @@ def route_with_kicad_routing_tools(
             f"staged input retained at {staged}"
         )
     groups = _width_groups(staged, runtime, floors["track_width"], remaining, config)
-    usb_pairs = _usb_pairs(config)
-    usb_nets = {segment[key] for _, segment in usb_pairs for key in ("positive_net", "negative_net")}
     if usb_pairs and any("*" in nets for _, nets in groups):
         raise ValueError("USB routing cannot use a wildcard single-ended worklist")
-    if usb_pairs and config.get("kicad_routing_tools_layers") not in (None, [], ["F.Cu", "B.Cu"]):
-        raise ValueError("USB differential routing supports only the declared two-layer stackup")
     available, deferred = ([], [])
     if usb_pairs:
         remaining = timeout - (time.monotonic() - started)
@@ -1683,6 +2006,27 @@ def route_with_kicad_routing_tools(
     current = staged
     source_scene_scope_id = history.scope_id if history is not None else None
     usb_receipts = []
+    stock = None
+    if (four_layer and _usb_bounded_launches_enabled(config)
+            and config.get("usb_routing_scope", "parent") == "parent"
+            and len(available) == 3
+            and [segment["id"] for _, segment in available]
+                == ["connector_esd", "connector_mcu_series", "series_mcu"]
+            and len({contract["id"] for contract, _ in available}) == 1):
+        contract, _ = available[1]
+        nets = [segment[key] for _, segment in available for key in ("positive_net", "negative_net")]
+        stock_profile = calculate_usb_review_geometry(
+            current, config, contract, nets, runtime=runtime, floors=floors,
+            timeout=max(0.01, timeout - (time.monotonic() - started)),
+        )
+        stock_seed = output_board.with_name(f"{output_board.stem}.krt-usb-stock-seed.kicad_pcb")
+        stock_zone = f"KiCraft USB main reference obstacles {uuid.uuid4().hex}"
+        stock = _stock_usb_native_board(
+            current, stock_seed, config, contract, stock_profile, stock_zone, started + timeout,
+        )
+        if stock is not None:
+            _require_rule_custody(stock_seed, rule_digests)
+            current = stock_seed
     for index, (contract, segment) in enumerate(available, 1):
         remaining = timeout - (time.monotonic() - started)
         if remaining <= 0:
@@ -1708,42 +2052,64 @@ def route_with_kicad_routing_tools(
             profile = {"provenance": "fabricator_approved", "fabrication_approved": True,
                        "source": approval["source"], "stackup_sha256": stackup_hash,
                        "stackup": stackup, "geometry_by_layer": approval["geometry_by_layer"]}
+        receipt_context = {"contract_id": contract["id"], "segment_id": segment["id"],
+                           "input_sha256": hashlib.sha256(current.read_bytes()).hexdigest(),
+                           "stackup_sha256": stackup_hash, "stackup": stackup,
+                           "fabrication_approval": approval, "geometry_profile": profile}
+        local_allowed = ("launch_policy" in profile and
+                         segment["id"] in ("connector_esd", "series_mcu"))
+        if four_layer and local_allowed and config.get("usb_routing_scope", "parent") == "parent":
+            stamped = _stamped_local_usb(current, segment, profile, started + timeout)
+            if stamped is not None:
+                usb_receipts.append({**receipt_context, "stamped_local_copper": stamped})
+                continue
         remaining = timeout - (time.monotonic() - started)
         if remaining <= 0:
             raise KicadRoutingToolsTimeoutError("KiCadRoutingTools timed out before USB pair routing")
         candidate = output_board.with_name(f"{output_board.stem}.krt-usb-{index:02d}.kicad_pcb")
         pass_config = dict(config, kicad_routing_tools_timeout_s=remaining, _krt_deadline=started + timeout)
-        if "launch_policy" in profile:
+        stock_main = stock is not None and segment["id"] == "connector_mcu_series"
+        if stock_main:
+            # The strict native non-bounded frontend takes the free ends
+            # of the saved starters. The independent native proof below
+            # still enforces the unchanged bounded policy on final copper.
+            pass_config["usb_review_allow_bounded_launches"] = False
+        elif "launch_policy" in profile:
             pass_config["_usb_bounded_launch_policy"] = {**profile["launch_policy"], "segment": segment}
         stats = _route_krt_pass(str(current), str(candidate), pass_config, nets=nets,
                                 track_width=width, usb_contract=contract, usb_gap=gap,
                                 **({"history": history, "source_scene_scope_id": source_scene_scope_id}
                                    if history is not None else {}))
-        _require_coupled_usb(
-            stats, *nets,
-            allow_bounded_local=(
-                config.get("usb_geometry_mode") == "engineering_review" and
-                _usb_bounded_launches_enabled(config) and "launch_policy" in profile and
-                segment.get("id") in ("connector_esd", "series_mcu")),
-        )
+        _require_coupled_usb(stats, *nets, allow_bounded_local=local_allowed)
+        if stock_main:
+            raw = candidate
+            candidate = output_board.with_name(f"{output_board.stem}.krt-usb-stock-main.kicad_pcb")
+            proof = _stock_usb_native_board(
+                current, candidate, config, contract, profile, stock_zone, started + timeout, routed=raw,
+            )
+            _require_rule_custody(candidate, rule_digests)
+            usb_receipts.append({**receipt_context, "native_coupled_launches": proof,
+                                 "stock_launch_preparation": stock})
+            stats["stock_usb_launch_proof"] = proof
+            passes.append(stats)
+            current = candidate
+            source_scene_scope_id = stats.get("history_scope_id") or source_scene_scope_id
+            continue
         native_receipt = (_require_usb_bounded_receipt(stats, segment, profile["launch_policy"])
                           if "launch_policy" in profile else None)
         if native_receipt is not None:
             outcome = stats["json_summaries"][0]["pair_reports"][0]["outcome"]
             if (outcome == "bounded_local") != (native_receipt["main_geometry"] == "local_uncontrolled"):
                 raise RuntimeError("USB bounded local outcome disagrees with launch receipt")
-        usb_receipts.append({"contract_id": contract["id"], "segment_id": segment["id"],
-                             "input_sha256": hashlib.sha256(current.read_bytes()).hexdigest(),
-                             "stackup_sha256": stackup_hash, "stackup": stackup,
-                             "fabrication_approval": approval, "geometry_profile": profile,
-                             "native_launch_receipt": native_receipt})
+        usb_receipts.append({**receipt_context, "native_launch_receipt": native_receipt})
         passes.append(stats)
         current = candidate
         source_scene_scope_id = stats.get("history_scope_id") or source_scene_scope_id
     if _usb_bounded_launches_enabled(config) and config.get("usb_routing_scope", "parent") != "leaf":
         for contract in {row["contract_id"] for row in usb_receipts}:
-            if not any(row["contract_id"] == contract and
-                       row["native_launch_receipt"]["main_geometry"] == "coupled"
+            if not any(row["contract_id"] == contract and any(
+                       (row.get(kind) or {}).get("main_geometry") == "coupled"
+                       for kind in ("native_launch_receipt", "native_coupled_launches"))
                        for row in usb_receipts):
                 raise RuntimeError(f"USB contract {contract} has no full-width coupled main copper")
     if not groups and not available:
@@ -1758,6 +2124,23 @@ def route_with_kicad_routing_tools(
         current = output_board.with_name(f"{output_board.stem}.krt-plane-connected.kicad_pcb")
         shutil.copy2(staged, current)
         _propagate_sibling_project_rules(str(staged), str(current))
+    usb_drill_zone = None
+    if four_layer and groups and usb_receipts:
+        # Reserve the whole reference projection plus the largest permitted
+        # via annulus and clearance. A legal non-USB via can otherwise cut
+        # the In1 return plane with its antipad after the pair is locked.
+        classes = json.loads(project.read_text())["net_settings"]["classes"]
+        diameter = max(float(row.get("via_diameter", floors["via_diameter"])) for row in classes)
+        diameter = max(diameter, floors["via_diameter"])
+        gap = max(float(row["geometry_profile"]["geometry_by_layer"]["F.Cu"]["gap_mm"])
+                  for row in usb_receipts)
+        margin = gap + diameter / 2 + floors["clearance"]
+        usb_drill_zone = f"KiCraft USB reference drill reservation {uuid.uuid4().hex}"
+        reserved = output_board.with_name(f"{output_board.stem}.krt-usb-reference.kicad_pcb")
+        _reserve_usb_reference_drills(current, reserved, config, usb_drill_zone, usb_nets,
+                                      margin, started + timeout)
+        _require_rule_custody(reserved, rule_digests)
+        current = reserved
     for index, (width, nets) in enumerate(groups, 1):
         remaining = timeout - (time.monotonic() - started)
         if remaining <= 0:
@@ -1773,15 +2156,23 @@ def route_with_kicad_routing_tools(
         passes.append(stats)
         current = candidate
         source_scene_scope_id = stats.get("history_scope_id") or source_scene_scope_id
+    if usb_drill_zone is not None:
+        _strip_router_keepouts(current, usb_drill_zone)
     if ground_keepouts is not None:
         _strip_router_keepouts(current, ground_zone_name)
         _propagate_sibling_project_rules(str(project.with_suffix(".kicad_pcb")), str(current))
+    if four_layer:
+        require_usb_four_layer_stack(current)
+        _require_rule_custody(current, rule_digests)
+        _require_review_copper(current, usb_nets, floors)
     if time.monotonic() - started >= timeout:
         raise KicadRoutingToolsTimeoutError(
             f"KiCadRoutingTools timed out after {timeout:g}s; routed candidate retained at {current}"
         )
     shutil.copy2(current, output_board)
     _propagate_sibling_project_rules(str(current), str(output_board))
+    if four_layer:
+        _require_rule_custody(output_board, rule_digests)
     if time.monotonic() - started >= timeout:
         output_board.unlink(missing_ok=True)
         raise KicadRoutingToolsTimeoutError(
@@ -1829,6 +2220,13 @@ def route_with_kicad_routing_tools(
         history_selected_scope_id=source_scene_scope_id,
         passes=passes,
     )
+    if four_layer:
+        last["review_routing_custody"] = {
+            "stack": review_stack,
+            "project_rule_sha256": rule_digests,
+            "output_sha256": hashlib.sha256(output_board.read_bytes()).hexdigest(),
+            "fabrication_approved": False,
+        }
     if ground_plan is not None:
         last["local_ground_reservation_plan"] = ground_plan
     return last
@@ -1857,17 +2255,29 @@ def _route_krt_pass(
 
     runtime = preflight_kicad_routing_tools(config)
     root = Path(runtime["root"])
+    four_layer = config.get("usb_stack_profile") == USB_FOUR_LAYER_PROFILE
+    front_only = four_layer and usb_contract is not None
     if usb_contract is not None:
         _require_krt_strict_coupled(
             runtime, float(config.get("kicad_routing_tools_timeout_s", 120)),
             bounded_launches=_usb_bounded_launches_enabled(config),
+            front_only=front_only,
         )
     output_board.unlink(missing_ok=True)
-    input_copper = import_routed_copper(str(input_board))
+    if four_layer:
+        rule_digests = _rule_digests(input_board)
+        usb_nets = {segment[key] for _, segment in _usb_pairs(config)
+                    for key in ("positive_net", "negative_net")}
+        for suffix in _RULE_SIDECARS:
+            output_board.with_suffix(suffix).unlink(missing_ok=True)
 
     source_project = _routing_project(input_board, config)
 
     floors = _project_routing_floors(source_project, config)
+    if four_layer:
+        require_usb_four_layer_stack(input_board)
+        _require_review_copper(input_board, usb_nets, floors)
+    input_copper = import_routed_copper(str(input_board))
     router_input, npth_keepouts = _stage_npth_keepouts(
         input_board,
         output_board,
@@ -1878,8 +2288,9 @@ def _route_krt_pass(
     pad_via_keepouts = None
     pad_via_zone_name = f"{_PAD_VIA_KEEPOUT_ZONE_NAME} {uuid.uuid4().hex}"
     if _board_has_assembly_pads(router_input):
-        _reject_drills_in_assembly_openings(router_input)
-        pad_via_keepouts = _stamp_pad_via_keepouts(router_input, pad_via_zone_name)
+        if not four_layer:  # profile input was already checked before staging
+            _reject_drills_in_assembly_openings(router_input)
+        pad_via_keepouts = _stamp_pad_via_keepouts(router_input, pad_via_zone_name, thermal_vip=not four_layer)
         _propagate_sibling_project_rules(
             str(source_project.with_suffix(".kicad_pcb")), str(router_input)
         )
@@ -1888,6 +2299,9 @@ def _route_krt_pass(
         _propagate_sibling_project_rules(
             str(source_project.with_suffix(".kicad_pcb")), str(router_input)
         )
+    if four_layer:
+        require_usb_four_layer_stack(router_input)
+        _require_rule_custody(router_input, rule_digests)
 
 
     fab_overrides = output_board.with_suffix(".fab-overrides.txt")
@@ -1895,24 +2309,29 @@ def _route_krt_pass(
         "".join(f"{key} = {value:.9g}\n" for key, value in floors.items()),
         encoding="utf-8",
     )
+    command_config = (dict(config, kicad_routing_tools_layers=["F.Cu"],
+                           kicad_routing_tools_grid_step_mm=_REVIEW_GRID_MM)
+                      if front_only else config)
     command = _krt_command(
-        str(router_input), str(output_board), config, fab_overrides,
+        str(router_input), str(output_board), command_config, fab_overrides,
         nets=nets, track_width=track_width,
         # KRT's pad-centre swap/rescue bypasses via-only rule areas unless its
         # same-net pad policy is enabled. Existing reviewed VIPs remain input
         # copper; new thermal VIPs belong to the qualified ground finisher.
         same_net_pad_clearance=floors["clearance"] if pad_via_keepouts else None,
     )
-    if input_copper["traces"] or input_copper["vias"]:
+    if front_only or input_copper["traces"] or input_copper["vias"]:
         # Disable the CLI's stub optimization as well as input rip-up.
         # Some native rescue paths ignore this option; the custody gate
         # below must still reject any inherited layer/geometry mutation.
         command.append("--no-stub-layer-swap")
     if usb_contract is not None:
-        if config.get("kicad_routing_tools_grid_step_mm") is None:
+        if front_only:
+            command.append("--no-gnd-vias")
+        elif config.get("kicad_routing_tools_grid_step_mm") is None:
             # USB contact escape channels can be narrower than the stock 0.1 mm grid.
             # Refine only the pair pass; ordinary nets keep their existing resolution.
-            command.extend(["--grid-step", "0.025"])
+            command.extend(["--grid-step", str(_REVIEW_GRID_MM)])
         command[1] = str(root / "py_router" / "route_diff.py")
         command.extend([
             "--require-coupled",
@@ -2027,6 +2446,21 @@ def _route_krt_pass(
                 returncode=proc.returncode,
             )
             receipt.end("partial")
+    elapsed = time.monotonic() - started
+    stdout_path = output_board.with_suffix(".router.stdout.log")
+    stderr_path = output_board.with_suffix(".router.stderr.log")
+    stdout_path.write_text(stdout, encoding="utf-8")
+    stderr_path.write_text(stderr, encoding="utf-8")
+    evidence = f"stdout={stdout_path}; stderr={stderr_path}; rules={fab_overrides}"
+    if four_layer and not timed_out and proc.returncode == 0 and output_board.is_file():
+        # Do this on the saved native KRT result, before pcbnew.Save, track
+        # import or later orchestration can flatten inner layers or via spans.
+        require_usb_four_layer_stack(output_board)
+        _require_rule_custody(router_input, rule_digests)
+        _require_rule_custody(output_board, rule_digests, router_output=True)
+        _require_review_copper(output_board, usb_nets, floors)
+        if pad_via_keepouts is not None:
+            _reject_drills_in_assembly_openings(output_board, thermal_vip=False)
     if output_board.is_file():
         if not timed_out and proc.returncode == 0:
             _restore_input_copper_locks(output_board, temporary_locks)
@@ -2039,12 +2473,6 @@ def _route_krt_pass(
         if pad_via_keepouts is not None:
             _strip_router_keepouts(output_board, pad_via_zone_name)
             _propagate_sibling_project_rules(str(router_input), str(output_board))
-    elapsed = time.monotonic() - started
-    stdout_path = output_board.with_suffix(".router.stdout.log")
-    stderr_path = output_board.with_suffix(".router.stderr.log")
-    stdout_path.write_text(stdout, encoding="utf-8")
-    stderr_path.write_text(stderr, encoding="utf-8")
-    evidence = f"stdout={stdout_path}; stderr={stderr_path}; rules={fab_overrides}"
     if timed_out:
         raise KicadRoutingToolsTimeoutError(
             f"KiCadRoutingTools timed out after {timeout_s:g}s; {evidence}"
@@ -2058,7 +2486,9 @@ def _route_krt_pass(
             f"could not propagate project rules to {output_board}"
         )
 
-    if pad_via_keepouts is not None:
+    if four_layer:
+        _require_rule_custody(output_board, rule_digests)
+    elif pad_via_keepouts is not None:
         _reject_drills_in_assembly_openings(output_board)
 
     output_copper = import_routed_copper(str(output_board))

@@ -5,12 +5,109 @@ are returned. Unrelated design prose is not a source of ratings.
 """
 from __future__ import annotations
 
+import math
 import re
 
 from kicraft.design.lowering import requires_power_output_header, verified_lowering
+from kicraft.design.models import BenchPowerContract, I2CBusContract
+from kicraft.design.qwiic import LOW_V, MIN_SINK_A, STANDARD_RISE_S
 from kicraft.design.recipe_versions import RP2040_RECIPE_IDS
 from kicraft.design.recipes.registry import expand_recipe, get_recipe
 from kicraft.design.recipes.wave_b_power import TPS54331_3V3_SHUNT_CONTROLS
+
+from .bench_power import BenchPowerEvidence, reviewed_bench_power
+
+
+def _qwiic_operating_notes(contract: I2CBusContract) -> list[str]:
+    # Report a conservative load: rounding to nearest could exceed the
+    # reduced limit calculated for weaker, already-owned pull-ups.
+    capacitance = math.floor(contract.capacitance_pf)
+    required_min = (contract.rail_max_v - LOW_V) / MIN_SINK_A
+    domain = f"{contract.supply_net} with shared {contract.reference_net} return"
+    notes = [
+        f"Controller {contract.controller_requirement}: 3.3 V I2C Standard-mode up to "
+        f"{contract.speed_hz / 1000:g} kHz and {capacitance} pF total per line "
+        "(board, cables and attached devices combined).",
+        f"Use open-drain devices that sink at least 3 mA at 0.4 V; "
+        f"pull-up sizing assumes at most {contract.rail_max_v:g} V on {contract.supply_net}.",
+    ]
+    if contract.pullup_policy == "external":
+        required_max = STANDARD_RISE_S / (0.8473 * contract.capacitance_pf * 1e-12)
+        notes.append(
+            "External bias required on the assembled bus: pull up both SDA and SCL "
+            f"to {domain}. Keep total equivalent resistance per line between "
+            f"{math.ceil(required_min)} and {math.floor(required_max)} ohms."
+        )
+    else:
+        actual_min, actual_max = contract.resistance_min_ohm, contract.resistance_max_ohm
+        assert actual_min is not None and actual_max is not None
+        notes.append(
+            f"On-board pull-ups on both lines to {domain}, owned by "
+            f"{', '.join(contract.bias_owners)}: {math.floor(actual_min)} to "
+            f"{math.ceil(actual_max)} ohms equivalent per line."
+        )
+        if actual_min > required_min:
+            parallel_min = math.ceil(1 / (1 / required_min - 1 / actual_min))
+            notes.append(
+                f"If peripherals add parallel pull-ups, tie them to {domain} only; "
+                f"their combined equivalent resistance must be at least {parallel_min} ohms "
+                "per line at worst case."
+            )
+        else:
+            notes.append("Do not add parallel pull-ups; on-board bias uses the sink current budget.")
+    notes.extend([
+        "Resistance bounds include initial tolerance and a 0.5 percentage-point temperature allowance.",
+        "No dedicated Qwiic ESD protection; connect with power off under controlled handling.",
+    ])
+    return notes
+
+
+def _bench_power_operating_notes(
+    contract: BenchPowerContract, proof: BenchPowerEvidence,
+) -> list[str]:
+    vin = f"{proof.terminal_ref}.1 and {proof.converter_ref}.1"
+    ambient = f"{contract.ambient_min_c:g}–{contract.ambient_max_c:g} °C"
+    ports = " and ".join(proof.accessory_refs)
+    current_ma = round(1000 * (contract.mcu_reserve_a + contract.overhead_reserve_a
+                               + contract.accessory_total_a))
+    overhead_ma = math.ceil(proof.overhead_a * 100_000) / 100
+    return [
+        f"Correct-polarity regulated {contract.nominal_v:g} V DC: "
+        f"{contract.steady_min_v:g}–{contract.steady_max_v:g} V steady and no excursion "
+        f"above {contract.peak_v:g} V at {vin}, including turn-on.",
+        f"Set a {contract.source_current_limit_a:g} A current limit at the 24 V source. "
+        f"Use short 18–22 AWG copper supply/return leads rated for that limit; "
+        f"the source and loads share {contract.reference_net}.",
+        "Connect and disconnect de-energized. No reverse wiring, live mating, long inductive leads, "
+        "peripheral reverse feed or field surge use. There is no dedicated VIN reverse/surge protection.",
+        f"{proof.converter_ref} is the 11.6 × 7.5 × 10.2 mm through-hole SIP-3; allow that height "
+        "and a through-hole assembly step. USB VBUS is separate from VIN and 3V3.",
+        f"{proof.input_cap_ref} is 10 µF/50 V and {proof.output_cap_ref} is 22 µF/16 V, both X7R. "
+        "The 33 µF input electrolytic required from 30 V is not fitted. "
+        "Rated voltage is not effective capacitance under DC bias; verify startup.",
+        f"3V3 design allocation: {contract.mcu_reserve_a * 1000:g} mA reserved for {proof.mcu_ref}, "
+        f"{contract.overhead_reserve_a * 1000:g} mA for LED and bias (calculated ≤{overhead_ma:g} mA), "
+        f"{contract.accessory_total_a * 1000:g} mA combined for {ports} "
+        f"and ≤{contract.accessory_max_each_a * 1000:g} mA at either port, including GPIO-source load. "
+        "GPIO pins are logic, not power outputs.",
+        f"{current_ma:g} mA simultaneous; {contract.rail_limit_a * 1000 - current_ma:g} mA "
+        f"headroom to the module's {contract.rail_limit_a:.2f} A rating for load excursions/inrush. "
+        f"Added peripheral capacitance ≤{contract.added_capacitance_uf:g} µF combined, "
+        "connected with power off. The vendor's 2200 µF startup ceiling is not an inrush rating.",
+        "Copper targets (not proved by the pin graph): local feed and return pairs on F.Cu, "
+        "pad centers ≤4.5 mm, traces ≤6 mm and ≥0.50 mm, no vias on the local links; "
+        "SIP.2 bonded to inner ground. Verify the ≥0.50 mm shared 3V3 trunk and downstream paths and returns.",
+        f"Engineering review only at {ambient} local ambient with natural convection. "
+        "The module's 1 A rating is not guaranteed board capability. No assembly or fabrication authorization.",
+        "Unresolved hardware performance: the module datasheet allows ±3% DC accuracy, "
+        "120 mVpp ripple and 230 mV load-step deviation. Static margin does not prove radio-burst operation.",
+        "Bench acceptance not performed: start and stop at 22.8, 24 and 25.2 V at minimum and "
+        "maximum allocated load; repeat with representative radio/load steps and maximum permitted "
+        "added capacitance, and run full load at 40 °C.",
+        f"Scope terminal and converter VIN; probe VDD relative to local ground at {proof.mcu_ref} "
+        f"and both accessory contacts ({contract.output_min_v:g}–{contract.output_max_v:g} V "
+        "operating target). Verify CHIP_PU stays low ≥50 µs after stable power and no reset or hiccup.",
+    ]
 
 
 def reviewed_interface_facts(state, project_root=None) -> list[dict]:
@@ -18,6 +115,18 @@ def reviewed_interface_facts(state, project_root=None) -> list[dict]:
     arch = getattr(state, "architecture", None)
     if not bom or not arch:
         return []
+    bench_contract = arch.bench_power_contract
+    bench = reviewed_bench_power(arch, bom) if bench_contract else None
+    qwiic_by_connector = {}
+    if arch.i2c_bus_contracts:
+        from .validation import check_qwiic_bus_contracts
+
+        if bench or check_qwiic_bus_contracts(arch, bom).ok:
+            qwiic_by_connector = {
+                req_id: contract
+                for contract in arch.i2c_bus_contracts
+                for req_id in contract.connector_requirements
+            }
     parts = {p.ref: p for p in bom.parts}
     selections = {(s.recipe, s.instance): s for s in arch.recipe_selections}
     actual = {}
@@ -315,6 +424,7 @@ def reviewed_interface_facts(state, project_root=None) -> list[dict]:
             owned = {pin.pin: pin.net for pin in artifact.pins
                      if (pin.role, pin.index) == (role, index)}
             names = []
+            notes = ()
             if requires_power_output_header(requirement):
                 from .validation import verified_power_output_header
 
@@ -325,8 +435,11 @@ def reviewed_interface_facts(state, project_root=None) -> list[dict]:
                          for pin, net in owned.items()]
             elif artifact.lowerer_id in connector_titles and role == "connector" and owned:
                 kind, title = connector_titles[artifact.lowerer_id]
+                bench_input = bench if bench_contract and bench and ref == bench.terminal_ref else None
                 if requirement.role == "power_input":
                     kind, title = "power_input", "POWER IN"
+                    if bench_input:
+                        notes = _bench_power_operating_notes(bench_contract, bench_input)
                 if kind == "jst":
                     if gpio_contacts is None:
                         gpio_contacts = reviewed_gpio_contacts()
@@ -335,7 +448,9 @@ def reviewed_interface_facts(state, project_root=None) -> list[dict]:
                     if grounds and (len(grounds) != 1 or not grounds <= set(owned.values())):
                         continue  # a legacy GPIO carrier without its return is not an interface
                 for pin, net in owned.items():
-                    if net == "GND":
+                    if bench_input and net == bench_contract.input_net:
+                        names.append((pin, f"+{bench_contract.nominal_v:g}V"))
+                    elif net == "GND" or (bench_input and net == bench_contract.reference_net):
                         names.append((pin, "GND"))
                     elif net in arch.rail_voltages and arch.rail_voltages[net] > 0:
                         names.append((pin, f"{arch.rail_voltages[net]:g}V"))
@@ -355,6 +470,8 @@ def reviewed_interface_facts(state, project_root=None) -> list[dict]:
                 if arch.rail_voltages.get(requirement.ports.get("vcc")) != 3.3:
                     continue
                 names = [("1", "GND"), ("2", "3V3"), ("3", "SDA"), ("4", "SCL")]
+                if contract := qwiic_by_connector.get(requirement.id):
+                    notes = _qwiic_operating_notes(contract)
             elif artifact.lowerer_id == "switch-input@1" and role == "jumper":
                 kind, title = "enable", "FIT TO ENABLE"
             elif artifact.lowerer_id == "switch-input@1" and role == "switch":
@@ -364,5 +481,6 @@ def reviewed_interface_facts(state, project_root=None) -> list[dict]:
             if (role == "connector" and not names) or any(pin not in owned for pin, _ in names):
                 continue
             add_fact(ref, kind, [title],
-                     [{"pin": pin, "text": name, "net": owned[pin]} for pin, name in names], source)
+                     [{"pin": pin, "text": name, "net": owned[pin]} for pin, name in names],
+                     source, notes=notes)
     return facts

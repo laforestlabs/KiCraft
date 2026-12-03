@@ -261,10 +261,8 @@ In `leaf_grid_assignment.py` (+ `local_solver_config` defaults):
 
 ## Prior art / links
 
-- Handoff that predicted exactly this failure shape and locked the grid
-  decisions: `docs/plans/placement-reconsider-connectivity-first-handoff.md`
-  (pin-locality metric, decision (d): "too sparse ≈ layouts blow up" — that is
-  what shipped).
+- Historical grid decisions used pin-locality as the metric and bounded grid sparsity:
+  "too sparse ≈ layouts blow up" — the failure shape described here.
 - `kicraft-placement-streamline-plan` (memory) — "needs assignment-search
   tuning" was this, plus slot starvation.
 - C1-v2: `docs/plans/c1-v2-pathfinding-design.md` — stays owner of the

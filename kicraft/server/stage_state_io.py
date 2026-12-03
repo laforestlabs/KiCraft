@@ -9,9 +9,11 @@ import os
 import subprocess
 import sys
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
 
 from kicraft.fsutil import atomic_write_text
+from kicraft.local_work import COMMIT_PROGRESS_ENV, parse_commit_progress
 
 # The repo venv has no `kicraft` console script; cli_app.py has a __main__ guard.
 KICRAFT = [sys.executable, "-m", "kicraft.design.cli_app"]
@@ -46,35 +48,78 @@ def commit_stage(
     *,
     invalidate_downstream: bool = False,
     history_message: str | None = None,
+    progress: Callable[[dict], None] | None = None,
 ) -> tuple[bool, dict]:
-    sf = tempfile.NamedTemporaryFile("w", suffix=".json", delete=False)
-    json.dump(slot, sf)
-    sf.close()
     # Positionals (stage, state) BEFORE options: Python 3.12's argparse won't bind a
     # trailing optional positional that follows an option (e.g. --slot-file).
-    cmd = KICRAFT + ["stage-commit", stage, str(state_path), "--slot-file", sf.name, "--no-archive"]
-    if stage == "intent":
-        cmd += ["--project-stem", project_stem or _fallback_stem(brief)]
-    if invalidate_downstream:
-        cmd.append("--invalidate-downstream")
-    if history_message:
-        cmd += ["--history-message", history_message]
-    proc = run_design_cli(cmd, workspace)
-    Path(sf.name).unlink(missing_ok=True)
+    env = {**os.environ, "KICRAFT_CALLER": os.environ.get("KICRAFT_CALLER", "web")}
+    stream_progress = stage == "bom" and progress is not None
+    if stream_progress:
+        env[COMMIT_PROGRESS_ENV] = "1"
+    else:
+        env.pop(COMMIT_PROGRESS_ENV, None)
+    stderr = []
+    active_steps: set[str] = set()
+    with tempfile.TemporaryDirectory(prefix="kicraft-stage-commit-") as tmp:
+        slot_path = Path(tmp) / "slot.json"
+        with slot_path.open("w", encoding="utf-8") as slot_file:
+            json.dump(slot, slot_file)
+        cmd = KICRAFT + ["stage-commit", stage, str(state_path), "--slot-file",
+                         str(slot_path), "--no-archive"]
+        if stage == "intent":
+            cmd += ["--project-stem", project_stem or _fallback_stem(brief)]
+        if invalidate_downstream:
+            cmd.append("--invalidate-downstream")
+        if history_message:
+            cmd += ["--history-message", history_message]
+        # Stdout is one final JSON object. Spool it so a large result cannot
+        # block the child while the driver is reading progress from stderr.
+        with tempfile.TemporaryFile(mode="w+", encoding="utf-8") as stdout_file:
+            with subprocess.Popen(
+                cmd, stdout=stdout_file, stderr=subprocess.PIPE,
+                env=env, cwd=workspace or None, encoding="utf-8", errors="replace",
+            ) as proc:
+                assert proc.stderr is not None
+                try:
+                    for line in proc.stderr:
+                        event = parse_commit_progress(line) if stream_progress else None
+                        if event is not None:
+                            step = event["step"]
+                            if event["phase"] == "start" and step not in active_steps:
+                                active_steps.add(step)
+                                progress(event)
+                                continue
+                            if event["phase"] != "start" and step in active_steps:
+                                active_steps.remove(step)
+                                progress(event)
+                                continue
+                        stderr.append(line)
+                    returncode = proc.wait()
+                except BaseException:
+                    proc.kill()
+                    raise
+            stdout_file.seek(0)
+            stdout = stdout_file.read()
     try:
-        out = json.loads(proc.stdout)
+        out = json.loads(stdout)
     except (json.JSONDecodeError, TypeError):
         out = None
-    if not isinstance(out, dict) or not isinstance(out.get("ok"), bool):
-        detail = (proc.stdout.strip() or proc.stderr.strip() or "no subprocess output")[:1200]
+    valid = isinstance(out, dict) and isinstance(out.get("ok"), bool)
+    if valid and returncode == 0 and out["ok"]:
+        return True, out
+    process_stderr = "".join(stderr).strip()
+    if not valid:
+        detail = (stdout.strip() or process_stderr or "no subprocess output")[:1200]
         out = {
             "ok": False,
             "process_failure": True,
             "failure_kind": "commit_process_failed",
-            "returncode": proc.returncode,
+            "returncode": returncode,
             "errors": [f"stage-commit returned invalid process output: {detail}"],
         }
-    return (proc.returncode == 0 and out["ok"]), out
+    if process_stderr:
+        out["process_stderr"] = process_stderr
+    return False, out
 
 
 def _read_state_for_update(state_path) -> dict:
@@ -105,6 +150,15 @@ def stamp_stage_status(
     error=None,
     failure_kind=None,
     provider_ok=None,
+    stage_drive_id=None,
+    drafts=None,
+    repair_attempts=None,
+    audit_calls=None,
+    reconciliation_calls=None,
+    first_draft_accepted=None,
+    execution_source=None,
+    reader_contract_clean=None,
+    uncertain_exposure_usd=None,
     schema_ok=None,
     semantic_clean=None,
     repair_required=False,
@@ -136,9 +190,22 @@ def stamp_stage_status(
         if value is not None:
             entry[key] = bool(value)
     if cost_usd is not None:
-        entry["cost_usd"] = round(float(cost_usd), 6)
+        entry["cost_usd"] = float(cost_usd)
     if attempts is not None:
         entry["attempts"] = int(attempts)
+    if stage_drive_id is not None:
+        entry.update(
+            stage_drive_id=stage_drive_id,
+            drafts=drafts,
+            repair_attempts=repair_attempts,
+            audit_calls=audit_calls,
+            reconciliation_calls=reconciliation_calls,
+            provider_ok=provider_ok,
+            first_draft_accepted=first_draft_accepted,
+            execution_source=execution_source,
+            reader_contract_clean=reader_contract_clean,
+            uncertain_exposure_usd=uncertain_exposure_usd,
+        )
     if wall_s is not None:
         entry["wall_s"] = round(float(wall_s), 3)
     if cpu_s is not None:

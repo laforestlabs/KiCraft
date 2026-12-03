@@ -1786,6 +1786,68 @@ YLPTEC_K7803M_1000R3 = YLPTEC_K7803M_1000R3.model_copy(update={
     ),
 })
 
+_K7803M_BENCH_LCSC = {
+    "converter": "C22749779",
+    "input_cap": "C89632",
+    "output_cap": "C385906",
+}
+
+# Same vendor circuit and footprint, but a different reviewed use. The exact
+# K7803M-1000R3 selector must continue to mean the original 0.5 A composition.
+YLPTEC_K7803M_3V3_BENCH_1A = YLPTEC_K7803M_1000R3.model_copy(update={
+    "recipe": "ylptec-k7803m-3v3-bench-1a@1",
+    "family": "ylptec-k7803m-3v3-bench-1a",
+    "exact_part": None,
+    "protected_aliases": ("ylptec-k7803m-3v3-bench-1a",),
+    "identity_aliases": (),
+    "maturity": "experimental",
+    "rated_output_current_a": 1.0,
+    "ports": tuple(
+        port.model_copy(update={"supply_voltage_range_v": (22.8, 25.2)})
+        if port.name == "input" else port
+        for port in YLPTEC_K7803M_1000R3.ports
+    ),
+    "parts": tuple(
+        part.model_copy(update={"sourcing_note": f"LCSC {_K7803M_BENCH_LCSC[part.role]}"})
+        for part in YLPTEC_K7803M_1000R3.parts
+    ),
+    "placement_constraints": tuple(
+        rule for rule in YLPTEC_K7803M_1000R3.placement_constraints
+        if rule.kind != "owned_bypass"
+    ) + (
+        Placement(kind="owned_pin_local", role="input_cap", parameters={
+            "anchor_role": "converter", "owner_pin": "1", "member_pin": "1",
+            "return_owner_pin": "2", "return_member_pin": "2",
+            "max_mm": 4.5, "max_route_length_mm": 6.0, "min_route_width_mm": 0.50,
+        }),
+        Placement(kind="owned_pin_local", role="output_cap", parameters={
+            "anchor_role": "converter", "owner_pin": "3", "member_pin": "1",
+            "return_owner_pin": "2", "return_member_pin": "2",
+            "max_mm": 4.5, "max_route_length_mm": 6.0, "min_route_width_mm": 0.50,
+            "current_carrying": True,
+        }),
+    ),
+    "electrical_assertions": (
+        Assertion(code="k7803m_bench_source_envelope", message=(
+            "Engineering review only. A correct-polarity regulated 24 V ±5% bench source "
+            "(22.8–25.2 V steady), current limited to 1 A, must not exceed 27 V at "
+            "the terminal or module pin, including turn-on. Share return and connect "
+            "with power off. No reverse feed, long inductive cable, live mating or surge claim. "
+            "The 27 V limit is below the vendor's 30 V threshold for the additional "
+            "33 µF input electrolytic, which is not fitted."
+        )),
+        Assertion(code="k7803m_bench_support_and_thermal", message=(
+            "Fit the 11.6 × 7.5 × 10.2 mm through-hole SIP-3 module and the specified "
+            "10 µF/50 V and 22 µF/16 V X7R support ceramics. On ordinary 1 oz outer "
+            "copper, keep both feed and return links direct on F.Cu without vias, and bond "
+            "SIP.2 to inner ground. The vendor's 1 A module rating is not measured "
+            "board capability. Verify startup, rail transients and natural-convection "
+            "thermal performance across the 15–40 °C bench envelope before hardware acceptance."
+        )),
+    ),
+})
+
+
 # This is a separate motor-only source, not an upgrade of a logic supply.  The
 # converter's own output support remains on the raw side of the ideal diode.
 K7803M_3V3_REVERSE_BLOCKED = YLPTEC_K7803M_1000R3.model_copy(update={
@@ -3156,6 +3218,7 @@ WAVE_B_POWER_RECIPES = (
     TPS54331_ADJUSTABLE,
     TPS54331_3V3_SHUNT_CONTROLS,
     YLPTEC_K7803M_1000R3,
+    YLPTEC_K7803M_3V3_BENCH_1A,
     K7803M_3V3_REVERSE_BLOCKED,
     TPS54331_12V_1A,
     TPS552892_12V_2A,

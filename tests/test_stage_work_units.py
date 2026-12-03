@@ -1476,8 +1476,10 @@ def test_bom_unit_routes_sourcing_failure_and_pins_to_owning_group(tmp_path, mon
     )
     unit = StageWorkUnit("bom-s000", "bom", "A")
     group = _group("sourceable_ic", "A")
+    lookup = cli_app.PartManifestLookup(tmp_path)
 
-    def reject_sourcing(bom, project_root):
+    def reject_sourcing(bom, project_root, *, manifest_lookup):
+        assert manifest_lookup is lookup
         return ["R1: MPN DRY is not orderable; in-stock alternates: C123, C456"], []
 
     monkeypatch.setattr(cli_app, "_resolve_bom_mpn_sourcing", reject_sourcing)
@@ -1487,6 +1489,7 @@ def test_bom_unit_routes_sourcing_failure_and_pins_to_owning_group(tmp_path, mon
             {"groups": [group]},
             _state(),
             {"_validation_project_root": str(tmp_path)},
+            manifest_lookup=lookup,
         )
     defect = json.loads(caught.value.defects["unresolved-sourcing"][0])
     assert defect["group_id"] == "sourceable_ic"

@@ -16,6 +16,12 @@ named IC/family/connector in `named_parts`. Do not merely copy the brief into
 Valid: `named_parts: ["RP2040"]` and constraints containing the package,
 interface, clock, and castellation requirements.
 
+Preserve an explicit on-board or off-board sensor location and any explicit connector pinout.
+For an explicitly external analog signal source, record `kind: "external_analog_source"`
+even when no quantitative limits were given. Leave unstated voltage, impedance, sample rate,
+error and unpowered-drive fields unset. A header named without a pinout is not evidence of
+an external sensor input. Leave an unspecified sensor location for the functional spec.
+
 `obligations`: the typed form of those explicit requirements — one row per physical class,
 quantity, adjustability, conversion behavior, numerical limit, board fabrication feature, or
 absent class. A board *fabrication* feature (a printed copper area acting as a heatsink, a

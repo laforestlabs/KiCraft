@@ -1506,6 +1506,19 @@ def _validate_power_requirement_contracts(architecture: dict, prompt_state: dict
         )
 
 
+def _validate_converter_ratings(architecture: dict, prompt_state: dict) -> None:
+    from kicraft.design.stage_semantics import architecture_converter_rating_diagnostics
+
+    findings = architecture_converter_rating_diagnostics(architecture, prompt_state.get("intent"))
+    if not findings:
+        return
+    first = findings[0]
+    diagnostic = first.model_dump(exclude_none=True)
+    if len(findings) > 1:
+        diagnostic["findings"] = [row.model_dump(exclude_none=True) for row in findings]
+    raise StageSchemaError(f"{first.code}: {first.message}", diagnostic=diagnostic)
+
+
 def _validate_conversion_output_contracts(architecture: dict, prompt_state: dict) -> None:
     """Keep a recipe's resolved output from replacing a committed conversion target."""
     from kicraft.design.stage_semantics import architecture_conversion_output_diagnostics
@@ -1673,6 +1686,7 @@ def _validate_constructed_architecture(
     architecture: dict, prompt_state: dict, *, project_root: str,
 ) -> None:
     """Probe the actual covered composition without adopting downstream state."""
+    _validate_converter_ratings(architecture, prompt_state)
     from pathlib import Path
     from kicraft.design.cli_app import (
         _symbol_footprint_pin_mismatches,
@@ -1687,6 +1701,7 @@ def _validate_constructed_architecture(
         check_composed_wiring,
         check_sheets_have_parts,
     )
+    from kicraft.design.usb_identity import USBContractError
     from .stage_work_units import (
         WorkUnitValidationError,
         probe_architecture_construction,
@@ -1697,6 +1712,10 @@ def _validate_constructed_architecture(
         constructed = probe_architecture_construction({
             **prompt_state, "architecture": architecture,
         })
+    except USBContractError as exc:
+        raise StageSchemaError(
+            str(exc), diagnostic=exc.diagnostic.model_dump(exclude_none=True),
+        ) from exc
     except WorkUnitValidationError as exc:
         raise StageSchemaError(
             str(exc), diagnostic=unit_defect_diagnostic(exc, str(exc)),
@@ -1739,6 +1758,9 @@ def _validate_constructed_architecture(
             owners_by_ref.setdefault(part.ref, set()).add(part.lowering_requirement_id)
     findings = []
     for check in failures:
+        if check.diagnostic is not None:
+            findings.append(check.diagnostic.model_dump(exclude_none=True))
+            continue
         affected = {
             owner
             for offender in check.offenders
@@ -1864,6 +1886,8 @@ def _normalize_stage_response(
                 "protected_identities",
                 "declared_interfaces",
                 "power_output_header_contracts",
+                "i2c_bus_contracts",
+                "bench_power_contract",
             )
             payload = {key: value for key, value in payload.items() if key not in server_derived}
             if intent_shaped:
@@ -1889,6 +1913,9 @@ def _normalize_stage_response(
                 if refusal is None:
                     raise
                 raise refusal from exc
+            from kicraft.design.usb_identity import canonicalize_usb_identity
+
+            response = canonicalize_usb_identity(response)
             _validate_lowerer_parameter_contracts(response)
             canonical = response.model_dump(exclude_none=True)
             _validate_power_requirement_contracts(canonical, prompt_state)
@@ -1917,6 +1944,7 @@ def _normalize_stage_response(
                 )
                 raise StageSchemaError(str(exc), diagnostic=diagnostic) from exc
             constructed_architecture = resolved.model_dump(exclude_none=True)
+            _validate_converter_ratings(constructed_architecture, prompt_state)
             _validate_conversion_output_contracts(constructed_architecture, prompt_state)
             return constructed_architecture, 0
         if stage == "bom":

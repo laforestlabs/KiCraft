@@ -33,6 +33,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from .analog_conditioner import conditioner_channel_count, conditioner_sensor_type
 from .lowering import (
     DEFAULT_MOMENTARY_BUTTON,
+    _header_contact_bounds,
     _stated_contact_count,
     RegisteredLowerer,
     lowerer_contract_diagnostic,
@@ -4403,7 +4404,7 @@ def derive_architecture(
         bound = bindings[connector_id]
         sda, scl = bound.get("sda"), bound.get("scl")
         if (
-            "vcc" in bound or not sda or not scl or sda == scl
+            not sda or not scl or sda == scl
             or {sda, scl} & (rail_names | {GND_NET})
         ):
             continue
@@ -4427,8 +4428,7 @@ def derive_architecture(
                 if peer_lowerer == "i2c-pullups@1" and "vdd" in peer:
                     accessory_supplies.add(peer["vdd"])
                     continue
-                break
-            if peer_catalog.recipe is None:
+            if peer_catalog.recipe is None and peer_catalog.lowerer is None:
                 break
             supplies = {
                 peer.get(port) for port in peer_catalog.directions if _supply_port_name(port)
@@ -4458,10 +4458,19 @@ def derive_architecture(
             )
             if return_port is None or bindings[source_id].get(return_port) != ground:
                 continue
-            _bind(connector_id, "vcc", rail, "input", context="published Qwiic bus supply")
-            derived_notes.append(
-                f"{connector_id}: Qwiic bus carries {rail} and its shared {ground} return (derived)"
-            )
+            if "vcc" in bound:
+                if bound["vcc"] != rail:
+                    _fail(
+                        "qwiic_bus_domain_conflict",
+                        f"Qwiic VCC {bound['vcc']!r} does not match its bus supply {rail!r}",
+                        requirement_id=connector_id,
+                        sheet=requirements[connector_id].sheet,
+                    )
+            else:
+                _bind(connector_id, "vcc", rail, "input", context="published Qwiic bus supply")
+                derived_notes.append(
+                    f"{connector_id}: Qwiic bus carries {rail} and its shared {ground} return (derived)"
+                )
 
     # A lowerer publishes the contacts its own build code needs. Bind the ones the design's own
     # rails and references already answer before the contract check reads the port set: a published
@@ -4678,17 +4687,18 @@ def derive_architecture(
         if len(references) != 1 or references <= nets:
             continue
         ground = next(iter(references))
-        stated = _stated_contact_count(requirement.obligations)
-        record = reviewed_part(requirement.exact_part or "")
-        exact_width = len(record.contacts) if record else 0
+        _, maximum = _header_contact_bounds(requirement.obligations)
+        record = reviewed_part(requirement.exact_part) if requirement.exact_part else None
+        if record is not None and record.contacts:
+            width = len(record.contacts)
+            maximum = width if maximum is None else min(maximum, width)
         model = models_by_id.get(requirement_id)
         declared = {port.key for port in model.declared_ports} if model is not None else set()
         used = bound.keys() | declared
-        if exact_width or stated:
-            port = next((key for index in range(1, (exact_width or stated) + 1)
-                         if (key := f"pin{index}") not in used), None)
-        else:
-            port = _next_pin(requirement_id)
+        limit = len(used) + 1 if maximum is None else min(maximum, len(used) + 1)
+        port = next(
+            (key for index in range(1, limit + 1) if (key := f"pin{index}") not in used), None,
+        )
         if port is None:
             _fail(
                 "spi_header_reference_missing",

@@ -410,6 +410,19 @@ def _route_parent_board(
         for instance in preservation["instances"]:
             print(f"[qualified-leaf] composed {instance['entry']} {instance['instance_path']}: {instance['status']}")
 
+    from kicraft.pcb_layers import USB_FOUR_LAYER_PROFILE
+
+    if (validation.get("accepted") and cfg.get("usb_geometry_mode") == "engineering_review"
+            and cfg.get("usb_stack_profile") == USB_FOUR_LAYER_PROFILE):
+        errors = _review_parent_contract_errors(
+            routed_pcb, Path(str(routed_pcb) + ".escape_ownership.json"), cfg,
+        )
+        if errors:
+            validation["accepted"] = False
+            validation.setdefault("rejection_reasons", []).append("review_physical_contract")
+            validation["review_physical_contract_errors"] = errors
+            print("  native review rejected: " + "; ".join(errors), file=sys.stderr)
+
     return {
         "failed": False,
         "routed_board_path": str(routed_pcb),
@@ -419,6 +432,40 @@ def _route_parent_board(
         "backend": "kicad-routing-tools",
         "routing_stats": routing_stats,
     }
+
+
+def _review_parent_contract_errors(board: Path, ownership: Path, config: dict) -> list[str]:
+    """Score only layouts whose native copper is eligible after promotion cleanup."""
+    import shutil
+    import tempfile
+
+    from kicraft.autoplacer.brain.escape_cleanup import cleanup_signal_escapes, finish_boundary_escape_landings
+    from kicraft.autoplacer.kicad_routing_tools import _propagate_sibling_project_rules
+    from kicraft.autoplacer.routing_board import run_pcbnew_script
+    from kicraft.design.cli_app import _verify_routed_board
+
+    with tempfile.TemporaryDirectory(dir=board.parent, prefix=".native-review-parent-") as stage:
+        candidate = Path(stage) / board.name
+        shutil.copyfile(board, candidate)
+        _propagate_sibling_project_rules(str(board), str(candidate))
+        receipt = cleanup_signal_escapes(candidate, ownership, candidate.with_suffix(".cleanup.json"))
+        landings = finish_boundary_escape_landings(candidate, ownership, receipt)
+        if not receipt.get("accepted") or landings.get("accepted") is False:
+            return ["signal escape cleanup ownership or topology unverified"]
+        gate = _verify_routed_board(candidate, physical_config=config)
+        if not gate["physical_ok"]:
+            return gate["reasons"] or ["native physical verification failed"]
+        spec = json.dumps(jsonable_config_value(config.get("local_bypasses", ())))
+        result = candidate.with_suffix(".local.json")
+        run_pcbnew_script(
+            "import json, pcbnew\n"
+            "from pathlib import Path\n"
+            "from kicraft.autoplacer.hardware.local_contract import audit_local_copper\n"
+            f"board = pcbnew.LoadBoard({str(candidate)!r})\n"
+            f"errors = audit_local_copper(board, json.loads({spec!r}))\n"
+            f"Path({str(result)!r}).write_text(json.dumps(errors))\n",
+        )
+        return json.loads(result.read_text())
 
 
 def _attempt_unconnected_repair(

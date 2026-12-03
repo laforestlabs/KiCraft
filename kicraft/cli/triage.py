@@ -38,6 +38,8 @@ import sqlite3
 import sys
 from pathlib import Path
 
+from kicraft.cli.web_cost_report import STAGE_METRIC_FIELDS
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 # Fab-blocking DRC/verify categories (mirrors cli_app._verify_routed_board +
@@ -362,6 +364,7 @@ _STAGE_EVENT_KINDS = frozenset({
     "stage_start", "stage_done", "retry", "stage_diagnostic", "question",
     "serialization_recovery", "candidate_decoded", "work_unit_plan",
     "work_unit_attempt", "work_unit_done", "budget_refused",
+    "stage_usage",
 })
 
 # failure_kind families: the taxonomy the runtime already assigns. Only
@@ -715,6 +718,33 @@ def collect_stage_ladder(events: list[dict], attempts: int | None) -> dict:
     }
 
 
+def _current_stage_trace(stat: dict, events: list[dict]) -> tuple[dict, list[dict]]:
+    """Use terminal state, or the last metered drive's parked outcome."""
+    final = next(
+        (e for e in reversed(events) if e.get("kind") in {"stage_done", "stage_usage"}), {}
+    )
+    drive_id = stat.get("stage_drive_id")
+    if final.get("stage_drive_id") and (
+        not drive_id or (
+            final["stage_drive_id"] != drive_id
+            and final.get("kind") == "stage_usage"
+            and stat.get("execution_source") != "manual"
+        )
+    ):
+        stat = final
+        drive_id = final["stage_drive_id"]
+    if drive_id:
+        events = [e for e in events if e.get("stage_drive_id") == drive_id]
+    return stat, events
+
+
+def _stage_usage_text(row: dict) -> str:
+    if row.get("drafts") is None:
+        return f"legacy attempts={row['attempts']}" if row.get("attempts") is not None else "usage unknown"
+    return (f"{row['execution_source']} drafts={row['drafts']} repairs={row['repair_attempts']} "
+            f"audits={row['audit_calls']} reconciliations={row['reconciliation_calls']}")
+
+
 def collect_stages(run: Path) -> dict:
     """The LLM design stages: what committed, what failed, and why.
 
@@ -734,16 +764,17 @@ def collect_stages(run: Path) -> dict:
     rows: list[dict] = []
     interrupted: list[str] = []
     for stage in list(_STAGES) + [s for s in per if s not in _STAGES]:
-        events = per.get(stage) or []
-        stat = status.get(stage) or {}
+        stat, events = _current_stage_trace(status.get(stage) or {}, per.get(stage) or [])
         dones = [e for e in events if e.get("kind") == "stage_done"]
-        if any(e.get("kind") == "stage_start" for e in events) and not dones:
+        if any(e.get("kind") == "stage_start" for e in events) and not any(
+            e.get("kind") in {"stage_done", "stage_usage"} for e in events
+        ):
             interrupted.append(stage)
         if not events and not stat:
             continue
         ok = stat.get("ok")
         if ok is None and dones:
-            ok = bool(dones[-1].get("ok"))
+            ok = dones[-1].get("ok")
         failure_kind = stat.get("failure_kind") or next(
             (d.get("failure_kind") for d in reversed(dones) if d.get("failure_kind")), None)
         error = stat.get("error") or next(
@@ -755,18 +786,20 @@ def collect_stages(run: Path) -> dict:
         attempt_kinds = collections.Counter(
             e["failure_kind"] for e in events
             if e.get("kind") == "retry" and e.get("failure_kind"))
-        attempts = stat.get("attempts") or (len(rejections) or None)
-        budget = _stage_attempt_budget(stage)
+        metered = stat.get("stage_drive_id") is not None
+        attempts = None if metered else stat.get("attempts") or (len(rejections) or None)
+        budget = None if metered else _stage_attempt_budget(stage)
         ladder = collect_stage_ladder(events, attempts)
         rows.append({
             "stage": stage,
             "ok": ok,
             "attempts": attempts,
+            **{field: stat.get(field) for field in STAGE_METRIC_FIELDS},
             # A floor, not the effective ceiling: the ladder below decides.
             "attempt_budget_floor": budget,
             "budget_spent": bool(attempts and budget and attempts >= budget),
             "ladder": ladder,
-            "terminal_by_policy": bool(not ok and ladder["clean_slate_rejected"]),
+            "terminal_by_policy": bool(not metered and ok is False and ladder["clean_slate_rejected"]),
             "rounds": stat.get("rounds"),
             "tool_calls": stat.get("tool_calls"),
             "cost_usd": stat.get("cost_usd"),
@@ -819,9 +852,15 @@ def print_stages(d: dict) -> None:
               f"{d['interrupted']}")
     for s in d["stages"]:
         mark = "ok  " if s["ok"] else ("FAIL" if s["ok"] is False else "?   ")
-        print(f"\n{mark} {s['stage']:16s} attempts={s['attempts']} "
-              f"budget>={s['attempt_budget_floor']} rounds={s['rounds']} "
-              f"cost=${s['cost_usd'] or 0:.4f} wall={s['wall_s']}s")
+        cost = f"${s['cost_usd']:.6f}" if s["cost_usd"] is not None else "unknown"
+        budget = f" budget>={s['attempt_budget_floor']}" if s["attempt_budget_floor"] else ""
+        print(f"\n{mark} {s['stage']:16s} {_stage_usage_text(s)}{budget} rounds={s['rounds']} "
+              f"cost={cost} wall={s['wall_s']}s")
+        if s["drafts"] is not None:
+            print(f"     first_draft_accepted={s['first_draft_accepted']} "
+                  f"reader_contract_clean={s['reader_contract_clean']}")
+            if s["uncertain_exposure_usd"]:
+                print(f"     uncertain exposure=${s['uncertain_exposure_usd']:.6f}")
         if s["ok"]:
             continue
         print(f"     failure_kind={s['failure_kind']!r} family={s['family']} "
@@ -1748,8 +1787,7 @@ def collect_bom_realness(run: Path) -> dict:
 
 
 def collect_wheel_spin(run: Path) -> dict:
-    """Per-LLM-stage convergence: attempts/rounds/tool loops/recurring errors,
-    plus the reconcile-death signature (2026-07-27 class)."""
+    """Per-stage convergence: actual repairs, rounds, tool loops and recurring errors."""
     st = _jdict(state_path(run))
     ss = st.get("stage_status") or {}
     buckets: dict[str, list] = {s: [] for s in _STAGES}
@@ -1758,8 +1796,7 @@ def collect_wheel_spin(run: Path) -> dict:
             buckets[stage].append(e)
     stages, stuck = [], []
     for s in _STAGES:
-        evs = buckets[s]
-        stat = ss.get(s) or {}
+        stat, evs = _current_stage_trace(ss.get(s) or {}, buckets[s])
         if not evs and not stat:
             continue
         attempts = stat.get("attempts")
@@ -1774,7 +1811,11 @@ def collect_wheel_spin(run: Path) -> dict:
         reconcile_death = [x for x in errc
                            if "reconcile" in x.lower() or "bom deficit" in x.lower()]
         sig = []
-        if attempts and attempts >= (4 if s in ("bom", "wiring") else 3):
+        repairs = stat.get("repair_attempts")
+        if repairs is not None:
+            if repairs >= 2:
+                sig.append(f"repeated_repairs({repairs})")
+        elif attempts and attempts >= (4 if s in ("bom", "wiring") else 3):
             sig.append(f"high_attempts({attempts})")
         if top and top[0][1] >= 3:
             sig.append(f"tool_loop({top[0][0][0]}x{top[0][1]})")
@@ -1787,6 +1828,7 @@ def collect_wheel_spin(run: Path) -> dict:
         if sig:
             stuck.append(s)
         stages.append({"stage": s, "attempts": attempts, "rounds": rounds,
+                       **{field: stat.get(field) for field in STAGE_METRIC_FIELDS},
                        "tool_calls": stat.get("tool_calls"), "signals": sig,
                        "recurring_errors": recurring[:3],
                        "reconcile_death": reconcile_death[:2]})
@@ -1956,7 +1998,7 @@ def print_audits(d: dict) -> None:
     ws = d["wheel_spin"]
     print("\n[C] wheel-spin per LLM stage:")
     for s in ws["stages"]:
-        print(f"  {s['stage']:16s} attempts={s['attempts']} rounds={s['rounds']} "
+        print(f"  {s['stage']:16s} {_stage_usage_text(s)} rounds={s['rounds']} "
               f"tool_calls={s['tool_calls']} -> {', '.join(s['signals']) or 'OK'}")
         for x in s["recurring_errors"]:
             print(f"        recurring: {x}")

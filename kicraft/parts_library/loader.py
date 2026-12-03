@@ -34,6 +34,7 @@ from typing import Iterator
 from pydantic import ValidationError
 
 from .manifest import (
+    PART_NAME_RE,
     PartManifest,
     compute_content_hash,
     load_manifest,
@@ -132,9 +133,9 @@ def _iter_part_dirs(base: Path) -> Iterator[Path]:
 
 def _load_one(part_dir: Path, tier: Tier) -> LoadedPart | BrokenPart:
     """Validate a single part directory; never raises."""
-    if not manifest_path(part_dir).is_file():
-        return BrokenPart(dir=part_dir, tier=tier, reason="missing manifest.json")
     try:
+        if not manifest_path(part_dir).is_file():
+            return BrokenPart(dir=part_dir, tier=tier, reason="missing manifest.json")
         manifest = load_manifest(part_dir)
     except ValidationError as exc:
         return BrokenPart(dir=part_dir, tier=tier, reason=f"manifest schema: {exc}")
@@ -151,7 +152,10 @@ def _load_one(part_dir: Path, tier: Tier) -> LoadedPart | BrokenPart:
             ),
         )
 
-    missing = required_files_present(part_dir, manifest)
+    try:
+        missing = required_files_present(part_dir, manifest)
+    except (OSError, ValueError) as exc:
+        return BrokenPart(dir=part_dir, tier=tier, reason=f"checking required files: {exc}")
     if missing:
         return BrokenPart(
             dir=part_dir,
@@ -159,7 +163,11 @@ def _load_one(part_dir: Path, tier: Tier) -> LoadedPart | BrokenPart:
             reason=f"missing required file(s): {', '.join(missing)}",
         )
 
-    if compute_content_hash(part_dir) != manifest.content_hash:
+    try:
+        actual_hash = compute_content_hash(part_dir)
+    except OSError as exc:
+        return BrokenPart(dir=part_dir, tier=tier, reason=f"content hash read: {exc}")
+    if actual_hash != manifest.content_hash:
         return BrokenPart(
             dir=part_dir,
             tier=tier,
@@ -172,22 +180,52 @@ def _load_one(part_dir: Path, tier: Tier) -> LoadedPart | BrokenPart:
     return LoadedPart(dir=part_dir, tier=tier, manifest=manifest)
 
 
-def find_part(name: str, project_root: Path | None) -> LoadedPart | None:
-    """Return the highest-priority loaded part with this name, or None.
-
-    Walks tiers in order; the first tier whose ``<base>/<name>/`` loads
-    cleanly wins. Broken parts in a tier are logged at warning level but
-    don't prevent lower tiers from being checked.
-    """
-    for tier, base in resolve_tier_dirs(project_root):
+def _find_part(name: str, tiers: list[tuple[Tier, Path]]) -> LoadedPart | None:
+    if not PART_NAME_RE.fullmatch(name):
+        return None
+    for tier, base in tiers:
         candidate = base / name
-        if not candidate.is_dir():
+        try:
+            if not candidate.is_dir():
+                continue
+        except OSError as exc:
+            log.warning("part %s in %s tier: %s", name, tier.value, exc)
             continue
         result = _load_one(candidate, tier)
         if isinstance(result, LoadedPart):
             return result
         log.warning("part %s in %s tier: %s", name, tier.value, result.reason)
     return None
+
+
+def find_part(name: str, project_root: Path | None) -> LoadedPart | None:
+    """Return the highest-priority verified part; broken copies do not shadow it."""
+    return _find_part(name, resolve_tier_dirs(project_root))
+
+
+class PartManifestLookup:
+    """Memoize verified manifests requested by one commit or stage drive.
+
+    Do not memoize misses: a BOM tool can install a previously absent bundle
+    during a drive. Start a fresh lookup for the next commit or drive.
+    """
+
+    __slots__ = ("_tiers", "_manifests")
+
+    def __init__(self, project_root: Path | None) -> None:
+        self._tiers = resolve_tier_dirs(project_root)
+        self._manifests: dict[str, PartManifest] = {}
+
+    def get(self, name: str | None) -> PartManifest | None:
+        if not name:
+            return None
+        if (manifest := self._manifests.get(name)) is not None:
+            return manifest
+        part = _find_part(name, self._tiers)
+        if part is None:
+            return None
+        self._manifests[name] = part.manifest
+        return part.manifest
 
 
 def load_all_with_overrides(
@@ -224,6 +262,7 @@ __all__ = [
     "ENV_VAR",
     "LoadedPart",
     "PARTS_SUBDIR",
+    "PartManifestLookup",
     "Tier",
     "extra_parts_dirs",
     "find_part",

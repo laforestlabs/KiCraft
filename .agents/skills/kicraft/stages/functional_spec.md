@@ -36,6 +36,13 @@ Connection discipline:
   allowed labels, not a checklist of connections the board must have.
 - Fan-out to different consumers, a real reverse-direction flow, and distinct
   signal types between the same blocks are valid when the functions require them.
+- Preserve an explicit sensor location or pinout. For an external analog sensor, its
+  connector is the source of a directed analog input to the receiving block even if every
+  electrical limit is unstated. Do not silently move that source onto the board.
+- For an ambient-light amplifier with no stated sensor location, default to one on-board
+  sensor and record that choice once in `assumptions`. If a header is requested without a
+  pinout, expose the conditioned output; do not also add a header-to-amplifier sensor edge.
+  Describe signal conditioning; do not infer voltage gain greater than unity.
 
 Block-boundary heuristics:
 

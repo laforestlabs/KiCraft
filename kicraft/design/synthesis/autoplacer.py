@@ -18,7 +18,7 @@ from fnmatch import fnmatch
 from pathlib import Path
 from typing import Any
 
-from ..models import Architecture, BOM
+from ..models import Architecture, BOM, USBRoutingContract
 
 # Edge-mount connector footprint families that mate off-board and therefore
 # belong at a board edge. Matched (fnmatch, case-insensitive) against a
@@ -132,45 +132,94 @@ def usb_routing_contracts(architecture: Architecture, bom: BOM):
     A saved BOM built with an older recipe expansion is deliberately rejected:
     changing only the board-side net names would lose schematic custody.
     """
-    from kicraft.design.models import PinEndpoint, USBPairSegment, USBRoutingContract
-    from kicraft.design.recipe_versions import RP2040_RECIPE_IDS
+    from kicraft.design.models import PinEndpoint, USBPairSegment
+    from kicraft.design.recipe_versions import RP2040_PINNED_RECIPE
     from kicraft.design.recipes.registry import expand_recipe, get_recipe
-    from kicraft.design.recipes.rp2040_minimal_v2 import RP2040_USB_PINS
-    from kicraft.design.recipes.wave_a_mcus import _NATIVE_USB_PINS
+    from kicraft.design.recipes.wave_a_mcus import STM32F103C8T6_MINIMAL
+    from kicraft.design.usb_identity import (
+        DATA_PORTS, DEVICE_RECIPE, canonical_usb_pair, canonicalize_usb_identity,
+        native_usb_pins, usb_error, usb_router_base,
+    )
 
-    mcu_pins = dict(_NATIVE_USB_PINS)
-    mcu_pins["esp32-s3-mini-1-minimal@1"] = ("23", "24")
-    mcu_pins.update(dict.fromkeys(RP2040_RECIPE_IDS, RP2040_USB_PINS))
+    mcu_pins = native_usb_pins()
+
+    def refusal(selection, detail, *, peer=None, segment=None, endpoints=None, nets=None,
+                code="usb_contract_compiler_invariant"):
+        p, n = nets or (selection.port_bindings.get("usb_dp"), selection.port_bindings.get("usb_dm"))
+        return usb_error(
+            f"{selection.instance}: {detail}", code=code, instance=selection.instance,
+            peer_instance=peer.instance if peer else None, recipe=selection.recipe,
+            requirement_id=next(iter(selection.requirement_ids), None), segment=segment,
+            positive_net=p, negative_net=n, endpoints=endpoints,
+        )
 
     def targets(selection, role):
         rules = [r for r in get_recipe(selection.recipe).placement_constraints
                  if r.kind == "usb_differential_pair" and r.role == role]
         keys = {"impedance_ohm", "impedance_tolerance", "max_skew_mm", "max_layer_transitions"}
         if len(rules) != 1 or set(rules[0].parameters) != keys:
-            raise ValueError(f"{selection.instance}: missing reviewed USB routing targets")
+            raise refusal(selection, "missing reviewed USB routing targets")
         return rules[0].parameters
-    actual = {}
+    actual: dict[tuple[str, str], list[str]] = {}
+    endpoints_by_net: dict[str, list[tuple[str, str]]] = {}
     for connection in bom.connections:
         for ep in connection.endpoints:
-            actual.setdefault((ep.ref, ep.pin), set()).add(connection.net_name)
+            coord = (ep.ref, ep.pin)
+            actual.setdefault(coord, []).append(connection.net_name)
+            endpoints_by_net.setdefault(connection.net_name, []).append(coord)
+
+    used_members = set()
+
+    def prove_segment(selection, name, pf, pt, nf, nt, *, peer=None, branches=()):
+        pn, nn = pf[0][1], nf[0][1]
+        endpoints = [ep for ep, _ in (*pf, *pt, *nf, *nt)]
+        endpoints.extend(ep for ep, _ in branches)
+
+        def fail(detail):
+            return refusal(selection, detail, peer=peer, segment=name, endpoints=endpoints,
+                           nets=(pn, nn))
+
+        if (any(net != pn for _, net in (*pf, *pt))
+                or any(net != nn for _, net in (*nf, *nt)) or pn == nn):
+            raise fail(f"swapped or broken USB {name} wiring")
+        if not canonical_usb_pair(pn, nn):
+            raise fail("USB pair names require matching _DP/_DM suffixes")
+        router_base = usb_router_base(pn)
+        if (used_members.intersection((pn, nn)) or
+                any(usb_router_base(net) == router_base for net in endpoints_by_net.keys() - {pn, nn})):
+            raise fail("USB pair shares a router identity with another conductor")
+        for net, rows in ((pn, (*pf, *pt)), (nn, (*nf, *nt))):
+            expected_contacts = [(ep.ref, ep.pin) for ep, _ in rows]
+            expected_contacts.extend((ep.ref, ep.pin) for ep, branch in branches if branch == net)
+            if sorted(endpoints_by_net[net]) != sorted(expected_contacts):
+                raise fail(f"USB {name} has unrelated or duplicate contacts on {net}")
+        used_members.update((pn, nn))
+        return USBPairSegment(
+            id=name, positive_net=pn, negative_net=nn,
+            positive_from=[ep for ep, _ in pf], positive_to=[ep for ep, _ in pt],
+            negative_from=[ep for ep, _ in nf], negative_to=[ep for ep, _ in nt],
+        )
 
     def materialize(selection):
         manifest = [m for m in bom.recipe_ownership
                     if (m.recipe, m.instance) == (selection.recipe, selection.instance)]
         if (len(manifest) != 1 or manifest[0].port_bindings != selection.port_bindings
                 or set(manifest[0].requirement_ids) != set(selection.requirement_ids)):
-            raise ValueError(f"{selection.instance}: USB recipe ownership missing or changed")
+            raise refusal(selection, "USB recipe ownership missing or changed")
         manifest = manifest[0]
-        expected = expand_recipe(selection)
+        try:
+            expected = expand_recipe(selection)
+        except ValueError as exc:
+            raise refusal(selection, f"USB recipe could not prove its fixed pins: {exc}") from exc
         parts = [p for p in bom.parts if p.recipe_id == selection.recipe
                  and p.recipe_instance == selection.instance and p.resolution_source == "recipe"]
         if {p.ref for p in parts} != set(manifest.refs):
-            raise ValueError(f"{selection.instance}: USB component ownership changed")
+            raise refusal(selection, "USB component ownership changed")
 
         def key(p):
             match = re.fullmatch(r"([A-Z]+)([0-9]+)", p.ref)
             if not match:
-                raise ValueError(f"{selection.instance}: invalid recipe reference {p.ref}")
+                raise refusal(selection, f"invalid recipe reference {p.ref}")
             return match.group(1), int(match.group(2))
 
         roles = {}
@@ -185,63 +234,89 @@ def usb_routing_contracts(architecture: Architecture, bom: BOM):
             members.sort(key=key)
         expected_pins = {(p.ref, p.pin): p.net for p in expected.ownership.pins}
         owned = {(p.ref, p.pin): p for p in manifest.pins}
+        if len(owned) != len(manifest.pins):
+            raise refusal(selection, "duplicate USB recipe pin ownership")
 
         def pin(role, number, index=0):
             members, originals = roles.get(role, []), canonical.get(role, [])
             if len(members) != len(originals) or index >= len(members):
-                raise ValueError(f"{selection.instance}: USB role {role} missing or ambiguous")
+                raise refusal(selection, f"USB role {role} missing or ambiguous")
             part, original = members[index], originals[index]
             if (part.value, part.symbol, part.footprint, part.mpn) != (
                     original.value, original.symbol, original.footprint, original.mpn):
-                raise ValueError(f"{selection.instance}: USB role {role} identity changed")
+                raise refusal(selection, f"USB role {role} identity changed",
+                              endpoints=[PinEndpoint(ref=part.ref, pin=number)])
             net = expected_pins.get((original.ref, number))
             owner = owned.get((part.ref, number))
             if (not net or owner is None or owner.owner != "recipe"
                     or owner.owner_id != selection.recipe or owner.net != net
                     or (owner.requirement_id not in selection.requirement_ids
                         if selection.requirement_ids else owner.requirement_id is not None)
-                    or actual.get((part.ref, number)) != {net}):
-                raise ValueError(f"{selection.instance}: USB pin {part.ref}.{number} is not canonical")
+                    or actual.get((part.ref, number)) != [net]):
+                raise refusal(selection, f"USB pin {part.ref}.{number} is not canonical",
+                              endpoints=[PinEndpoint(ref=part.ref, pin=number)])
             return PinEndpoint(ref=part.ref, pin=number), net
         return pin
 
-    connectors = [s for s in architecture.recipe_selections if s.recipe == "usb-c-usb2-device@1"]
+    connectors = [s for s in architecture.recipe_selections if s.recipe == DEVICE_RECIPE]
     devices = [s for s in architecture.recipe_selections if s.recipe in mcu_pins
-               and {"usb_dp", "usb_dm"} <= s.port_bindings.keys()]
+               and {"usb_dp", "usb_dm"}.intersection(s.port_bindings)]
+    if isinstance(architecture, Architecture) and architecture.requirements:
+        # Editable binding problems must be proven against requirements, not
+        # inferred from a selection or a locked pin that the compiler owns.
+        canonicalize_usb_identity(architecture.model_copy(update={"recipe_selections": []}))
+        requirements = {row.id: row for row in architecture.requirements}
+        selected_connectors = {req for row in connectors for req in row.requirement_ids}
+        for req in requirements.values():
+            if req.family == "usb-c-usb2-device" and req.id not in selected_connectors:
+                raise usb_error(
+                    f"{req.id}: missing reviewed USB recipe selection",
+                    instance=req.id, recipe=DEVICE_RECIPE, requirement_id=req.id,
+                    positive_net=req.ports.get("usb_dp"), negative_net=req.ports.get("usb_dm"),
+                    code="usb_contract_compiler_invariant",
+                )
+        for selection in (*connectors, *devices):
+            owners = [requirements[key] for key in selection.requirement_ids if key in requirements]
+            if len(owners) != 1 or any(
+                owners[0].ports.get(key) != selection.port_bindings.get(key)
+                for key in (*DATA_PORTS, "gnd")
+            ):
+                raise refusal(selection, "USB selection conflicts with its committed requirement")
     result = []
     for connector in connectors:
         bindings = connector.port_bindings
-        matches = [s for s in devices if all(s.port_bindings.get(k) == bindings.get(k)
-                                             for k in ("usb_dp", "usb_dm"))]
+        p, n = bindings.get("usb_dp"), bindings.get("usb_dm")
+        if not p or not n:
+            raise refusal(connector, "USB data edge needs both usb_dp and usb_dm",
+                          code="incomplete_usb_edge")
+        matches = [s for s in devices
+                   if {p, n}.intersection(s.port_bindings.get(k) for k in ("usb_dp", "usb_dm"))]
         if not matches:
-            raise ValueError(f"{connector.instance}: no reviewed USB device with matching polarity")
+            raise refusal(connector, "no reviewed USB device with matching polarity",
+                          code="usb_contract_binding_mismatch")
         if len(matches) != 1:
-            raise ValueError(f"{connector.instance}: ambiguous USB device")
+            raise refusal(connector, "ambiguous USB device", code="usb_contract_binding_mismatch")
         device = matches[0]
+        if (p, n) != (device.port_bindings.get("usb_dp"), device.port_bindings.get("usb_dm")) or p == n:
+            raise refusal(connector, "no reviewed USB device with matching polarity", peer=device,
+                          code="usb_contract_binding_mismatch")
         if bindings.get("gnd") != device.port_bindings.get("gnd") or not bindings.get("gnd"):
-            raise ValueError(f"{connector.instance}: USB reference mismatch")
+            raise refusal(connector, "USB reference mismatch", peer=device,
+                          code="usb_contract_binding_mismatch")
         c, d = materialize(connector), materialize(device)
         if c("esd", "2")[1] != bindings["gnd"]:
-            raise ValueError(f"{connector.instance}: USB ESD reference mismatch")
+            raise refusal(connector, "USB ESD reference mismatch", peer=device)
+        if not canonical_usb_pair(p, n):
+            raise refusal(connector, "USB pair names require matching _DP/_DM suffixes; "
+                          "reconstruct from architecture, then regenerate BOM and wiring",
+                          peer=device, segment="connector_mcu_series",
+                          code="usb_contract_rebuild_required")
         segments = []
 
-        def segment(name, pf, pt, nf, nt):
-            def unpack(rows):
-                nets = {net for _, net in rows}
-                if len(nets) != 1:
-                    raise ValueError(f"{connector.instance}: broken USB {name} wiring")
-                return [ep for ep, _ in rows], next(iter(nets))
-            pfrom, pn = unpack(pf)
-            pto, pn_to = unpack(pt)
-            nfrom, nn = unpack(nf)
-            nto, nn_to = unpack(nt)
-            if pn != pn_to or nn != nn_to or pn == nn:
-                raise ValueError(f"{connector.instance}: swapped or broken USB {name} wiring")
-            if not (pn.endswith("_DP") and nn == pn[:-3] + "_DM"):
-                raise ValueError(f"{connector.instance}: USB pair names require matching _DP/_DM suffixes")
-            segments.append(USBPairSegment(id=name, positive_net=pn, negative_net=nn,
-                                           positive_from=pfrom, positive_to=pto,
-                                           negative_from=nfrom, negative_to=nto))
+        def segment(name, pf, pt, nf, nt, *, branches=()):
+            segments.append(prove_segment(
+                connector, name, pf, pt, nf, nt, peer=device, branches=branches,
+            ))
 
         segment("connector_esd", [c("connector", "A6"), c("connector", "B6")],
                 [c("esd", "3")], [c("connector", "A7"), c("connector", "B7")],
@@ -252,11 +327,21 @@ def usb_routing_contracts(architecture: Architecture, bom: BOM):
             positive, negative = c("usb_series", "2", 1), c("usb_series", "2", 0)
         else:
             positive, negative = c("esd", "4"), c("esd", "6")
-        segment("connector_mcu_series", [positive], [d("usb_dp_series", "2")],
-                [negative], [d("usb_dm_series", "2")])
         dm_pin, dp_pin = mcu_pins[device.recipe]
-        segment("series_mcu", [d("usb_dp_series", "1")], [d("mcu", dp_pin)],
-                [d("usb_dm_series", "1")], [d("mcu", dm_pin)])
+        if device.recipe == STM32F103C8T6_MINIMAL.recipe:
+            # STM32F103's published recipe uses the connector-side pair,
+            # with fixed MCU contacts directly on the public USB nets.
+            segment("connector_mcu", [positive], [d("mcu", dp_pin)],
+                    [negative], [d("mcu", dm_pin)])
+        else:
+            # The pinned castellated module exposes the public half after ESD.
+            branches = (d("cast_right", "1", 16), d("cast_right", "1", 15)) if (
+                device.recipe == RP2040_PINNED_RECIPE
+            ) else ()
+            segment("connector_mcu_series", [positive], [d("usb_dp_series", "2")],
+                    [negative], [d("usb_dm_series", "2")], branches=branches)
+            segment("series_mcu", [d("usb_dp_series", "1")], [d("mcu", dp_pin)],
+                    [d("usb_dm_series", "1")], [d("mcu", dm_pin)])
         result.append(USBRoutingContract(id=f"{connector.instance}:{device.instance}",
                                          segments=segments, reference_net=bindings["gnd"],
                                          **targets(device, "mcu")))
@@ -270,7 +355,7 @@ def usb_routing_contracts(architecture: Architecture, bom: BOM):
         c = materialize(bridge)
         reference = bridge.port_bindings.get("gnd")
         if not reference or c("esd", "2")[1] != reference:
-            raise ValueError(f"{bridge.instance}: USB ESD reference mismatch")
+            raise refusal(bridge, "USB ESD reference mismatch")
         positive_pin, negative_pin = bridge_pins[bridge.recipe]
         segments = []
         for name, pf, pt, nf, nt in (
@@ -280,17 +365,7 @@ def usb_routing_contracts(architecture: Architecture, bom: BOM):
             ("esd_bridge", [c("esd", "4")], [c("bridge", positive_pin)],
              [c("esd", "6")], [c("bridge", negative_pin)]),
         ):
-            pn = pf[0][1]
-            nn = nf[0][1]
-            if (any(net != pn for _, net in pf + pt)
-                    or any(net != nn for _, net in nf + nt)
-                    or not pn.endswith("_DP") or nn != pn[:-3] + "_DM"):
-                raise ValueError(f"{bridge.instance}: swapped or broken USB {name} wiring")
-            segments.append(USBPairSegment(
-                id=name, positive_net=pn, negative_net=nn,
-                positive_from=[ep for ep, _ in pf], positive_to=[ep for ep, _ in pt],
-                negative_from=[ep for ep, _ in nf], negative_to=[ep for ep, _ in nt],
-            ))
+            segments.append(prove_segment(bridge, name, pf, pt, nf, nt))
         result.append(USBRoutingContract(id=bridge.instance, segments=segments,
                                          reference_net=reference, **targets(bridge, "bridge")))
     return result
@@ -634,6 +709,8 @@ def write_autoplacer_json(
     architecture: Architecture,
     bom: BOM,
     *,
+    usb_contracts: tuple[USBRoutingContract, ...] | list[USBRoutingContract] = (),
+    usb_stack_profile: str | None = None,
     library_fragments: dict[str, Any] | None = None,
     library_leaves: dict[str, dict[str, Any]] | None = None,
     placement=None,
@@ -665,12 +742,20 @@ def write_autoplacer_json(
         "pcb_file": f"{project_stem}.kicad_pcb",
         "power_nets": sorted(set(architecture.power_nets)),
     }
+    if architecture.bench_power_contract is not None:
+        from .bench_power import bench_power_copper_refs
+
+        body["bench_power_copper_refs"] = bench_power_copper_refs(architecture, bom)
+        body["bench_power_contract"] = architecture.bench_power_contract.model_dump(mode="json")
     reservations = canonical_silk_label_reservations(architecture, bom, intent, project_dir)
     if reservations:
         body["silk_label_reservations"] = reservations
-    contracts = usb_routing_contracts(architecture, bom)
-    if contracts:
-        body["usb_routing_contracts"] = [contract.model_dump(mode="json") for contract in contracts]
+    if usb_contracts:
+        body["usb_routing_contracts"] = [
+            contract.model_dump(mode="json") for contract in usb_contracts
+        ]
+    if usb_stack_profile is not None:
+        body["usb_stack_profile"] = usb_stack_profile
     # Reconstruct compiler-owned constraints, rather than accepting candidate
     # metadata. The canonical check includes all roles and their wired nets.
     from kicraft.design.lowering import lower_requirement
@@ -705,7 +790,7 @@ def write_autoplacer_json(
                 "max_distance_mm": local.max_distance_mm,
             })
     local_bypasses.extend(_recipe_local_bypasses(architecture, bom))
-    local_bypasses.extend(_usb_local_placement(contracts))
+    local_bypasses.extend(_usb_local_placement(usb_contracts))
     current_nets = {spec["current_carrying_net"] for spec in local_bypasses
                     if "current_carrying_net" in spec}
     body["power_nets"] = sorted(set(body["power_nets"]) | current_nets)

@@ -326,12 +326,16 @@ def architecture_recipe_summaries(intent: dict) -> list[dict]:
         reviewed_part,
     )
     from kicraft.design.recipes import get_recipe, recipe_summaries
+    from kicraft.design.recipes.resolver import converter_recipe_facts
 
     summaries = [_architecture_recipe_projection(row) for row in recipe_summaries()]
     for summary in summaries:
-        snapshot = _principal_part_assembly_snapshot(get_recipe(summary["recipe"]))
+        definition = get_recipe(summary["recipe"])
+        snapshot = _principal_part_assembly_snapshot(definition)
         if snapshot is not None:
             summary["principal_part_assembly_snapshot"] = snapshot
+        if facts := converter_recipe_facts(definition):
+            summary["conversion_operating_contract"] = _compact_reference(facts)
     named = [str(value) for value in intent.get("named_parts") or []]
     mcu_definitions = [
         (summary["recipe"], get_recipe(summary["recipe"]))

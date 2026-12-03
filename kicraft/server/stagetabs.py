@@ -29,6 +29,7 @@ Event kinds handled include:
   retry{stage,errors,failure_kind} stage_diagnostic{code,message,evidence}
   run_error{failure_kind,exception_type,message}
   recipe_selected work_unit_plan work_unit_attempt work_unit_done
+  local_work{stage,step,phase,elapsed_s?,unit_id?}
   build_start queue{position,depth,eta_s} build_log{text} build_done{ok}
 Both ``reasoning_delta`` (the model's reasoning channel) and ``answer_delta`` (its
 content draft) fill the reasoning pane; the committed result still lands,
@@ -352,6 +353,9 @@ class StagePanel:
         self._chars = 0
         self._tools = 0
         self._model = None
+        self._usage = {}
+        self._usage_line = None
+        self._local_work: dict[tuple[str, str, str | None], ui.label] = {}
         # Tool cards keyed by their LOCAL call id (minted by the client), so a
         # call and its result become one card instead of two anonymous lines.
         self._tool_cards: dict[str, dict] = {}
@@ -417,6 +421,12 @@ class StagePanel:
             self._on_work_unit_attempt(e)
         elif k == "work_unit_done":
             self._on_work_unit_done(e)
+        elif k == "local_work":
+            self._on_local_work(e)
+        elif k in ("provider_dispatch", "stage_usage"):
+            self._remember_usage(e)
+            if self._live is not None and not self._live_done:
+                self._live.set_text(self._live_text())
         elif k == "build_log":
             self._on_build_log(e.get("text", ""))
         # stage_start/stage_done/build_start/queue/build_done/run_finished are
@@ -443,6 +453,11 @@ class StagePanel:
 
     # ---- status -------------------------------------------------------------
     def mark_running(self, model: str | None = None) -> None:
+        self._close_local_work()
+        self._usage = {}
+        if self._usage_line is not None:
+            self._usage_line.delete()
+            self._usage_line = None
         self._status_slot.clear()
         with self._status_slot:
             ui.spinner(size="sm").style(f"color:{self.accent}")
@@ -465,8 +480,19 @@ class StagePanel:
         with self._act:
             ui.label(head).classes("text-xs font-mono").style(f"color:{self.accent}")
             self._live = (
-                ui.label("streaming…").classes("text-xs font-mono").style(f"color:{_DIMMER}")
+                ui.label("Preparing locally").classes("text-xs font-mono").style(f"color:{_DIMMER}")
             )
+
+    def _remember_usage(self, row: dict) -> None:
+        if not (label := _activity.stage_measurement_label(row)):
+            return
+        self._usage = row
+        self._act_ready()
+        if self._usage_line is None:
+            with self._act:
+                self._usage_line = ui.label(label).classes("text-xs font-mono").style(f"color:{_DIM}")
+        else:
+            self._usage_line.set_text(label)
 
     def set_outcome(self, text: str, color: str | None = None) -> None:
         """Set the always-visible outcome/current-activity line."""
@@ -511,7 +537,10 @@ class StagePanel:
         retryable=False,
         work_units=None,
         reused_work_units=None,
+        measurements: dict | None = None,
     ) -> None:
+        if measurements is not None:
+            self._remember_usage(measurements)
         self._status_slot.clear()
         color = _WARN if retryable or warning else _OK if ok else _FAIL
         with self._status_slot:
@@ -522,8 +551,12 @@ class StagePanel:
                 if warning:
                     ui.label("committed with findings").classes("text-xs").style(f"color:{_WARN}")
                 if self._show_cost and isinstance(cost, (int, float)):
-                    ui.label(f"Cost/exposure estimate ${cost:.4f}") \
+                    label = "Settled cost" if self._usage else "Cost/exposure estimate"
+                    ui.label(f"{label} ${cost:.4f}") \
                         .classes("text-xs font-mono").style(f"color:{_DIM}")
+                    exposure = self._usage.get("uncertain_exposure_usd")
+                    if isinstance(exposure, (int, float)) and exposure > 0:
+                        ui.label(f"Unsettled exposure ${exposure:.4f}").classes("text-xs font-mono")
                 if isinstance(work_units, int) and work_units > 0:
                     unit_text = f"{work_units} unit{'s' if work_units != 1 else ''}"
                     if isinstance(reused_work_units, int) and reused_work_units > 0:
@@ -544,7 +577,7 @@ class StagePanel:
         else:
             self._outcome.set_text(f"{self.label} failed")
         self._outcome.style(f"color:{color}")
-        self._settle_live(self._live_text(done=True, ok=ok, cost=cost, attempts=attempts),
+        self._settle_live(self._live_text(done=True, ok=ok, cost=cost),
                           color)
         # A call that never returned is not still running: say so instead of
         # leaving an eternal spinner behind.
@@ -556,6 +589,7 @@ class StagePanel:
         Repainting a stage's outcome (a corrected commit after a retry) must also
         settle the line the FIRST outcome wrote -- otherwise a stale "✗ failed"
         stays on screen behind a successful result."""
+        self._close_local_work()
         self._live_done = True
         if self._draft_buf and not self._committed and self._draft_header is not None:
             self._draft_header.set_text(
@@ -586,17 +620,25 @@ class StagePanel:
         # leave a stage looking like it is running.
         self._settle_live("", _DIMMER)
 
-    def _live_text(self, done=False, ok=True, cost=None, attempts=None) -> str:
+    def _live_text(self, done=False, ok=True, cost=None) -> str:
+        if not done and self._local_work:
+            return self._local_work[next(reversed(self._local_work))].text
         elapsed = (time.monotonic() - self._t0) if self._t0 else 0.0
-        head = ("✓ committed" if ok else "✗ failed") if done else "streaming"
+        if done:
+            head = "✓ committed" if ok else "✗ failed"
+        elif self._usage.get("drafts"):
+            head = "Drafting with provider"
+        elif self._usage:
+            head = "Independent provider check"
+        else:
+            head = "Working locally"
         parts = [head, f"{elapsed:.1f}s"]
         if done and self._show_cost and isinstance(cost, (int, float)):
-            parts.append(f"cost/exposure estimate ${cost:.4f}")
+            price_label = "settled cost" if self._usage else "cost/exposure estimate"
+            parts.append(f"{price_label} ${cost:.4f}")
         parts.append(f"{self._chars:,} chars")
         if self._tools:
             parts.append(f"{self._tools} tool calls")
-        if done and isinstance(attempts, int) and attempts > 1:
-            parts.append(f"{attempts} attempts")
         return "  ·  ".join(parts)
 
     # ---- thinking -----------------------------------------------------------
@@ -666,6 +708,39 @@ class StagePanel:
         if self._act_ph is not None:
             self._act_ph.delete()
             self._act_ph = None
+
+    def _on_local_work(self, event: dict) -> None:
+        key = _activity.local_work_key(event)
+        if key is None:
+            return
+        phase = event["phase"]
+        summary = _activity.local_work_text(event)
+        if phase == "start":
+            label = self._local_work.get(key)
+            if label is None:
+                self._act_ready()
+                with self._act:
+                    label = ui.label(summary).classes("text-xs").style(f"color:{self.accent}")
+                self._local_work[key] = label
+        else:
+            label = self._local_work.pop(key, None)
+            color = _FAIL if phase == "failed" else _DIM
+            if label is None:
+                self._act_ready()
+                with self._act:
+                    label = ui.label(summary).classes("text-xs")
+            label.set_text(summary)
+            label.style(f"color:{color}")
+        if self._local_work:
+            self.set_outcome(self._live_text(), self.accent)
+        elif not self._live_done:
+            self.set_outcome(summary, _FAIL if phase == "failed" else _DIM)
+
+    def _close_local_work(self) -> None:
+        for label in self._local_work.values():
+            label.set_text(f"{label.text} · no completion recorded")
+            label.style(f"color:{_DIM}")
+        self._local_work.clear()
 
     def _on_tool(self, event: dict) -> None:
         """One card per tool CALL: name, state, elapsed, cache marker, then its
@@ -1769,6 +1844,7 @@ class StageTabs:
                 retryable=bool(e.get("retryable")),
                 work_units=e.get("work_units"),
                 reused_work_units=e.get("reused_work_units"),
+                measurements=e,
             )
         elif k == "question":
             # The stage parked on a clarifying question: stop the spinner, say
@@ -1886,6 +1962,7 @@ class StageTabs:
         retryable=False,
         work_units=None,
         reused_work_units=None,
+        measurements: dict | None = None,
     ) -> None:
         if key is None or key not in self.panels:
             return
@@ -1899,6 +1976,7 @@ class StageTabs:
             retryable=retryable,
             work_units=work_units,
             reused_work_units=reused_work_units,
+            measurements=measurements,
         )
         self._set_tab_status(
             key,
@@ -2003,6 +2081,7 @@ class StageTabs:
                     attempts=e.get("attempts"),
                     work_units=e.get("work_units"),
                     reused_work_units=e.get("reused_work_units"),
+                    measurements=e,
                 )
             elif st == "warning":
                 p.set_status(
@@ -2012,9 +2091,10 @@ class StageTabs:
                     warning=True,
                     work_units=e.get("work_units"),
                     reused_work_units=e.get("reused_work_units"),
+                    measurements=e,
                 )
             elif st == "failed":
-                p.set_status(False)
+                p.set_status(False, measurements=e)
             elif st == "parked":
                 p.set_parked()
             elif st == "pending":

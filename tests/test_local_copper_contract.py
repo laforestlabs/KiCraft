@@ -193,6 +193,16 @@ def test_side_contact_only_counts_exposed_part_as_narrow(tmp_path):
     assert not audit_local_copper(board, [_spec(), {"current_carrying_net": "PWR"}])
 
 
+def test_wide_current_zigzag_does_not_turn_a_corner_overlap_into_a_neck(tmp_path):
+    board = _board(tmp_path)
+    _pad(board, "L1", (0, 0))
+    _pad(board, "C1", (8, 0.2))
+    route = [(0, 0), (4, 0), (4.2, 0.2), (8, 0.2)]
+    for a, b in zip(route, route[1:]):
+        _track(board, a, b)
+    assert not audit_local_copper(board, [_spec(), {"current_carrying_net": "PWR"}])
+
+
 @pytest.mark.parametrize("separation", [0.49, 0.5])
 def test_shallow_and_tangent_endcaps_do_not_bypass_narrow_track(tmp_path, separation):
     board = _board(tmp_path)

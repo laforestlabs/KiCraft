@@ -7,13 +7,10 @@ routed on the stack it declared, instead of on a constant.
 """
 
 from __future__ import annotations
+from contextlib import contextmanager
 
 import re
 from pathlib import Path
-
-#: Quoted copper-layer names anywhere in a board's head -- the ``(layers ...)`` block writes
-#: them first, and a zone's own layer list repeats names already seen.
-_COPPER_LAYER_RE = re.compile(r'"(F\.Cu|B\.Cu|In\d+\.Cu)"')
 
 #: Bytes read when scanning a board's head. A routed board's track list can run to megabytes
 #: and the layer block is written before it.
@@ -22,20 +19,85 @@ _HEAD_BYTES = 16384
 #: The layers signals keep on any stack: a board that carries planes inside routes on the
 #: outer pair, which is what KiCraft's front/back copper bookkeeping can represent.
 OUTER_COPPER_LAYERS = ("F.Cu", "B.Cu")
+USB_FOUR_LAYER_PROFILE = "jlc04161h-3313-usb-review-v1"
+_USB_FOUR_LAYER_COPPER = (("F.Cu", "signal"), ("In1.Cu", "power"),
+                          ("In2.Cu", "power"), ("B.Cu", "signal"))
+_COPPER_ROW = re.compile(r'^\(\s*\d+\s+"(F\.Cu|B\.Cu|In\d+\.Cu)"\s+(\w+)(?:\s|\))')
+
+# Nominal fabrication data, not an asserted tolerance, order, or approval.
+# Mask coating above trace (0.6 mil); KiCad 9 does not persist a mask epsilon.
+_USB_STACK = (
+    ("F.SilkS", "Top Silk Screen", None, None, None),
+    ("F.Paste", "Top Solder Paste", None, None, None),
+    ("F.Mask", "Top Solder Mask", 0.01524, None, None),
+    ("F.Cu", "copper", 0.035, None, None),
+    ("dielectric 1", "prepreg", 0.09940, "3313", 4.1),
+    ("In1.Cu", "copper", 0.0152, None, None),
+    ("dielectric 2", "core", 1.265, "FR4", 4.6),
+    ("In2.Cu", "copper", 0.0152, None, None),
+    ("dielectric 3", "prepreg", 0.09940, "3313", 4.1),
+    ("B.Cu", "copper", 0.035, None, None),
+    ("B.Mask", "Bottom Solder Mask", 0.01524, None, None),
+    ("B.Paste", "Bottom Solder Paste", None, None, None),
+    ("B.SilkS", "Bottom Silk Screen", None, None, None),
+)
+
+
+def _children(text: str):
+    """Yield direct KiCad child expressions; never match text inside a quote."""
+    head = re.match(r"\(\s*[^\s()]+", text)
+    if head is None:
+        raise ValueError("missing KiCad expression head")
+    start = head.end()
+    while start < len(text):
+        if text[start].isspace():
+            start += 1
+        elif text[start] == '(':
+            end = _sexpr_end(text, start)
+            yield start, end
+            start = end
+        elif text[start] == ')':
+            break
+        elif text[start] == '"':
+            quoted = re.match(r'"(?:[^"\\]|\\.)*"', text[start:], re.S)
+            if quoted is None:
+                raise ValueError("unterminated KiCad string")
+            start += quoted.end()
+        else:
+            atom = re.match(r'[^\s()"]+', text[start:])
+            start += atom.end()
+
+
+def _child(text: str, name: str) -> tuple[int, int] | None:
+    for start, end in _children(text):
+        if re.match(rf"\(\s*{re.escape(name)}(?=\s|\))", text[start:end]):
+            return start, end
+    return None
+
+
+def _block(text: str, name: str) -> str:
+    if (span := _child(text, name)) is None:
+        raise ValueError(f"missing native {name} expression")
+    return text[slice(*span)]
+
+
+def _layer_table(text: str) -> tuple[tuple[str, str], ...]:
+    block = _block(text, "layers")
+    return tuple(match.groups() for start, end in _children(block)
+                 if (match := _COPPER_ROW.match(block[start:end])))
 
 
 def declared_copper_layers(pcb_path: str | Path) -> list[str]:
     """Copper layers a board file declares, in stack order (F.Cu, In1..InN, B.Cu).
 
-    De-duplicated while keeping first-seen order. Empty when the file cannot be read, which
-    callers must treat as "unknown" rather than "two layers".
+    Empty when the native table cannot be read; callers must treat it as unknown.
     """
     try:
         with open(pcb_path, encoding="utf-8", errors="replace") as handle:
             head = handle.read(_HEAD_BYTES)
-    except OSError:
+        return [name for name, _ in _layer_table(head)]
+    except (OSError, ValueError):
         return []
-    return list(dict.fromkeys(_COPPER_LAYER_RE.findall(head)))
 
 
 def _sexpr_end(text: str, start: int) -> int:
@@ -60,6 +122,115 @@ def _sexpr_end(text: str, start: int) -> int:
             if depth == 0:
                 return i + 1
     raise ValueError("unbalanced KiCad board expression")
+
+
+def _stack_properties(expr: str) -> dict[str, str]:
+    values = {}
+    for start, end in _children(expr):
+        match = re.fullmatch(r'\(\s*([^\s()]+)\s+(?:"([^"]*)"|([^\s()]+))\s*\)', expr[start:end])
+        if match:
+            key, quoted, atom = match.groups()
+            if key in values:
+                raise ValueError(f"duplicate native stack property {key}")
+            values[key] = atom if quoted is None else quoted
+    return values
+
+
+def require_usb_four_layer_stack(pcb_path: str | Path) -> dict:
+    """Fail closed on layer types, order and actual native dielectric/material widths."""
+    with Path(pcb_path).open(encoding="utf-8") as handle:
+        head = handle.read(_HEAD_BYTES)
+    if _layer_table(head) != _USB_FOUR_LAYER_COPPER:
+        raise ValueError("review USB requires F.Cu / In1.Cu GND / In2.Cu GND / B.Cu native layer table")
+    if float(_stack_properties(_block(head, "general")).get("thickness", 0)) != 1.6:
+        raise ValueError("review USB requires 1.6 mm nominal board thickness")
+    stack = _block(_block(head, "setup"), "stackup")
+    layers = []
+    for start, end in _children(stack):
+        expr = stack[start:end]
+        if (name := re.match(r'^\(\s*layer\s+"([^"]+)"', expr)) is None:
+            continue
+        actual = _stack_properties(expr)
+        layers.append((name[1], actual.get("type"), actual))
+    if len(layers) != len(_USB_STACK):
+        raise ValueError("incomplete review USB native material stack")
+    normalized = []
+    for (name, kind, thickness, material, epsilon), (actual_name, actual_kind, row) in zip(_USB_STACK, layers):
+        if ((name, kind) != (actual_name, actual_kind)
+                or (thickness is not None and float(row.get("thickness", 0)) != thickness)
+                or (material is not None and row.get("material") != material)
+                or (epsilon is not None and float(row.get("epsilon_r", 0)) != epsilon)):
+            raise ValueError(f"native {actual_name} is incompatible with {USB_FOUR_LAYER_PROFILE} ({name})")
+        normalized.append({"name": name, "type": kind, "thickness_mm": thickness,
+                           "material": material, "epsilon_r": epsilon})
+    return {"profile": USB_FOUR_LAYER_PROFILE, "board_thickness_mm": 1.6,
+            "layers": normalized, "reference_by_signal_layer": {"F.Cu": "In1.Cu"}}
+
+
+def stamp_usb_four_layer_stack(pcb_path: str | Path) -> None:
+    """Stamp a new, un-routed native seed. Downstream boards must validate, not restamp."""
+    path = Path(pcb_path)
+    text = path.read_text(encoding="utf-8")
+    if tuple(name for name, _ in _layer_table(text)) != tuple(name for name, _ in _USB_FOUR_LAYER_COPPER):
+        raise ValueError("cannot stamp a non-four-layer USB native seed")
+    layers_span = _child(text, "layers")
+    layer_table = text[slice(*layers_span)]
+    layer_table = re.sub(r'("In[12]\.Cu"\s+)\w+', r'\g<1>power', layer_table)
+    text = text[:layers_span[0]] + layer_table + text[layers_span[1]:]
+    setup_span = _child(text, "setup")
+    if setup_span is None:
+        raise ValueError("PCB has no setup block")
+    setup = text[slice(*setup_span)]
+    if _child(setup, "stackup") is not None:
+        require_usb_four_layer_stack(path)
+        return
+    native = []
+    for name, kind, thickness, material, epsilon in _USB_STACK:
+        row = f'(layer "{name}" (type "{kind}")'
+        if thickness is not None:
+            row += f" (thickness {thickness:g})"
+        if material is not None:
+            row += f' (material "{material}")'
+        if epsilon is not None:
+            row += f" (epsilon_r {epsilon:g})"
+        native.append(row + ")")
+    stack = '\n\t\t(stackup\n\t\t\t' + '\n\t\t\t'.join(native) + (
+        '\n\t\t\t(copper_finish "None") (dielectric_constraints no)\n\t\t)'
+    )
+    path.write_text(text[:setup_span[0] + len("(setup")] + stack
+                    + text[setup_span[0] + len("(setup"):], encoding="utf-8")
+    require_usb_four_layer_stack(path)
+
+
+@contextmanager
+def preserve_usb_review_stamp(source, output, config):
+    """Bind every native stamp to the same validated stack and sibling rules."""
+    if config.get("usb_stack_profile") != USB_FOUR_LAYER_PROFILE:
+        yield
+        return
+    source, output = Path(source), Path(output)
+    require_usb_four_layer_stack(source)
+    rules = {}
+    for suffix in (".kicad_pro", ".kicad_dru"):
+        path = source.with_suffix(suffix)
+        rules[suffix] = path.read_bytes() if path.is_file() else None
+    if rules[".kicad_pro"] is None:
+        raise ValueError(f"missing four-layer native rules {source.with_suffix('.kicad_pro')}")
+
+    def restore():
+        for suffix, payload in rules.items():
+            path = output.with_suffix(suffix)
+            if payload is None:
+                path.unlink(missing_ok=True)
+            elif not path.is_file() or path.read_bytes() != payload:
+                path.write_bytes(payload)
+
+    restore()
+    try:
+        yield
+        require_usb_four_layer_stack(output)
+    finally:
+        restore()
 
 
 def set_two_ounce_outer_stackup(pcb_path: str | Path) -> None:

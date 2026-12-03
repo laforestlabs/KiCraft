@@ -88,7 +88,7 @@ from .session import (
 )
 from .spend_guard import SpendGuard
 from kicraft import __version__ as KICRAFT_VERSION
-from kicraft.build_outcome import REVIEW_REQUIRED_RC, USB_REVIEW_WARNING
+from kicraft.build_outcome import REVIEW_REQUIRED_RC, review_archive_notice
 from kicraft.build_slots import ACQUIRED_MARKER, slot_count
 from kicraft.design.advisories import advisory_code
 from kicraft.fsutil import atomic_write_text
@@ -738,18 +738,16 @@ from .session import bom_reconcile_instruction as _bom_reconcile_instruction  # 
 
 
 def _synth_check_failures(ws: Path | None) -> list[str]:
-    """Failing synthesis-check lines (check name + each offender) from the build's
-    synthesis_check.json, so a FAILED run shows WHAT broke -- e.g. the 9.12 ERC
-    dangling-wire list -- right next to the schematic. [] if all passed or absent."""
-    if ws is None:
-        return []
-    try:
-        sc = json.loads((_kicraft_dir(ws) / "synthesis_check.json").read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return []
+    """Legacy synthesis-check lines from the workspace root, not an artifact dir."""
+    return _legacy_synth_failures(_json_dict(ws / _SYNTH_CHECK_REL)) if ws else []
+
+
+def _legacy_synth_failures(summary: dict) -> list[str]:
+    # Typed rows have no attempt identity on disk. Their currentness is proved
+    # in the build callback and journaled with the classified cause.
     out: list[str] = []
-    for c in sc.get("checks") or []:
-        if c.get("ok"):
+    for c in summary.get("checks") or []:
+        if not isinstance(c, dict) or c.get("ok") or _activity.is_usb_diagnostic(c.get("diagnostic")):
             continue
         name = str(c.get("name", "check"))
         offenders = [str(o) for o in (c.get("offenders") or [])]
@@ -1620,7 +1618,7 @@ def _electrical_review_state(sj: dict) -> str:
 
 def _inspector_spec(stage: str, sj: dict, run_status: dict, project_dir: Path | None,
                     build_lines: list[str], *, prices: dict | None = None,
-                    assurance: dict | None = None) -> list[dict]:
+                    assurance: dict | None = None, workspace: Path | None = None) -> list[dict]:
     """Build the structured project-state spec for a stage's inspector window.
 
     Pure-data stages read their committed slot from `sj` (state.json); the build
@@ -1796,9 +1794,9 @@ def _inspector_spec(stage: str, sj: dict, run_status: dict, project_dir: Path | 
             sheets = sorted(p.name for p in project_dir.glob("*.kicad_sch"))
             if sheets:
                 secs.append({"type": "list", "title": "Schematic sheets", "items": sheets})
-            fails = _synth_check_failures(project_dir.parent.parent)
-            if fails:  # WHY a failed run is failed -- shown even after reopen (no log)
-                secs.append({"type": "list", "title": "Checks failed", "items": fails})
+        fails = _synth_check_failures(workspace)
+        if fails:
+            secs.append({"type": "list", "title": "Checks failed", "items": fails})
         log = _build_lines_for("synthesize", build_lines)
         if log:
             secs.append({"type": "list", "title": "Synthesis", "items": log})
@@ -1951,7 +1949,8 @@ def _collect_support_diagnostics(state: dict) -> dict:
     # Read root: the scratch workspace, or (on a reopen) the durable project
     # root -- so a reopened FAILED project still yields its synth-check / ERC
     # evidence in the support report instead of an empty one.
-    read_root = Path(state["ws"]) if state.get("ws") else None
+    root = state.get("ws") or state.get("dir_path")
+    read_root = Path(root) if root else None
     build_tail = [e.get("text", "") for e in events
                   if e.get("kind") == "build_log"][-60:]
     sj = read_state(read_root) if read_root else {}
@@ -1961,7 +1960,6 @@ def _collect_support_diagnostics(state: dict) -> dict:
     stages_done = ([s for s in DESIGN_STAGES
                     if isinstance(ss.get(s), dict) and ss[s].get("ok")]
                    or [e.get("stage") for e in events if e.get("kind") == "stage_done"])
-    ws = read_root
     if state.get("status"):
         run_status = state["status"]
     elif state.get("failed"):
@@ -1976,12 +1974,21 @@ def _collect_support_diagnostics(state: dict) -> dict:
     act = state.get("activity") or {}
     signals = _project_signals(read_root) if read_root is not None else dict(_EMPTY_SIGNALS)
     generated = signals.get("generated")
+    durable = signals.get("attempt_outcome") or {}
+    if (durable.get("run_id") and not _same_attempt(durable, state.get("run_id"))
+            and not state.get("running")):
+        act = {}
+        failure = durable.get("failure")
+    else:
+        failure = (state.get("build_cause") or act.get("failure")
+                   or (durable.get("failure") if _same_attempt(durable, state.get("run_id")) else None))
     issues = _merge_issues(
         _durable_issues(
-            signals,
-            _derived_statuses(read_root, sj, run_status, bool(state.get("zip")),
-                              signals=signals)),
+            signals, _derived_statuses(read_root, sj, run_status, bool(state.get("zip")),
+                                       signals=signals, failure=failure or {}),
+            failure=failure or {}),
         act.get("issues") or [],
+        failure=failure or {},
     )
     return {
         "captured_at": dt.datetime.now(dt.timezone.utc).isoformat(),
@@ -1993,10 +2000,10 @@ def _collect_support_diagnostics(state: dict) -> dict:
         "stem": state.get("stem") or signals.get("stem"),
         "run_status": run_status,
         "run_id": state.get("run_id"),
-        "stage": act.get("stage") or _attempt_stage(state),
+        "stage": (failure or {}).get("stage") or act.get("stage") or _attempt_stage(state),
         # The exception classification and a bounded message only: a provider
         # exception's text can carry a response body or request headers.
-        "failure": act.get("failure") or (
+        "failure": failure or (
             {"kind": state.get("failure_kind"),
              "stage": act.get("stage") or _attempt_stage(state),
              "retryable": bool(state.get("retryable")),
@@ -2008,8 +2015,8 @@ def _collect_support_diagnostics(state: dict) -> dict:
         "pcb_ready": bool(state.get("pcb_ready")),
         "spend_usd": state.get("spend"),
         "build_log_tail": build_tail,
-        "failed_checks": _synth_check_failures(ws),
-        "erc_errors": (_erc_offenders(ws) if ws else []),
+        "failed_checks": signals.get("synth_failures") or [],
+        "erc_errors": _erc_offenders(read_root) if read_root else [],
         "generated_dir": generated,
     }
 
@@ -2205,7 +2212,8 @@ def _persist_project_locked(state: dict) -> None:
 
 
 def _derived_statuses(ws: Path | None, sj: dict, project_status: str | None,
-                      zip_ok: bool, *, signals: dict | None = None) -> dict[str, str]:
+                      zip_ok: bool, *, signals: dict | None = None,
+                      failure: dict | None = None) -> dict[str, str]:
     """Every tab's durable status for a (re)opened project (the pure mapping is
     session.derive_stage_statuses; this reads the filesystem signals it needs
     from the workspace: generated sheets, synth-check failures, the routed
@@ -2217,17 +2225,26 @@ def _derived_statuses(ws: Path | None, sj: dict, project_status: str | None,
     if signals is None and ws is not None:
         signals = _project_signals(ws)
     state = sj or (signals.get("state") or {} if signals is not None else {})
+    current_failure = _presentation_failure(signals, failure)
+    typed_synth_failure = (
+        project_status in ("failed", "running", "interrupted")
+        and current_failure.get("stage") == "synthesize"
+        and _activity.is_usb_diagnostic(current_failure.get("diagnostic"))
+    )
     if signals is not None:
         derived = derive_stage_statuses(
             state, project_status=project_status,
-            sheets_exist=signals["sheets"],
-            synth_checks_failed=signals["checks_failed"],
-            pcb_ready=signals["pcb"], zip_ok=zip_ok)
+            sheets_exist=signals["sheets"] and not typed_synth_failure,
+            synth_checks_failed=signals["checks_failed"] or typed_synth_failure,
+            pcb_ready=signals["pcb"] and not typed_synth_failure,
+            zip_ok=zip_ok and not typed_synth_failure)
     else:
         derived = derive_stage_statuses(state, project_status=project_status,
                                         sheets_exist=False,
                                         synth_checks_failed=False,
                                         pcb_ready=False, zip_ok=zip_ok)
+    if typed_synth_failure:
+        derived.update(synthesize="failed", place_route="pending", fab="pending")
     if (_electrical_review_state(state) != "complete"
             and (derived.get("electrical_review") in ("done", "warning", "failed")
                  or all(derived.get(stage) in ("done", "warning") for stage in DESIGN_STAGES))):
@@ -2446,7 +2463,8 @@ def _start_attempt(state: dict, *, mode: str) -> str:
     run_id = f"p{state.get('project_id')}-{uuid.uuid4().hex}"
     state["run_id"] = run_id
     state["_event_seq"] = 0
-    state["activity"] = None
+    state.update(activity=None, build_cause=None, failure_kind=None,
+                 retryable=False, retry_action=None, support_report_id=None)
     state["journal_failed"] = False
     # Keep the earlier attempts out of the live cursor: every attempt persists on
     # exit, so those events are already on disk, and replaying them here could let
@@ -2487,6 +2505,9 @@ def _finish_attempt(state: dict) -> None:
             event[key] = state.get(key)
     if state.get("failure_kind") == "draft_evidence_unavailable":
         event.update(stage="place_route", message=_DRAFT_EVIDENCE_UNAVAILABLE)
+    if status == "failed" and (cause := state.get("build_cause")):
+        event.update(stage=cause["stage"], owner_stage=cause["owner_stage"],
+                     diagnostic=cause["diagnostic"], message=cause["message"])
     if status == "failed" and state.get("support_report_id") is not None:
         event["support_report_id"] = state.get("support_report_id")
     _record_progress_event(state, event)
@@ -2789,28 +2810,63 @@ def _read_event_tail(path: Path, limit_bytes: int = 65536) -> list[dict]:
 
 
 def _durable_attempt_outcome(root: Path | None) -> dict:
-    """What a project's durable transcript says its newest attempt ended on.
+    """Read only the newest attempt's bounded transcript/journal tail.
 
-    A reopened project has no live activity, and its `state.json` is not enough:
-    a legacy run records no entry for a stage that failed to commit, so the row
-    reads as "stopped during BOM" with "no detailed cause was saved" while the
-    project's own transcript names the failing stage and the offending net. This
-    returns the terminal `run_finished` (stage + kind) plus the most specific
-    cause the attempt left -- the human sentences inside the driver's last output
-    line, else the failing stage's own statement. Empty when the newest attempt
-    has not ended."""
+    Typed terminal recovery can be seen while the support report is being
+    filed. The terminal event is authoritative when present.
+    """
     if root is None:
         return {}
     events = _read_event_tail(root / "events.jsonl")
-    if not events:
-        return {}
+    seen = {event.get("event_id") for event in events if event.get("event_id")}
+    events.extend(event for event in _read_event_tail(root / "provenance.jsonl")
+                  if event.get("event_id") and event["event_id"] not in seen)
+    # Older writers announced the attempt ID once, then wrote ID-less rows.
+    # Associate only the rows following that announcement, never pre-run history.
+    run_id = None
+    for index, event in enumerate(events):
+        if event.get("kind") == "run_started":
+            run_id = event.get("run_id")
+        elif not event.get("run_id") and run_id:
+            events[index] = {**event, "run_id": run_id}
+    attempt = _activity.current_attempt(_activity.group_attempts(events))
+    if not attempt:
+        # CLI-only native runs have no owner journal. Require both published
+        # digests so a legacy or superseded check cannot disable recovery.
+        try:
+            gate = json.loads((root / _BUILD_GATE_REL).read_text(encoding="utf-8"))
+            if (gate.get("ok") is not False or "synthesis_failed" not in gate.get("reasons", ())
+                    or gate.get("synthesis_check_sha256") != hashlib.sha256((root / _SYNTH_CHECK_REL).read_bytes()).hexdigest()
+                    or gate.get("state_sha256") != hashlib.sha256(_state_path(root).read_bytes()).hexdigest()):
+                return {}
+            from .session import classify_build_failure
+
+            failure = classify_build_failure(root, rc=5).cause()
+        except (AttributeError, OSError, TypeError, ValueError):
+            return {}
+        return {"stage": failure["stage"], "failure": failure} if failure else {}
+    identity = {"run_id": attempt["run_id"]} if attempt["run_id"] else {}
     outcome: dict = {}
     cause_text: str | None = None
     stage_statement: str | None = None
-    for event in events:
+    typed_failure = None
+    for event in attempt["events"]:
         kind = event.get("kind")
         if kind == "run_started":
             outcome, cause_text, stage_statement = {}, None, None
+            typed_failure = None
+        elif kind == "build_start" or kind == "run_error":
+            cause_text = None
+            typed_failure = None
+        elif kind == "build_done" and (event.get("ok") or event.get("review_required")):
+            cause_text = None
+            typed_failure = None
+        elif kind == "recovery_action":
+            if current := _activity.build_failure_from_event(event):
+                typed_failure = current
+            elif event.get("outcome") == "applied":
+                cause_text = None
+                typed_failure = None
         elif kind == "stage_done" and event.get("ok") is False:
             stage_statement = f"{_activity.stage_label(event.get('stage')) or 'Stage'} failed"
         elif kind == "build_log":
@@ -2818,6 +2874,13 @@ def _durable_attempt_outcome(root: Path | None) -> dict:
             if text:
                 cause_text = text
         elif kind == "run_finished":
+            terminal = _activity.build_failure_from_event(event)
+            if not (typed_failure and event.get("status") == "failed"
+                    and event.get("stage") == typed_failure["stage"]
+                    and event.get("failure_kind") == typed_failure["kind"]):
+                typed_failure = terminal
+            elif terminal:
+                typed_failure = terminal
             outcome = {
                 "stage": event.get("stage"),
                 "status": str(event.get("status") or ""),
@@ -2826,14 +2889,17 @@ def _durable_attempt_outcome(root: Path | None) -> dict:
                 "retryable": event.get("retryable"),
                 "retry_action": event.get("retry_action"),
             }
+    if typed_failure:
+        return {**identity, "stage": typed_failure["stage"], "failure": typed_failure}
     if outcome.get("status") not in ("failed", "interrupted"):
-        return {}
+        return identity
     message = (outcome.get("message") if outcome.get("failure_kind") == "draft_evidence_unavailable"
                else cause_text or stage_statement)
     if not message:
-        return {}
+        return identity
     stage = outcome.get("stage")
     return {
+        **identity,
         "stage": stage,
         "failure": {
             "kind": outcome.get("failure_kind") or "stage_failed",
@@ -2843,6 +2909,16 @@ def _durable_attempt_outcome(root: Path | None) -> dict:
             "message": message,
         },
     }
+
+
+def _same_attempt(outcome: dict, run_id: str | None) -> bool:
+    return not run_id or run_id == outcome.get("run_id")
+
+
+def _presentation_failure(signals: dict | None, failure: dict | None) -> dict:
+    if failure is not None:
+        return failure
+    return ((signals or {}).get("attempt_outcome") or {}).get("failure") or {}
 
 
 def _project_signals(root: Path | None) -> dict:
@@ -2869,7 +2945,7 @@ def _project_signals(root: Path | None) -> dict:
     probe = (Path(prior_gen) / f"{Path(prior_gen).name}.kicad_pcb") if prior_gen else None
     sig = (_mtime(_state_path(root)), _mtime(gen_root), _mtime(zip_path),
            _mtime(probe) if probe is not None else None,
-           _mtime(root / "events.jsonl"),
+           _mtime(root / "events.jsonl"), _mtime(root / "provenance.jsonl"),
            _mtime(build_gate_path), _mtime(synth_check_path),
            _mtime(audit_path), _mtime(evidence_path), _mtime(brief_path))
     if prior is not None and prior[0] == sig:
@@ -2878,7 +2954,7 @@ def _project_signals(root: Path | None) -> dict:
         return prior[1]
     sj = _read_state_json(root)
     if not sj and prior is not None:
-        return prior[1]  # caught mid-write: keep the last good reading
+        sj = prior[1]["state"]  # preserve committed facts, but still read the latest journal
     stem = sj.get("project_stem") or _read_project_stem(root)
     generated = _discover_generated_dir(root)
     artifacts = sj.get("artifacts") or {}
@@ -2887,14 +2963,24 @@ def _project_signals(root: Path | None) -> dict:
         brief = brief_path.read_text(encoding="utf-8").strip() or None
     except OSError:
         brief = None  # no recorded brief: the verification's brief binding can't be checked
+    synth_check = _json_dict(synth_check_path)
+    build_gate = _json_dict(build_gate_path)
+    synth_failures = _legacy_synth_failures(synth_check)
+    # The current typed failure is rendered by its stage's issue panel. A
+    # leftover typed check file cannot provide even a generic assurance claim.
+    if any(isinstance(check, dict) and _activity.is_usb_diagnostic(check.get("diagnostic"))
+           for check in synth_check.get("checks") or []):
+        synth_check = {}
+        if build_gate.get("reasons") == ["synthesis_failed"]:
+            build_gate = {}
     info = {
         "state": sj,
         "stem": stem or (generated.name if generated else None),
         "generated": str(generated) if generated else None,
         "sheets": bool(generated) and any(generated.glob("*.kicad_sch")),
         "pcb": bool(generated) and (generated / f"{generated.name}.kicad_pcb").is_file(),
-        "checks_failed": bool(_synth_check_failures(root)),
-        "synth_failures": _synth_check_failures(root),
+        "checks_failed": bool(synth_failures),
+        "synth_failures": synth_failures,
         "zip_ok": zip_path.is_file(),
         "history": (root / "events.jsonl").is_file()
         or (root / "provenance.jsonl").is_file(),
@@ -2908,8 +2994,8 @@ def _project_signals(root: Path | None) -> dict:
         # Why the newest attempt ended, from its own transcript: the only durable
         # statement of a stage that never committed (see _durable_attempt_outcome).
         "attempt_outcome": _durable_attempt_outcome(root),
-        "build_gate": _json_dict(build_gate_path),
-        "synth_check": _json_dict(synth_check_path),
+        "build_gate": build_gate,
+        "synth_check": synth_check,
         "fulfillment": _verified_fulfillment(root, brief),
         "brief": brief,
     }
@@ -2990,7 +3076,7 @@ def _draft_stamp(path: Path) -> tuple[int, int, int, int, int]:
 
 
 @lru_cache(maxsize=32)
-def _draft_source_members(archive: Path, stamp: tuple, stem: str) -> tuple[str, ...]:
+def _draft_source_members(archive: Path, stamp: tuple, stem: str, operating_notes: bool) -> tuple[str, ...]:
     """Accept only the source-file classes the draft producer packages."""
     notice = "DRAFT-NOT-FOR-FABRICATION.txt"
     required = {
@@ -2998,6 +3084,8 @@ def _draft_source_members(archive: Path, stamp: tuple, stem: str) -> tuple[str, 
         f"{stem}_autoplacer.json", f"{stem}.verification.receipt.json",
         f"{stem}.engineering-review.receipt.json",
     }
+    if operating_notes:
+        required.add("operating_interfaces.txt")
     with zipfile.ZipFile(archive) as z:
         entries = z.infolist()
     names = [info.filename for info in entries]
@@ -3011,7 +3099,7 @@ def _draft_source_members(archive: Path, stamp: tuple, stem: str) -> tuple[str, 
             raise ValueError("invalid draft archive member")
         if len(path.parts) == 1:
             if (name in required or name in (notice, "sym-lib-table", "fp-lib-table",
-                                              f"{stem}.usb-routing.receipt.json")
+                                              f"{stem}.kicad_dru", f"{stem}.usb-routing.receipt.json")
                     or path.suffix in (".kicad_sch", ".kicad_sym")):
                 continue
         elif ((path.parts[0] == "3dmodels" and path.suffix in (".step", ".stp", ".wrl"))
@@ -3024,7 +3112,7 @@ def _draft_source_members(archive: Path, stamp: tuple, stem: str) -> tuple[str, 
 @lru_cache(maxsize=32)
 def _draft_archive_matches(archive: Path, stamp: tuple, sources: tuple,
                            board: Path, provenance: Path, provenance_stamp: tuple,
-                           generation: int) -> bool:
+                           generation: int, notice: bytes) -> bool:
     # Stamps invalidate the cache when files change independently of state.json.
     review_path = board.with_suffix(".engineering-review.receipt.json")
     verify_path = board.with_suffix(".verification.receipt.json")
@@ -3050,7 +3138,6 @@ def _draft_archive_matches(archive: Path, stamp: tuple, sources: tuple,
             or verify.get("board_sha256") != digest):
         return False
     with zipfile.ZipFile(archive) as z:
-        notice = (USB_REVIEW_WARNING + "\n").encode("utf-8")
         with z.open("DRAFT-NOT-FOR-FABRICATION.txt") as entry:
             if entry.read(len(notice) + 1) != notice:
                 return False
@@ -3078,6 +3165,10 @@ def _current_review_zip(root: Path | None, generation, *, state: dict | None = N
             or not stem or Path(stem).name != stem
             or arts.get("status") != "review_required" or arts.get("fab_zip")):
         return None
+    architecture = sj.get("architecture")
+    bench_power = isinstance(architecture, dict) and bool(architecture.get("bench_power_contract"))
+    operating_notes = bench_power or (isinstance(architecture, dict)
+                                      and bool(architecture.get("i2c_bus_contracts")))
     try:
         root = root.resolve()
         generated = root / "generated"
@@ -3098,7 +3189,7 @@ def _current_review_zip(root: Path | None, generation, *, state: dict | None = N
                 or archive != project / f"{stem}_review.zip"):
             return None
         stamp = _draft_stamp(archive)
-        members = _draft_source_members(archive, stamp, stem)
+        members = _draft_source_members(archive, stamp, stem, operating_notes)
         sources = []
         for name in members:
             source = project / name
@@ -3109,7 +3200,8 @@ def _current_review_zip(root: Path | None, generation, *, state: dict | None = N
         if provenance.resolve() != provenance:
             return None
         if _draft_archive_matches(archive, stamp, tuple(sources), board, provenance,
-                                  _draft_stamp(provenance), generation):
+                                  _draft_stamp(provenance), generation,
+                                  review_archive_notice(bench_power=bench_power)):
             return str(archive), stamp
     except (OSError, ValueError, TypeError, KeyError, RuntimeError, EOFError,
             zipfile.BadZipFile, zlib.error):
@@ -3399,6 +3491,43 @@ def _project_assurance(*, status: str, derived: dict, signals: dict) -> dict:
         if blocking:
             blocking_notes.append(note)
 
+    from kicraft.design.qwiic import QWIIC_FAMILIES
+
+    has_qwiic = any(isinstance(row, dict) and row.get("family") in QWIIC_FAMILIES
+                    for row in arch.get("requirements") or ())
+    has_bench_power = bool(arch.get("bench_power_contract"))
+    if has_qwiic or has_bench_power:
+        facts = []
+        if (sj.get("wiring_complete") is not False and bom.get("connections")
+                and (arch.get("i2c_bus_contracts") or has_bench_power)):
+            from kicraft.design.models import ConversationState
+            from kicraft.design.synthesis.interface_facts import reviewed_interface_facts
+
+            try:
+                state = ConversationState(architecture=arch, bom=bom)
+            except ValueError:
+                pass  # old or incomplete state is not current operating evidence
+            else:
+                facts = reviewed_interface_facts(state)
+        if has_qwiic:
+            qwiic = [fact for fact in facts if fact["kind"] == "qwiic" and fact["notes"]]
+            if qwiic:
+                for fact in qwiic:
+                    assumptions.extend(f"Qwiic {fact['ref']}: {note}" for note in fact["notes"])
+            else:
+                assumptions.append(
+                    "Qwiic operating limits are unproven without a bus contract verified against wiring."
+                )
+        if has_bench_power:
+            bench = next((fact for fact in facts if fact["kind"] == "power_input" and fact["notes"]), None)
+            if bench:
+                evidence.append(f"Bench power {bench['ref']}: fitted parts and shared supply/return verified against wiring.")
+                assumptions.extend(f"Bench power {bench['ref']}: {note}" for note in bench["notes"])
+                limit("Bench power is engineering review only: startup, load transients and thermal operation "
+                      "have not been measured. No assembly or fabrication authorization.")
+            else:
+                limit("Bench power operating limits are unproven without the contract verified against wiring.")
+
     committed = [s for s in DESIGN_STAGES if derived.get(s) in ("done", "warning")]
     if design_complete:
         evidence.append("All five design stages committed")
@@ -3563,8 +3692,14 @@ def _project_assurance(*, status: str, derived: dict, signals: dict) -> dict:
 
     # Build-recovery history (RecoveryPolicy's durable stage_status entry).
     recovery = ss.get("build_recovery") if isinstance(ss.get("build_recovery"), dict) else {}
-    recovery_events = [e for e in (recovery.get("recovery_events") or [])
-                       if isinstance(e, dict)]
+    # USB proof failures belong to the synthesis issue (or earlier history),
+    # not a second, supposedly successful recovery action in assurance.
+    recovery_events = [
+        e for e in recovery.get("recovery_events") or []
+        if isinstance(e, dict)
+        and (e.get("outcome") == "applied" or not any(
+            _activity.is_usb_diagnostic(row) for row in e.get("diagnostics") or ()))
+    ]
     for event in recovery_events:
         action = str(event.get("action") or "")
         auto_actions.append(
@@ -3738,14 +3873,17 @@ def _issue(*, severity, stage, code, message, evidence=()) -> dict:
     }
 
 
-def _merge_issues(*groups) -> list[dict]:
+def _merge_issues(*groups, failure: dict | None = None) -> list[dict]:
     """Deduplicate issues by stage, code, message and evidence."""
+    has_typed_failure = _activity.is_usb_diagnostic((failure or {}).get("diagnostic"))
     out: list[dict] = []
     index: dict[tuple, int] = {}
     for group in groups:
         for issue in group or []:
             if not isinstance(issue, dict):
                 continue
+            if has_typed_failure and issue.get("code") == "build_failed":
+                continue  # a queue exit code adds nothing to the typed cause
             key = (issue.get("stage"), issue.get("code"), issue.get("message"),
                    tuple(issue.get("evidence") or []))
             if key in index:
@@ -3756,7 +3894,7 @@ def _merge_issues(*groups) -> list[dict]:
     return out
 
 
-def _durable_issues(signals: dict, derived: dict) -> list[dict]:
+def _durable_issues(signals: dict, derived: dict, *, failure: dict | None = None) -> list[dict]:
     """Findings a project's durable artifacts still carry, most specific first.
 
     Committed-with-findings is a warning, not a failed design; a fabrication
@@ -3765,8 +3903,9 @@ def _durable_issues(signals: dict, derived: dict) -> list[dict]:
     earlier rejected candidate is history, not an open blocker. A stage that
     already carries a concrete finding does not also get the generic "did not
     complete" marker."""
-    concrete: list[dict] = []
-    stages_with_concrete_error: set[str] = set()
+    concrete = _activity.build_failure_issues(_presentation_failure(signals, failure))
+    stages_with_concrete_error = {issue["stage"] for issue in concrete}
+    stopped_before_emission = "synthesize" in stages_with_concrete_error
     review_state = _electrical_review_state(signals.get("state") or {})
     if review_state != "complete" and (
         "electrical_review" in (signals.get("stage_status") or {})
@@ -3787,6 +3926,8 @@ def _durable_issues(signals: dict, derived: dict) -> list[dict]:
         for diagnostic in diagnostics:
             if not isinstance(diagnostic, dict):
                 continue
+            if stage == "build_recovery" and _activity.is_usb_diagnostic(diagnostic):
+                continue  # ownership/history ledger, not a second open issue
             raw_sev = str(diagnostic.get("severity") or "").lower()
             severity = ("error" if entry.get("ok") is False or
                         raw_sev in ("fab_gate", "error", "blocker") else
@@ -3809,12 +3950,12 @@ def _durable_issues(signals: dict, derived: dict) -> list[dict]:
                 severity="warning", stage=stage, code="committed_with_findings",
                 message=f"{_activity.stage_label(stage) or stage} committed with findings",
             ))
-    for failure in signals.get("synth_failures") or []:
+    for legacy_failure in (() if stopped_before_emission else signals.get("synth_failures") or ()):
         stages_with_concrete_error.add("synthesize")
         concrete.append(_issue(
             severity="error", stage="synthesize", code="synthesis_check",
-            message=str(failure)))
-    for error in signals.get("pcb_errors") or []:
+            message=str(legacy_failure)))
+    for error in (() if stopped_before_emission else signals.get("pcb_errors") or ()):
         if not isinstance(error, dict):
             continue
         stage = str(error.get("stage") or "place_route")
@@ -3838,7 +3979,7 @@ def _durable_issues(signals: dict, derived: dict) -> list[dict]:
             message=finding.get("issue") or finding.get("area") or "review finding",
             evidence=[finding.get("suggestion")] if finding.get("suggestion") else [],
         ))
-    for warning in signals.get("build_warnings") or []:
+    for warning in (() if stopped_before_emission else signals.get("build_warnings") or ()):
         concrete.append(_issue(
             severity="warning", stage="fab",
             code="build_warning", message=str(warning)))
@@ -4022,11 +4163,21 @@ def _project_presentation(p, *, live=None, job=None, activity=None,
     # is carried into the headline, the detail, and the announcement.
     act = dict(act)
     durable = sig.get("attempt_outcome") or {}
-    if durable:
+    live_running = bool(live and live.get("running"))
+    live_cause = (live or {}).get("build_cause")
+    if (durable.get("run_id") and act.get("run_id")
+            and not _same_attempt(durable, act["run_id"])):
+        if live_running:
+            durable = {}  # the latest live run may not have journaled yet
+        else:
+            act, live_cause = {}, None  # the page still holds the previous attempt
+    if durable or live_cause:
         if not act.get("stage") and durable.get("stage"):
             act["stage"] = durable["stage"]
-        durable_failure = durable.get("failure") or {}
-        if not (act.get("failure") or {}).get("message") and durable_failure:
+        durable_failure = live_cause or durable.get("failure") or {}
+        if _activity.is_usb_diagnostic(durable_failure.get("diagnostic")):
+            act.update(failure=durable_failure, stage=durable_failure["stage"], phase_status="failed")
+        elif not (act.get("failure") or {}).get("message") and durable_failure:
             act["failure"] = durable_failure
         elif durable_failure.get("message") and _is_bare_stage_statement(
                 (act.get("failure") or {}).get("message")):
@@ -4038,7 +4189,6 @@ def _project_presentation(p, *, live=None, job=None, activity=None,
         failure["message"] = _activity.human_failure_text(failure.get("message"))
         act["failure"] = failure
     act["last_activity"] = _activity.human_failure_text(act.get("last_activity"))
-    live_running = bool(live and live.get("running"))
     live_parked = bool(live and live.get("awaiting_input"))
     live_failed = bool(live and live.get("ok") is False and live.get("done"))
     job_status = getattr(job, "status", None)
@@ -4048,13 +4198,14 @@ def _project_presentation(p, *, live=None, job=None, activity=None,
     derived = _derived_statuses(
         root, sj, db_status,
         zip_ref if (zip_ref and not live_running and not job_active) else None,
-        signals=sig)
+        signals=sig, failure=failure)
 
     status = db_status
     detail = act.get("last_activity") or ""
     if detail in _GENERIC_TERMINAL_LINES:
         detail = ""  # a terminal marker is not a cause: fall through to the finding
-    issues = _merge_issues(_durable_issues(sig, derived), act.get("issues") or [])
+    issues = _merge_issues(_durable_issues(sig, derived, failure=failure),
+                           act.get("issues") or [], failure=failure)
     concrete_error_stages = {i.get("stage") for i in issues
                              if i.get("severity") == "error"
                              and i.get("code") != "stage_failed"}
@@ -4066,13 +4217,15 @@ def _project_presentation(p, *, live=None, job=None, activity=None,
 
     if live_running:
         # 1. Real work in this process: report the attempt as it actually is.
+        local_step = _activity.active_local_work_text(act)
         phase = act.get("phase_status")
         if phase == "starting" and not act.get("started_at"):
             status = "starting"
         elif phase in ("queued", "awaiting_input", "failed"):
             status = phase
         else:
-            status = "retrying" if _retrying(act) else "running"
+            status = "retrying" if not local_step and _retrying(act) else "running"
+            detail = local_step or detail
         if status == "failed":
             stage = _relevant_stage(derived, act, failing=True)
     elif live_parked:
@@ -4156,10 +4309,27 @@ def _project_presentation(p, *, live=None, job=None, activity=None,
 
     headline = _headline_for(status, stage, act, issues)
     action = _plan_from(status, derived, sig)
+    stopped = status in ("failed", "interrupted")
+    stopped_before_emission = (stopped and failure.get("stage") == "synthesize"
+                              and _activity.is_usb_diagnostic(failure.get("diagnostic")))
+    if stopped_before_emission and failure.get("message"):
+        detail = failure["message"]
+    block_blind_retry = stopped and (
+        (stopped_before_emission and not failure.get("retryable"))
+        or any(issue.get("stage") == stage and issue.get("severity") == "error"
+               and issue.get("code") in ("usb_contract_compiler_invariant", "usb_contract_rebuild_required")
+               for issue in issues)
+    )
+    if block_blind_retry:
+        action = "support"
     # The honest assurance reading of this project's own evidence (see
     # _project_assurance). Derived, never stored: a reopen reads the same files
     # and reaches the same answer, and no surface may claim more than this.
-    assurance = _project_assurance(status=status, derived=derived, signals=sig)
+    assurance_signals = (
+        {**sig, "sheets": False, "pcb": False, "zip_ok": False, "fulfillment": {}}
+        if stopped_before_emission else sig
+    )
+    assurance = _project_assurance(status=status, derived=derived, signals=assurance_signals)
     if db_status == "review_required" and status == "stale":
         assurance["stale_preview"] = True
         assurance["summary"] = ("The saved draft or its verification is stale; "
@@ -4170,11 +4340,15 @@ def _project_presentation(p, *, live=None, job=None, activity=None,
     manual_route = ((getattr(job, "kind", None) == "manual_route"
                      and getattr(job, "attempt_generation", None) == generation)
                     or (live is not None and act.get("mode") == "manual_route"))
-    if (root is not None and artifact_dir and isinstance(generation, int)
-            and generation > 0 and not manual_route and status != "review_required"
-            and Path(artifact_dir).parent != root / "generated" / f"attempt-{generation}"):
+    older_generation = (
+        root is not None and artifact_dir and isinstance(generation, int)
+        and generation > 0 and not manual_route and status != "review_required"
+        and Path(artifact_dir).parent != root / "generated" / f"attempt-{generation}")
+    if artifact_dir and (stopped_before_emission or older_generation):
         assurance["stale_preview"] = True
-        assurance["summary"] += " The displayed board is from an earlier attempt."
+        assurance["summary"] += (" The displayed files are from an earlier build."
+                                 if stopped_before_emission else
+                                 " The displayed board is from an earlier attempt.")
 
     if status in ("complete", "complete_with_warnings"):
         # A download is offered only for the CURRENT validated package: the
@@ -4201,6 +4375,8 @@ def _project_presentation(p, *, live=None, job=None, activity=None,
         "last_event_at": last_event_at,
         "issues": issues,
         "action": action,
+        "block_blind_retry": block_blind_retry,
+        "stopped_before_emission": stopped_before_emission,
         "download_ready": download_ready,
         "zip_path": zip_ref if download_ready else None,
         "review_zip": current_review[0] if status == "review_required" else None,
@@ -4436,7 +4612,8 @@ def _drive_build_queue(ws: Path, state: dict, progress, *,
     # Announce the build WITH its job identity and log origin, so a reopened page
     # can tail the right job and never attribute an earlier build's log lines to
     # this attempt.
-    progress({"kind": "build_start", "job_id": job_id, "log_offset": offset})
+    progress({"kind": "build_start", "job_id": job_id, "log_offset": offset,
+              **({"stage": "synthesize"} if kind == "build" else {})})
     _ACTIVE_JOBS.add(job_id)
     try:
         last_pos = None
@@ -4472,6 +4649,18 @@ def _drive_build_queue(ws: Path, state: dict, progress, *,
             time.sleep(1.0)
     finally:
         _ACTIVE_JOBS.discard(job_id)
+
+
+def _adopt_build_failure(state: dict, recovery: dict) -> bool:
+    """Bind the callback's terminal classification before reporting the failure."""
+    cause = recovery.get("cause")
+    if not isinstance(cause, dict) or not _activity.is_usb_diagnostic(cause.get("diagnostic")):
+        return False
+    cause = _activity.sanitize_activity_event(cause, workspace=state.get("ws"))
+    state.update(build_cause=cause, failure_kind=cause["kind"],
+                 retryable=cause["retryable"], retry_action=cause["retry_action"],
+                 pcb_ready=False, zip=None, ok=False)
+    return True
 
 
 def _rerun_build_worker(state: dict, kind: str) -> None:
@@ -4513,6 +4702,8 @@ def _rerun_build_worker(state: dict, kind: str) -> None:
             brief = state.get("brief") or ((read_state(ws).get("intent") or {}).get("goal") or "")
 
             def _redrive(stages, instruction: str):
+                if not brief:
+                    return {"status": "failed", "failure_kind": "unattributable"}
                 rr = run_session(
                     ws, brief, stages, instruction=instruction, progress=progress,
                     run_id=run_id,
@@ -4522,12 +4713,11 @@ def _rerun_build_worker(state: dict, kind: str) -> None:
                     state["spend"] = _project_spend_usd(state.get("project_id"))
                 return rr
 
-            if brief:
-                recovery = run_build_recovery(
-                    ws, brief, _run_build, progress=progress, run_id=run_id,
-                    auto_default_questions=state.get("auto_default_questions", True),
-                    redrive=_redrive,
-                )
+            recovery = run_build_recovery(
+                ws, brief, _run_build, progress=progress, run_id=run_id,
+                auto_default_questions=state.get("auto_default_questions", True),
+                redrive=_redrive,
+            )
         rc = recovery.get("rc") if recovery is not None else _run_build()
         if recovery is not None:
             state["build_recovery"] = {
@@ -4541,6 +4731,8 @@ def _rerun_build_worker(state: dict, kind: str) -> None:
                 state["awaiting_input"] = True
                 state["status"] = "awaiting_input"
                 state["ok"] = None
+                return
+            if _adopt_build_failure(state, recovery):
                 return
         # Surface whatever board the build left behind -- on a failed verify
         # the promote tail keeps the failed candidate, and inspecting it is
@@ -4847,6 +5039,8 @@ def _run_design(state: dict, stages, answers=None, *, mode: str = "design") -> N
                 {"status": "awaiting_input", "questions": recovery.get("questions") or []}
             )
             return
+        if _adopt_build_failure(state, recovery):
+            return
         rc = recovery.get("rc")
         # Surface whatever board the build left behind: on a failed verify the
         # promote tail keeps the failed candidate so it can be inspected.
@@ -4891,7 +5085,8 @@ def _record_run_error(state: dict, exc: BaseException) -> None:
     Persisted as its classification plus the exception TYPE and one bounded,
     sanitized line -- a provider exception's text can carry a response body or
     request headers, which are not a public summary."""
-    state.setdefault("failure_kind", "unexpected_error")
+    state["build_cause"] = None
+    state["failure_kind"] = state.get("failure_kind") or "unexpected_error"
     _record_progress_event(state, {
         "kind": "run_error",
         "stage": _attempt_stage(state),
@@ -8202,6 +8397,12 @@ def index(prompt: str = "", project: str = ""):
             attempts = _load_attempts(read_root)
             current = _activity.current_attempt(attempts)
             state["events"] = list(current.get("events") or []) if current else []
+            terminal = next((e for e in reversed(state["events"])
+                             if e.get("kind") == "run_finished"), {})
+            if current:
+                state["run_id"] = current.get("run_id")
+            if terminal.get("status") == "failed":
+                state["support_report_id"] = terminal.get("support_report_id")
             state["_earlier_events"] = [
                 event for group in attempts[:-1] for event in group.get("events") or []]
             _reset_view()
@@ -8225,7 +8426,9 @@ def index(prompt: str = "", project: str = ""):
             # summary; the durable stage state still shows what a continuation
             # completed earlier.
             state["activity"] = _reduce_attempt_activity(state["events"])
-            if state["failed"] and state["pcb_ready"]:
+            failure = (state["activity"] or {}).get("failure") or {}
+            if (state["failed"] and state["pcb_ready"]
+                    and not _activity.is_usb_diagnostic(failure.get("diagnostic"))):
                 _mark_fab_invalid()
             _render_earlier_attempts(attempts[:-1])
             # No composer "Continue design": the summary (and the failure card)
@@ -8556,6 +8759,9 @@ def index(prompt: str = "", project: str = ""):
                              args=(state, "build"), daemon=True).start()
 
         def _start_rebuild():
+            if (_workspace_presentation() or {}).get("block_blind_retry"):
+                ui.notify("This failure cannot be retried on the current design.", color="warning")
+                return
             _start_replace_build(
                 "Rebuilding (synthesize + place + route + fab, may take "
                 "minutes) -- live progress is in the tabs.")
@@ -8608,12 +8814,14 @@ def index(prompt: str = "", project: str = ""):
                 rules_btn = ui.button("Placement rules", icon="rule",
                                       on_click=_open_rules_panel) \
                     .props("dense outline no-caps")
-                ui.button("Rebuild board", icon="restart_alt",
-                          on_click=_start_rebuild).props("dense outline no-caps") \
+                rebuild = ui.button("Rebuild board", icon="restart_alt",
+                                    on_click=_start_rebuild).props("dense outline no-caps") \
                     .tooltip("Re-run the deterministic build on the current "
                              "design: synthesize, place, route, verify, "
                              "export. No AI step. Picks up pipeline fixes "
                              "deployed since the last build.")
+                view["rebuild_board_button"] = rebuild
+                rebuild.set_visibility(not (view.get("presentation") or {}).get("block_blind_retry"))
                 if gated:
                     btn.disable()
                     btn.tooltip("Manual layout editing (drag blocks, board "
@@ -8656,7 +8864,7 @@ def index(prompt: str = "", project: str = ""):
             live = _LIVE_RUNS.get(pid)
             if live is None:
                 live = state  # this page owns the run (or rehydrated its history)
-            act = dict(state.get("activity") or {})
+            act = dict(live.get("activity") or {})
             observed = view.get("observed_job_stage")
             if observed and not state.get("running"):
                 # A build this page only OBSERVES: its log is the truth about
@@ -8757,7 +8965,7 @@ def index(prompt: str = "", project: str = ""):
                     .props("dense outline no-caps")
             # A stopped run can always be asked about, whatever the cause: the
             # report carries the same bounded diagnostics shown on screen.
-            if action in ("continue", "rebuild", "new_from_brief", "support"):
+            if action in ("continue", "rebuild", "new_from_brief"):
                 ui.button("Contact support", icon="support_agent",
                           on_click=lambda: open_support_dialog()) \
                     .props("flat dense no-caps")
@@ -8974,12 +9182,13 @@ def index(prompt: str = "", project: str = ""):
                 # What actually survived on disk -- never a claimed artifact that
                 # is not there.
                 kept = []
+                earlier = pres.get("stopped_before_emission")
                 if signals["sheets"]:
-                    kept.append("the schematic")
+                    kept.append("an earlier schematic" if earlier else "the schematic")
                 if signals["pcb"]:
-                    kept.append("the board (for inspection)")
+                    kept.append("an earlier board" if earlier else "the board (for inspection)")
                 if signals["zip_ok"]:
-                    kept.append("an older fab package that does not match this board")
+                    kept.append("an older fab package (not current)")
                 ui.label(
                     ("Still on disk: " + ", ".join(kept) + ".") if kept
                     else "No artifacts were produced for this run.") \
@@ -9114,10 +9323,15 @@ def index(prompt: str = "", project: str = ""):
             changed = False
             while view["rendered"] < len(evs):
                 e = evs[view["rendered"]]
-                if e.get("kind") == "build_log":
-                    view["build_lines"].append(e.get("text", ""))
-                tabs.push(e)
                 view["rendered"] += 1
+                if e.get("kind") == "build_log":
+                    text = e.get("text", "")
+                    # Native stdout is kept for support. The same check has
+                    # one owner-facing entry, in the Synthesize issue panel.
+                    if text.lstrip().startswith("[USB routing contract] "):
+                        continue
+                    view["build_lines"].append(text)
+                tabs.push(e)
                 changed = True
             if changed:
                 tabs.flush()
@@ -9133,6 +9347,9 @@ def index(prompt: str = "", project: str = ""):
                 view["observed_at"] = now
                 pres = _workspace_presentation()
                 view["presentation"] = pres
+                rebuild = view.get("rebuild_board_button")
+                if rebuild is not None and not rebuild.is_deleted:
+                    rebuild.set_visibility(not (pres or {}).get("block_blind_retry"))
                 if (delivery := view.get("fab_delivery")) is not None:
                     delivery.set_visibility(bool(pres and pres["download_ready"]
                                                  and pres["attempt_generation"] == state["attempt_generation"]))
@@ -9286,7 +9503,8 @@ def index(prompt: str = "", project: str = ""):
                 if srcs:
                     sj = _read_state_json(read_root) if read_root else {}
                     tabs.set_inspector("synthesize", _inspector_spec(
-                        "synthesize", sj, {}, project_dir, view["build_lines"]))
+                        "synthesize", sj, {}, project_dir, view["build_lines"],
+                        workspace=read_root))
                     slot = tabs.view_slot("synthesize")
                     slot.clear()  # an edit-rerun renders again; never stack views
                     with slot:
@@ -9378,6 +9596,7 @@ def index(prompt: str = "", project: str = ""):
                 if (not view.get("rescue_offered")
                         and not view.get("layout_editor")
                         and not state["running"]
+                        and not (view.get("presentation") or {}).get("stopped_before_emission")
                         and (state.get("ok") is False or state.get("failed"))
                         and state["token"]
                         and leaf_artifacts_exist(project_dir)):
@@ -9425,7 +9644,8 @@ def index(prompt: str = "", project: str = ""):
                         for stg in ("synthesize", "place_route", "electrical_review", "fab"):  # finalize build logs
                             tabs.set_inspector(stg, _inspector_spec(
                                 stg, sj, rs, project_dir, view["build_lines"],
-                                assurance=fab_assurance if stg == "fab" else None))
+                                assurance=fab_assurance if stg == "fab" else None,
+                                workspace=read_root))
                         if state["zip"]:
                             with tabs.view_slot("fab"), ui.column().classes("w-full") as delivery:
                                 if fab_pres.get("download_ready"):

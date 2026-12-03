@@ -269,6 +269,30 @@ def extract_antenna_edge_intents(
         if target_edge not in _SIDES:
             diagnostics.append(f"antenna_target_edge_invalid:{ref}")
             continue
+        effective_inset = float(explicit.get("inset_mm", inset))
+        from kicraft.pcb_layers import USB_FOUR_LAYER_PROFILE
+
+        if (cfg.get("usb_stack_profile") == USB_FOUR_LAYER_PROFILE
+                and _matches_family(candidates, "*esp32-s3-mini-1-n8*") and named_points):
+            # The module's pads extend to 0.05 mm from the antenna datum on
+            # its stock footprint. Keep the normal native pad/edge margin by
+            # moving the datum inboard, not by relaxing the DRC rule.
+            def outward(point):
+                return {"left": -point.x, "right": point.x,
+                        "top": -point.y, "bottom": point.y}[direction]
+
+            pad_edges = []
+            for pad in fp.Pads():
+                if not pad.IsOnLayer(fp.GetLayer()):
+                    continue
+                rect = pad.GetBoundingBox()
+                for x in (rect.GetLeft(), rect.GetRight()):
+                    for y in (rect.GetTop(), rect.GetBottom()):
+                        point = Point(pcbnew.ToMM(x), pcbnew.ToMM(y))
+                        pad_edges.append(outward(_world_to_footprint_local(point, origin, rotation, flipped)))
+            if pad_edges:
+                needed = float(cfg.get("pad_inset_margin_mm", 0.3)) + max(pad_edges) - outward(midpoint)
+                effective_inset = max(effective_inset, needed + 0.001)
         intents.append(
             AntennaEdgeIntent(
                 owner_ref=ref,
@@ -279,7 +303,7 @@ def extract_antenna_edge_intents(
                 local_anchor_midpoint=midpoint,
                 local_polygon=tuple(polygon),
                 target_edge=target_edge,
-                inset_mm=float(explicit.get("inset_mm", inset)),
+                inset_mm=effective_inset,
                 explicit_edge=explicit_component_edge or explicit_antenna_edge,
                 explicit_rotation=("rotation" in zone_cfg or "rotation" in explicit),
             )
@@ -438,3 +462,27 @@ def extract_keepout_rects(board, cfg: dict) -> list[KeepoutRect]:
             )
 
     return rects
+
+
+def review_esp_antenna_keepout(board, *, extend=False) -> None:
+    """Extend only the stock ESP32-S3 MINI antenna, or verify it after stamping."""
+    copper = pcbnew.LSET(board.GetEnabledLayers())
+    # Use named layer IDs: In1/In2 come after B.Cu numerically in KiCad 9.
+    required = {board.GetLayerID(name) for name in ("F.Cu", "In1.Cu", "In2.Cu", "B.Cu")}
+    layers = pcbnew.LSET()
+    for layer in required:
+        if not copper.Contains(layer):
+            raise ValueError("ESP antenna review requires all four copper layers")
+        layers.AddLayer(layer)
+    for fp in board.GetFootprints():
+        if not _matches_family(_footprint_name_candidates(fp), "*esp32-s3-mini-1-n8*"):
+            continue
+        keepouts = [z for z in fp.Zones() if z.GetIsRuleArea() and z.GetZoneName() == "antenna_keepout"
+                    and z.GetDoNotAllowCopperPour() and z.GetDoNotAllowTracks() and z.GetDoNotAllowVias()]
+        if len(keepouts) != 1:
+            raise ValueError(f"{fp.GetReference()}: reviewed ESP antenna rule area is missing or ambiguous")
+        zone = keepouts[0]
+        if extend:
+            zone.SetLayerSet(layers)
+        if set(zone.GetLayerSet().Seq()) != required:
+            raise ValueError(f"{fp.GetReference()}: ESP antenna rule area does not protect all enabled copper")

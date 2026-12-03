@@ -33,6 +33,7 @@ from kicraft.server.config import (
 from kicraft.cli.model_preflight import preflight_role
 from kicraft.server.session import run_session
 from kicraft.server.spend_guard import SpendGuard
+from kicraft.server.stage_meter import StageMeter
 from kicraft.cli import web_cost_report
 
 
@@ -215,6 +216,9 @@ def test_interrupted_stream_preserves_generation_id(monkeypatch):
         client._stream({"messages": [{"role": "user", "content": "hello"}]})
     facts = client_mod.classify_provider_exception(error.value)
     assert facts["request_id"] == "gen-interrupted"
+    assert facts["http_status"] == 200
+    assert facts["stream_error_code"] == 429
+    assert facts["failure_kind"] == "provider_rate_limited"
     assert "private body" not in str(facts)
 
 
@@ -771,7 +775,12 @@ def test_truncated_reply_triggers_one_fixed_cap_serialization_call(tmp_path):
 # ---- completion metadata flows through chat / tool rounds / forced final ----
 
 
-def test_stream_records_cap_and_reasoning_policy_in_ledger_meta(monkeypatch):
+@pytest.mark.parametrize(("model", "requested", "sent"), [
+    ("openai/gpt-6-luna", {"enabled": False}, None),
+    ("openai/gpt-6-luna", {"effort": "low"}, {"effort": "low"}),
+    ("other/model", {"enabled": False}, {"enabled": False}),
+])
+def test_stream_records_cap_and_reasoning_policy_in_ledger_meta(monkeypatch, model, requested, sent):
     captured = {}
 
     def fake_post(url, headers=None, json=None, timeout=None, stream=None):
@@ -785,11 +794,15 @@ def test_stream_records_cap_and_reasoning_policy_in_ledger_meta(monkeypatch):
         )
 
     monkeypatch.setattr(client_mod.requests, "post", fake_post)
-    c = CappedOpenRouterClient(Settings(api_key="k"), guard=_RecordingGuard())
-    c.chat([{"role": "user", "content": "hi"}], max_tokens=8192, reasoning={"enabled": False})
+    c = CappedOpenRouterClient(Settings(api_key="k", model=model), guard=_RecordingGuard())
+    c.chat([{"role": "user", "content": "hi"}], max_tokens=8192, reasoning=requested)
     rec = c.guard.records[-1]
     assert rec["meta"]["max_tokens"] == 8192
-    assert rec["meta"]["reasoning_policy"] == {"enabled": False}
+    assert rec["meta"]["reasoning_policy"] == sent
+    if sent is None:
+        assert "reasoning" not in captured["payload"]
+    else:
+        assert captured["payload"]["reasoning"] == sent
     assert rec["meta"]["content_chars"] == len('{"x":1}')
     # the payload carries the control keys only, never _meta/_meta_ctx
     assert "_meta" not in captured["payload"] and "_meta_ctx" not in captured["payload"]
@@ -2459,3 +2472,144 @@ def test_openai_architecture_maps_use_json_transport_without_weakening_circuit_g
     else:
         canonical, _ = _normalize_stage_response("architecture", decoded, {})
         assert canonical["rail_voltages"]["+3V3"] == 3.3
+
+
+def test_meter_counts_tool_rounds_and_transport_retries_as_one_draft(tmp_path, monkeypatch):
+    settings = Settings(api_key="k", ledger_path=tmp_path / "ledger.db",
+                        llm_max_retries=1, llm_retry_backoff_s=0.0)
+    client = CappedOpenRouterClient(settings)
+    events = []
+    meter = StageMeter(events.append)
+    tool_call = {"index": 0, "id": "t1", "type": "function",
+                 "function": {"name": "lookup", "arguments": "{}"}}
+    responses = iter([
+        _FakeResp([], status_code=503),
+        _FakeResp([{"choices": [{"delta": {"tool_calls": [tool_call]}}]}, _usage_chunk(cost=0.002)]),
+        _FakeResp([{"error": {"code": 500}, "usage": {"cost": 0.003}}]),
+        _FakeResp([{"choices": [{"delta": {"content": "not a schema-valid draft"},
+                                "finish_reason": "stop"}]}, _usage_chunk(cost=0.004)]),
+    ])
+    posts = []
+
+    def post(*args, **kwargs):
+        assert len(events) == 1  # dispatched before entering HTTP, not on result
+        assert events[0]["drafts"] == events[0]["repair_attempts"] == 1
+        assert events[0]["provider_ok"] is False
+        assert meter.snapshot()["provider_ok"] is False  # tool output did not complete the draft
+        posts.append(1)
+        return next(responses)
+
+    monkeypatch.setattr(client_mod.requests, "post", post)
+    with meter.draft_scope("corrective") as draft:
+        result = client.chat_with_tools(
+            [{"role": "user", "content": "initial"}], tools=[], executor=lambda *args: "found",
+            meta_ctx={"stage": "bom", "attempt": 3, "call_mode": "targeted", "run_id": "p-run"},
+        )
+    assert len(posts) == 4
+    assert draft.ordinal == 1 and draft.completed is True
+    assert result["last_call_settled_cost_usd"] == pytest.approx(0.004)
+    assert result["settled_cost_usd"] == pytest.approx(0.009)
+    snapshot = meter.snapshot(first_draft_accepted=False, reader_contract_clean=False)
+    assert snapshot["provider_ok"] is True and snapshot["drafts"] == snapshot["repair_attempts"] == 1
+    assert snapshot["first_draft_accepted"] is False and snapshot["reader_contract_clean"] is False
+    assert snapshot["cost_usd"] == pytest.approx(0.009)
+    exposure = client.guard.status()["uncertain_exposure_usd"]
+    assert snapshot["uncertain_exposure_usd"] == exposure > 0
+    assert client.guard.spent_for_run("p-run") == pytest.approx(0.009)
+    receipts = web_cost_report.load_rows(settings.ledger_path)
+    assert len(receipts) == 3
+    assert {row["meta"]["stage_drive_id"] for row in receipts} == {meter.stage_drive_id}
+    with client.guard._conn() as conn:
+        attempts = conn.execute(
+            "SELECT stage_drive_id, attempt, outcome, cost_usd FROM stage_attempts ORDER BY rowid"
+        ).fetchall()
+    assert [tuple(row) for row in attempts] == [
+        (meter.stage_drive_id, 3, "provider_upstream_5xx", None),
+        (meter.stage_drive_id, 3, "tool_round", 0.002),
+        (meter.stage_drive_id, 3, "provider_upstream_5xx", 0.003),
+    ]
+
+
+def test_meter_only_counts_fallback_after_guard_admission(tmp_path, monkeypatch):
+    from kicraft.server.spend_guard import BudgetExceeded
+
+    client = CappedOpenRouterClient(Settings(
+        api_key="k", ledger_path=tmp_path / "denied.db", project_llm_budget_usd=1e-12,
+    ))
+    events = []
+    meter = StageMeter(events.append)
+    messages = [{"role": "user", "content": "draft"}]
+    monkeypatch.setattr(client_mod.requests, "post", lambda *args, **kw: pytest.fail("denied POST"))
+    with meter.draft_scope("normal") as denied:
+        with pytest.raises(BudgetExceeded):
+            client.chat(messages, meta_ctx={"stage": "architecture", "run_id": "p-run"})
+    assert denied.dispatched is False and events == []
+    assert meter.snapshot()["provider_ok"] is None
+    assert meter.snapshot()["execution_source"] == "not_started"
+
+    client = CappedOpenRouterClient(Settings(api_key="k", ledger_path=tmp_path / "admitted.db"))
+    monkeypatch.setattr(
+        client_mod.requests, "post", lambda *args, **kw: _FakeResp([], status_code=429)
+    )
+    with meter.draft_scope("fallback") as fallback:
+        with pytest.raises(requests.HTTPError):
+            client.chat(messages, meta_ctx={"stage": "architecture", "run_id": "p-run"})
+    assert fallback.ordinal == 1 and not fallback.completed
+    snapshot = meter.snapshot()
+    assert snapshot["provider_ok"] is False
+    assert snapshot["drafts"] == 1 and snapshot["repair_attempts"] == 0
+    assert snapshot["cost_usd"] == 0.0 and snapshot["uncertain_exposure_usd"] > 0.0
+
+
+def test_meter_retains_completed_tool_cost_after_failed_draft(tmp_path, monkeypatch):
+    client = CappedOpenRouterClient(Settings(api_key="k", ledger_path=tmp_path / "ledger.db"))
+    tool_call = {"index": 0, "id": "t1", "type": "function",
+                 "function": {"name": "lookup", "arguments": "{}"}}
+    responses = iter([
+        _FakeResp([{"choices": [{"delta": {"tool_calls": [tool_call]}, "finish_reason": "tool_calls"}]},
+                   _usage_chunk(cost=0.002)]),
+        _FakeResp([{"error": {"code": 429}, "usage": {"cost": 0.003}}]),
+    ])
+    monkeypatch.setattr(client_mod.requests, "post", lambda *args, **kw: next(responses))
+    meter = StageMeter()
+    with meter.draft_scope("normal") as draft:
+        with pytest.raises(requests.HTTPError) as exc:
+            client.chat_with_tools(
+                [{"role": "user", "content": "initial"}], tools=[], executor=lambda *args: "found",
+                meta_ctx={"stage": "bom", "attempt": 1, "run_id": "p-run"},
+            )
+    assert draft.dispatched and not draft.completed
+    assert client_mod.classify_provider_exception(exc.value)["settled_cost_usd"] == pytest.approx(0.003)
+    assert meter.snapshot()["provider_ok"] is False
+    assert meter.snapshot()["cost_usd"] == pytest.approx(0.005)
+    assert meter.snapshot()["uncertain_exposure_usd"] == 0.0
+
+
+def test_meter_combines_first_draft_and_audit_without_counting_a_repair(tmp_path, monkeypatch):
+    from kicraft.server import decision_layer
+
+    client = CappedOpenRouterClient(Settings(api_key="k", ledger_path=tmp_path / "ledger.db"))
+    monkeypatch.setattr(client_mod.requests, "post", lambda *a, **kw: _FakeResp(_ok_chunks()))
+    monkeypatch.setattr(decision_layer, "_api_key", lambda: "k")
+    audit_session = types.SimpleNamespace(post=lambda *a, **kw: types.SimpleNamespace(
+        status_code=200,
+        json=lambda: {"answers": {}, "usage": {"cost": 2e-6}},
+    ))
+    meter = StageMeter()
+    with meter.bind():
+        with meter.draft_scope("normal") as draft:
+            client.chat([{"role": "user", "content": "draft"}],
+                        meta_ctx={"stage": "architecture", "run_id": "p-run", "attempt": 1})
+        decision_layer.decide(
+            {}, [decision_layer.Question(key="audit", prompt="Approve?", kind="noul")],
+            guard=client.guard, stage="architecture", run_id="p-run", call_mode="draft_audit",
+            reserve_call=lambda: 2, session=audit_session,
+        )
+    assert draft.ordinal == 1 and draft.completed
+    assert meter.snapshot(first_draft_accepted=True, reader_contract_clean=True) == {
+        "stage_drive_id": meter.stage_drive_id, "drafts": 1, "repair_attempts": 0,
+        "audit_calls": 1, "reconciliation_calls": 0, "provider_ok": True,
+        "first_draft_accepted": True, "execution_source": "provider",
+        "reader_contract_clean": True, "cost_usd": pytest.approx(0.001002),
+        "uncertain_exposure_usd": 0.0,
+    }

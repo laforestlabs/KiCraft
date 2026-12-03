@@ -1020,7 +1020,6 @@ def test_semantic_repair_is_bounded_to_one_correction(tmp_path):
 
     functional = result["results"][1]
     assert result["status"] == "ok"
-    assert functional["attempts"] == 2
     assert functional["repair_attempted"] is True
     assert functional["repair_adopted"] is True
     # The adopted candidate is clean, so the stage's final row set is empty; the defect itself is
@@ -1137,7 +1136,6 @@ def test_semantic_repair_review_names_the_adopted_attempt(tmp_path):
     )
 
     assert result["repair_adopted"] is True
-    assert result["attempts"] == 2
     assert [
         event["attempt"] for event in events if event["kind"] == "candidate_review"
     ] == [2]
@@ -1240,7 +1238,6 @@ def test_rate_limit_falls_back_once_with_shared_guard_and_pristine_messages(tmp_
         progress=events.append,
     )
     assert result["status"] == "ok"
-    assert result["results"][0]["attempts"] == 2
     assert [call["model"] for call in client.calls] == [
         DESIGN_PROFILES["deepseek"]["model"],
         DESIGN_PROFILES["luna"]["model"],
@@ -1265,6 +1262,7 @@ def test_rate_limit_falls_back_once_with_shared_guard_and_pristine_messages(tmp_
         "to_providers": DESIGN_PROFILES["luna"]["provider_order"],
         "attempt": 2,
         "reason": "provider_rate_limited",
+        "stage_drive_id": result["results"][0]["stage_drive_id"],
     }
 
 
@@ -1289,7 +1287,6 @@ def test_provider_fallback_is_one_shot_and_only_for_rate_limits(tmp_path):
         client=rate_limited,
     )
     assert result["status"] == "failed"
-    assert result["results"][0]["attempts"] == 2
     assert len(rate_limited.calls) == 2
 
     upstream = _ScriptedClient(
@@ -1416,6 +1413,7 @@ def test_truncated_json_triggers_one_plain_tool_free_serialization_call(tmp_path
         "stage": "intent",
         "failure_kind": "truncated_json",
         "resolution_ledger_entries": 0,
+        "stage_drive_id": res["results"][-1]["stage_drive_id"],
     }
     decoded = next(event for event in events if event["kind"] == "candidate_decoded")
     assert decoded["attempt"] == 2
@@ -1454,7 +1452,6 @@ def test_repeated_truncated_replies_use_the_full_bounded_budget(tmp_path):
     assert len(client.calls) == 3
     assert sum(1 for call in client.calls if call["serialization"]) == 1
     assert last["failure_kind"] == "truncated_json"
-    assert last["attempts"] == 3
 
 
 def test_repeated_invalid_json_uses_the_full_bounded_budget(tmp_path):
@@ -1470,7 +1467,6 @@ def test_repeated_invalid_json_uses_the_full_bounded_budget(tmp_path):
     last = res["results"][-1]
     assert len(client.calls) == 3
     assert last["failure_kind"] == "invalid_json"
-    assert last["attempts"] == 3
 
 
 def test_serialization_schema_failure_gets_final_normal_correction(tmp_path):
@@ -1650,8 +1646,17 @@ def test_typed_bom_lowerer_skips_provider_call(tmp_path, monkeypatch):
     )
 
     assert result["commit_ok"] is True, result
-    assert result["attempts"] == 0
+    assert result["drafts"] == 0 and result["execution_source"] == "deterministic"
     assert client.calls == []
+    local = [event for event in progress if event.get("kind") == "local_work"]
+    for step in ("unit_planning", "unit_construction", "unit_validation",
+                 "unit_aggregation", "semantic_validation"):
+        rows = [event for event in local if event["step"] == step]
+        first = rows[0]
+        assert first["phase"] == "start" and "elapsed_s" not in first
+        assert rows[-1]["phase"] in ("done", "failed") and rows[-1]["elapsed_s"] >= 0
+        if step in ("unit_construction", "unit_validation"):
+            assert first["unit_id"].startswith("bom-")
     state["bom"] = commits[0]
     from kicraft.design.synthesis.symbol_pinout import lookup_pins
 
@@ -1733,7 +1738,7 @@ def test_recipe_complete_mcu_bom_and_wiring_skip_provider_calls(tmp_path, monkey
 
     assert bom_result["commit_ok"] is wiring_result["commit_ok"] is True
     assert bom_result["work_units"] == wiring_result["work_units"] == 0
-    assert bom_result["attempts"] == wiring_result["attempts"] == 0
+    assert bom_result["drafts"] == wiring_result["drafts"] == 0
     assert client.calls == []
     assert {
         part["recipe_id"] for part in committed["bom"]["parts"]
@@ -1807,7 +1812,7 @@ def test_mixed_recipe_sheet_calls_provider_once_for_only_novel_role(tmp_path, mo
     )
 
     assert result["commit_ok"] is True
-    assert result["work_units"] == result["attempts"] == len(client.calls) == 1
+    assert result["work_units"] == len(client.calls) == 1
     assert any(part.get("recipe_id") for part in committed[0]["parts"])
     assert [
         part["resolution_source"] for part in committed[0]["parts"] if not part.get("recipe_id")
@@ -1832,7 +1837,7 @@ def test_invalid_bom_architecture_fails_before_provider_call(tmp_path, monkeypat
         tmp_path,
     )
     assert client.calls == []
-    assert result["attempts"] == 0
+    assert result["drafts"] == 0 and result["provider_ok"] is None
     assert result["cost_usd"] == 0.0
     assert result["error"].startswith("stage contract failed:")
 
@@ -1885,7 +1890,8 @@ def test_failure_kind_reaches_stage_status(tmp_path):
     sj = json.loads(sp.read_text(encoding="utf-8"))
     entry = sj["stage_status"]["intent"]
     assert entry["failure_kind"] == "invalid_json"
-    assert entry["attempts"] == last["attempts"] == 3
+    assert len(client.calls) == 3
+    assert entry["stage_drive_id"] == last["stage_drive_id"] and "attempts" not in entry
 
 
 # ---- provider/transport failures never enter JSON recovery -----------------
@@ -1933,7 +1939,7 @@ def test_repeated_collection_limit_uses_the_full_bounded_budget(tmp_path):
     res = run_session(tmp_path, "a USB-powered LED", ["intent"], client=client)
     last = res["results"][-1]
     assert last["failure_kind"] == "collection_limit"
-    assert last["attempts"] == 3
+    assert len(client.calls) == 3
 
 
 @pytest.mark.parametrize("recovers", [False, True])
@@ -1964,7 +1970,6 @@ def test_syntax_stopped_stream_uses_truthful_feedback_and_existing_retry_ceiling
         assert result["results"][-1]["failure_kind"] == "invalid_json"
         assert result["results"][-1]["collection_limit"] == stopped["collection_limit"]
         assert syntax_error in result["results"][-1]["schema_error"]
-        assert result["results"][-1]["attempts"] == 3
 
 
 
@@ -2115,7 +2120,6 @@ def test_repeated_commit_rejection_stops_without_pristine_escape(tmp_path, monke
     res = run_session(tmp_path, "a USB-powered LED", ["intent"], client=client)
     last = res["results"][-1]
     assert last["failure_kind"] == "commit_rejected"
-    assert last["attempts"] == 2
     assert len(client.calls) == 2
     assert {call["model"] for call in client.calls} == {client.s.model}
 
@@ -2330,7 +2334,6 @@ def test_work_unit_repeated_signature_stops_after_one_aggregate_repair(
     assert result["commit_ok"] is False
     assert result["failure_kind"] == "commit_rejected"
     assert result["aggregate_repair_rounds"] == 1
-    assert result["attempts"] == 2
     assert len(client.calls) == 2
 
 
@@ -2348,7 +2351,6 @@ def test_work_unit_same_gate_continues_when_candidate_changes(
     )
     assert result["commit_ok"] is True
     assert result["aggregate_repair_rounds"] == 2
-    assert result["attempts"] == 3
     assert len(client.calls) == 3
 
 
@@ -2365,7 +2367,6 @@ def test_work_unit_changed_signatures_get_third_aggregate_repair(
     )
     assert result["commit_ok"] is True
     assert result["aggregate_repair_rounds"] == 3
-    assert result["attempts"] == 4
     assert len(client.calls) == 4
 
 
@@ -2409,7 +2410,6 @@ def test_work_unit_commit_process_failure_has_no_followup_call(tmp_path, monkeyp
         max_retries=99,
     )
     assert result["failure_kind"] == "commit_process_failed"
-    assert result["attempts"] == 1
     assert len(client.calls) == 1
 
 
@@ -2540,7 +2540,6 @@ def test_provider_failure_is_terminal_and_not_sent_through_json_recovery(tmp_pat
     assert res["status"] == "failed"
     last = res["results"][-1]
     assert last["failure_kind"] == "provider_request_rejected"
-    assert last["attempts"] == 1
     assert client.calls == 1  # terminal: NO serialization retry, NO re-parse
 
 
@@ -2621,7 +2620,11 @@ def test_review_candidate_captures_forensics_without_committing(tmp_path):
     assert result["debug_context"]["base_messages"][1]["role"] == "user"
     assert result["debug_context"]["response_schema"]
     assert result["debug_context"]["response_format"]
-    assert [event["kind"] for event in events][-1] == "candidate_review"
+    assert events[-2]["kind"] == "candidate_review"
+    assert events[-1]["kind"] == "stage_usage"
+    assert events[-1]["status"] == "awaiting_review"
+    assert events[-1]["stage_drive_id"] == result["stage_drive_id"]
+    assert events[-1]["first_draft_accepted"] is None
     assert not state_path.exists()
 
 
@@ -3862,7 +3865,6 @@ def test_ladder_stock_spends_serialization_then_one_terminal_clean_slate(tmp_pat
     # 3 calls: draft, dedicated serialization, one clean-slate escape whose
     # rejection is terminal by policy whatever the nominal budget allows.
     assert _rungs(client) == ["normal", "serialization", "normal"]
-    assert result["results"][-1]["attempts"] == 3
     assert result["results"][-1]["failure_kind"] == "invalid_json"
 
 
@@ -3871,7 +3873,6 @@ def test_ladder_no_serialization_spends_only_preserving_corrections(tmp_path):
     result = run_session(tmp_path, "a USB-powered LED", ["intent"], client=client)
     assert _rungs(client) == ["normal", "normal", "normal"]
     assert all(call["reasoning"] == {"enabled": False} for call in client.calls[1:])
-    assert result["results"][-1]["attempts"] == 3
     assert result["results"][-1]["failure_kind"] == "invalid_json"
 
 
@@ -4089,7 +4090,7 @@ def test_unstated_dc_input_gets_a_defaulted_screw_terminal(tmp_path):
     assert slot["assumptions"] == [
         "Power input: 2-position screw terminal for the 18 V DC supply (defaulted)"
     ]
-    assert result["attempts"] == 1  # the bound count and the completed entry need no repair
+    assert len(client.calls) == 1  # the bound count and the completed entry need no repair
     assert result["diagnostics"] == []
 
 
@@ -4221,7 +4222,6 @@ def test_architecture_audit_shares_call_budget_and_fails_when_exhausted(tmp_path
         client, "architecture", "a header breakout", tmp_path / ".kicraft" / "state.json", tmp_path
     )
     assert result["failure_kind"] == "provider_call_budget_exhausted"
-    assert result["attempts"] == 4
     assert len(client.calls) == 4
     assert not audited
 
@@ -4252,7 +4252,6 @@ def test_architecture_actual_audit_calls_share_four_call_budget(tmp_path, monkey
         client, "architecture", "a header breakout", tmp_path / ".kicraft" / "state.json", tmp_path
     )
     assert result["failure_kind"] == "contract_rejected"
-    assert result["attempts"] == 4
     assert len(client.calls) == 4
     assert posts == []
 
@@ -4279,7 +4278,7 @@ def test_audit_receives_original_draft_after_normal_or_serialization(
         tmp_path, review_before_commit=True,
     )
     assert result["needs_review"]
-    assert result["attempts"] == len(replies) + 1
+    assert len(client.calls) == len(replies)
     assert seen == [draft]
 
 
@@ -4311,7 +4310,7 @@ def test_semantic_repair_audits_its_own_parsed_answer_and_keeps_full_findings(
         tmp_path, review_before_commit=True,
     )
     assert result["needs_review"]
-    assert result["attempts"] == 4
+    assert len(client.calls) == 2
     assert seen == [first, second]
     correction = client.calls[1]["messages"]
     assert any(m["role"] == "assistant" and json.loads(m["content"]) == first for m in correction)
@@ -4342,7 +4341,7 @@ def test_denied_fourth_answer_audit_keeps_current_semantic_diagnostics(tmp_path,
         client, "architecture", "a header breakout", tmp_path / ".kicraft" / "state.json", tmp_path
     )
     assert result["failure_kind"] == "provider_call_budget_exhausted"
-    assert result["attempts"] == len(client.calls) == 4
+    assert len(client.calls) == 4
     assert seen == []
     assert result["diagnostics"][0]["code"] == "fourth_answer_fault"
     assert result["diagnostics"][0]["evidence"] == ["fourth-value"]
@@ -4371,7 +4370,6 @@ def test_semantic_repair_fourth_answer_keeps_construction_refusal(tmp_path, monk
         client, "architecture", "a header breakout", tmp_path / ".kicraft" / "state.json", tmp_path
     )
     assert result["failure_kind"] == "contract_rejected"
-    assert result["attempts"] == 4
     assert len(client.calls) == 3
     assert "fourth_ghost" in json.dumps(result["diagnostic"])
 
@@ -4451,7 +4449,7 @@ def test_native_construction_failure_stops_without_provider_retry(tmp_path, monk
     assert result["commit_ok"] is False
     assert result["failure_kind"] == "stage_contract_failed"
     assert "native construction defect" in result["error"]
-    assert result["attempts"] == 0
+    assert result["drafts"] == 0 and result["provider_ok"] is None
     assert client.calls == []
 
 
@@ -4479,7 +4477,6 @@ def test_explicit_revision_uses_authored_path_not_native(tmp_path, monkeypatch):
         instruction="Add a second button", max_retries=0, review_before_commit=True,
     )
     assert result["commit_ok"] is False
-    assert result["attempts"] == 1
     assert len(client.calls) == 1
 
 
@@ -4505,7 +4502,7 @@ def test_preparation_failure_precedes_native_construction(tmp_path, monkeypatch)
     )
     assert result["failure_kind"] == "stage_prep_failed"
     assert "prep refused" in result["error"]
-    assert result["attempts"] == 0
+    assert result["execution_source"] == "not_started"
     assert client.calls == []
 
 
@@ -4545,7 +4542,7 @@ def test_supported_native_stages_pass_through_review_without_provider(tmp_path, 
         review_before_commit=True, progress=events.append,
     )
     assert spec["needs_review"] is True, spec
-    assert spec["attempts"] == 0
+    assert spec["drafts"] == 0 and spec["execution_source"] == "deterministic"
     assert {row["original_obligation_id"] for row in spec["slot"]["obligations"]} == {
         row["original_obligation_id"] for row in intent["obligations"]
     }
@@ -4555,7 +4552,7 @@ def test_supported_native_stages_pass_through_review_without_provider(tmp_path, 
         review_before_commit=True, progress=events.append,
     )
     assert architecture["needs_review"] is True, architecture
-    assert architecture["attempts"] == 0
+    assert architecture["drafts"] == 0 and architecture["first_draft_accepted"] is None
     assert architecture["slot"]["requirements"]
     assert client.calls == []
     assert [event["stage"] for event in events if event["kind"] == "candidate_decoded"] == [
@@ -4578,7 +4575,223 @@ def test_supported_native_stages_pass_through_review_without_provider(tmp_path, 
     )
     assert refused["commit_ok"] is False
     assert refused["failure_kind"] == "commit_rejected"
-    assert refused["attempts"] == 0
+    assert refused["drafts"] == 0 and refused["provider_ok"] is None
     assert refused["commit"]["errors"] == ["electrical contract refused"]
     assert len(committed) == 1 and committed[0][0] == "functional_spec"
     assert client.calls == []
+
+
+def test_nested_usb_compiler_diagnostic_stops_before_another_call(tmp_path, monkeypatch):
+    from kicraft.server.stage_contracts import StageSchemaError
+
+    finding = {
+        "code": "usb_contract_compiler_invariant",
+        "message": "Owned contact U1.24 does not match USB_DP",
+        "usb_context": {
+            "instance": "core", "positive_net": "USB_DP",
+            "endpoints": [{"ref": "U1", "pin": "24"}],
+        },
+    }
+    nested = {
+        "code": "constructed_circuit_invalid",
+        "message": "Constructed circuit did not match",
+        "findings": [finding],
+    }
+
+    def refuse(*_args, **_kwargs):
+        raise StageSchemaError(nested["message"], diagnostic=nested)
+
+    monkeypatch.setattr(stage_driver_mod, "_normalize_stage_response", refuse)
+    client = _ladder_client([_bad_reply("{}")], enable_name_reconciliation=False)
+    result = stage_driver_mod.drive_stage(
+        client, "architecture", "USB device", tmp_path / "state.json", tmp_path,
+    )
+    assert len(client.calls) == 1
+    assert not result["commit_ok"]
+    assert result["failure_kind"] == finding["code"]
+    state = json.loads((tmp_path / "state.json").read_text())
+    status = state["stage_status"]["architecture"]
+    members = [member for row in status["diagnostics"]
+               for member in stage_driver_mod._diagnostic_member_rows(row)]
+    assert any(row.get("usb_context") == finding["usb_context"] for row in members)
+
+
+@pytest.fixture
+def ezbqfy():
+    path = Path(__file__).parent / "fixtures/stage_reliability/kc_ezbqfy_architecture.json"
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _ezbqfy_drafts(fixture):
+    from copy import deepcopy
+
+    first = fixture["architecture_draft"]
+    drafts = [deepcopy(first)]
+    for delta in fixture["draft_deltas"]:
+        draft = deepcopy(first)
+        amplifier = draft["requirements"][2]
+        amplifier["id"] = delta["conditioner_id"]
+        amplifier["exact_part"] = delta["conditioner_exact_part"]
+        draft["signals"][0]["from"] = f"{amplifier['id']}.analog_out_1"
+        draft["requirements"][3]["ties"].update(delta["added_header_ties"])
+        drafts.append(draft)
+    return drafts
+
+
+def _ezbqfy_buck(draft):
+    from copy import deepcopy
+
+    corrected = deepcopy(draft)
+    regulator = next(row for row in corrected["requirements"] if row["id"] == "regulator")
+    regulator.update(family="ap63205-5v", exact_part="AP63205WU-7")
+    del regulator["declared_ports"]
+    corrected["topologies"]["POWER"] = "Reviewed 24 V DC to fixed 5 V buck conversion"
+    corrected["assumptions"] = [
+        next(row for row in corrected["assumptions"] if "pin 1" in row),
+        "The 24 V input feeds the AP63205WU-7 5 V buck (defaulted)",
+    ]
+    return corrected
+
+
+def _ezbqfy_session(workspace, fixture, spec, drafts):
+    path = workspace / ".kicraft" / "state.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({
+        "project_stem": "AMBIENT_LIGHT",
+        "intent": fixture["intent"],
+        "functional_spec": spec,
+    }), encoding="utf-8")
+    client = _ScriptedClient([_bad_reply(json.dumps(draft)) for draft in drafts])
+    client.s = Settings(api_key="test", enable_name_reconciliation=False)
+    result = run_session(workspace, fixture["brief"], ["architecture"], client=client)
+    return result, client.calls, json.loads(path.read_text(encoding="utf-8"))
+
+
+def test_ezbqfy_historical_drafts_cannot_commit(ezbqfy, tmp_path):
+    from kicraft.server.stage_contracts import StageSchemaError, _normalize_stage_response
+
+    upstream = {key: ezbqfy[key] for key in ("intent", "functional_spec")}
+    drafts = _ezbqfy_drafts(ezbqfy)
+    for index, draft in enumerate(drafts):
+        with pytest.raises(StageSchemaError) as rejected:
+            _normalize_stage_response("architecture", draft, upstream)
+        expected = "unsupported_lowerer_contract" if index == 2 else "architecture_supply_exceeds_part_rating"
+        assert expected in stage_driver_mod._diagnostic_codes(rejected.value.diagnostic)
+
+    # Repairing only the converter cannot satisfy the two directed edges in the committed spec.
+    power_only = _ezbqfy_buck(drafts[0])
+    result, calls, state = _ezbqfy_session(
+        tmp_path, ezbqfy, upstream["functional_spec"], [drafts[0], drafts[2], power_only, power_only],
+    )
+    assert result["status"] == "failed"
+    assert state.get("architecture") is None
+    assert state["functional_spec"]["connections"] == upstream["functional_spec"]["connections"]
+    assert len(calls) == 4
+    power_repair, identity_repair, ingress_repair = (
+        calls[index]["messages"][-1]["content"] for index in (1, 2, 3)
+    )
+    assert "architecture_supply_exceeds_part_rating" in power_repair
+    assert "ap63205-5v@2" in power_repair and "AP63205WU-7" in power_repair
+    assert "remove the old device's declared_ports" in power_repair
+    assert "Set exact_part to 'MCP6002-I/SN'" in identity_repair
+    assert "parameters.amplifier_exact_part" in identity_repair
+    assert "HEADER_INTERFACE" in ingress_repair and "AMBIENT_LIGHT_AMPLIFIER" in ingress_repair
+    assert "has no reviewed external analog ingress" in ingress_repair
+    assert "revise the upstream functional spec" in ingress_repair
+
+
+def _assert_ezbqfy_pin_topology(bom, project_root):
+    from math import hypot
+
+    import pcbnew
+
+    from kicraft.design.synthesis.footprint_library import load_footprint
+
+    def part(mpn):
+        group, = [row for row in bom.parts if (row.mpn or "").casefold() == mpn.casefold()]
+        return group
+
+    def lowered(role):
+        group, = [row for row in bom.parts if row.lowering_role == role]
+        return group
+
+    terminal = part("WJ126V-5.0-02P-14-00A")
+    buck = part("AP63205WU-7")
+    amplifier = part("MCP6002-I/SN")
+    sensor = part("TEMT6000X01")
+    trim = part("3296W-1-103LF")
+    header = part("PM254V-11-08-H85")
+    inductor, = [row for row in bom.parts if row.recipe_role == "inductor"]
+    net_of = {
+        (endpoint.ref, endpoint.pin): net.net_name
+        for net in bom.connections for endpoint in net.endpoints
+    }
+
+    def pin(group, number):
+        return net_of[group.ref, str(number)]
+
+    assert {pad for ref, pad in net_of if ref == terminal.ref} == {"1", "2"}
+    assert pin(terminal, 1) == pin(buck, 2) == pin(buck, 3) == "+24V"
+    assert pin(terminal, 2) == pin(buck, 4) == pin(amplifier, 4) == pin(header, 3) == "GND"
+    assert pin(buck, 5) == pin(inductor, 1)
+    assert pin(buck, 5) not in {"+24V", "+5V", "GND"}
+    assert pin(inductor, 2) == pin(buck, 1) == pin(amplifier, 8) == pin(header, 2) == "+5V"
+    assert "+24V" not in {net for (ref, _), net in net_of.items()
+                          if ref in {amplifier.ref, header.ref}}
+    assert pin(sensor, 1) == "+5V"
+    load, top, bottom = (lowered(role) for role in ("emitter_load", "divider_top", "divider_bottom"))
+    assert pin(sensor, 2) == pin(load, 1) == pin(top, 1)
+    assert pin(load, 2) == pin(trim, 1) != "GND"
+    assert pin(trim, 2) == pin(trim, 3) == pin(bottom, 2) == "GND"
+    assert pin(top, 2) == pin(bottom, 1) == pin(amplifier, 3)
+    assert pin(amplifier, 1) == pin(amplifier, 2) == pin(header, 1) == "AMPLIFIED_LIGHT"
+    assert pin(amplifier, 5) == "GND"
+    assert pin(amplifier, 6) == pin(amplifier, 7)
+    assert pin(amplifier, 7) not in {"+24V", "+5V", "GND", "AMPLIFIED_LIGHT"}
+    assert {pad for ref, pad in net_of if ref == header.ref} == {"1", "2", "3"}
+    assert sorted(nc.pin for nc in bom.no_connect_pins if nc.ref == header.ref) == list("45678")
+    footprint, _ = load_footprint(pcbnew, *header.footprint.split(":"), project_root=project_root)
+    pads = sorted(footprint.Pads(), key=lambda pad: int(pad.GetNumber()))
+    assert [pad.GetNumber() for pad in pads] == list("12345678")
+    positions = [pad.GetPosition() for pad in pads]
+    assert sorted((len({pos.x for pos in positions}), len({pos.y for pos in positions}))) == [1, 8]
+    spacing = [hypot(pcbnew.ToMM(b.x - a.x), pcbnew.ToMM(b.y - a.y))
+               for a, b in zip(positions, positions[1:])]
+    assert spacing == pytest.approx([2.54] * 7)
+
+
+def test_ezbqfy_corrected_upstream_commits_the_reviewed_circuit(ezbqfy, tmp_path):
+    from copy import deepcopy
+
+    from kicraft.design.models import Architecture, BOM
+    from kicraft.design.synthesis.validation import check_composed_wiring
+    from kicraft.server.stage_work_units import probe_architecture_construction
+
+    spec = deepcopy(ezbqfy["functional_spec"])
+    header, = [block for block in spec["blocks"] if block["name"] == "HEADER_INTERFACE"]
+    header["purpose"] = "Expose the conditioned output through the eight-contact 0.1 inch header."
+    ingress, = [row for row in spec["connections"]
+                if (row["from_block"], row["to_block"]) == ("HEADER_INTERFACE", "AMBIENT_LIGHT_AMPLIFIER")]
+    spec["connections"].remove(ingress)
+    default, = [index for index, value in enumerate(spec["assumptions"]) if value.startswith("The header")]
+    spec["assumptions"][default] = "One on-board light sensor feeds the amplifier (defaulted)"
+    first = _ezbqfy_drafts(ezbqfy)[0]
+    result, calls, committed = _ezbqfy_session(
+        tmp_path, ezbqfy, spec, [first, _ezbqfy_buck(first)],
+    )
+    assert result["status"] == "ok", result["results"][-1]
+    assert 1 < len(calls) <= 4
+    assert committed["functional_spec"]["connections"] == spec["connections"]
+    assert committed["functional_spec"]["assumptions"] == spec["assumptions"]
+    architecture = Architecture.model_validate(committed["architecture"])
+    expected = {row["original_obligation_id"]: row for row in ezbqfy["intent"]["obligations"]}
+    assert {row.original_obligation_id: row.model_dump(exclude_none=True)
+            for row in architecture.obligations} == expected
+    assert architecture.rail_voltages["+24V"] == 24
+    assert architecture.rail_voltages["+5V"] == 5
+    assert [selection.recipe for selection in architecture.recipe_selections] == ["ap63205-5v@2"]
+    construction = probe_architecture_construction(committed)
+    assert construction is not None
+    bom = BOM.model_validate(construction)
+    assert not [check for check in check_composed_wiring(architecture, bom) if not check.ok]
+    _assert_ezbqfy_pin_topology(bom, tmp_path)

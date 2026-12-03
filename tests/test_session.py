@@ -12,6 +12,7 @@ import pytest
 
 
 from kicraft.server.session import (
+    commit_slot,
     downstream_stages,
     null_downstream,
     read_state,
@@ -24,6 +25,18 @@ from kicraft.server.session import (
 def _write_state(ws: Path, data: dict) -> None:
     (ws / ".kicraft").mkdir(parents=True, exist_ok=True)
     (ws / ".kicraft" / "state.json").write_text(json.dumps(data), encoding="utf-8")
+
+
+def test_commit_slot_stamps_manual_zero_provider_snapshot(tmp_path):
+    ok, result = commit_slot(tmp_path, "intent", {"goal": "Status LED board"})
+    assert ok, result
+    status = read_state(tmp_path)["stage_status"]["intent"]
+    assert status["ok"] and status["execution_source"] == "manual"
+    assert status["stage_drive_id"] == result["stage_drive_id"]
+    assert status["drafts"] == status["repair_attempts"] == status["audit_calls"] == 0
+    assert status["cost_usd"] == status["uncertain_exposure_usd"] == 0
+    assert status["provider_ok"] is None and status["first_draft_accepted"] is None
+    assert "attempts" not in status
 
 
 # ---- remaining_stages (resume math) ---------------------------------------

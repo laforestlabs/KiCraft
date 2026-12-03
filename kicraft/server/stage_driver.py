@@ -19,6 +19,7 @@ from .stage_pipeline import (
     run_pipeline,
 )
 from .stage_runtime import drive_stage
+from .stage_meter import StageMeterSnapshot
 from .stage_state_io import commit_stage, stamp_stage_status
 
 __all__ = [
@@ -277,11 +278,11 @@ def _cmd_debug_draft(args) -> int:
             auto_default_questions=True,
         )
     except Exception as exc:  # provider/config/runtime failures become durable evidence
+        usage = next((event for event in reversed(events) if event.get("kind") == "stage_usage"), {})
         result = {
             "stage": args.stage,
             "commit_ok": False,
-            "cost_usd": 0.0,
-            "attempts": 0,
+            **{key: usage[key] for key in StageMeterSnapshot.__annotations__ if key in usage},
             "error": f"{type(exc).__name__}: {exc}",
         }
 
@@ -379,6 +380,8 @@ def _cmd_debug_commit(args) -> int:
         )
         return 1
 
+    measurement = {key: result[key] for key in StageMeterSnapshot.__annotations__
+                   if key in result and key not in {"cost_usd", "provider_ok"}}
     stamp_stage_status(
         state_path,
         args.stage,
@@ -393,14 +396,13 @@ def _cmd_debug_commit(args) -> int:
         schema_ok=result.get("schema_ok"),
         semantic_clean=result.get("semantic_clean"),
         repair_required=result.get("repair_required", False),
-        # The debug path must record the same repair provenance the commit path does
-        # (stage_runtime.finalize_stage). Without these, an accepted candidate that came
-        # from a semantic-repair round was stamped repair_attempted/adopted false next to
-        # attempts=2 (dry run of Surprise-me seed 37, 2026-09-24).
+        # Explicit debug acceptance retains the measured drafting activity; it is
+        # not an automatic first-draft acceptance.
         repair_attempted=result.get("repair_attempted", False),
         repair_adopted=result.get("repair_adopted", False),
         fab_safe=result.get("fab_safe"),
         diagnostics=result.get("diagnostics") or [],
+        **measurement,
     )
     accepted_sha256 = _state_sha256(state_path)
     artifact["status"] = "accepted"

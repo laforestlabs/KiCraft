@@ -22,8 +22,8 @@ Two facts about the archive shape the design (verified 2026-09-26):
 The replay is a *proxy* for the live path, and says so: it re-runs the checks over
 the committed candidate with the committed upstream slots, so it measures "would
 this shipped board be refused by today's wording check", not "did this exact
-diagnostic fire during the run". Repair rounds and attempts are read straight from
-``stage_status``, so the KPI baseline is exact even where the candidate is not.
+diagnostic fire during the run". The operational baseline uses archived
+``stage_status``; legacy generic attempts are not counted as design drafts.
 """
 
 from __future__ import annotations
@@ -35,6 +35,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
+from kicraft.cli.web_cost_report import STAGE_YIELD_FIELDS
 from kicraft.design.stage_semantics import diagnose_stage
 
 #: Stages whose candidate is a durable ``ConversationState`` slot. ``wiring`` is
@@ -57,6 +58,11 @@ class StageOutcome:
     repair_attempted: bool | None
     rounds: int | None
     failure_kind: str | None
+    drafts: int | None = None
+    repair_attempts: int | None = None
+    provider_ok: bool | None = None
+    first_draft_accepted: bool | None = None
+    reader_contract_clean: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -135,6 +141,12 @@ def _stage_outcomes(doc: Mapping[str, Any]) -> tuple[StageOutcome, ...]:
                 ),
                 rounds=int(rounds) if isinstance(rounds, int) else None,
                 failure_kind=str(row.get("failure_kind")) if row.get("failure_kind") else None,
+                drafts=row.get("drafts") if row.get("stage_drive_id") else None,
+                repair_attempts=row.get("repair_attempts") if row.get("stage_drive_id") else None,
+                **{
+                    field: row.get(field) if row.get("stage_drive_id") else None
+                    for field in STAGE_YIELD_FIELDS
+                },
             )
         )
     return tuple(rows)
@@ -305,7 +317,7 @@ def aggregate(runs: Iterable[RunReplay]) -> dict:
     """The plan's Step-1 table plus the repair-round KPI baseline."""
     runs = list(runs)
     codes: dict[str, CodeStats] = {}
-    stage_totals: dict[str, dict[str, float]] = {}
+    stage_totals: dict[str, dict] = {}
     replayed_runs = 0
     for run in runs:
         if run.error or not run.replayed_stages:
@@ -331,26 +343,51 @@ def aggregate(runs: Iterable[RunReplay]) -> dict:
             if len(stats.examples) < 5:
                 stats.examples.append((run.run_dir, hit.message[:240]))
         for row in run.stages:
-            if row.attempts is None:
+            if row.ok is None and row.drafts is None and row.attempts is None:
                 continue
             bucket = stage_totals.setdefault(
-                row.stage, {"runs": 0, "attempts": 0.0, "repair_attempted": 0, "failed": 0}
+                row.stage,
+                {
+                    "runs": 0,
+                    "legacy_runs": 0,
+                    "legacy_attempts_total": 0,
+                    "repair_attempted_runs": 0,
+                    "metered_runs": 0,
+                    "drafts": None,
+                    "repair_attempts": None,
+                    "terminal_runs": 0,
+                    "failed_runs": 0,
+                    **{
+                        field: {"numerator": 0, "denominator": 0}
+                        for field in STAGE_YIELD_FIELDS
+                    },
+                },
             )
             bucket["runs"] += 1
-            bucket["attempts"] += row.attempts
-            if row.repair_attempted:
-                bucket["repair_attempted"] += 1
-            if row.ok is False:
-                bucket["failed"] += 1
-    kpi = {
-        stage: {
-            "runs": int(bucket["runs"]),
-            "mean_attempts": round(bucket["attempts"] / bucket["runs"], 3) if bucket["runs"] else 0.0,
-            "repair_attempted_runs": int(bucket["repair_attempted"]),
-            "failed_runs": int(bucket["failed"]),
-        }
-        for stage, bucket in sorted(stage_totals.items())
-    }
+            if row.drafts is not None:
+                bucket["metered_runs"] += 1
+                bucket["drafts"] = (bucket["drafts"] or 0) + row.drafts
+                if row.repair_attempts is not None:
+                    bucket["repair_attempts"] = (bucket["repair_attempts"] or 0) + row.repair_attempts
+            elif row.attempts is not None:
+                bucket["legacy_runs"] += 1
+                bucket["legacy_attempts_total"] += row.attempts
+                bucket["repair_attempted_runs"] += int(row.repair_attempted is True)
+            if row.ok is not None:
+                bucket["terminal_runs"] += 1
+                bucket["failed_runs"] += int(row.ok is False)
+            for field in STAGE_YIELD_FIELDS:
+                value = getattr(row, field)
+                if isinstance(value, bool):
+                    bucket[field]["numerator"] += int(value)
+                    bucket[field]["denominator"] += 1
+    kpi = {}
+    for stage, bucket in sorted(stage_totals.items()):
+        legacy_total = bucket.pop("legacy_attempts_total")
+        bucket["mean_attempts"] = (
+            round(legacy_total / bucket["legacy_runs"], 3) if bucket["legacy_runs"] else None
+        )
+        kpi[stage] = bucket
     return {
         "runs_total": len(runs),
         "runs_replayed": replayed_runs,
@@ -379,11 +416,18 @@ def render_table(report: Mapping[str, Any], *, limit: int = 40) -> str:
             f"{row['fires']:6d} {row['fires_on_committed']:13d} {row['runs_firing']:5d}"
         )
     lines.append("")
-    lines.append("stage             runs   mean-attempts  repair-attempted  failed")
+    lines.append("stage             runs  drafts  repairs  first accepted  fail/terminal  legacy mean attempts")
     for stage, row in report["kpi"].items():
+        first = row["first_draft_accepted"]
+        accepted = f"{first['numerator']}/{first['denominator']}" if first["denominator"] else "-"
+        legacy_mean = row["mean_attempts"]
+        legacy = f"{legacy_mean:.3f} (n={row['legacy_runs']})" if legacy_mean is not None else "-"
+        failure = f"{row['failed_runs']}/{row['terminal_runs']}"
         lines.append(
-            f"{stage:16.16} {row['runs']:5d} {row['mean_attempts']:14.3f} "
-            f"{row['repair_attempted_runs']:17d} {row['failed_runs']:7d}"
+            f"{stage:16.16} {row['runs']:5d} "
+            f"{str(row['drafts'] if row['drafts'] is not None else '-'):>7} "
+            f"{str(row['repair_attempts'] if row['repair_attempts'] is not None else '-'):>8} "
+            f"{accepted:>15} {failure:>14}  {legacy}"
         )
     return "\n".join(lines)
 

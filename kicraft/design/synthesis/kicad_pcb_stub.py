@@ -98,6 +98,7 @@ def write_empty_pcb(
     project_root: Path | None = None,
     stock_dir: Path = DEFAULT_KICAD_FOOTPRINT_DIR,
     copper_layers: int = DEFAULT_COPPER_LAYERS,
+    usb_stack_profile: str | None = None,
 ) -> Path:
     """Create `<project_stem>.kicad_pcb`.
 
@@ -113,10 +114,23 @@ def write_empty_pcb(
 
     out = project_dir / f"{project_stem}.kicad_pcb"
 
+    def save_seed(board) -> None:
+        from kicraft.pcb_layers import USB_FOUR_LAYER_PROFILE, stamp_usb_four_layer_stack
+
+        if usb_stack_profile is not None and (usb_stack_profile != USB_FOUR_LAYER_PROFILE or copper_layers != 4):
+            raise ValueError("unsupported native USB review stack")
+        if usb_stack_profile:
+            from kicraft.autoplacer.hardware.keepout_extract import review_esp_antenna_keepout
+
+            review_esp_antenna_keepout(board, extend=True)
+        board.Save(str(out))
+        if usb_stack_profile:
+            stamp_usb_four_layer_stack(out)
+
     if bom is None or not bom.connections:
         board = pcbnew.NewBoard(str(out))
         _apply_copper_layers(pcbnew, board, copper_layers)
-        board.Save(str(out))
+        save_seed(board)
         return out
 
     board = pcbnew.NewBoard(str(out))
@@ -196,7 +210,7 @@ def write_empty_pcb(
 
     _draw_board_outline(pcbnew, board, fps_by_ref.values())
 
-    board.Save(str(out))
+    save_seed(board)
     return out
 
 

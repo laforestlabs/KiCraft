@@ -14,10 +14,13 @@ from pathlib import Path
 
 from kicraft.build_outcome import REVIEW_REQUIRED_RC
 from kicraft.cli.web_cost_report import (
+    STAGE_METRIC_FIELDS,
+    STAGE_YIELD_FIELDS,
     load_rows,
     load_stage_attempts,
     load_stage_runs,
     summarize_stage_attempts,
+    summarize_stage_runs,
 )
 from kicraft.design.models import Architecture, BOM
 from kicraft.design.synthesis.validation import (
@@ -521,7 +524,7 @@ def _classify(record: dict, state: dict, events: list[dict]) -> tuple[str, str |
 
 
 def _stage_analysis(
-    stage: str, events: list[dict], spend: list[dict], stage_rows: list[dict]
+    stage: str, events: list[dict], spend: list[dict], stage_rows: list[dict], status: dict
 ) -> dict:
     stage_events = [event for event in events if event.get("stage") == stage]
     calls = [
@@ -531,6 +534,15 @@ def _stage_analysis(
         == stage
     ]
     resources = [row for row in stage_rows if row.get("stage") == stage]
+    latest = resources[-1] if resources else status
+    metered = bool(latest.get("stage_drive_id"))
+    drive_totals = summarize_stage_runs(resources).get(stage, {})
+    outcome = latest.get("ok") if metered else status.get("ok", latest.get("ok"))
+    if outcome is None and not metered:
+        outcome = next(
+            (event.get("ok") for event in reversed(stage_events) if event.get("kind") == "stage_done"),
+            None,
+        )
     meta = [row.get("meta") or {} for row in calls]
     modes = Counter()
     for item in meta:
@@ -544,19 +556,16 @@ def _stage_analysis(
             modes["normal"] += 1
     reasoning_chars = sum(int(item.get("reasoning_chars") or 0) for item in meta)
     return {
-        "status": (
-            "ok"
-            if any(event.get("kind") == "stage_done" and event.get("ok") for event in stage_events)
-            else (
-                "failed"
-                if any(
-                    event.get("kind") == "stage_done" and event.get("ok") is False
-                    for event in stage_events
-                )
-                else "not_run"
-            )
+        "status": "ok" if outcome is True else "failed" if outcome is False else "not_run",
+        "ok": outcome,
+        "semantic_clean": status.get("semantic_clean"),
+        "diagnostics": status.get("diagnostics") or [],
+        **{field: latest.get(field) for field in STAGE_METRIC_FIELDS},
+        "drive_resources": drive_totals,
+        "attempts": (
+            max((row["attempts"] for row in resources if row.get("attempts") is not None), default=None)
+            if not metered else None
         ),
-        "attempts": max((row.get("attempts") or 0 for row in resources), default=0),
         "billed_provider_calls": len(calls),
         "call_modes": dict(sorted(modes.items())),
         "response_policy_names": sorted(
@@ -583,7 +592,9 @@ def _stage_analysis(
             "reasoning_chars": reasoning_chars,
             "cache": sum(int(row.get("cached_tokens") or 0) for row in calls),
         },
-        "cost_usd": round(sum(float(row.get("cost_usd") or 0.0) for row in calls), 6),
+        "cost_usd": sum(float(row.get("cost_usd") or 0.0) for row in (
+            resources if resources and all(row.get("stage_drive_id") for row in resources) else calls
+        )),
         "wall_s": round(sum(float(row.get("wall_s") or 0.0) for row in resources), 3),
         "cpu_s": round(sum(float(row.get("cpu_s") or 0.0) for row in resources), 3),
         "rounds": sum(int(row.get("rounds") or 0) for row in resources),
@@ -709,12 +720,17 @@ def _wiring_analysis(events: list[dict], stages: dict) -> dict:
     clean_slate = [event for event in decoded if event.get("clean_slate")]
     no_progress = any(row["progress"] == "no_progress" for row in progression) and bool(clean_slate)
     families = Counter(_family(row["gates"]) for row in progression)
+    usage = stages.get("wiring", {})
+    usage = usage.get("drive_resources") or usage
     return {
         "first_call_outcome": (
             "decoded" if decoded else ("rejected_or_unparseable" if signatures else "not_run")
         ),
-        "full_calls": len(decoded),
-        "correction_calls": max(0, len(decoded) - 1),
+        "full_calls": usage["drafts"] if usage.get("drafts") is not None else len(decoded),
+        "correction_calls": (
+            usage["repair_attempts"] if usage.get("repair_attempts") is not None
+            else max(0, len(decoded) - 1)
+        ),
         "ordered_rejection_signatures": progression,
         "families": dict(sorted(families.items())),
         "clean_slate_transitions": len(clean_slate),
@@ -792,7 +808,11 @@ def _one_run(batch: Path, record: dict, spend: list[dict], stage_rows: list[dict
     state = _read_json(rundir / ".kicraft" / "state.json")
     events = list(_stream_events(rundir / "events.jsonl"))
     classification, failed_stage, failure_kind = _classify(record, state, events)
-    stages = {stage: _stage_analysis(stage, events, spend, stage_rows) for stage in STAGES}
+    statuses = state.get("stage_status") or {}
+    stages = {
+        stage: _stage_analysis(stage, events, spend, stage_rows, statuses.get(stage) or {})
+        for stage in STAGES
+    }
     bom = _bom_analysis(state, events, stages)
     wiring = _wiring_analysis(events, stages)
     programming = _programming_analysis(state)
@@ -1313,25 +1333,28 @@ def _recommendation(verdict: str, stop_gates: list[dict]) -> str:
 def stage_reliability_metrics(attempt_rows: list[dict], stage_statuses: list[dict]) -> dict:
     """Aggregate availability and semantic outcomes with separate denominators."""
     by_stage: dict[str, dict] = {}
-    statuses_by_key = {
-        (str(row.get("run_id")), str(row.get("stage"))): row for row in stage_statuses
-    }
-    keys = set(statuses_by_key) | {
-        (str(row.get("run_id")), str(row.get("stage"))) for row in attempt_rows
-    }
-    for run_id, stage in sorted(keys):
-        status = statuses_by_key.get((run_id, stage), {})
-        attempts = [
-            row
-            for row in attempt_rows
-            if str(row.get("run_id")) == run_id
-            and str(row.get("stage")) == stage
-            and row.get("call_mode") != "deterministic_commit"
-        ]
+
+    def key(row):
+        return str(row.get("run_id")), str(row.get("stage")), str(row.get("stage_drive_id") or "")
+
+    statuses_by_key = {key(row): row for row in stage_statuses}
+    attempts_by_key = defaultdict(list)
+    for row in attempt_rows:
+        if row.get("call_mode") != "deterministic_commit":
+            attempts_by_key[key(row)].append(row)
+    for identity in sorted(statuses_by_key.keys() | attempts_by_key.keys()):
+        _, stage, drive_id = identity
+        status = statuses_by_key.get(identity, {})
+        attempts = attempts_by_key[identity]
         bucket = by_stage.setdefault(
             stage,
             {
                 "n": 0,
+                "provider_observed": 0,
+                **{
+                    field: {"numerator": 0, "denominator": 0}
+                    for field in STAGE_YIELD_FIELDS
+                },
                 "provider_completed": 0,
                 "schema_valid_first_pass": 0,
                 "commit_first_pass": 0,
@@ -1345,18 +1368,29 @@ def stage_reliability_metrics(attempt_rows: list[dict], stage_statuses: list[dic
             },
         )
         bucket["n"] += 1
-        first = min(attempts, key=lambda row: int(row.get("attempt") or 0)) if attempts else None
-        if first is None:
-            bucket["not_observable"] += 1
+        for field in STAGE_YIELD_FIELDS:
+            value = status.get(field)
+            if drive_id and isinstance(value, bool):
+                bucket[field]["numerator"] += int(value)
+                bucket[field]["denominator"] += 1
+        if drive_id:
+            availability = status.get("provider_ok")
         else:
-            outcome = str(first.get("outcome") or "")
-            if not outcome.startswith(("provider_", "transport_")):
-                bucket["provider_completed"] += 1
+            # Legacy trace outcomes still describe operational availability;
+            # they do not identify an accepted logical first draft.
+            first = min(attempts, key=lambda row: int(row.get("attempt") or 0)) if attempts else None
+            outcome = str(first.get("outcome") or "") if first else ""
+            availability = not outcome.startswith(("provider_", "transport_")) if outcome else None
             if outcome in {"candidate", "commit_rejected"}:
                 bucket["schema_valid_first_pass"] += 1
-            if outcome == "candidate":
-                bucket["commit_first_pass"] += 1
-            if outcome == "candidate" and not first.get("diagnostic_codes"):
+        if availability is None:
+            bucket["not_observable"] += 1
+        else:
+            bucket["provider_observed"] += 1
+            bucket["provider_completed"] += int(availability)
+        if status.get("first_draft_accepted") is True and drive_id:
+            bucket["commit_first_pass"] += 1
+            if status.get("semantic_clean") is True:
                 bucket["semantic_clean_first_pass"] += 1
         if status.get("semantic_clean") is True:
             bucket["semantic_clean_after_repair"] += 1
@@ -1502,11 +1536,19 @@ def analyze_batch(
     run_ids = {str(run["identity"].get("run_id")) for run in runs if run["identity"].get("run_id")}
     attempt_rows = [row for row in attempt_rows if str(row.get("run_id") or "") in run_ids]
     aggregates = _aggregates(runs)
+    metered = [
+        row for row in stage_rows if row.get("stage_drive_id") and str(row.get("run_id")) in run_ids
+    ]
+    last_drive_ids = {
+        (str(row["run_id"]), row["stage"], row["stage_drive_id"]) for row in metered
+    }
     reliability_statuses = [
-        {"run_id": run["identity"].get("run_id"), "stage": stage, **(data or {})}
+        {"run_id": run["identity"].get("run_id"), "stage": stage, **data}
         for run in runs
         for stage, data in (run.get("stages") or {}).items()
+        if (str(run["identity"].get("run_id")), stage, data.get("stage_drive_id")) not in last_drive_ids
     ]
+    reliability_statuses.extend(metered)
     reliability = stage_reliability_metrics(attempt_rows, reliability_statuses)
     preflight_cost = round(
         sum(float(row.get("cost_usd") or 0.0) for row in loaded.get("preflight_spend", [])),
@@ -1547,7 +1589,8 @@ def analyze_batch(
             for run in runs
             for stage in run["stages"].values()
             for event in (
-                stage.get("attempts", 0) > 1,
+                (stage.get("drive_resources", {}).get("repair_attempts") or 0) > 0
+                or (stage.get("repair_attempts") is None and (stage.get("attempts") or 0) > 1),
                 stage.get("call_modes", {}).get("serialization", 0) > 0,
             )
             if event

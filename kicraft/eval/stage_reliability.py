@@ -9,7 +9,7 @@ import json
 from collections import defaultdict
 from pathlib import Path
 
-from kicraft.cli.web_cost_report import load_stage_attempts
+from kicraft.cli.web_cost_report import STAGE_METRIC_FIELDS, STAGE_YIELD_FIELDS, load_stage_attempts
 from kicraft.design.recipes import recipe_summaries
 from kicraft.design.stage_semantics import DETECTOR_VERSION
 from kicraft.fsutil import atomic_write_text
@@ -45,9 +45,18 @@ def statistical_release_gate(
 ) -> dict:
     valid = [row for row in rows if row.get("valid", True)]
     n = len(valid)
-    provider_failures = sum(
-        str(row.get("failure_kind") or "").startswith(("provider_", "transport_")) for row in valid
-    )
+
+    def availability(row):
+        if row.get("stage_drive_id"):
+            return row.get("provider_ok")
+        return not str(row.get("failure_kind") or "").startswith(("provider_", "transport_"))
+
+    available = [value for row in valid if (value := availability(row)) is not None]
+    provider_failures = available.count(False)
+    yield_metrics = {}
+    for field in STAGE_YIELD_FIELDS:
+        measured = [row[field] for row in valid if isinstance(row.get(field), bool)]
+        yield_metrics[field] = {"numerator": measured.count(True), "denominator": len(measured)}
     commit_failures = sum(not row.get("commit_ok", False) for row in valid)
     semantic_failures = sum(row.get("semantic_clean") is not True for row in valid)
     unlogged = sum(bool(row.get("unlogged_defects")) for row in valid)
@@ -72,7 +81,7 @@ def statistical_release_gate(
     )
     gates = {
         "sample_size": n >= CLAIM_MINIMUM,
-        "provider_availability": provider_failures == 0,
+        "provider_availability": bool(available) and provider_failures == 0,
         "commit_availability": commit_failures == 0,
         "semantic_reliability": semantic_failures == 0,
         "corpus_expectations": unlogged == 0,
@@ -84,6 +93,11 @@ def statistical_release_gate(
     return {
         "n": n,
         "zero_failure_lower_bound": exact_zero_failure_lower_bound(n),
+        "provider_observed": len(available),
+        "provider_zero_failure_lower_bound": (
+            exact_zero_failure_lower_bound(len(available)) if available and not provider_failures else None
+        ),
+        **yield_metrics,
         "failures": {
             "provider": provider_failures,
             "commit": commit_failures,
@@ -202,17 +216,20 @@ def run_campaign(corpus_path: Path, output_dir: Path, *, client=None) -> dict:
         observed = {row.get("code") for row in status.get("diagnostics") or []}
         expected = set(case.get("expected_diagnostic_codes") or [])
         ledger_path = getattr(getattr(client, "guard", None), "path", None)
+        stage_drive_id = result.get("stage_drive_id")
         attempt_rows = []
         if ledger_path is not None:
             attempt_rows = [
                 row
                 for row in load_stage_attempts(ledger_path)
                 if row.get("run_id") == case_id and row.get("stage") == case["stage"]
+                and (not stage_drive_id or row.get("stage_drive_id") == stage_drive_id)
             ]
         completed[case_id] = {
             "id": case_id,
             "stage": case["stage"],
             "commit_ok": bool(result.get("commit_ok")),
+            **{field: result.get(field) for field in STAGE_METRIC_FIELDS},
             "failure_kind": result.get("failure_kind"),
             "semantic_clean": status.get("semantic_clean"),
             "diagnostic_codes": sorted(observed),
@@ -226,7 +243,13 @@ def run_campaign(corpus_path: Path, output_dir: Path, *, client=None) -> dict:
             "attempt_count": len(attempt_rows) if ledger_path is not None else None,
             "cost_usd": result.get("cost_usd"),
             "wall_s": result.get("wall_s"),
-            "valid": ledger_path is None or bool(attempt_rows),
+            "valid": (
+                ledger_path is None or bool(attempt_rows) or (
+                    bool(stage_drive_id) and not any(
+                        result.get(field) for field in ("drafts", "audit_calls", "reconciliation_calls")
+                    )
+                )
+            ),
         }
         _assert_redacted_results({case_id: completed[case_id]})
         spent = sum(float(row.get("cost_usd") or 0.0) for row in completed.values())

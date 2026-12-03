@@ -105,7 +105,6 @@ def test_position_warnings_count_numbered_physical_pads_not_unique_pin_names(mon
     assert cli_app._footprint_pad_numbers(switch, root) == {"1", "2"}
 
     monkeypatch.setattr(cli_app.jlcparts, "available", lambda: True)
-    monkeypatch.setattr(cli_app, "_load_library_parts", lambda _root: ([], []))
     monkeypatch.setattr(
         cli_app.jlcparts, "lookup",
         lambda cid: {"joints": {"C41349510": 61, "C221681": 4, "C12345": 5}[cid]},
@@ -197,13 +196,15 @@ def test_ambiguous_legacy_architecture_can_be_repaired_without_mutating_saved_st
     assert state_path.read_text() == original
 
 
-@pytest.mark.parametrize("recipe", [
-    "rp2040-minimal@1", "rp2040-minimal@2", "drv8833-dual-motor@1", "drv8833-dual-motor@2", "drv8833-dual-motor@3",
-    "esp32-c3-mini-1-minimal@1", "esp32-c3-mini-1-h4x-minimal@1",
-    "tps54331-adjustable@1", "tps54331-12v-1a@1",
+@pytest.mark.parametrize(("recipe", "resume_stage"), [
+    ("rp2040-minimal@1", "architecture"), ("rp2040-minimal@2", "architecture"),
+    ("drv8833-dual-motor@1", "bom"), ("drv8833-dual-motor@2", "bom"),
+    ("drv8833-dual-motor@3", "bom"), ("esp32-c3-mini-1-minimal@1", "bom"),
+    ("esp32-c3-mini-1-h4x-minimal@1", "bom"), ("tps54331-adjustable@1", "bom"),
+    ("tps54331-12v-1a@1", "bom"),
 ])
 @pytest.mark.parametrize("location", ["manifest", "part"])
-def test_wiring_rejects_old_recipe_graph_without_rewriting_state(tmp_path, capsys, recipe, location):
+def test_wiring_rejects_old_recipe_graph_without_rewriting_state(tmp_path, capsys, recipe, resume_stage, location):
     state = tmp_path / "state.json"
     bom = {"parts": [], "recipe_ownership": []}
     if location == "manifest":
@@ -219,7 +220,7 @@ def test_wiring_rejects_old_recipe_graph_without_rewriting_state(tmp_path, capsy
         "--no-archive", str(state),
     )
     assert rc == 3
-    assert result["reconcile_target"] == "bom"
+    assert result["reconcile_target"] == resume_stage
     assert "regenerate" in result["errors"][0]
     assert state.read_text() == original
 
@@ -983,6 +984,9 @@ def test_wiring_completion_marker_roundtrips_and_legacy_is_nullable():
 
 def test_stage_commit_bom_rejects_per_sheet_overflow(tmp_path, capsys, monkeypatch):
     import kicraft.design.cli_app as cli_app
+    from kicraft.local_work import COMMIT_PROGRESS_ENV, parse_commit_progress
+
+    monkeypatch.setenv(COMMIT_PROGRESS_ENV, "1")
 
     state_path = tmp_path / "state.json"
     state_path.write_text(
@@ -1016,15 +1020,16 @@ def test_stage_commit_bom_rejects_per_sheet_overflow(tmp_path, capsys, monkeypat
     monkeypatch.setattr(cli_app, "_unresolved_lcsc", fail_if_called)
     monkeypatch.setattr(cli_app, "_resolve_bom_mpn_sourcing", fail_if_called)
 
-    rc, payload = _run(
-        capsys,
-        "stage-commit",
-        "bom",
-        "--slot-file",
-        str(slot),
-        "--no-archive",
-        str(state_path),
-    )
+    rc = main(["stage-commit", "bom", "--slot-file", str(slot),
+               "--no-archive", str(state_path)])
+    captured = capsys.readouterr()
+    payload = json.loads(captured.out)
+    events = [event for line in captured.err.splitlines()
+              if (event := parse_commit_progress(line))]
+    assert [(e["step"], e["phase"]) for e in events] == [
+        ("bom_identity", "start"), ("bom_identity", "failed"),
+    ]
+    assert events[1]["elapsed_s"] >= 0
 
     assert rc == 3
     assert any("9.35 BOM emission bounds" in error for error in payload["errors"])
@@ -1336,18 +1341,31 @@ def test_stage_commit_bom_rejects_unresolvable_footprint(tmp_path, capsys):
 
 
 @_footprints_installed
-def test_stage_commit_bom_accepts_resolvable_footprints(tmp_path, capsys):
+@pytest.mark.parametrize("progress_enabled", [False, True])
+def test_stage_commit_bom_accepts_resolvable_footprints(
+    tmp_path, capsys, monkeypatch, progress_enabled,
+):
+    from kicraft.local_work import COMMIT_PROGRESS_ENV, parse_commit_progress
+
+    if progress_enabled:
+        monkeypatch.setenv(COMMIT_PROGRESS_ENV, "1")
+    else:
+        monkeypatch.delenv(COMMIT_PROGRESS_ENV, raising=False)
     state_path = _commit_chain_through_arch(tmp_path, capsys)
     bom_slot = _write_slot(tmp_path, "bom", _valid_bom())
-    rc, payload = _run(
-        capsys,
-        "stage-commit",
-        "bom",
-        "--slot-file",
-        str(bom_slot),
-        "--no-archive",
-        str(state_path),
+    rc = main(["stage-commit", "bom", "--slot-file", str(bom_slot),
+               "--no-archive", str(state_path)])
+    captured = capsys.readouterr()
+    payload = json.loads(captured.out)
+    events = [event for line in captured.err.splitlines()
+              if (event := parse_commit_progress(line))]
+    expected = (
+        [(step, phase) for step in ("bom_identity", "bom_sourcing", "bom_persist")
+         for phase in ("start", "done")]
+        if progress_enabled else []
     )
+    assert [(e["step"], e["phase"]) for e in events] == expected
+    assert all(e["elapsed_s"] >= 0 for e in events if e["phase"] == "done")
     assert rc == 0, payload
     assert payload["ok"] is True
 

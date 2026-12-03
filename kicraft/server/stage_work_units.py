@@ -14,6 +14,7 @@ from kicraft.fsutil import atomic_write_text
 from kicraft.design.models import is_power_or_ground_name
 from kicraft.design.recipes import locked_no_connect_pins, locked_pin_assignments
 from kicraft.design.synthesis.symbol_pinout import canonical_symbol_id
+from kicraft.parts_library.loader import PartManifestLookup
 from .stage_contracts import (
     BomArrayGroup,
     BomComponentGroup,
@@ -1603,6 +1604,7 @@ def _bom_unit_identity_defects(
 def _validate_bom_unit_sourcing(
     groups: list[BomComponentGroup],
     project_root: Path,
+    manifest_lookup: PartManifestLookup,
 ) -> tuple[list[BomComponentGroup], list[str]]:
     """Run §9.26 once per group and retain deterministic catalog pins."""
     from kicraft.design.cli_app import _resolve_bom_mpn_sourcing
@@ -1616,7 +1618,9 @@ def _validate_bom_unit_sourcing(
             exclude_none=True,
         )
         part = BomPart.model_validate({"ref": f"{group.reference_prefix}1", **shared})
-        offenders, _warnings = _resolve_bom_mpn_sourcing(BOM(parts=[part]), project_root)
+        offenders, _warnings = _resolve_bom_mpn_sourcing(
+            BOM(parts=[part]), project_root, manifest_lookup=manifest_lookup
+        )
         for detail in offenders[:8]:
             alternate_detail = str(detail).partition("in-stock alternates")[2]
             candidate_ids = list(
@@ -2078,6 +2082,7 @@ def _validate_bom_unit(
     _allow_deterministic_fallback: bool = True,
     decider=None,
     reconciliation_confidence: float = 0.7,
+    manifest_lookup: PartManifestLookup | None = None,
 ):
     from kicraft.design.synthesis.validation import _resistance_ohms
 
@@ -2386,7 +2391,8 @@ def _validate_bom_unit(
         identity_defects = _bom_unit_identity_defects(groups, root)
         defects.update(identity_defects)
         if not any(identity_defects.values()):
-            groups, sourcing_defects = _validate_bom_unit_sourcing(groups, root)
+            manifest_lookup = manifest_lookup or PartManifestLookup(root)
+            groups, sourcing_defects = _validate_bom_unit_sourcing(groups, root, manifest_lookup)
             defects["unresolved-sourcing"] = sourcing_defects
     if any(defects.values()):
         # A typed lowerer already knows how to build this requirement. When the
@@ -2404,6 +2410,7 @@ def _validate_bom_unit(
                     _allow_deterministic_fallback=False,
                     decider=decider,
                     reconciliation_confidence=reconciliation_confidence,
+                    manifest_lookup=manifest_lookup,
                 )
         raise WorkUnitValidationError(unit.unit_id, defects)
     return {
@@ -2694,6 +2701,7 @@ def validate_unit_candidate(
     *,
     decider=None,
     reconciliation_confidence: float = 0.7,
+    manifest_lookup: PartManifestLookup | None = None,
 ) -> dict:
     """Validate one complete unit replacement before it can enter the aggregate."""
     if not isinstance(payload, dict):
@@ -2706,6 +2714,7 @@ def validate_unit_candidate(
             extras,
             decider=decider,
             reconciliation_confidence=reconciliation_confidence,
+            manifest_lookup=manifest_lookup,
         )
     return _validate_wiring_unit(unit, payload, prompt_state, extras)
 
