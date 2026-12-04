@@ -1234,7 +1234,8 @@ def _neck_ground_board(tmp_path, center):
 def test_leaf_prepares_ground_before_signal_copper_and_strips_only_its_mask(tmp_path):
     pcbnew = pytest.importorskip("pcbnew")
     from kicraft.autoplacer.brain.leaf_routing import (
-        _finish_leaf_ground_planes, _prepare_leaf_ground_reservations, _validate_leaf_input,
+        _finish_leaf_ground_planes, _leaf_router_config, _prepare_leaf_ground_reservations,
+        _validate_leaf_input,
     )
     from kicraft.autoplacer.hardware.local_contract import audit_local_copper
 
@@ -1256,8 +1257,15 @@ def test_leaf_prepares_ground_before_signal_copper_and_strips_only_its_mask(tmp_
     pcbnew.SaveBoard(str(path), board)
     project = _write_project(path)
     rules = project.read_bytes()
-    cfg = {"local_bypasses": [spec], "gnd_zone_net": "GND",
-           "thermal_requirements": [{"owner_ref": "ABSENT", "outer_copper_oz": 2.0}]}
+    foreign = {"owner_ref": "U9", "bypass_ref": "C9",
+               "ground_return": {**spec["ground_return"], "owner_ref": "U9"}}
+    split = {**spec, "ground_return": {**spec["ground_return"], "owner_ref": "U9"}}
+    cfg = _leaf_router_config({
+        "local_bypasses": [foreign, spec, split], "gnd_zone_net": "GND",
+        "zone_clearance_mm": 0.17,
+        "thermal_requirements": [{"owner_ref": "ABSENT", "outer_copper_oz": 2.0}],
+        "routing_plane_ground_nets": ["GND"],
+    }, {fp.GetReferenceAsString() for fp in board.GetFootprints()}, path)
 
     marker, pins = _prepare_leaf_ground_reservations(path, path, cfg)
     assert pins == {("U1", "1"), ("C1", "2")}
@@ -1271,6 +1279,18 @@ def test_leaf_prepares_ground_before_signal_copper_and_strips_only_its_mask(tmp_
     assert not audit_local_copper(prepared, [spec])
     assert sum(isinstance(track, pcbnew.PCB_VIA) for track in prepared.GetTracks()) >= 2
     assert project.read_bytes() == rules
+
+    # Dense signal launches can request a second native reservation for the
+    # general ground plane. It must honor the local return, not require U9.
+    isolated = tmp_path / "native-krt-input.kicad_pcb"
+    isolated.write_bytes(path.read_bytes())
+    result = rb._stamp_local_ground_keepouts(
+        isolated, cfg, "second router reservation", router_clearance_mm=0.17)
+    assert [(g["owner_ref"], g["net"]) for g in result["groups"]] == [("U1", "GND")]
+    broken = {**spec, "ground_return": {**spec["ground_return"], "owner_pin": "99"}}
+    bad_cfg = _leaf_router_config({"local_bypasses": [broken]}, {"U1", "C1"}, path)
+    with pytest.raises(RuntimeError, match=r"pad/net mismatch: U1\.99"):
+        rb._stamp_local_ground_keepouts(isolated, bad_cfg, "bad pin", router_clearance_mm=0.17)
 
     # Signal escapes are stamped after the original fill. The input DRC must
     # refill its mask-free copy, not report these stale GND polygons as shorts.

@@ -2042,6 +2042,8 @@ class BuildRecoveryEvent(BaseModel):
     requirement_ids: list[str] = Field(default_factory=list)
     evidence: list[str] = Field(default_factory=list)
     diagnostics: list[StageDiagnostic] = Field(default_factory=list)
+    stage: str | None = None
+    owner_stage: str | None = None
 
 
 class StageStatus(BaseModel):

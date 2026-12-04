@@ -473,6 +473,32 @@ def test_compiler_defect_never_triggers_model_repair(tmp_path):
     assert script.builds == 1
 
 
+def test_recovery_history_keeps_saved_design_readable(tmp_path):
+    from kicraft.design.cli_app import _load_state
+    from kicraft.design.models import BOM, BomPart, ConversationState
+
+    path = tmp_path / ".kicraft" / "state.json"
+    path.parent.mkdir()
+    doc = ConversationState(
+        project_stem="T",
+        bom=BOM(parts=[BomPart(
+            ref="U1", value="TPS54331", sheet="POWER",
+            symbol="Regulator:TPS54331", footprint="Package_SO:SOIC-8",
+            resolution_source="recipe",
+        )]),
+    )
+    path.write_text(doc.model_dump_json())
+    _failing(tmp_path, [("9.37 reviewed rectifier endpoints", ["U1 PH missing return"])])
+    result = run_build_recovery(tmp_path, "a 5 V buck", _Script(tmp_path, rcs=[5]).build)
+    assert result["failure_kind"] == "compiler_defect"
+
+    reopened = _load_state(path)
+    event, = reopened.stage_status["build_recovery"].recovery_events
+    assert event.owner_stage == "compiler"
+    assert event.outcome == "exhausted"
+    assert reopened.bom == doc.bom
+
+
 def test_exhausted_budget_from_the_guard_stops_honestly(tmp_path):
     _state(tmp_path)
     _failing(tmp_path, [("9.12 ERC", ["Pin U1.3 not connected"])])

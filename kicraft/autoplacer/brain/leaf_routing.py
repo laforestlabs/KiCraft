@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import Container, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -191,21 +191,22 @@ def _validate_leaf_thermal_requirements(
             reasons.append("thermal_contract")
 
 
-def _leaf_ground_contracts(board_path: Path, cfg: dict[str, Any]) -> list[dict]:
-    """Select ground returns whose two physical terminals are on this leaf."""
-    if not any(spec.get("ground_return") for spec in cfg.get("local_bypasses", [])):
-        return []
-    import pcbnew
-
-    board = pcbnew.LoadBoard(str(board_path))
-    if board is None:
-        raise ValueError(f"failed to load leaf board: {board_path}")
-    return [
-        spec for spec in cfg.get("local_bypasses", [])
-        if isinstance(spec.get("ground_return"), dict)
-        and board.FindFootprintByReference(spec["ground_return"].get("owner_ref", ""))
-        and board.FindFootprintByReference(spec.get("bypass_ref", ""))
-    ]
+def _leaf_router_config(
+    cfg: dict[str, Any], refs: Container[str], source_pcb: Path,
+) -> dict[str, Any]:
+    """Scope native routing reservations to the leaf, not the entire board."""
+    return {
+        **cfg, "pcb_path": str(source_pcb), "usb_routing_scope": "leaf",
+        "local_bypasses": [
+            spec for spec in cfg.get("local_bypasses", ())
+            if isinstance(ground := spec.get("ground_return"), dict)
+            and ground.get("owner_ref") in refs and spec["bypass_ref"] in refs
+        ],
+        "thermal_requirements": [
+            requirement for requirement in cfg.get("thermal_requirements", ())
+            if requirement["owner_ref"] in refs
+        ],
+    }
 
 
 def _prepare_leaf_ground_reservations(
@@ -220,7 +221,7 @@ def _prepare_leaf_ground_reservations(
         _routing_project, _stamp_local_ground_keepouts,
     )
 
-    contracts = _leaf_ground_contracts(board_path, cfg)
+    contracts = cfg["local_bypasses"]
     if not contracts:
         return None, set()
     limits: dict[tuple[str, str], float] = {}
@@ -266,7 +267,7 @@ def _finish_leaf_ground_planes(
     from kicraft.autoplacer.brain.gnd_pour import pour_gnd_planes
 
     nets = set(plane_nets)
-    nets.update(spec["ground_return"]["net"] for spec in _leaf_ground_contracts(board_path, cfg))
+    nets.update(spec["ground_return"]["net"] for spec in cfg["local_bypasses"])
     if not nets:
         return
     sidecars = [board_path.with_suffix(suffix) for suffix in (".kicad_pro", ".kicad_dru")]
@@ -1321,7 +1322,7 @@ def _route_local_subcircuit_impl(
     route_timing["stamp_pre_route_board_s"] = round(max(0.0, time.monotonic() - stamp_start), 3)
 
     routing_start = time.monotonic()
-    leaf_routing_cfg = {**cfg, "pcb_path": str(source_pcb), "usb_routing_scope": "leaf"}
+    leaf_routing_cfg = _leaf_router_config(cfg, route_input_board.components, source_pcb)
     _breakout_specs = _resolve_breakout_specs(cfg)
     # Signal launches are sized for the same native netclass the router uses.
     _propagate_sibling_project_rules(str(source_pcb), str(pre_route_board))
@@ -1329,7 +1330,7 @@ def _route_local_subcircuit_impl(
     # Contracted returns need an actual plane witness before signal copper can
     # fragment it. Ordinary masks remain active through all routing passes.
     _ground_marker, _ground_pins = _prepare_leaf_ground_reservations(
-        pre_route_board, source_pcb, cfg
+        pre_route_board, source_pcb, leaf_routing_cfg
     )
     if _ground_marker:
         leaf_routing_cfg["routing_preserve_existing_copper"] = True
@@ -1343,10 +1344,6 @@ def _route_local_subcircuit_impl(
         # already belongs to a protected, complete plane forest.
         leaf_routing_cfg["routing_local_ground_reservations"] = True
         leaf_routing_cfg["routing_plane_ground_nets"] = [plane_candidate]
-        leaf_routing_cfg["thermal_requirements"] = [
-            row for row in cfg.get("thermal_requirements", [])
-            if row["owner_ref"] in route_input_board.components
-        ]
 
     # Escape remaining GND pads after reserving dense signal exits.
     if cfg.get("gnd_pre_escape", True):
@@ -1914,7 +1911,7 @@ def _route_local_subcircuit_impl(
                 raise
             print(f"  WARNING: power plane step failed: {exc}")
         route_timing["power_pour_s"] = round(max(0.0, time.monotonic() - power_pour_start), 3)
-    _finish_leaf_ground_planes(routed_board, cfg, plane_nets)
+    _finish_leaf_ground_planes(routed_board, leaf_routing_cfg, plane_nets)
     from kicraft.autoplacer.brain.gnd_pour import finish_local_thermal_ground
     finish_local_thermal_ground(str(routed_board), cfg)
     _finish_leaf_current_landings(routed_board, cfg)
@@ -2490,7 +2487,8 @@ def _stamp_trivial_leaf(
 
     # No autorouter is needed, but unrouted copper still has to pass real DRC.
     _propagate_sibling_project_rules(str(source_pcb), str(pre_route_board))
-    _ground_marker, _ = _prepare_leaf_ground_reservations(pre_route_board, source_pcb, cfg)
+    leaf_routing_cfg = _leaf_router_config(cfg, route_input_board.components, source_pcb)
+    _ground_marker, _ = _prepare_leaf_ground_reservations(pre_route_board, source_pcb, leaf_routing_cfg)
     _signal_escape = _reserve_signal_escapes(pre_route_board, extraction, cfg)
     shutil.copy2(pre_route_board, routed_board)
     _propagate_sibling_project_rules(str(pre_route_board), str(routed_board))
@@ -2506,7 +2504,7 @@ def _stamp_trivial_leaf(
         _filled_board.Save(str(routed_board))
         from kicraft.autoplacer.hardware.history_geometry import capture_board
         capture_board(_filled_board, phase="leaf_ground_finish_fill")
-    _finish_leaf_ground_planes(routed_board, cfg)
+    _finish_leaf_ground_planes(routed_board, leaf_routing_cfg)
     from kicraft.autoplacer.brain.gnd_pour import finish_local_thermal_ground
     finish_local_thermal_ground(str(routed_board), cfg)
     _finish_leaf_current_landings(routed_board, cfg)
