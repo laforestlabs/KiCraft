@@ -105,6 +105,7 @@ APPLIED_TRANSFORMS: dict[str, tuple[int, tuple[float, float, float]]] = {
     "pin-header-female-2-54-1x40": (0, (49.53, 0.00, 0.00)),
     "screw-terminal-5mm-2p": (0, (2.39, 0.35, 0.00)),
     "screw-terminal-5mm-3p": (0, (4.99, 0.00, 0.00)),
+    "srd-05vdc-sl-c": (0, (-7.114, -6.203, 6.3)),  # registers all five leads
     "ss14": (0, (0.00, 0.00, 1.17)),
     "ttp223": (180, (0.00, 0.00, 0.75)),
     "usb-a-24ss-w-2": (0, (0.00, -6.58, 3.45)),  # exact fit, med 0.000

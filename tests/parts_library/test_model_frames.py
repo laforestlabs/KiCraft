@@ -28,8 +28,9 @@ def _pair(name: str) -> tuple[Path, Path]:
     return sorted(d.glob("*.wrl"))[0], sorted(d.glob("*.step"))[0]
 
 
-def test_matched_bundle_passes():
-    wrl, step = _pair("ss14")
+@pytest.mark.parametrize("bundle", ["ss14", "srd-05vdc-sl-c"])
+def test_matched_bundle_passes(bundle):
+    wrl, step = _pair(bundle)
     assert frame_mismatch(wrl, step) is None
 
 
