@@ -23,11 +23,13 @@ from pathlib import Path
 from urllib.parse import quote
 
 from nicegui import ui
+from nicegui.storage import Storage
 
 from kicraft.cli.artifact_paths import LEAF_ROUTED, artifact_root
 from kicraft.cli.web_cost_report import STAGE_YIELD_FIELDS, load_stage_runs, summarize_stage_runs
 
 from . import billing
+from . import drive_usage
 from . import routing_config
 from .accounts import (
     CORE_COMPONENT_CATEGORIES,
@@ -37,7 +39,7 @@ from .accounts import (
     is_admin,
 )
 from .config import DESIGN_PROFILES, Settings
-from .host_metrics import HostMetricsStore
+from .host_metrics import HostMetricsStore, default_disk_path
 from .kicanvas import KiCanvasSource, KiCanvasView
 from .render_serving import _register_project_dir, _resolve_project_token
 from .spend_guard import SpendGuard
@@ -346,6 +348,201 @@ def _render_host_charts(selection: str) -> None:
         _card("cpu_pct", "CPU usage (%)", "#60a5fa")
         _card("mem_pct", "RAM usage (%)", "#f472b6")
         _card("disk_pct", "Drive usage (%)", "#22d3ee")
+
+
+_DRIVE_SCAN = drive_usage.DriveScan()
+_ALL_STORAGE = "All areas"
+_REVIEW_STORAGE = "Cleanup review"
+
+
+def _storage_size(size: int) -> str:
+    if size < 1024:
+        return f"{size} B"
+    for step, unit in enumerate(("KiB", "MiB", "GiB"), 1):
+        if size < 1024 ** (step + 1):
+            return f"{size / 1024 ** step:,.1f} {unit}"
+    return f"{size / 1024 ** 4:,.1f} TiB"
+
+
+def _drive_storage_chart(usage: drive_usage.DriveUsage) -> dict:
+    values = [(c.value, size) for c, size in usage.categories if size]
+    if usage.unattributed:
+        values.append(("Unattributed", usage.unattributed))
+    values.sort(key=lambda entry: (-entry[1], entry[0]))
+    base = usage.share_base
+    return {
+        "backgroundColor": "transparent",
+        "grid": {"left": 110, "right": 110, "top": 4, "bottom": 4},
+        "xAxis": {
+            "type": "value",
+            "axisLabel": {"show": False},
+            "splitLine": {"lineStyle": {"color": _CHART_GRID}},
+        },
+        "yAxis": {
+            "type": "category",
+            "inverse": True,
+            "data": [label for label, _ in values],
+            "axisTick": {"show": False},
+            "axisLabel": {"color": _CHART_AXIS, "width": 100, "overflow": "break", "fontSize": 11},
+        },
+        "series": [{
+            "type": "bar",
+            "barMaxWidth": 18,
+            "label": {"show": True, "position": "right", "color": "#e2e8f0", "fontSize": 11},
+            "data": [{
+                "value": size,
+                "itemStyle": {"color": _CHART_AXIS if label == "Unattributed" else "#22d3ee"},
+                "label": {"formatter": f"{_storage_size(size)} · {size / base:.1%}"},
+            } for label, size in values],
+        }],
+    }
+
+
+def _render_storage_areas(areas: tuple[drive_usage.StorageArea, ...], *, review: bool) -> None:
+    if not areas:
+        ui.label("No reviewable areas were measured." if review else "No storage areas were measured.")
+        return
+    largest = areas[0].size
+    for area in areas:
+        with ui.column().classes("w-full min-w-0 gap-1 py-2").style(
+            "border-top:1px solid var(--kc-border)"
+        ):
+            with ui.row().classes("w-full flex-col sm:flex-row sm:items-start gap-1 sm:gap-3"):
+                ui.label(drive_usage.display_path(area.path)).classes(
+                    "min-w-0 sm:flex-1 font-mono"
+                ).style("overflow-wrap:anywhere")
+                ui.label(f"{area.category.value} · {_storage_size(area.size)}").classes("text-sm")
+            ui.linear_progress(value=area.size / largest, size="5px", show_value=False).props(
+                "color=cyan-4 track-color=blue-grey-9"
+            ).classes("w-full")
+            with ui.row().classes("items-center gap-2 text-xs").style("color:#94a3b8"):
+                ui.badge(area.advice.label, color="blue-grey-8")
+                ui.label(area.advice.explanation)
+
+
+def _render_drive_storage(settings: Settings | None) -> None:
+    ui.label("Drive storage").classes("text-base font-semibold text-white mt-2")
+    if settings is None:
+        ui.label("Storage configuration unavailable")
+        return
+
+    disk_path = default_disk_path()
+    paths = drive_usage.DrivePaths(
+        settings.projects_dir, settings.work_dir, settings.users_db_path, settings.ledger_path,
+    )
+    session_dir = Storage.path
+    shown = _DRIVE_SCAN.state()
+    selection = _ALL_STORAGE
+    access_revoked = False
+
+    def collect() -> drive_usage.DriveUsage:
+        volume = drive_usage.resolve_volume(disk_path)
+        return drive_usage.collect_drive_usage(volume, drive_usage.drive_rules(paths, session_dir))
+
+    def poll() -> None:
+        nonlocal shown, access_revoked
+        state = _DRIVE_SCAN.state()
+        if state is shown or access_revoked:
+            return
+        if state.usage is not None and state.usage is not shown.usage:
+            access_revoked = not _admin_action_allowed()
+        shown = state
+        storage.refresh()
+
+    def start() -> None:
+        if _admin_action_allowed():
+            _DRIVE_SCAN.start(collect)
+            poll()
+
+    @ui.refreshable
+    def storage() -> None:
+        nonlocal selection
+        with ui.card().classes("w-full min-w-0 gap-3").style(_admin_card_style() + ";min-width:0"):
+            if access_revoked:
+                ui.label("Admin access required.")
+                return
+            ui.label(f"Monitored path: {drive_usage.display_path(disk_path)}").style(
+                "overflow-wrap:anywhere"
+            )
+            ui.label("Scans readable directories on this filesystem. Nothing is deleted.").classes(
+                "text-sm"
+            ).style("color:#94a3b8")
+            usage = shown.usage
+            button = ui.button(
+                "Scanning…" if shown.running else "Rescan drive" if usage else "Scan drive",
+                on_click=start,
+            ).props("no-caps")
+            if shown.running:
+                button.disable()
+            if shown.failure:
+                ui.label(shown.failure).classes("text-amber-300")
+            if usage is None:
+                return
+
+            assert shown.completed_at is not None
+            ui.label(
+                f"Last scanned {shown.completed_at:%Y-%m-%d %H:%M:%S} UTC · "
+                f"{drive_usage.display_path(usage.mount_root)}"
+            ).classes("text-sm").style("color:#94a3b8;overflow-wrap:anywhere")
+            if usage.partial:
+                ui.label("Partial — some paths could not be measured.").classes("text-amber-300")
+            if usage.partial_view:
+                ui.label("Partial filesystem view — only the mounted subtree is visible.").classes(
+                    "text-amber-300"
+                )
+            for path in usage.off_drive:
+                ui.label(f"Not on this drive: {drive_usage.display_path(path)}").style(
+                    "overflow-wrap:anywhere"
+                )
+            with ui.row().classes("gap-x-6 gap-y-1"):
+                ui.label(f"Used / Total: {_storage_size(usage.used)} / {_storage_size(usage.total)}")
+                ui.label(f"Available: {_storage_size(usage.available)}")
+                if usage.reserved:
+                    ui.label(f"Reserved: {_storage_size(usage.reserved)}")
+
+            if usage.measured > usage.used:
+                ui.label(
+                    f"Measured allocation ({_storage_size(usage.measured)}) exceeds reported used "
+                    "space. Bars show shares of measured allocation."
+                ).classes("text-sm text-amber-300")
+            else:
+                ui.label("Bars show shares of used space.").classes("text-sm").style("color:#94a3b8")
+            if usage.share_base:
+                chart = _drive_storage_chart(usage)
+                bar_count = len(chart["yAxis"]["data"])
+                ui.echart(chart).classes("w-full").style(f"height:{bar_count * 34 + 8}px")
+            if usage.unattributed:
+                ui.label("Unattributed includes unreadable data, filesystem metadata or open, "
+                         "unlinked files.").classes("text-sm").style("color:#94a3b8")
+
+            ui.label("Largest storage areas").classes("text-base font-semibold")
+            ui.label("Sizes exclude separately grouped descendants and do not guarantee "
+                     "reclaimable space.").classes("text-sm").style("color:#94a3b8")
+            categories = {c.value: c for c, size in usage.categories if size}
+            options = [_ALL_STORAGE, _REVIEW_STORAGE, *categories]
+            if selection not in options:
+                selection = _ALL_STORAGE
+
+            @ui.refreshable
+            def rows() -> None:
+                review = selection == _REVIEW_STORAGE
+                _render_storage_areas(usage.largest(categories.get(selection), review_only=review),
+                                      review=review)
+
+            def filter_areas(event) -> None:
+                nonlocal selection
+                if _admin_action_allowed():
+                    selection = event.value
+                    rows.refresh()
+
+            ui.select(
+                options, label="Show areas", value=selection, on_change=filter_areas,
+            ).props("dark dense options-dense").classes("w-full sm:w-72")
+            rows()
+
+    storage()
+    ui.timer(0.5, poll)
+
 
 
 def _admin_header(active: str) -> None:
@@ -2659,8 +2856,10 @@ def admin_overview_page():
     # call, including non-project ones (eval/judge/smoketest). The per-user / per-
     # project / avg figures below stay project-attributed. Fall back to the project
     # numbers if the ledger can't be read.
+    settings = None
     try:
-        _guard = SpendGuard(Settings.from_env())
+        settings = Settings.from_env()
+        _guard = SpendGuard(settings)
         ledger_total = _guard.spent_total()
         ledger_by_day = _guard.spent_by_day(30)
         stage_attempt_rows = _guard.stage_attempt_aggregates(30)
@@ -2844,6 +3043,7 @@ def admin_overview_page():
                 "dark dense options-dense no-caps"
             ).style("width:110px")
             host_charts("7d")
+        _render_drive_storage(settings)
         ui.label("Top users by projects").classes("text-base font-semibold text-white mt-2")
         top = sorted(
             store.users_with_project_counts(), key=lambda r: r["project_count"], reverse=True
