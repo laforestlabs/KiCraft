@@ -822,6 +822,31 @@ def _omitted_demanded_classes(brief: str, candidate: dict) -> list[StageDiagnost
 def _intent(brief: str, candidate: dict) -> list[StageDiagnostic]:
     diagnostics: list[StageDiagnostic] = []
     diagnostics.extend(_omitted_demanded_classes(brief, candidate))
+    rgb_led = next((
+        hit for hit in re.finditer(
+            r"\brgb[-\s]+(?:(?:status|indicator)[-\s]+)?leds?\b"
+            r"(?![-\s]+(?:strips?|matri(?:x|ces)|panels?|drivers?|headers?|controllers?)\b)",
+            brief, re.I,
+        )
+        if not re.search(r"\b(?:no|without|external|off[-\s]board)\s+(?:(?:an?|any|the)\s+)?$",
+                         brief[:hit.start()], re.I)
+    ), None)
+    if rgb_led is not None:
+        from kicraft.design.part_identity import class_key
+
+        if not any(
+            isinstance(row, dict) and row.get("kind") == "physical"
+            and class_key(row.get("component_class") or "") == "rgb-led"
+            for row in candidate.get("obligations") or ()
+        ):
+            diagnostics.append(_diag(
+                "intent_rgb_led_class_omitted",
+                "repair_required",
+                "The brief calls for an on-board RGB LED, not an unspecified LED. Record "
+                "`rgb-led` as its physical class and use the same class for its count. "
+                "Preserve any separately requested monochrome LEDs.",
+                [rgb_led.group()],
+            ))
     generic_outputs = [
         str(row["protocol"])
         for row in candidate.get("obligations") or []

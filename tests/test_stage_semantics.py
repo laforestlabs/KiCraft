@@ -304,6 +304,31 @@ def test_intent_accepts_reviewed_physical_classes():
     assert [d.code for d in diagnostics if "obligation" in d.code] == []
 
 
+@pytest.mark.parametrize(("brief", "part_class", "missing"), [
+    ("Add two RGB status LEDs.", "led", True),
+    ("Add an RGB status LED.", "rgb-led", False),
+    ("Add an RGB LED.", None, True),
+    ("Add an ordinary indicator LED.", "led", False),
+    ("Provide an output for an external RGB indicator LED.", None, False),
+    ("Provide a header for an RGB LED strip.", None, False),
+    ("Design without any RGB status LED.", None, False),
+])
+def test_intent_preserves_explicit_board_rgb_led_class(brief, part_class, missing):
+    obligations = []
+    if part_class:
+        obligations = [
+            {"kind": "physical", "original_obligation_id": "indicator",
+             "component_class": part_class},
+            {"kind": "quantity", "original_obligation_id": "indicators",
+             "subject": part_class, "minimum": 1},
+        ]
+    diagnostics = diagnose_stage(
+        "intent", brief=brief, upstream_state={},
+        candidate={"goal": "Indicator board", "obligations": obligations},
+    )
+    assert any(d.code == "intent_rgb_led_class_omitted" for d in diagnostics) is missing
+
+
 def test_intent_leaves_a_new_part_category_alone():
     """A class the reviewed library does not cover yet is legitimate, not a defect.
 

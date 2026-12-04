@@ -66,6 +66,8 @@ def _stage_extra(stage: str) -> str:
             "original requirement; constraints/named_parts prose cannot replace these "
             "obligations. A BNC is not a header, a binding post is not a banana socket, "
             "and a trim potentiometer is not a fixed resistor. "
+            "A board-mounted RGB LED (including an RGB status indicator) is the physical "
+            "class `rgb-led`, not `led`; use `rgb-led` for its quantity subject, too. "
             "Physical classes name placeable hardware, not composite functions: a protected "
             "output needs its actual fuse/connector classes, retained output quantity and "
             "protection constraints, not an invented physical output class. Do not invent "
