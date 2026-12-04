@@ -1724,6 +1724,36 @@ def test_mixed_case_and_short_mcu_families_survive_intent_classification():
     )
 
 
+@pytest.mark.parametrize("protocol", ["12v-dc-power-output", "24.0-v-dc-power-outputs", "dc-power-output"])
+def test_plain_power_output_labels_cannot_commit_as_intent_protocols(protocol):
+    brief = "A 24 V output on a screw terminal with overcurrent protection."
+    voltage = {
+        "kind": "quantitative", "original_obligation_id": "output-voltage",
+        "quantity": "output voltage", "relation": "equal", "value": 24, "unit": "V",
+    }
+    interface = {"kind": "external_interface", "original_obligation_id": "power-out"}
+    candidate = {
+        "goal": "Supply protected DC power",
+        "constraints": [brief],
+        "obligations": [
+            {"kind": "physical", "original_obligation_id": "terminal",
+             "component_class": "screw-terminal"},
+            voltage,
+            {**interface, "protocol": protocol},
+        ],
+    }
+    defects = diagnose_stage("intent", brief=brief, upstream_state={}, candidate=candidate)
+    defect = next(row for row in defects if row.code == "intent_power_output_not_protocol")
+    assert defect.severity == "repair_required"
+    assert protocol in defect.evidence
+
+    candidate["obligations"][-1] = {**interface, "protocol": "screw-terminal-dc-power-output"}
+    assert not any(
+        row.severity == "repair_required"
+        for row in diagnose_stage("intent", brief=brief, upstream_state={}, candidate=candidate)
+    )
+
+
 @pytest.mark.parametrize("part", ["LM35", "LM358", "NE555"])
 def test_short_named_parts_are_retained_when_the_writer_omits_them(part):
     from kicraft.design.stage_semantics import complete_intent_classification

@@ -822,6 +822,26 @@ def _omitted_demanded_classes(brief: str, candidate: dict) -> list[StageDiagnost
 def _intent(brief: str, candidate: dict) -> list[StageDiagnostic]:
     diagnostics: list[StageDiagnostic] = []
     diagnostics.extend(_omitted_demanded_classes(brief, candidate))
+    generic_outputs = [
+        str(row["protocol"])
+        for row in candidate.get("obligations") or []
+        if isinstance(row, dict) and row.get("kind") == "external_interface"
+        and re.fullmatch(
+            r"(?:\d+(?:\.\d+)?-?v-)?(?:dc-)?power-outputs?",
+            str(row.get("protocol") or "").strip().casefold().replace("_", "-"),
+        )
+    ]
+    if generic_outputs:
+        diagnostics.append(_diag(
+            "intent_power_output_not_protocol",
+            "repair_required",
+            "DC power and voltage are electrical behavior, not interface protocol names. "
+            "For a DC screw-terminal output, use the reviewed screw-terminal-dc-power-output "
+            "protocol. Otherwise use the actual external-load protocol if one is specified. "
+            "Record the connector, quantity, explicit voltage/current and protection separately; "
+            "keep those requirements even where no external protocol is named.",
+            generic_outputs,
+        ))
     expected = named_part_tokens([brief])
     supplied = {_norm_token(part) for part in candidate.get("named_parts") or []}
     omitted = [token for token in expected.values() if _norm_token(token) not in supplied]
