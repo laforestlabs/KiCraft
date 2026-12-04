@@ -193,10 +193,13 @@ def _shape_boundaries(shape, a, b):
 
 
 def _pad_shapes(pad, layer):
-    # Custom polygons can contain disjoint islands and holes.  Do not infer
-    # electrical continuity between them from a single virtual pad node.
     if pad.GetShape() == pcbnew.PAD_SHAPE_CUSTOM:
-        raise ValueError("unsupported custom pad copper geometry")
+        # A virtual pad node is only valid when its native copper is one
+        # continuous island. Keep the exact primitives for contact geometry.
+        polygon = pad.GetEffectivePolygon(layer, pcbnew.ERROR_INSIDE)
+        if (polygon.OutlineCount() != 1 or polygon.HoleCount(0)
+                or polygon.IsSelfIntersecting()):
+            raise ValueError("unsupported custom pad copper geometry: expected one simple outline")
     shape = pad.GetEffectiveShape(layer)
     hole = pad.GetEffectiveHoleShape() if pad.HasHole() else None
     return shape, hole

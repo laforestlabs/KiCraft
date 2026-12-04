@@ -246,14 +246,24 @@ def test_drilled_pad_hole_does_not_create_trace_join(tmp_path):
     assert any("no qualified" in e for e in audit_local_copper(board, [_spec()]))
 
 
-def test_custom_pad_geometry_fails_closed(tmp_path):
+@pytest.mark.parametrize("disconnect", [False, True])
+def test_custom_pad_requires_one_continuous_copper_island(tmp_path, disconnect):
     board = _board(tmp_path)
     pad = _pad(board, "L1", (0, 0))
     pad.SetShape(pcbnew.PAD_SHAPE_CUSTOM)
-    _pad(board, "C1", (2, 0))
-    _track(board, (0, 0), (2, 0))
-    with pytest.raises(ValueError, match="unsupported custom pad"):
-        audit_local_copper(board, [_spec()])
+    # The trace begins in the added polygon, away from the native anchor.
+    left = 1.2 if disconnect else 0
+    pad.AddPrimitivePoly(pcbnew.F_Cu, [
+        _point(left, -0.4), _point(2.5, -0.4),
+        _point(2.5, 0.4), _point(left, 0.4),
+    ], 0, True)
+    _pad(board, "C1", (4, 0))
+    _track(board, (2, 0), (4, 0))
+    if disconnect:
+        with pytest.raises(ValueError, match="unsupported custom pad"):
+            audit_local_copper(board, [_spec()])
+    else:
+        assert audit_local_copper(board, [_spec()]) == []
 
 def test_offset_via_contact_does_not_claim_unproved_current_width(tmp_path):
     board = _board(tmp_path)
