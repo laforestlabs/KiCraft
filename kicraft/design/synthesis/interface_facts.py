@@ -19,7 +19,7 @@ from kicraft.design.recipes.wave_b_power import TPS54331_3V3_SHUNT_CONTROLS
 from .bench_power import BenchPowerEvidence, reviewed_bench_power
 
 
-def _qwiic_operating_notes(contract: I2CBusContract) -> list[str]:
+def _qwiic_operating_notes(contract: I2CBusContract, *, interface: str = "Qwiic") -> list[str]:
     # Report a conservative load: rounding to nearest could exceed the
     # reduced limit calculated for weaker, already-owned pull-ups.
     capacitance = math.floor(contract.capacitance_pf)
@@ -58,7 +58,7 @@ def _qwiic_operating_notes(contract: I2CBusContract) -> list[str]:
             notes.append("Do not add parallel pull-ups; on-board bias uses the sink current budget.")
     notes.extend([
         "Resistance bounds include initial tolerance and a 0.5 percentage-point temperature allowance.",
-        "No dedicated Qwiic ESD protection; connect with power off under controlled handling.",
+        f"No dedicated {interface} ESD protection; connect with power off under controlled handling.",
     ])
     return notes
 
@@ -443,6 +443,15 @@ def reviewed_interface_facts(state, project_root=None) -> list[dict]:
                     continue
                 kind, title = "power_input", "DC IN"
                 names = [(tip, "CENTER+"), (sleeve, "SLEEVE-")]
+            elif (
+                artifact.lowerer_id == "pin-header@1" and role == "connector"
+                and (bus := qwiic_by_connector.get(requirement.id)) is not None
+            ):
+                kind, title = "i2c", "I2C"
+                labels = {bus.sda: "SDA", bus.scl: "SCL",
+                          bus.supply_net: "3V3", bus.reference_net: "GND"}
+                names = [(pin, labels[net]) for pin, net in owned.items() if net in labels]
+                notes = _qwiic_operating_notes(bus, interface="I2C header")
             elif artifact.lowerer_id in connector_titles and role == "connector" and owned:
                 kind, title = connector_titles[artifact.lowerer_id]
                 bench_input = bench if bench_contract and bench and ref == bench.terminal_ref else None

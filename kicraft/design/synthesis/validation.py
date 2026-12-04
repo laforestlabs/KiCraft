@@ -3323,21 +3323,21 @@ def check_qwiic_bus_contracts(architecture: Architecture, bom: BOM) -> CheckResu
     """Reprove the reviewed bus against actual fitted parts, pad nets and ownership."""
     from kicraft.design.qwiic import (
         LOW_V, MIN_SINK_A, QWIIC_FAMILIES, STANDARD_RISE_S, QwiicContractError,
-        derive_qwiic_contracts, resistance_bounds,
+        derive_qwiic_contracts, is_i2c_bus_connector, resistance_bounds,
     )
 
-    name = "Qwiic bus contracts"
+    name = "External I2C bus contracts"
 
     def failed(message: str) -> CheckResult:
-        return CheckResult(name, False, "Qwiic bus construction is unproven", [message])
+        return CheckResult(name, False, "External I2C bus construction is unproven", [message])
 
     rows = architecture.i2c_bus_contracts
     if not rows:
-        if any(req.family in QWIIC_FAMILIES for req in architecture.requirements) or any(
+        if any(is_i2c_bus_connector(req) for req in architecture.requirements) or any(
             part.resolution_id == "qwiic-i2c-connector@1" for part in bom.parts
         ):
             return failed("E_QWIIC_CONTRACT_MISSING: reconstruct the architecture and regenerate BOM/wiring")
-        return CheckResult(name, True, "No reviewed Qwiic bus")
+        return CheckResult(name, True, "No reviewed external I2C bus")
 
     try:
         compiled = derive_qwiic_contracts(architecture)
@@ -3471,23 +3471,26 @@ def check_qwiic_bus_contracts(architecture: Architecture, bom: BOM) -> CheckResu
                 return failed(f"E_QWIIC_CONTROLLER_INVALID: {controller.ref} lacks a unique "
                               f"reviewed assignment for {line!r}")
         if not all(controller_pins[net] for net in (row.supply_net, row.reference_net)):
-            return failed(f"E_QWIIC_CONTROLLER_INVALID: {controller.ref} lacks the Qwiic supply or return")
+            return failed(f"E_QWIIC_CONTROLLER_INVALID: {controller.ref} lacks the I2C supply or return")
 
         connector_refs = set()
         line_sheets = {controller.sheet}
         for connector in row.connector_requirements:
             fitted = owner_parts[connector]
-            if len(fitted) != 1 or fitted[0].resolution_id != "qwiic-i2c-connector@1":
+            qwiic = requirements[connector].family in QWIIC_FAMILIES
+            expected = "qwiic-i2c-connector@1" if qwiic else "pin-header@1"
+            if len(fitted) != 1 or fitted[0].resolution_id != expected:
                 return failed(f"E_QWIIC_CONNECTOR_INVALID: {connector!r} lacks its reviewed connector")
             (part,) = fitted
-            wanted = Counter(
-                (pin, net, part.sheet) for pin, net in zip(
-                    ("1", "2", "3", "4"), (row.reference_net, row.supply_net, *lines), strict=True
+            if qwiic:
+                wanted = Counter(
+                    (pin, net, part.sheet) for pin, net in zip(
+                        ("1", "2", "3", "4"), (row.reference_net, row.supply_net, *lines), strict=True
+                    )
                 )
-            )
-            if contacts[part.ref] != wanted:
-                return failed(f"E_QWIIC_CONNECTOR_INVALID: {part.ref} must carry return, supply, "
-                              "SDA and SCL on contacts 1–4 respectively")
+                if contacts[part.ref] != wanted:
+                    return failed(f"E_QWIIC_CONNECTOR_INVALID: {part.ref} must carry return, supply, "
+                                  "SDA and SCL on contacts 1–4 respectively")
             connector_refs.add(part.ref)
             line_sheets.add(part.sheet)
 
@@ -3556,7 +3559,7 @@ def check_qwiic_bus_contracts(architecture: Architecture, bom: BOM) -> CheckResu
         ):
             return failed(f"E_QWIIC_BIAS_INVALID: {lines!r} fitted worst-case equivalent "
                           f"{low:g}–{high:g} Ω does not meet the declared bus envelope")
-    return CheckResult(name, True, f"{len(rows)} reviewed Qwiic bus contract(s) proven")
+    return CheckResult(name, True, f"{len(rows)} reviewed external I2C bus contract(s) proven")
 
 
 # A datasheet limit is compared against a typed rail: an input exactly at the
@@ -5011,10 +5014,15 @@ def _external_interface_has_construction_witness(architecture, requirement, bom,
         lower_requirement,
         lowerer_supports_external_interface,
     )
+    from kicraft.design.qwiic import I2C_HEADER_PROTOCOL
     from kicraft.design.recipes.registry import get_recipe
 
     if protocol == POWER_OUTPUT_HEADER_PROTOCOL:
         return verified_power_output_header(architecture, bom, requirement)
+    if protocol == I2C_HEADER_PROTOCOL:
+        return any(
+            requirement.id in row.connector_requirements for row in architecture.i2c_bus_contracts
+        ) and check_qwiic_bus_contracts(architecture, bom).ok
 
     if lowerer_supports_external_interface(requirement.family, protocol):
         refs = _canonical_lowerer_refs(requirement, bom)

@@ -18,7 +18,9 @@ from kicraft.design.models import (
     BOM, BOMAccessory, CircuitRequirement, JsonScalar, QuantitativeObligation, RequirementObligation,
 )
 from kicraft.design.part_identity import quantity_subject_binds, reviewed_header_geometry, reviewed_part
-from kicraft.design.qwiic import LOW_V, MIN_SINK_A, QWIIC_FAMILIES, STANDARD_RISE_S, TOTAL_CAPACITANCE_PF
+from kicraft.design.qwiic import (
+    I2C_HEADER_PROTOCOL, LOW_V, MIN_SINK_A, QWIIC_FAMILIES, STANDARD_RISE_S, TOTAL_CAPACITANCE_PF,
+)
 
 POWER_OUTPUT_HEADER_PROTOCOL = "5v-gnd-output-header"
 DEFAULT_MOMENTARY_BUTTON = "KMR232NGULCLFS"
@@ -4465,7 +4467,7 @@ for _lowerer in (
             ("rows", (1, 2)), ("gender", ("male", "female")), ("pitch_mm", (_PIN_HEADER_PITCH_MM,)),
         ),
         port_patterns=((r"pin[1-9][0-9]*", "bidirectional"),),
-        external_interface_protocols=(POWER_OUTPUT_HEADER_PROTOCOL,),
+        external_interface_protocols=(POWER_OUTPUT_HEADER_PROTOCOL, I2C_HEADER_PROTOCOL),
         parameter_constraints=(
             "A retained equal contact count fixes the physical width; a minimum is a lower "
             "bound. A reviewed exact part fixes its own width. Otherwise the highest bound "
@@ -4474,6 +4476,10 @@ for _lowerer in (
             "A 5v-gnd-output-header must have exactly two contacts bound to a sourced "
             "5 V rail and its return. If other 5 V rails exist, explicitly select this "
             "connector's rail using supply or a numbered contact.",
+            "For a plain external i2c header, number four distinct contacts for the "
+            "reviewed controller's SDA, SCL, 3.3 V and common return. Use real signals "
+            "from i2c_sda and i2c_scl to the numbered header pins. The shared bus "
+            "compiler checks the pull-ups; this is not the Qwiic pinout.",
         ),
     ),
     RegisteredLowerer(

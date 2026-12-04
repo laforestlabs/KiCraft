@@ -101,6 +101,54 @@ def test_shared_pair_and_contact_proof_survive_native_partition():
     assert check_qwiic_bus_contracts(arch, bom).ok
 
 
+def test_numbered_i2c_header_requires_the_real_controller_pair_and_bom_contacts():
+    from kicraft.design.architecture_intent import derive_architecture
+    from kicraft.design.qwiic import QwiicContractError
+    from kicraft.design.recipes import apply_architecture_recipe_resolution
+    from kicraft.design.synthesis.interface_facts import reviewed_interface_facts
+    from kicraft.design.synthesis.validation import check_requirement_physical_realization
+
+    payload = {
+        "sheets": [{"name": "MAIN", "stem": "MAIN", "role": "mcu", "function": "MCU and bus"}],
+        "requirements": [
+            {"id": "source", "sheet": "MAIN", "role": "power_input", "family": "pin-header",
+             "ties": {"pin2": "GND"}},
+            {"id": "controller", "sheet": "MAIN", "role": "mcu_core", "family": "attiny1604",
+             "supply": "+3V3"},
+            {"id": "bus", "sheet": "MAIN", "role": "connector", "family": "i2c-header",
+             "obligation_ids": ["external_bus"], "ties": {"pin1": "+3V3", "pin4": "GND"}},
+        ],
+        "power": {"rails": {"+3V3": {"voltage": 3.3, "from": "source.pin1"}}},
+        "signals": [
+            {"name": "DATA_BUS", "from": "controller.i2c_sda", "to": "bus.pin3"},
+            {"name": "CLOCK_BUS", "from": "controller.i2c_scl", "to": "bus.pin2"},
+        ],
+        "obligations": [
+            {"kind": "external_interface", "original_obligation_id": "external_bus", "protocol": "i2c"},
+        ],
+    }
+    architecture = apply_architecture_recipe_resolution(derive_architecture(payload))
+    (bus,) = architecture.i2c_bus_contracts
+    assert bus.connector_requirements == ["bus"]
+    assert (bus.sda, bus.scl, bus.controller_requirement) == ("DATA_BUS", "CLOCK_BUS", "controller")
+    bom = BOM.model_validate(probe_architecture_construction({
+        "architecture": architecture.model_dump(mode="json"),
+    }))
+    assert check_requirement_physical_realization(architecture, bom).ok
+    connector = next(part for part in bom.parts if part.lowering_requirement_id == "bus")
+    facts = reviewed_interface_facts(ConversationState(architecture=architecture, bom=bom))
+    fact = next(row for row in facts if row["ref"] == connector.ref)
+    assert {row["pin"]: row["text"] for row in fact["pins"]} == {
+        "1": "3V3", "2": "SCL", "3": "SDA", "4": "GND",
+    }
+    _move_contact(bom, connector.ref, "3", "NOT_SDA")
+    assert not check_requirement_physical_realization(architecture, bom).ok
+
+    payload["signals"][-1]["to"] = "source.pin3"
+    with pytest.raises(QwiicContractError, match="four distinct numbered contacts"):
+        apply_architecture_recipe_resolution(derive_architecture(payload))
+
+
 @pytest.mark.parametrize("existing", [("eeprom",), ("tmp102",), ("eeprom", "tmp102")])
 def test_existing_bias_is_reused_and_parallel_limits_are_checked(existing):
     arch, bom = _build(existing=existing)
@@ -227,7 +275,7 @@ def test_crossed_connector_fails_composition_and_native_before_emitting(tmp_path
     connector = next(part for part in bom.parts if part.lowering_requirement_id == "port1")
     _move_contact(bom, connector.ref, "3", _SIGNALS["scl"])
     (wiring_check,) = [result for result in check_composed_wiring(arch, bom)
-                       if result.name == "Qwiic bus contracts"]
+                       if result.name == "External I2C bus contracts"]
     assert not wiring_check.ok
     stored = tmp_path / "QWIIC.kicad_sch"
     stored.write_text("previous attempt\n")
@@ -238,6 +286,6 @@ def test_crossed_connector_fails_composition_and_native_before_emitting(tmp_path
     with pytest.raises(SynthesisValidationError) as raised:
         run(state, tmp_path)
     assert raised.value.artifacts is None
-    assert raised.value.failures[0].name == "Qwiic bus contracts"
+    assert raised.value.failures[0].name == "External I2C bus contracts"
     assert list(tmp_path.iterdir()) == [stored]
     assert stored.read_text() == "previous attempt\n"

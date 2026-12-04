@@ -346,7 +346,7 @@ def _reviewed_operating_notes(architecture: Architecture, bom: BOM) -> list[str]
     facts = reviewed_interface_facts(ConversationState(architecture=architecture, bom=bom))
     notes = []
     for fact in facts:
-        if fact["kind"] in {"qwiic", "power_input"}:
+        if fact["kind"] in {"qwiic", "i2c", "power_input"}:
             if not fact["notes"]:
                 continue  # a verified pinout alone is not an operating contract
         elif fact["kind"] not in {"pd_power", "usb_programming", "hub75", "led_output", "speaker"}:

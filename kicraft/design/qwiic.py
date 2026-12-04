@@ -1,18 +1,26 @@
-"""Compiler-owned limits and bias selection for reviewed 3.3 V Qwiic buses."""
+"""Compiler-owned limits and bias selection for reviewed 3.3 V external I2C buses."""
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 import math
 import re
 
 from .models import Architecture, CircuitRequirement, I2CBusContract, StageDiagnostic
 
 QWIIC_FAMILIES = frozenset({"qwiic-i2c-connector", "qwiic-receptacle", "qwiic-header"})
+I2C_HEADER_PROTOCOL = "i2c"
 QWIIC_RAIL_MAX_V = 3.55
 STANDARD_RISE_S = 1e-6
 TOTAL_CAPACITANCE_PF = 400.0
 LOW_V = 0.4
 MIN_SINK_A = 0.003
+
+
+def is_i2c_bus_connector(requirement: CircuitRequirement) -> bool:
+    return requirement.family in QWIIC_FAMILIES or any(
+        obligation.kind == "external_interface" and obligation.protocol == I2C_HEADER_PROTOCOL
+        for obligation in requirement.obligations
+    )
 
 
 class QwiicContractError(ValueError):
@@ -49,12 +57,13 @@ def derive_qwiic_contracts(architecture: Architecture) -> Architecture:
     from .recipes.registry import expand_recipe
 
     requirements = list(architecture.requirements)
-    connectors = sorted((row for row in requirements if row.family in QWIIC_FAMILIES),
+    connectors = sorted((row for row in requirements if is_i2c_bus_connector(row)),
                         key=lambda row: row.id)
     if not connectors:
         return architecture if not architecture.i2c_bus_contracts else architecture.model_copy(
             update={"i2c_bus_contracts": []},
         )
+    connector_ids = {row.id for row in connectors}
     by_id = {row.id: row for row in requirements}
     selections = defaultdict(list)
     for row in architecture.recipe_selections:
@@ -65,16 +74,40 @@ def derive_qwiic_contracts(architecture: Architecture) -> Architecture:
     domains = {}
     for connector in connectors:
         artifact = lower_requirement(connector)
-        if artifact is None or artifact.lowerer_id != "qwiic-i2c-connector@1":
+        qwiic = connector.family in QWIIC_FAMILIES
+        expected = "qwiic-i2c-connector@1" if qwiic else "pin-header@1"
+        if artifact is None or artifact.lowerer_id != expected:
             raise QwiicContractError(connector, "qwiic_bus_bindings_invalid",
-                                     "Qwiic needs a reviewed connector with four distinct contacts")
-        by_pin = {pin.pin: pin.net for pin in artifact.pins if pin.role == "connector"}
-        sda, scl, supply, reference = (by_pin[pin] for pin in ("3", "4", "2", "1"))
+                                     "External I2C needs a reviewed connector")
+        if qwiic:
+            by_pin = {pin.pin: pin.net for pin in artifact.pins if pin.role == "connector"}
+            sda, scl, supply, reference = (by_pin[pin] for pin in ("3", "4", "2", "1"))
+        else:
+            counts = Counter(pin.net for pin in artifact.pins if pin.role == "connector")
+            matched = []
+            for controller in requirements:
+                if controller.role != "mcu_core":
+                    continue
+                data, clock = _device_pair(controller.ports)
+                supplies = {net for port, net in controller.ports.items() if _supply_port_name(port)}
+                returns = {net for port, net in controller.ports.items() if _reference_port_name(port)}
+                if not all(len(nets) == 1 for nets in (data, clock, supplies, returns)):
+                    continue
+                domain = (*data, *clock, *supplies, *returns)
+                if len(set(domain)) == 4 and all(counts[net] == 1 for net in domain):
+                    matched.append(domain)
+            if len(matched) != 1:
+                raise QwiicContractError(
+                    connector, "i2c_header_bus_bindings_invalid",
+                    "Bind four distinct numbered contacts to one controller's actual SDA, SCL, "
+                    "3.3 V supply and common return; pin numbers are not inferred from the net names.",
+                )
+            (sda, scl, supply, reference), = matched
         if (architecture.rail_voltages.get(supply) != 3.3 or reference not in architecture.power_nets
                 or architecture.rail_voltages.get(reference, 0.0) != 0.0
                 or {sda, scl} & {reference, *architecture.power_nets, *architecture.rail_voltages}):
             raise QwiicContractError(connector, "qwiic_bus_domain_conflict",
-                                     "Qwiic needs a 3.3 V domain, common return, and two signal nets")
+                                     "External I2C needs a 3.3 V domain, common return, and two signal nets")
         if (sda, scl) in domains and domains[sda, scl] != (supply, reference):
             raise QwiicContractError(connector, "qwiic_bus_domain_conflict",
                                      "ports sharing SDA and SCL cannot have different domains")
@@ -88,7 +121,7 @@ def derive_qwiic_contracts(architecture: Architecture) -> Architecture:
                                      "all ports on a bus need one board or external pull-up policy")
         if any(row.parameters.get("speed_hz", 100000) != 100000 for row in peers):
             raise QwiicContractError(owner, "qwiic_bus_speed_unreviewed",
-                                     "this Qwiic contract supports Standard-mode up to 100 kHz only")
+                                     "This external I2C contract supports Standard-mode up to 100 kHz only")
         loads = {row.parameters["bus_capacitance_pf"] for row in peers
                  if "bus_capacitance_pf" in row.parameters}
         if any(isinstance(load, bool) or not isinstance(load, (int, float)) or not 10 <= load <= 400
@@ -130,7 +163,7 @@ def derive_qwiic_contracts(architecture: Architecture) -> Architecture:
             bias[line].append((req_id, *bounds))
 
         for req in requirements:
-            if not pair.intersection(req.ports.values()) or req.family in QWIIC_FAMILIES:
+            if not pair.intersection(req.ports.values()) or req.id in connector_ids:
                 continue
             selected = selections[req.id]
             if len(selected) > 1:
