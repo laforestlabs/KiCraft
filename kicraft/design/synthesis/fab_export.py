@@ -376,7 +376,7 @@ def _export_fab(
             "-o",
             str(render_candidate),
             "--quality",
-            "high",
+            "basic",
             "--background",
             "opaque",
             "--rotate",

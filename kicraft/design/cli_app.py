@@ -7974,7 +7974,7 @@ def _promote_verify_fab(
                     "-o",
                     str(render_path),
                     "--quality",
-                    "high",
+                    "basic",
                     "--background",
                     "opaque",
                     "--rotate",
