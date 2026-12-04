@@ -334,7 +334,11 @@ def test_enable_jumper_binds_one_reviewed_regulator_enable_from_a_safe_logic_rai
     }
 
 
-def test_enable_jumper_rejects_a_missing_target_or_unsafe_control_rail():
+@pytest.mark.parametrize(("supply", "reason"), [
+    ("VIN18", "within that recipe's reviewed EN limits"),
+    ("+3V3", "cannot start from its own switched output"),
+])
+def test_enable_jumper_rejects_high_voltage_or_self_powered_control_rail(supply, reason):
     intent = _hub75_intent()
     intent["power"]["rails"]["VIN18"] = {"voltage": 18.0, "from": "usb_power.vbus"}
     intent["requirements"].append(
@@ -344,7 +348,7 @@ def test_enable_jumper_rejects_a_missing_target_or_unsafe_control_rail():
             "role": "user_io",
             "family": "switch-input",
             "parameters": {"pull_policy": "external", "active_level": "high"},
-            "supply": "VIN18",
+            "supply": supply,
             "obligation_ids": ["enable_jumper"],
         }
     )
@@ -362,7 +366,11 @@ def test_enable_jumper_rejects_a_missing_target_or_unsafe_control_rail():
 
     with pytest.raises(ArchitectureIntentError) as rejected:
         derive_architecture(intent)
-    assert "unsafe_enable_jumper_control" in {row.code for row in rejected.value.diagnostics}
+    diagnostic = next(row for row in rejected.value.diagnostics if row.code == "unsafe_enable_jumper_control")
+    assert reason in diagnostic.message
+    if supply == "+3V3":
+        assert "control_source='buck.output'" in diagnostic.evidence
+
 
 def test_unowned_enable_jumper_obligation_produces_one_safe_targeted_control_circuit():
     from kicraft.design.architecture_intent import complete_architecture_payload

@@ -5003,6 +5003,8 @@ def derive_architecture(
         recipe = target_catalog.recipe.definition.recipe if target_catalog.recipe is not None else ""
         envelope = enable_control_drive_range(recipe)
         rail = intent.power.rails.get(control_rail) if control_rail else None
+        control_source = str(rail.from_ref) if rail is not None and rail.from_ref is not None else ""
+        self_powered = control_source.startswith(f"{target_id}.")
         peers = {
             (owner_id, port) for owner_id, ports in bindings.items()
             for port, net in ports.items() if net == signal
@@ -5011,7 +5013,7 @@ def derive_architecture(
             requirement.parameters.get("active_level") != "high"
             or rail is None
             or rail.from_ref is None
-            or str(rail.from_ref).startswith(f"{target_id}.")
+            or self_powered
             or envelope is None or not envelope[0] <= rail.voltage <= envelope[1]
             or bound.get("gnd") != bindings[target_id].get("gnd")
             or peers != {(requirement_id, "signal"), (target_id, "enable")}
@@ -5022,12 +5024,19 @@ def derive_architecture(
                     f"jumper {requirement_id!r} must drive {target_id!r}.enable high from a "
                     "sourced rail within that recipe's reviewed EN limits, with a common "
                     "return and no other drivers"
+                ) if not self_powered else (
+                    f"jumper {requirement_id!r} drives {target_id!r}.enable from "
+                    f"{control_rail!r}, sourced by {control_source}. The converter cannot "
+                    "start from its own switched output. Use an independent unswitched rail "
+                    "within the reviewed EN limits or a reviewed input-biased enable circuit; "
+                    "do not connect a high-voltage input directly to EN."
                 ),
                 requirement_id=requirement_id,
                 sheet=requirement.sheet,
                 evidence=[
                     f"target_recipe={recipe or '(none)'}",
                     f"control_rail={control_rail!r}",
+                    f"control_source={control_source!r}",
                     f"control_voltage={getattr(rail, 'voltage', None)!r}",
                     f"enable_drive_range={envelope!r}",
                 ],
