@@ -482,6 +482,75 @@ def test_reviewed_dc_inlet_requires_proven_center_positive_contacts(tmp_path):
     assert defect in required_silk_defects(state)
 
 
+def test_esp32s3_external_antenna_module_silk_proves_reset_and_boot():
+    from kicraft.design.models import RecipeSelection
+    from kicraft.design.recipes import expand_recipe
+    from kicraft.design.synthesis.interface_facts import reviewed_interface_facts
+    from kicraft.design.synthesis.silk_plan import required_silk_defects
+
+    selected = RecipeSelection(
+        recipe="esp32-s3-mini-1u-n4r2-minimal@1", instance="mcu",
+        sheets={"mcu": "BOARD"}, port_bindings={
+            "vdd": "+3V3", "gnd": "GND", "usb_dp": "USB_DP", "usb_dm": "USB_DM",
+        },
+    )
+    expanded = expand_recipe(selected)
+    state = ConversationState(
+        architecture=Architecture(
+            sheets=[Sheet(name="BOARD", stem="BOARD", function="ESP32-S3 controller")],
+            recipe_selections=[expanded.selection], rail_voltages={"+3V3": 3.3, "GND": 0},
+            power_nets=["+3V3", "GND"], inter_sheet_nets=[],
+        ),
+        bom=BOM(parts=expanded.parts, connections=expanded.connections,
+                no_connect_pins=expanded.no_connect_pins, recipe_ownership=[expanded.ownership]),
+    )
+    controls = {fact["title"]: fact["ref"] for fact in reviewed_interface_facts(state)
+                if fact["kind"] in {"boot", "reset"}}
+    assert controls == {
+        title: next(part.ref for part in state.bom.parts if part.recipe_role == role)
+        for title, role in (("BOOT", "boot_button"), ("RESET", "reset_button"))
+    }
+    boot_ref = controls["BOOT"]
+    signal = next(net for net in state.bom.connections
+                  if any(ep.ref == boot_ref and ep.pin == "1" for ep in net.endpoints))
+    signal.endpoints = [ep for ep in signal.endpoints if ep.ref != boot_ref]
+    assert f"required silk {boot_ref}: control function not verified" in required_silk_defects(state)
+
+
+@pytest.mark.parametrize("recipe", ["attiny1604-ssn-minimal@1", "attiny402-updi-minimal@1"])
+def test_attiny_programming_silk_uses_verified_updi_path(recipe):
+    from kicraft.design.models import RecipeSelection, SilkPlan
+    from kicraft.design.recipes import expand_recipe
+    from kicraft.design.synthesis.interface_facts import reviewed_interface_facts
+    from kicraft.design.synthesis.silk_plan import required_labels, required_silk_defects
+
+    expanded = expand_recipe(RecipeSelection(
+        recipe=recipe, instance="mcu", sheets={"mcu": "BOARD"},
+        port_bindings={"vdd": "+3V3", "gnd": "GND"},
+    ))
+    state = ConversationState(
+        architecture=Architecture(
+            sheets=[Sheet(name="BOARD", stem="BOARD", function="ATtiny controller")],
+            recipe_selections=[expanded.selection], rail_voltages={"+3V3": 3.3, "GND": 0},
+            power_nets=["+3V3", "GND"], inter_sheet_nets=[],
+        ),
+        bom=BOM(parts=expanded.parts, connections=expanded.connections,
+                no_connect_pins=expanded.no_connect_pins, recipe_ownership=[expanded.ownership]),
+    )
+    (header,) = [fact for fact in reviewed_interface_facts(state) if fact["title"] == "UPDI"]
+    assert [(pin["pin"], pin["text"]) for pin in header["pins"]] == [
+        ("1", "VDD"), ("2", "UPDI"), ("3", "GND"),
+    ]
+    state.silk_plan = SilkPlan(labels=required_labels(state))
+    assert not required_silk_defects(state)
+
+    signal = next(net for net in state.bom.connections
+                  if any(ep.ref == header["ref"] and ep.pin == "2" for ep in net.endpoints))
+    mcu = next(part.ref for part in state.bom.parts if part.recipe_role == "mcu")
+    signal.endpoints = [ep for ep in signal.endpoints if ep.ref != mcu]
+    assert f"required silk {header['ref']}: interface function not verified" in required_silk_defects(state)
+
+
 @pytest.mark.parametrize("recipe", ["rp2040-minimal@4", "rp2040-minimal@5"])
 def test_rp2040_swd_silk_requires_actual_run_and_bootsel_circuits(recipe):
     from kicraft.design.models import RecipeSelection, SilkPlan

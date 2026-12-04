@@ -317,9 +317,23 @@ def reviewed_interface_facts(state, project_root=None) -> list[dict]:
                     and audio_estimate_proven(owner, selection, definition)):
                 extra["estimated_low_frequency_output_w"] = estimate
                 notes.append(f"Estimated low-frequency output {estimate:g} W into {impedance:g} ohm; unmeasured.")
-        elif role in {"boot_button", "reset_button"} and recipe.startswith(("esp32-s3-wroom-1-", "esp32-s3-mini-1-")):
+        elif role in {"boot_button", "reset_button"} and definition.family in {
+            "esp32-s3-module", "esp32-s3-wroom-1-module",
+        }:
             kind = "boot" if role == "boot_button" else "reset"
             lines = [kind.upper()]
+        elif role == "updi_header":
+            support = ("updi_pullup",) if any(
+                group.role == "updi_pullup" for group in definition.parts
+            ) else ()
+            if not verified_roles(owner, selection, definition, ("mcu", *support)):
+                continue
+            labels = {"vdd": "VDD", "updi": "UPDI", "gnd": "GND"}
+            contacts = [p for p in definition.pins if p.role == role]
+            if len(contacts) != len(labels) or {p.net for p in contacts} != labels.keys():
+                continue
+            kind, lines = "programming", ["UPDI"]
+            names = [(pin.pin, labels[pin.net]) for pin in contacts]
         elif recipe in {"ch32v003f4p6-minimal@1", "ch32v003f4u6-minimal@1"}:
             if not verified_roles(owner, selection, definition,
                                   ("mcu", "program_header", "reset_button", "reset_pullup")):
