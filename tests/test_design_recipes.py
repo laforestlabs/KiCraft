@@ -1039,7 +1039,7 @@ def _protected_motor_evidence():
 
     motor = get_recipe("drv8833-dual-motor@6")
     selections = [
-        RecipeSelection(recipe="k7803m-3v3-reverse-blocked@1", instance="supply",
+        RecipeSelection(recipe="k7803m-3v3-reverse-blocked@2", instance="supply",
                         sheets={"power": "POWER"}, requirement_ids=["supply"],
                         port_bindings={"input": "VIN", "gnd": "GND", "output": "VM"}),
         RecipeSelection(recipe=motor.recipe, instance="motor", sheets={"interface": "MOTOR"},
@@ -6672,7 +6672,7 @@ def test_reviewed_recipe_supply_locality_rejects_swapped_owned_roles(mcu_recipe)
                         port_bindings={"vdd": "+3V3", "gnd": "GND",
                                        "usb_dm": "DM", "usb_dp": "DP"},
                         requirement_ids=["core"]),
-        RecipeSelection(recipe="ylptec-k7803m-1000r3@1", instance="supply",
+        RecipeSelection(recipe="ylptec-k7803m-1000r3@2", instance="supply",
                         sheets={"power": "MAIN"},
                         port_bindings={"input": "VIN", "output": "+3V3", "gnd": "GND"},
                         requirement_ids=["supply"]),

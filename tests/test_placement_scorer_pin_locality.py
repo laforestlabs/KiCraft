@@ -840,14 +840,12 @@ def test_ldo_owned_bypasses_compile_from_actual_recipe_and_reject_bad_wiring(
 
 
 def _reverse_blocked_compiler_fixture():
-    from types import SimpleNamespace
-
-    from kicraft.design.models import BOM, RecipeSelection
+    from kicraft.design.models import Architecture, BOM, RecipeSelection
     from kicraft.design.recipes.registry import expand_selections
 
     selections = [
         RecipeSelection(
-            recipe="k7803m-3v3-reverse-blocked@1", instance=instance,
+            recipe="k7803m-3v3-reverse-blocked@2", instance=instance,
             sheets={"power": "POWER"},
             port_bindings={"input": "VMOTOR", "gnd": "GND", "output": "DRIVER_RAIL"},
             requirement_ids=[f"req_{instance}"],
@@ -860,10 +858,16 @@ def _reverse_blocked_compiler_fixture():
         connections=[net for expansion in expansions for net in expansion.connections],
         recipe_ownership=[expansion.ownership for expansion in expansions],
     )
-    architecture = SimpleNamespace(
-        recipe_selections=selections, power_nets=["VMOTOR", "GND", "DRIVER_RAIL"],
-        requirements=[],
-    )
+    architecture = Architecture.model_validate({
+        "sheets": [{"name": "POWER", "stem": "POWER", "function": "power"}],
+        "recipe_selections": selections,
+        "power_nets": ["VMOTOR", "GND", "DRIVER_RAIL"],
+        "inter_sheet_nets": [],
+        "requirements": [{
+            "id": selection.requirement_ids[0], "sheet": "POWER", "role": "regulator",
+            "family": "k7803m-3v3-reverse-blocked", "ports": selection.port_bindings,
+        } for selection in selections],
+    })
     roles = [{p.recipe_role: p.ref for p in expansion.parts} for expansion in expansions]
     return architecture, bom, roles
 

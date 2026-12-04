@@ -639,6 +639,39 @@ def test_reviewed_attiny1604_uses_its_exact_listing_and_actual_minimum_buy(
         assert any("0 available, min buy 1" in warning for warning in warnings)
 
 
+@pytest.mark.parametrize("dielectric", ["X7R", "X5R"])
+@pytest.mark.parametrize("recipe", ["ylptec-k7803m-1000r3@2", "k7803m-3v3-reverse-blocked@2"])
+def test_k7803_production_capacitor_must_match_stocked_reviewed_listing(
+    tmp_path, monkeypatch, recipe, dielectric,
+):
+    from kicraft.design.models import RecipeSelection
+    from kicraft.design.part_identity import reviewed_part
+    from kicraft.design.recipes.registry import expand_recipe
+
+    expanded = expand_recipe(RecipeSelection(
+        recipe=recipe, instance="logic", sheets={"power": "A"},
+        requirement_ids=["logic"],
+        port_bindings={"input": "VIN18", "output": "+3V3", "gnd": "GND"},
+    ))
+    capacitor = next(part for part in expanded.parts if part.recipe_role == "input_cap")
+    record = reviewed_part(capacitor.mpn)
+    listing = {
+        "lcsc": record.lcsc, "model": capacitor.mpn, "stock": 336, "package": "1206",
+        "description": f"10uF 50V {dielectric} ±10% 1206 Multilayer Ceramic Capacitors",
+    }
+    _install(monkeypatch, _FakeCatalog(by_lcsc={record.lcsc: listing}),
+             _FakeRetail(by_lcsc={record.lcsc: {"stock": 2845, "min_buy": 1}}))
+    receipt = []
+    bad, warnings = _resolve_bom_mpn_sourcing(_bom(capacitor), tmp_path, receipt=receipt)
+    if dielectric == "X7R":
+        assert (bad, warnings) == ([], [])
+        assert capacitor.lcsc == "C913957"
+        assert receipt[0]["verdict"] == "pass"
+    else:
+        assert any("specified ratings" in error for error in bad)
+        assert not receipt
+
+
 def test_mpn_walk_skips_retail_dry_variant_to_next_in_stock(tmp_path, monkeypatch):
     _install(monkeypatch,
              _FakeCatalog(by_mpn={"SS34": [

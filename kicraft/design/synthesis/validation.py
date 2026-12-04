@@ -23,6 +23,7 @@ from functools import lru_cache
 from pathlib import Path
 from collections.abc import Callable, Iterable, Mapping
 
+from kicraft.design.recipe_versions import K7803M_REVERSE_BLOCKED_RECIPE
 from kicraft.design.models import (
     GND_NET_PATTERNS,
     POWER_NET_PATTERNS,
@@ -2986,7 +2987,7 @@ def check_reviewed_input_operating_ranges(architecture, bom) -> CheckResult:
     # A qualified fixed module also supplies internal recipe nets, which are
     # deliberately absent from architecture rail_voltages.
     for converter in bom.parts:
-        if (getattr(converter, "recipe_id", None) != "k7803m-3v3-reverse-blocked@1"
+        if (getattr(converter, "recipe_id", None) != K7803M_REVERSE_BLOCKED_RECIPE
                 or getattr(converter, "recipe_role", None) != "converter"):
             continue
         record = _reviewed_identity_for_bom_part(converter)
@@ -3849,7 +3850,7 @@ def check_reviewed_power_transfer(architecture, bom) -> CheckResult:
             continue
         manifests = [m for m in (getattr(bom, "recipe_ownership", ()) or ())
                      if requirement.id in (m.requirement_ids or ())
-                     and m.recipe == "k7803m-3v3-reverse-blocked@1"]
+                     and m.recipe == K7803M_REVERSE_BLOCKED_RECIPE]
         if len(manifests) != 1 or not _has_trusted_recipe_topology_witness(
                 requirement, bom, None, manifest=manifests[0]):
             bad.append(f"E_MOTOR_REVERSE_BOUNDARY {requirement.id}: protected source "
@@ -5912,7 +5913,8 @@ def _rom_uart_programming_proven(bom, part, info=None, architecture=None):
                 and unambiguous(input_net)
                 and connected(p.ref, input_pin, input_net)
                 and connector_supplies(input_net, ground)
-                and reference_cap(record.support_network.get("reference_input_cap_mpn"), input_net)
+                and any(reference_cap(mpn, input_net)
+                        for mpn in record.support_network.get("reviewed_input_cap_mpns", ()))
                 and reference_cap(record.support_network.get("reference_output_cap_mpn"), vdd)
             )
 

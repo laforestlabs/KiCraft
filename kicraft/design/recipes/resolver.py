@@ -35,6 +35,8 @@ from kicraft.design.part_identity import (
     reviewed_part,
 )
 from kicraft.design.recipe_versions import (
+    K7803M_PRODUCTION_RECIPE,
+    K7803M_REVERSE_BLOCKED_RECIPE,
     RP2040_ACTIVE_RECIPE,
     RP2040_PINNED_RECIPE,
     RP2040_RECIPE_IDS,
@@ -2100,7 +2102,7 @@ def _protected_motor_sources(
 ) -> tuple[dict[str, CircuitRequirement], list[ResolutionDiagnostic]]:
     """Add reverse isolation only to a dedicated, qualified K78 motor branch."""
     protected = next(
-        (row for row in recipes if row.definition.recipe == "k7803m-3v3-reverse-blocked@1"),
+        (row for row in recipes if row.definition.recipe == K7803M_REVERSE_BLOCKED_RECIPE),
         None,
     )
     if protected is None:
@@ -2124,7 +2126,7 @@ def _protected_motor_sources(
             if (not row.exact_part or _identity(row.exact_part) == _identity("K7803M-1000R3"))
             and any(
                 candidate.definition.recipe in {
-                    "ylptec-k7803m-1000r3@1", "k7803m-3v3-reverse-blocked@1",
+                    K7803M_PRODUCTION_RECIPE, K7803M_REVERSE_BLOCKED_RECIPE,
                 }
                 for candidate in _family_recipes(row.family, recipes)
             )

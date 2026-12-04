@@ -443,8 +443,9 @@ def test_rom_uart_rejects_unreviewed_identity_and_unpowered_rails(monkeypatch):
 
 def test_rom_uart_accepts_reviewed_powered_converter_not_floating_output(monkeypatch):
     from copy import deepcopy
+    from itertools import product
 
-    for model in ("s3", "c3"):
+    for model, input_mpn in product(("s3", "c3"), ("CL31B106KBHNNNE", "CL31B106KBHNFNE")):
         bom, info = _uart_fixture(monkeypatch, model)
         converter = _part(
             "U2", "K7803M-1000R3",
@@ -458,7 +459,7 @@ def test_rom_uart_accepts_reviewed_powered_converter_not_floating_output(monkeyp
             "2": {"name": "GND", "type": "unspecified"},
             "3": {"name": "Vo", "type": "unspecified"},
         }
-        for ref, mpn in (("C2", "CL31B106KBHNNNE"), ("C3", "EMK316BB7226ML-T")):
+        for ref, mpn in (("C2", input_mpn), ("C3", "EMK316BB7226ML-T")):
             capacitor = _part(ref, mpn, symbol="Device:C")
             capacitor.mpn = mpn
             bom.parts.append(capacitor)

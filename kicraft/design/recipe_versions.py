@@ -3,6 +3,8 @@
 RP2040_PINNED_RECIPE = "rp2040-minimal@4"
 RP2040_ACTIVE_RECIPE = "rp2040-minimal@5"
 RP2040_RECIPE_IDS = frozenset({RP2040_PINNED_RECIPE, RP2040_ACTIVE_RECIPE})
+K7803M_PRODUCTION_RECIPE = "ylptec-k7803m-1000r3@2"
+K7803M_REVERSE_BLOCKED_RECIPE = "k7803m-3v3-reverse-blocked@2"
 
 
 _LEGACY_RECIPE_REPLACEMENTS = {
@@ -34,6 +36,8 @@ _LEGACY_RECIPE_REPLACEMENTS = {
     "tps54331-3v3-shunt-controls@1": "tps54331-3v3-shunt-controls@3",
     "tps54331-3v3-shunt-controls@2": "tps54331-3v3-shunt-controls@3",
     "tps54331-12v-1a@1": "tps54331-12v-1a@2",
+    "ylptec-k7803m-1000r3@1": K7803M_PRODUCTION_RECIPE,
+    "k7803m-3v3-reverse-blocked@1": K7803M_REVERSE_BLOCKED_RECIPE,
 }
 
 

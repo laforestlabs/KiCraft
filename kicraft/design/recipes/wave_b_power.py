@@ -9,6 +9,7 @@ import math
 
 from kicraft.design.models import BOMAccessory
 from kicraft.design.part_identity import TPS54331_DDA_NATIVE_LAND, TPS54331_DDA_NATIVE_SYMBOL
+from kicraft.design.recipe_versions import K7803M_PRODUCTION_RECIPE, K7803M_REVERSE_BLOCKED_RECIPE
 
 from .models import (
     RecipeComponentGroup as Group,
@@ -1711,8 +1712,16 @@ def expand_tps54331_shunt_controls(resolved):
     return expand_static_definition(definition, resolved)
 
 
+_K7803M_BENCH_INPUT_CAP = _part(
+    "input_cap", "C", "10uF 50V X7R, CL31B106KBHNNNE",
+    "Device:C", "Capacitor_SMD:C_1206_3216Metric",
+    mpn="CL31B106KBHNNNE",
+    datasheet="https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8586178918235164672",
+)
+
+
 YLPTEC_K7803M_1000R3 = _power_recipe(
-    recipe="ylptec-k7803m-1000r3@1",
+    recipe=K7803M_PRODUCTION_RECIPE,
     family="ylptec-k7803m-1000r3",
     exact_part="K7803M-1000R3",
     rated_output_current_a=0.5,
@@ -1735,12 +1744,14 @@ YLPTEC_K7803M_1000R3 = _power_recipe(
             mpn="K7803M-1000R3",
             datasheet="https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8603362912006254592",
         ),
+        # The vendor specifies a 10 uF / 50 V MLCC, not a unique MPN.
+        # This Samsung alternate keeps the X7R, ±10%, and 1206 envelope.
         _part(
-            "input_cap", "C", "10uF 50V X7R, CL31B106KBHNNNE",
+            "input_cap", "C", "10uF 50V X7R ±10%",
             "Device:C", "Capacitor_SMD:C_1206_3216Metric",
-            mpn="CL31B106KBHNNNE",
-            datasheet="https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8586178918235164672",
-        ),
+            mpn="CL31B106KBHNFNE",
+            datasheet="https://product.samsungsem.com/mlcc/CL31B106KBHNFN.do",
+        ).model_copy(update={"sourcing_note": "LCSC C913957"}),
         _catalog_cap("output_cap", "22uF 16V X7R"),
     ),
     pins=(
@@ -1808,7 +1819,9 @@ YLPTEC_K7803M_3V3_BENCH_1A = YLPTEC_K7803M_1000R3.model_copy(update={
         for port in YLPTEC_K7803M_1000R3.ports
     ),
     "parts": tuple(
-        part.model_copy(update={"sourcing_note": f"LCSC {_K7803M_BENCH_LCSC[part.role]}"})
+        (_K7803M_BENCH_INPUT_CAP if part.role == "input_cap" else part).model_copy(
+            update={"sourcing_note": f"LCSC {_K7803M_BENCH_LCSC[part.role]}"}
+        )
         for part in YLPTEC_K7803M_1000R3.parts
     ),
     "placement_constraints": tuple(
@@ -1851,7 +1864,7 @@ YLPTEC_K7803M_3V3_BENCH_1A = YLPTEC_K7803M_1000R3.model_copy(update={
 # This is a separate motor-only source, not an upgrade of a logic supply.  The
 # converter's own output support remains on the raw side of the ideal diode.
 K7803M_3V3_REVERSE_BLOCKED = YLPTEC_K7803M_1000R3.model_copy(update={
-    "recipe": "k7803m-3v3-reverse-blocked@1",
+    "recipe": K7803M_REVERSE_BLOCKED_RECIPE,
     "family": "k7803m-3v3-reverse-blocked",
     "exact_part": None,
     "protected_aliases": ("k7803m-3v3-reverse-blocked",),

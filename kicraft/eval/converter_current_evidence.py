@@ -5,13 +5,14 @@ import math
 from collections.abc import Callable, Mapping
 from typing import Any
 
-from kicraft.design.part_identity import physical_inventory_record
+from kicraft.design.part_identity import physical_inventory_record, reviewed_part
 from kicraft.design.synthesis.validation import _capacitance_farads
 
 
 _MODULE = "k7803m-1000r3"
-_INPUT_CAP = "cl31b106kbhnnne"
-_OUTPUT_CAP = "emk316bb7226ml-t"
+_MODULE_SUPPORT = reviewed_part(_MODULE).support_network
+_INPUT_CAPS = frozenset(mpn.casefold() for mpn in _MODULE_SUPPORT["reviewed_input_cap_mpns"])
+_OUTPUT_CAPS = frozenset({_MODULE_SUPPORT["reference_output_cap_mpn"].casefold()})
 
 
 def _identity(part: Mapping[str, Any]) -> str | None:
@@ -27,12 +28,12 @@ def _identity(part: Mapping[str, Any]) -> str | None:
 
 def _connected_cap(
     parts: list[dict[str, Any]], pad_nets: Mapping[tuple[str, str], str],
-    mpn: str, net: str, ground: str,
+    mpns: frozenset[str], net: str, ground: str,
 ) -> bool:
     for part in parts:
         ref = str(part.get("ref") or "")
         if (
-            str(part.get("mpn") or "").casefold() == mpn
+            str(part.get("mpn") or "").casefold() in mpns
             and str(part.get("symbol") or "") == "Device:C"
             and str(part.get("footprint") or "") == "Capacitor_SMD:C_1206_3216Metric"
             and {pad_nets.get((ref, "1")), pad_nets.get((ref, "2"))} == {net, ground}
@@ -56,8 +57,8 @@ def qualified_module_output_net(
     if not (
         all(isinstance(net, str) and net for net in (input_net, ground_net, output_net))
         and len({input_net, ground_net, output_net}) == 3
-        and _connected_cap(parts, pad_nets, _INPUT_CAP, input_net, ground_net)
-        and _connected_cap(parts, pad_nets, _OUTPUT_CAP, output_net, ground_net)
+        and _connected_cap(parts, pad_nets, _INPUT_CAPS, input_net, ground_net)
+        and _connected_cap(parts, pad_nets, _OUTPUT_CAPS, output_net, ground_net)
     ):
         return None
     capacitance = 0.0

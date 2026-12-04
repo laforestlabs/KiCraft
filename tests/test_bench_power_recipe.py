@@ -36,7 +36,7 @@ def test_bench_recipe_keeps_vendor_parts_without_claiming_the_exact_part_alias(b
     assert {p.name: p.supply_voltage_range_v for p in definition.ports} == {
         "input": (22.8, 25.2), "gnd": None, "output": None,
     }
-    base = get_recipe("ylptec-k7803m-1000r3@1")
+    base = get_recipe("ylptec-k7803m-1000r3@2")
     assert base.exact_part == "K7803M-1000R3"
     assert base.rated_output_current_a == 0.5
 
