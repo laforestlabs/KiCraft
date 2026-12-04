@@ -724,7 +724,8 @@ def test_relay_interface_metadata_is_specific_to_reviewed_lowerer():
 @pytest.mark.parametrize("route_contacts", [False, True])
 def test_relay_external_interface_is_normalized_constructed_and_physically_wired(route_contacts):
     from kicraft.design.architecture_intent import complete_architecture_payload, derive_architecture
-    from kicraft.design.models import BOM
+    from kicraft.design.models import BOM, ConversationState, SilkPlan
+    from kicraft.design.synthesis.silk_plan import required_labels, required_silk_defects
     from kicraft.design.synthesis.validation import check_requirement_physical_realization
     from kicraft.server.stage_work_units import probe_architecture_construction
 
@@ -772,9 +773,18 @@ def test_relay_external_interface_is_normalized_constructed_and_physically_wired
     assert result.ok, result.offenders
     terminals = [p for p in bom.parts if p.lowering_role == "relay_contact_terminal"]
     assert len(terminals) == 2
+    state = ConversationState(architecture=architecture, bom=bom)
+    labels = required_labels(state)
+    state.silk_plan = SilkPlan(labels=labels)
+    assert not required_silk_defects(state)
     contact_nets = set()
     for terminal in terminals:
         n = terminal.lowering_index + 1
+        assert any(label.anchor.ref == terminal.ref and label.text == f"RELAY {n}"
+                   for label in labels)
+        pinout, = [label for label in labels if label.anchor.ref == terminal.ref
+                   and label.kind == "pinout"]
+        assert {pin.pin: pin.text for pin in pinout.pins} == {"1": "COM", "2": "NO", "3": "NC"}
         nets = {
             endpoint.pin: connection.net_name for connection in bom.connections
             for endpoint in connection.endpoints if endpoint.ref == terminal.ref
@@ -793,6 +803,31 @@ def test_relay_external_interface_is_normalized_constructed_and_physically_wired
             assert not set(nets.values()) & {"+5V", "GND", "CTRL1", "CTRL2"}
         contact_nets.update(nets.values())
     assert len(contact_nets) == 6
+
+
+@pytest.mark.parametrize("corruption", ["coil_missing", "contact_swap", "terminal_mpn"])
+def test_required_relay_silk_refuses_unproven_terminal_graph(corruption):
+    from kicraft.design.models import Architecture, BOM, ConversationState
+    from kicraft.design.synthesis.silk_plan import required_labels, required_silk_defects
+
+    payload, constructed, _ = _compiled_relay_case()
+    state = ConversationState(architecture=Architecture.model_validate(payload),
+                              bom=BOM.model_validate(constructed))
+    terminal = next(part for part in state.bom.parts if part.lowering_role == "relay_contact_terminal")
+    relay = next(part for part in state.bom.parts if part.lowering_role == "relay")
+    if corruption == "coil_missing":
+        for connection in state.bom.connections:
+            connection.endpoints = [ep for ep in connection.endpoints
+                                    if (ep.ref, ep.pin) != (relay.ref, "4")]
+    elif corruption == "contact_swap":
+        for connection in state.bom.connections:
+            for ep in connection.endpoints:
+                if ep.ref == terminal.ref and ep.pin in ("2", "3"):
+                    ep.pin = "2" if ep.pin == "3" else "3"
+    else:
+        terminal.mpn = "WJ126V-5.0-02P-14-00A"
+    assert not any(label.anchor.ref == terminal.ref for label in required_labels(state))
+    assert f"required silk {terminal.ref}: interface function not verified" in required_silk_defects(state)
 
 
 @pytest.mark.parametrize("corruption", [

@@ -484,6 +484,11 @@ def reviewed_interface_facts(state, project_root=None) -> list[dict]:
                         # facts; the PCB can identify an otherwise long net by
                         # its unambiguous physical contact number.
                         names.append((pin, f"PIN {pin}"))
+            elif artifact.lowerer_id == "relay-output@2" and role == "relay_contact_terminal":
+                # verified_lowering proved this terminal and its matched physical
+                # relay, including the contact graph. No load rating is inferred.
+                kind, title = "relay_output", f"RELAY {index + 1}"
+                names = [("1", "COM"), ("2", "NO"), ("3", "NC")]
             elif artifact.lowerer_id == "qwiic-i2c-connector@1" and role == "connector":
                 kind, title = "qwiic", "I2C / QWIIC"
                 if arch.rail_voltages.get(requirement.ports.get("vcc")) != 3.3:
