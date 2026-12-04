@@ -1920,7 +1920,10 @@ def _route_local_subcircuit_impl(
     post_finish_cleanup = (
         _finish_router_origin_copper(centered_origin, routed_board, cfg)
         if centered_origin else {
-            "skipped": True, "reason": router_origin.get("ineligible", "no_router_copper"), "removed": [],
+            "skipped": True,
+            "reason": ("router_origin_unproven_after_restamp" if pending_origin
+                       else router_origin.get("ineligible", "no_router_copper")),
+            "removed": [],
         }
     )
     routing_stats["post_finish_router_spur_cleanup"] = post_finish_cleanup

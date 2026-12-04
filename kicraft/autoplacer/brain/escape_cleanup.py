@@ -834,8 +834,8 @@ def _prepare_router_origin_frame(origin: dict, routed: Path, translation) -> dic
     }
 
 
-def _bind_router_origin_frame(prepared: dict, centered: Path) -> dict:
-    """Bind unique exact native geometries, never approximate birthplace."""
+def _bind_router_origin_frame(prepared: dict, centered: Path) -> dict | None:
+    """Bind unique exact native geometries or withhold permission to prune."""
     import pcbnew
 
     board = pcbnew.LoadBoard(str(centered))
@@ -848,7 +848,7 @@ def _bind_router_origin_frame(prepared: dict, centered: Path) -> dict:
     for key in prepared["items"].values():
         matches = geometry[tuple(key)]
         if len(matches) != 1 or matches[0] in items:
-            raise ValueError("router origin lost or ambiguous after native restamp")
+            return None
         items[matches[0]] = tuple(key)
     return {**prepared, "centered_board_sha256": _sha(centered), "items": items}
 

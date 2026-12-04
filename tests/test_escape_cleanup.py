@@ -188,6 +188,7 @@ def test_cleanup_removes_only_unused_owned_branch_and_preserves_ground(tmp_path,
 @pytest.mark.parametrize("kind", [
     "track", "overlap-track", "via", "protected-via", "cascade", "restamped", "restamped-via",
     "track-far-fill", "track-touching-fill", "via-touching-fill", "via-empty-fill",
+    "restamped-missing", "restamped-ambiguous",
     "after-owned-cleanup", "stale-owned-cleanup",
 ])
 def test_router_delta_prunes_only_native_drc_named_new_unprotected_copper(tmp_path, kind):
@@ -268,7 +269,8 @@ def test_router_delta_prunes_only_native_drc_named_new_unprotected_copper(tmp_pa
     assert pcbnew.SaveBoard(str(source), board)
     if after_owned_cleanup:
         added = [trace((8, 10), (8, 12))]
-    elif kind in {"track", "track-far-fill", "track-touching-fill", "restamped"}:
+    elif kind in {"track", "track-far-fill", "track-touching-fill", "restamped",
+                 "restamped-missing", "restamped-ambiguous"}:
         added = [trace((12, 10), (12, 12))]
     elif kind == "overlap-track":
         from kicraft.autoplacer.hardware.local_contract import _copper_graph, _position
@@ -366,7 +368,7 @@ def test_router_delta_prunes_only_native_drc_named_new_unprotected_copper(tmp_pa
         }
         if kind == "stale-owned-cleanup":
             input_cleanup["stamped_board_sha256"] = "0" * 64
-    if kind in {"restamped", "restamped-via"}:
+    if kind in {"restamped", "restamped-via", "restamped-missing", "restamped-ambiguous"}:
         from kicraft.autoplacer.brain.escape_cleanup import (
             _bind_router_origin_frame, _capture_router_origin, _finish_router_origin_copper,
             _prepare_router_origin_frame,
@@ -406,6 +408,24 @@ def test_router_delta_prunes_only_native_drc_named_new_unprotected_copper(tmp_pa
             board.Remove(item)
         for copy in replacements:
             board.Add(copy)
+        if kind in {"restamped-missing", "restamped-ambiguous"}:
+            routed_ids = {identities[uid] for uid in ids}
+            probe = next(item for item in replacements if item.m_Uuid.AsString() in routed_ids)
+            if kind == "restamped-missing":
+                board.Remove(probe)
+            else:
+                copy = pcbnew.PCB_TRACK(board)
+                copy.SetStart(probe.GetStart())
+                copy.SetEnd(probe.GetEnd())
+                copy.SetLayer(probe.GetLayer())
+                copy.SetWidth(probe.GetWidth())
+                copy.SetNetCode(probe.GetNetCode())
+                board.Add(copy)
+            assert pcbnew.SaveBoard(str(routed), board)
+            before_proof = routed.read_bytes()
+            assert _bind_router_origin_frame(prepared, routed) is None
+            assert routed.read_bytes() == before_proof
+            return
         assert pcbnew.SaveBoard(str(routed), board)
         bound = _bind_router_origin_frame(prepared, routed)
         ids = {identities[uid] for uid in ids}
