@@ -267,6 +267,12 @@ def _finalize_orphan_locked(job) -> None:
             or p.attempt_generation != job.attempt_generation
             or not any(candidate.id == job.id for candidate in store.list_unfinalized_builds())):
         return
+    live = _LIVE_RUNS.get(job.project_id)
+    if (live is not None and live.get("running")
+            and live.get("attempt_generation") == job.attempt_generation):
+        # A driver can release its finished job before enqueueing a recovery
+        # build. Reaping that job would close the active project between jobs.
+        return
     ws = Path(job.workspace) if job.workspace else None
     st: dict = {"project_id": job.project_id, "user_id": job.user_id,
                 "brief": p.brief or "", "events": [], "status": None,

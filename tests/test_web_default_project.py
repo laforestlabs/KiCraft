@@ -286,6 +286,25 @@ def test_current_terminal_build_is_recovered(store, user_id, live_runs, tmp_path
     assert (store.projects_dir / str(user_id) / str(pid) / "provenance.jsonl").is_file()
 
 
+def test_live_recovery_can_queue_after_finished_job_reaper_tick(
+    store, user_id, live_runs, tmp_path,
+):
+    pid = seed_project(store, user_id, "repair synthesis evidence")
+    workspace = str(tmp_path / "workspace")
+    old = store.enqueue_build(workspace=workspace, project_id=pid, user_id=user_id,
+                              attempt_generation=0)
+    assert store.finish_build(old, rc=5, status="failed", expect="queued")
+    live_runs[pid] = {"running": True, "attempt_generation": 0}
+
+    web._finalize_orphan(store.get_build_job(old))
+
+    # Recovery still owns the running row and may enqueue its second build.
+    next_job = store.enqueue_build(workspace=workspace, project_id=pid, user_id=user_id,
+                                   attempt_generation=0)
+    assert store.get_build_job(next_job).status == "queued"
+    assert not (store.projects_dir / str(user_id) / str(pid) / "provenance.jsonl").exists()
+
+
 def test_older_build_in_same_attempt_cannot_finalize(store, user_id, live_runs, tmp_path):
     pid = seed_project(store, user_id, "retry a build")
     workspace = str(tmp_path / "workspace")
