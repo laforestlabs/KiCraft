@@ -604,6 +604,41 @@ def test_explicit_pin_low_retail_but_orderable_passes(tmp_path, monkeypatch):
     assert _resolve_bom_mpn_sourcing(_bom(p), tmp_path) == ([], [])
 
 
+@pytest.mark.parametrize("retail_stock", [56, 0])
+def test_reviewed_attiny1604_uses_its_exact_listing_and_actual_minimum_buy(
+    tmp_path, monkeypatch, retail_stock,
+):
+    from kicraft.design.models import RecipeSelection
+    from kicraft.design.part_identity import reviewed_part
+    from kicraft.design.recipes.registry import expand_recipe
+
+    monkeypatch.setenv("KICRAFT_BOM_STOCK_FLOOR", "100")
+    monkeypatch.setenv("KICRAFT_BOM_RETAIL_STOCK_FLOOR", "100")
+    expanded = expand_recipe(RecipeSelection(
+        recipe="attiny1604-ssn-minimal@1", instance="controller",
+        requirement_ids=["controller"], sheets={"mcu": "A"},
+        port_bindings={"vdd": "+3V3", "gnd": "GND"},
+    ))
+    mcu = next(p for p in expanded.parts if p.recipe_role == "mcu")
+    reviewed = reviewed_part(mcu.mpn)
+    cid = reviewed.lcsc
+    listing = {"lcsc": cid, "model": mcu.mpn, "brand": "Microchip", "stock": 159}
+    _install(monkeypatch, _FakeCatalog(by_mpn={mcu.mpn: [listing]}, by_lcsc={cid: listing}),
+             _FakeRetail(by_lcsc={cid: {"stock": retail_stock, "min_buy": 1}}))
+    receipt = []
+    bad, warnings = _resolve_bom_mpn_sourcing(
+        _bom(mcu), tmp_path, named_parts=(mcu.mpn,), receipt=receipt,
+    )
+    if retail_stock:
+        assert (bad, warnings) == ([], [])
+        (witness,) = receipt
+        assert (mcu.lcsc, witness["assembly_stock"], witness["retail_stock"],
+                witness["verdict"]) == (cid, 159, retail_stock, "pass")
+    else:
+        assert not any(row["verdict"] == "pass" for row in receipt)
+        assert any("0 available, min buy 1" in warning for warning in warnings)
+
+
 def test_mpn_walk_skips_retail_dry_variant_to_next_in_stock(tmp_path, monkeypatch):
     _install(monkeypatch,
              _FakeCatalog(by_mpn={"SS34": [

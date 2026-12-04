@@ -1346,7 +1346,12 @@ ATTINY1604_SSN_MINIMAL = RecipeDefinition(
     },
     internal_nets=("updi",),
     parts=(
-        Group(role="mcu", reference_prefix="U", value="ATTINY1604-SSN", symbol="MCU_Microchip_ATtiny:ATtiny1604-SS", footprint="Package_SO:SOIC-14_3.9x8.7mm_P1.27mm", sheet_role="mcu", mpn="ATTINY1604-SSN", datasheet=_ATTINY1604_DATASHEET),
+        Group(
+            role="mcu", reference_prefix="U", value="ATTINY1604-SSN",
+            symbol="MCU_Microchip_ATtiny:ATtiny1604-SS",
+            footprint="Package_SO:SOIC-14_3.9x8.7mm_P1.27mm", sheet_role="mcu",
+            mpn="ATTINY1604-SSN", datasheet=_ATTINY1604_DATASHEET, sourcing_note="LCSC C614830",
+        ),
         Group(role="local_decoupling", reference_prefix="C", value="100nF", symbol=_PASSIVE_CAP[0], footprint=_PASSIVE_CAP[1], sheet_role="mcu"),
         Group(role="bulk_decoupling", reference_prefix="C", value="1uF", symbol=_PASSIVE_CAP[0], footprint=_PASSIVE_CAP[1], sheet_role="mcu"),
         Group(role="updi_pullup", reference_prefix="R", value="10k", symbol=_PASSIVE_RES[0], footprint=_PASSIVE_RES[1], sheet_role="mcu"),
