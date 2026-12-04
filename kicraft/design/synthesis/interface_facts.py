@@ -10,6 +10,7 @@ import re
 
 from kicraft.design.lowering import requires_power_output_header, verified_lowering
 from kicraft.design.models import BenchPowerContract, I2CBusContract
+from kicraft.design.part_identity import reviewed_part
 from kicraft.design.qwiic import LOW_V, MIN_SINK_A, STANDARD_RISE_S
 from kicraft.design.recipe_versions import RP2040_RECIPE_IDS
 from kicraft.design.recipes.registry import expand_recipe, get_recipe
@@ -433,6 +434,15 @@ def reviewed_interface_facts(state, project_root=None) -> list[dict]:
                 kind, title = "power_output", "5V OUT"
                 names = [(pin, "5V" if arch.rail_voltages[net] == 5.0 else "GND")
                          for pin, net in owned.items()]
+            elif artifact.lowerer_id == "reviewed-connector@1" and requirement.role == "power_input":
+                # verified_lowering has matched the reviewed jack and its complete contact graph.
+                contacts = reviewed_part(parts[ref].mpn).port_pins
+                tip, sleeve = contacts["tip"], contacts["sleeve"]
+                if not (arch.rail_voltages.get(owned[tip], 0) > 0
+                        and arch.rail_voltages.get(owned[sleeve]) == 0):
+                    continue
+                kind, title = "power_input", "DC IN"
+                names = [(tip, "CENTER+"), (sleeve, "SLEEVE-")]
             elif artifact.lowerer_id in connector_titles and role == "connector" and owned:
                 kind, title = connector_titles[artifact.lowerer_id]
                 bench_input = bench if bench_contract and bench and ref == bench.terminal_ref else None

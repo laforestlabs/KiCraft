@@ -409,6 +409,47 @@ def test_recipe_and_lowered_interfaces_supply_required_physical_labels():
     assert "required silk J30: interface function not verified" in required_silk_defects(state)
 
 
+def test_reviewed_dc_inlet_requires_proven_center_positive_contacts(tmp_path):
+    from kicraft.design.models import CircuitRequirement, SilkPlan
+    from kicraft.design.synthesis.fab_export import _write_operating_sheet
+    from kicraft.design.synthesis.silk_plan import required_labels, required_silk_defects
+    from kicraft.server.stage_work_units import probe_architecture_construction
+
+    jack = CircuitRequirement(
+        id="dc_input", sheet="POWER", role="power_input", family="barrel-jack",
+        exact_part="DC005", ports={"positive": "VIN", "gnd": "GND"},
+    )
+    architecture = Architecture(
+        sheets=[Sheet(name="POWER", stem="POWER", function="DC input")],
+        requirements=[jack], rail_voltages={"VIN": 12.0, "GND": 0.0},
+        power_nets=["VIN", "GND"], inter_sheet_nets=[],
+    )
+    bom = BOM.model_validate(probe_architecture_construction({
+        "architecture": architecture.model_dump(mode="json"),
+    }))
+    state = ConversationState(architecture=architecture, bom=bom)
+    ref = next(p.ref for p in bom.parts if p.lowering_requirement_id == jack.id)
+    state.silk_plan = SilkPlan(labels=required_labels(state))
+    assert {(label.kind, label.text) for label in state.silk_plan.labels} == {
+        ("io", "DC IN"), ("pinout", ""),
+    }
+    pinout = next(label for label in state.silk_plan.labels if label.kind == "pinout")
+    assert [(p.pin, p.text) for p in pinout.pins] == [("1", "CENTER+"), ("3", "SLEEVE-")]
+    assert not required_silk_defects(state)
+
+    sheet = tmp_path / "operating_interfaces.txt"
+    _write_operating_sheet(sheet, state, None, {})
+    assert "Pin 1: CENTER+ — net VIN" in sheet.read_text()
+    assert "Pin 3: SLEEVE- — net GND" in sheet.read_text()
+
+    defect = f"required silk {ref}: interface function not verified"
+    architecture.rail_voltages = {"VIN": 0.0, "GND": 12.0}
+    assert defect in required_silk_defects(state)
+    architecture.rail_voltages = {"VIN": 12.0, "GND": 0.0}
+    bom.no_connect_pins.clear()
+    assert defect in required_silk_defects(state)
+
+
 @pytest.mark.parametrize("recipe", ["rp2040-minimal@4", "rp2040-minimal@5"])
 def test_rp2040_swd_silk_requires_actual_run_and_bootsel_circuits(recipe):
     from kicraft.design.models import RecipeSelection, SilkPlan
