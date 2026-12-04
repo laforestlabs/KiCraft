@@ -4831,6 +4831,45 @@ def test_external_interface_requires_reviewed_construction_and_bound_ports(
     assert any(row.code == "external_interface_unrealized" for row in exc.value.diagnostics)
 
 
+def test_dc_power_screw_terminal_needs_a_reviewed_wired_pair():
+    from kicraft.design.models import BOM
+    from kicraft.design.recipes import apply_architecture_recipe_resolution
+    from kicraft.design.synthesis.validation import check_requirement_physical_realization
+    from kicraft.server.stage_work_units import probe_architecture_construction
+
+    intent = _one_part_intent({
+        "id": "output", "role": "connector", "family": "screw-terminal",
+        "ties": {"negative": "GND"}, "obligation_ids": ["power_output", "terminal"],
+    }, signals=[{"name": "+5V", "from": "input.pin1", "to": "output.positive"}])
+    intent["obligations"] = [
+        {"kind": "external_interface", "original_obligation_id": "power_output",
+         "protocol": "screw-terminal-dc-power-output"},
+        {"kind": "physical", "original_obligation_id": "terminal",
+         "component_class": "screw-terminal"},
+    ]
+    architecture = apply_architecture_recipe_resolution(derive_architecture(intent))
+    assert _requirement(architecture, "output").ports == {"positive": "+5V", "negative": "GND"}
+    bom = BOM.model_validate(probe_architecture_construction({
+        "architecture": architecture.model_dump(mode="json"),
+    }))
+    terminal = next(part for part in bom.parts if part.lowering_requirement_id == "output")
+    assert terminal.mpn == "WJ126V-5.0-02P-14-00A"
+    assert check_requirement_physical_realization(architecture, bom).ok
+
+    power_net = next(net for net in bom.connections
+                     if net.net_name == "+5V" and any(pin.ref == terminal.ref for pin in net.endpoints))
+    power_net.endpoints = [pin for pin in power_net.endpoints if pin.ref != terminal.ref]
+    assert any("E_EXTERNAL_INTERFACE 'output'" in row
+               for row in check_requirement_physical_realization(architecture, bom).offenders)
+
+    output = intent["requirements"][-1]
+    for invalid_fields in ({"ties": {"negative": "+5V"}},
+                           {"exact_part": "WJ126V-5.0-03P-14-00A"}):
+        intent["requirements"][-1] = {**output, **invalid_fields}
+        with pytest.raises(ArchitectureIntentError, match="distinct wired power and return"):
+            derive_architecture(intent)
+
+
 def test_unspecified_external_strip_selects_header_variant_and_preserves_obligation():
     from kicraft.design.recipes.resolver import apply_architecture_recipe_resolution
     from kicraft.design.recipes.registry import expand_recipe, get_recipe

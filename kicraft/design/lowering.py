@@ -22,6 +22,7 @@ from kicraft.design.qwiic import LOW_V, MIN_SINK_A, QWIIC_FAMILIES, STANDARD_RIS
 
 POWER_OUTPUT_HEADER_PROTOCOL = "5v-gnd-output-header"
 DEFAULT_MOMENTARY_BUTTON = "KMR232NGULCLFS"
+_SCREW_TERMINAL_DC_OUTPUT_PROTOCOL = "screw-terminal-dc-power-output"
 
 
 def requires_power_output_header(requirement: CircuitRequirement) -> bool:
@@ -1555,6 +1556,16 @@ def _screw_terminal(requirement: CircuitRequirement) -> LoweringArtifact | None:
         blocks = -(-positions // block_contacts)
         if blocks > 500:
             raise ValueError("the screw-terminal bank exceeds 500 housings")
+    if any(
+        obligation.kind == "external_interface"
+        and obligation.protocol == _SCREW_TERMINAL_DC_OUTPUT_PROTOCOL
+        for obligation in requirement.obligations
+    ) and (blocks != 1 or block_contacts != 2 or len(set(ordered_nets)) != 2
+           or "NC" in ordered_nets or "" in ordered_nets):
+        raise ValueError(
+            "a DC power output requires one two-position screw terminal "
+            "with distinct wired power and return contacts"
+        )
     group = LoweringGroup(
         role="connector",
         reference_prefix="J",
@@ -4534,6 +4545,13 @@ for _lowerer in (
          "generic terminals may use multiple reviewed housings, with undeclared positions unconnected>",),
         parameter_choices=(("rows", (1,)),),
         port_patterns=((r"(?:pin|p)[1-9][0-9]*|positive|common|negative", "bidirectional"),),
+        external_interface_protocols=(_SCREW_TERMINAL_DC_OUTPUT_PROTOCOL,),
+        parameter_constraints=(
+            "For screw-terminal-dc-power-output, wire one reviewed two-position block per "
+            "output, with positive/pin1 on the output net and negative/pin2 on its return. "
+            "The terminal implements only the connector; put any required protection in "
+            "the circuit feeding the output net.",
+        ),
     ),
     RegisteredLowerer(
         "fpc-connector@1",
