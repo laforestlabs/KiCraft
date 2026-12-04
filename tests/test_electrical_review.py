@@ -326,6 +326,30 @@ def test_evidence_complete_and_late_net_coverage(monkeypatch):
     assert "NETS AND PINS — OMITTED" in oversized.digest
 
 
+def test_review_evidence_resolves_supply_and_second_unit_endpoints():
+    state = _complete_state()
+    state.bom = BOM(
+        parts=[BomPart(
+            ref="U1", value="MCP6002-I/SN", symbol="Amplifier_Operational:MCP6002-xSN",
+            footprint="Package_SO:SOIC-8_3.9x4.9mm_P1.27mm", sheet="AMP",
+        )],
+        connections=[
+            NetConnection(net_name=net, sheet="AMP", endpoints=[PinEndpoint(ref="U1", pin=pin)])
+            for net, pin in [("GND", "4"), ("IN_B", "5"), ("FB_B", "6"), ("OUT_B", "7"), ("VDD", "8")]
+        ],
+    )
+    evidence = build_design_evidence(state)
+    assert evidence.coverage.complete
+    assert "U1.4(V-)" in evidence.digest
+    assert "U1.8(V+)" in evidence.digest
+    assert "function unresolved" not in evidence.digest
+
+    state.bom.connections[-1].endpoints[0].pin = "9"
+    evidence = build_design_evidence(state)
+    assert "PIN FUNCTIONS" in evidence.coverage.omitted_mandatory
+    assert "U1.9(function unresolved)" in evidence.digest
+
+
 def test_missing_evidence_and_unresolved_pin_cannot_be_complete(monkeypatch):
     monkeypatch.setattr(_sp, "lookup_pins", _fake_lookup({}))
     missing = build_design_evidence(ConversationState())

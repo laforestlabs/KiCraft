@@ -264,9 +264,7 @@ def _pin_names(symbol, project_root):
     from .symbol_pinout import SymbolNotFoundError, lookup_pins
 
     try:
-        info = (
-            lookup_pins(symbol, project_root=project_root) if project_root else lookup_pins(symbol)
-        )
+        info = lookup_pins(symbol, project_root=project_root, all_units=True)
     except (SymbolNotFoundError, ValueError, TypeError):
         return {}
     return {p["number"]: (p.get("name") or "") for p in info["pins"]}
