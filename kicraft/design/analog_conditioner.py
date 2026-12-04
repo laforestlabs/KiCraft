@@ -629,6 +629,7 @@ ANALOG_CONDITIONER_LOWERER = RegisteredLowerer(
     port_keys=("vplus, vminus; analog_out_<n>; power-cycle isolation also isolation_vdd/isolation_enable; current sense also load_return_in_<n>/load_return_out_<n>",),
     required_port_keys=("vplus", "vminus"),
     reference_port_keys=("vminus",),
+    supply_port_keys=("vplus",),
     parameter_choices=(("channel_count", CONDITIONER_CHANNEL_COUNTS), ("sensor_type", tuple(_SENSOR_DEFAULTS)), ("topology", tuple(_SENSOR_DEFAULTS)), ("amplifier_exact_part", tuple(part[0] for part in _ANALOG_PARTS.values())), ("analog_rail_v", (3.3, 5.0)), ("trim", (False, True)), ("power_cycle_isolation", (False, True)), ("reset_button", (False, True))),
     port_directions=(("vplus", "input"), ("vminus", "bidirectional"), ("isolation_vdd", "input"), ("isolation_enable", "input")),
     port_patterns=((r"analog_out_[1-8]", "output"), (r"load_return_(?:in|out)_[1-8]", "bidirectional")),

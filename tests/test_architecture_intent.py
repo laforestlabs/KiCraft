@@ -4616,7 +4616,7 @@ def test_conditioner_needs_a_buildable_independent_positive_supply(source, revie
         with pytest.raises(ArchitectureIntentError) as raised:
             derive_architecture(payload)
         failure, = raised.value.diagnostics
-        assert failure.code == "conditioner_supply_implementation_unreviewed"
+        assert failure.code == "lowerer_supply_implementation_unreviewed"
         assert failure.requirement_id == "buck"
         assert "ap63205-5v (AP63205WU-7)" in failure.message
         return
@@ -4627,7 +4627,7 @@ def test_conditioner_needs_a_buildable_independent_positive_supply(source, revie
         with pytest.raises(ArchitectureIntentError) as raised:
             derive_architecture(payload)
         failure, = raised.value.diagnostics
-        assert failure.code == "conditioner_supply_source_unspecified"
+        assert failure.code == "lowerer_supply_source_unspecified"
         assert failure.requirement_id == "afe"
         assert "+5_HOST" in failure.message
     else:
@@ -5714,6 +5714,31 @@ def test_relay_declared_supply_reaches_actual_driver_and_coils():
         for number in (1, 2) for contact in ("common", "normally_open", "normally_closed")
     }
     assert len(architecture.requirements) == 2
+
+
+def test_relay_coils_cannot_draw_from_an_unsourced_declared_rail():
+    payload = _relay_supply_intent()
+    payload["requirements"][0]["role"] = "power_input"
+    payload["requirements"][0]["ties"]["pin1"] = "+18V"
+    rails = payload["power"]["rails"]
+    rails["+18V"] = {"voltage": 18.0, "from": "input.pin1"}
+    rails["+5V"]["from"] = None
+    with pytest.raises(ArchitectureIntentError) as rejected:
+        derive_architecture(payload)
+    (failure,) = rejected.value.diagnostics
+    assert failure.code == "lowerer_supply_source_unspecified"
+    assert "relay_bank.vmotor" in failure.message
+    assert "ap63205-5v (AP63205WU-7)" in failure.message
+
+    payload["requirements"].append({
+        "id": "coil_regulator", "sheet": "INPUT", "role": "regulator", "family": "ap63205-5v",
+        "exact_part": "AP63205WU-7", "supply": "+18V",
+    })
+    rails["+5V"]["from"] = "coil_regulator.output"
+    architecture = derive_architecture(payload)
+    regulator = _requirement(architecture, "coil_regulator")
+    assert regulator.ports["input"] == _requirement(architecture, "input").ports["pin1"]
+    assert regulator.ports["output"] == _requirement(architecture, "relay_bank").ports["vmotor"]
 
 
 def test_relay_explicit_supply_conflict_retains_both_rail_bindings():

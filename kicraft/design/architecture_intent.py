@@ -5136,69 +5136,82 @@ def derive_architecture(
             "before and after negotiation (derived)"
         )
 
-    # A rail declaration and its load connections do not power a conditioner.
-    # The source must resolve to a contact, not to the load's own supply pin.
+    # A declared voltage and a connection to a published supply input are
+    # not a source. Report this before ERC flags or BOM work can hide it.
     usb_host_rails = {
         bindings[identifier].get("vbus")
         for identifier, owner in requirements.items()
         if owner.family in {_USB_DEVICE_CONNECTOR_FAMILY, "usb-c-pd-receptacle", "usb-c-power-sink"}
     }
-    for identifier, catalog in sorted(catalogs.items()):
-        if catalog.lowerer is None or catalog.lowerer.lowerer_id != "analog-conditioner@1":
-            continue
-        rail = bindings[identifier].get("vplus")
-        if rail not in intent.power.rails or rail in usb_host_rails:
-            continue  # Missing or non-rail supplies are checked by the lowerer.
-        source = rail_source_contacts.get(rail)
-        if source is not None:
-            owner_id, port = source
-            if owner_id != identifier and not (
-                _supply_port_name(port) and port != "vbus"
-            ):
-                if catalogs[owner_id].source == "declared":
-                    owner = requirements[owner_id]
-                    owner_ports = bindings[owner_id]
-                    input_rail = intent.power.rails.get(
-                        owner_ports.get("input") or owner_ports.get("vin")
-                    )
-                    alternatives = (
-                        qualified_converter_alternatives(
-                            recipes,
-                            input_v=input_rail.voltage,
-                            output_v=intent.power.rails[rail].voltage,
-                            bound_ports={"input": "power", "output": "power", "gnd": "power"},
-                            obligations=owner.obligations,
-                        )
-                        if input_rail is not None else []
-                    )
-                    choices = ", ".join(f"{d.family} ({d.exact_part})" for d in alternatives)
-                    _fail(
-                        "conditioner_supply_implementation_unreviewed",
-                        f"Conditioner {identifier!r} takes {rail!r} from {owner_id}.{port}, "
-                        f"but {owner.exact_part or owner.family!r} only has model-declared ports; "
-                        "that does not establish a buildable power source. Preserve the brief's "
-                        "source, protection and exact requirements. Select a reviewed construction "
-                        "and bind its actual ports, or report the unsupported requirement."
-                        + (f" Reviewed converter choices at the declared voltages: {choices}. "
-                           "Check the full input range, headroom and load." if choices else ""),
-                        requirement_id=owner_id,
-                        sheet=owner.sheet,
-                        evidence=[f"load={identifier}.vplus", f"rail={rail}",
-                                  f"source={owner_id}.{port}"],
-                    )
+
+    def _converter_hint(input_names, output_name, obligations=()) -> str:
+        output_v = intent.power.rails[output_name].voltage
+        hints = []
+        for name in input_names:
+            if name == output_name or name not in intent.power.rails:
                 continue
-        _fail(
-            "conditioner_supply_source_unspecified",
-            f"Conditioner {identifier!r} draws {intent.power.rails[rail].voltage:g} V "
-            f"from {rail!r}, but that rail has no independent source contact. "
-            f"Bind power.rails[{rail!r}].from to the actual supply output or input connector "
-            "contact. If the requested source voltage differs, add a compatible reviewed "
-            "regulator fed by the requested source (after any required protection), not a "
-            "second external supply or a load pin.",
-            requirement_id=identifier,
-            sheet=requirements[identifier].sheet,
-            evidence=[f"load={identifier}.vplus", f"rail={rail}", f"source={source}"],
-        )
+            input_v = intent.power.rails[name].voltage
+            options = qualified_converter_alternatives(
+                recipes, input_v=input_v, output_v=output_v,
+                bound_ports={"input": "power", "output": "power", "gnd": "power"},
+                obligations=obligations,
+            )
+            if options:
+                choices = ", ".join(f"{item.family} ({item.exact_part})" for item in options)
+                hints.append(f"{name} ({input_v:g} V) → {output_v:g} V: {choices}")
+        return (" Reviewed converter choices at the declared voltages: " + "; ".join(hints)
+                + ". Check the full input range, headroom and load.") if hints else ""
+
+    for identifier, catalog in sorted(catalogs.items()):
+        if catalog.lowerer is None:
+            continue
+        for supply_port in catalog.lowerer.supply_port_keys:
+            rail = bindings[identifier].get(supply_port)
+            if rail not in intent.power.rails or rail in usb_host_rails:
+                continue  # Missing or non-rail bindings are handled by the lowerer.
+            source = rail_source_contacts.get(rail)
+            load = f"{identifier}.{supply_port}"
+            if source is not None:
+                owner_id, port = source
+                source_catalog = catalogs[owner_id]
+                lowerer = source_catalog.lowerer
+                if (owner_id != identifier and port not in {"input", "vin"}
+                        and (port == "vbus" or not _supply_port_name(port))
+                        and (lowerer is None or port not in lowerer.supply_port_keys)):
+                    if source_catalog.source == "declared":
+                        owner = requirements[owner_id]
+                        inputs = bindings[owner_id]
+                        _fail(
+                            "lowerer_supply_implementation_unreviewed",
+                            f"{load} takes {rail!r} from {owner_id}.{port}, "
+                            f"but {owner.exact_part or owner.family!r} only has model-declared "
+                            "ports; that does not establish a buildable power source. Preserve "
+                            "the brief's source, protection and exact requirements. Select a "
+                            "reviewed construction and bind its actual ports, or report the "
+                            "unsupported requirement."
+                            + _converter_hint((inputs.get("input") or inputs.get("vin"),),
+                                              rail, owner.obligations),
+                            requirement_id=owner_id,
+                            sheet=owner.sheet,
+                            evidence=[f"load={load}", f"rail={rail}", f"source={owner_id}.{port}"],
+                        )
+                    continue
+            external_inputs = (
+                name for name, (owner_id, _) in sorted(rail_source_contacts.items())
+                if requirements[owner_id].role == "power_input"
+            )
+            _fail(
+                "lowerer_supply_source_unspecified",
+                f"{load} draws {intent.power.rails[rail].voltage:g} V from {rail!r}, but that "
+                f"rail has no independent source contact. Bind power.rails[{rail!r}].from "
+                "to the actual supply output or input connector contact. If the requested "
+                "source voltage differs, add a compatible reviewed regulator fed by the "
+                "requested source (after any required protection), not a second external "
+                "supply or a load pin." + _converter_hint(external_inputs, rail),
+                requirement_id=identifier,
+                sheet=requirements[identifier].sheet,
+                evidence=[f"load={load}", f"rail={rail}", f"source={source}"],
+            )
 
     for requirement_id, catalog in sorted(catalogs.items()):
         if catalog.source != "recipe":
