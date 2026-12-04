@@ -73,6 +73,7 @@ from .recipes.resolver import (
     _net_identity,
     _recipe_for_exact,
     _rom_uart_variant_for,
+    qualified_converter_alternatives,
 )
 from .synthesis.board_features import (
     PROTOTYPING_AREA_FEATURE,
@@ -5154,6 +5155,37 @@ def derive_architecture(
             if owner_id != identifier and not (
                 _supply_port_name(port) and port != "vbus"
             ):
+                if catalogs[owner_id].source == "declared":
+                    owner = requirements[owner_id]
+                    owner_ports = bindings[owner_id]
+                    input_rail = intent.power.rails.get(
+                        owner_ports.get("input") or owner_ports.get("vin")
+                    )
+                    alternatives = (
+                        qualified_converter_alternatives(
+                            recipes,
+                            input_v=input_rail.voltage,
+                            output_v=intent.power.rails[rail].voltage,
+                            bound_ports={"input": "power", "output": "power", "gnd": "power"},
+                            obligations=owner.obligations,
+                        )
+                        if input_rail is not None else []
+                    )
+                    choices = ", ".join(f"{d.family} ({d.exact_part})" for d in alternatives)
+                    _fail(
+                        "conditioner_supply_implementation_unreviewed",
+                        f"Conditioner {identifier!r} takes {rail!r} from {owner_id}.{port}, "
+                        f"but {owner.exact_part or owner.family!r} only has model-declared ports; "
+                        "that does not establish a buildable power source. Preserve the brief's "
+                        "source, protection and exact requirements. Select a reviewed construction "
+                        "and bind its actual ports, or report the unsupported requirement."
+                        + (f" Reviewed converter choices at the declared voltages: {choices}. "
+                           "Check the full input range, headroom and load." if choices else ""),
+                        requirement_id=owner_id,
+                        sheet=owner.sheet,
+                        evidence=[f"load={identifier}.vplus", f"rail={rail}",
+                                  f"source={owner_id}.{port}"],
+                    )
                 continue
         _fail(
             "conditioner_supply_source_unspecified",

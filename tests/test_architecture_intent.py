@@ -4579,8 +4579,11 @@ def _reset_afe_intent(
 
 
 
-@pytest.mark.parametrize("source", [None, "afe.vplus", "buck.output"])
-def test_conditioner_needs_an_independent_positive_supply(source):
+@pytest.mark.parametrize(
+    "source,reviewed",
+    [(None, False), ("afe.vplus", False), ("buck.output", False), ("buck.output", True)],
+)
+def test_conditioner_needs_a_buildable_independent_positive_supply(source, reviewed):
     payload = _reset_afe_intent(
         amplifier="TLV9062IDR", sensor="ambient-light", channels=1,
         output_family="screw-terminal", output_contacts=2, source_voltage=24.0,
@@ -4599,6 +4602,24 @@ def test_conditioner_needs_an_independent_positive_supply(source):
     rails = payload["power"]["rails"]
     del rails["+5_ANALOG"]
     rails["+5_HOST"]["from"] = source
+    if source == "buck.output" and not reviewed:
+        buck = next(row for row in payload["requirements"] if row["id"] == "buck")
+        buck.update(
+            family="custom-5v-buck", exact_part="ModelDeclaredConverter",
+            declared_ports=[
+                {"key": "input", "direction": "power", "function": "Converter supply"},
+                {"key": "output", "direction": "output", "function": "5 V DC output"},
+                {"key": "gnd", "direction": "power", "function": "Supply return"},
+            ],
+        )
+        rails["VIN24"]["voltage"] = 7.4
+        with pytest.raises(ArchitectureIntentError) as raised:
+            derive_architecture(payload)
+        failure, = raised.value.diagnostics
+        assert failure.code == "conditioner_supply_implementation_unreviewed"
+        assert failure.requirement_id == "buck"
+        assert "ap63205-5v (AP63205WU-7)" in failure.message
+        return
     if source != "buck.output":
         payload["requirements"] = [
             row for row in payload["requirements"] if row["id"] != "buck"
