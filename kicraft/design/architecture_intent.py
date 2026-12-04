@@ -5135,6 +5135,39 @@ def derive_architecture(
             "before and after negotiation (derived)"
         )
 
+    # A rail declaration and its load connections do not power a conditioner.
+    # The source must resolve to a contact, not to the load's own supply pin.
+    usb_host_rails = {
+        bindings[identifier].get("vbus")
+        for identifier, owner in requirements.items()
+        if owner.family in {_USB_DEVICE_CONNECTOR_FAMILY, "usb-c-pd-receptacle", "usb-c-power-sink"}
+    }
+    for identifier, catalog in sorted(catalogs.items()):
+        if catalog.lowerer is None or catalog.lowerer.lowerer_id != "analog-conditioner@1":
+            continue
+        rail = bindings[identifier].get("vplus")
+        if rail not in intent.power.rails or rail in usb_host_rails:
+            continue  # Missing or non-rail supplies are checked by the lowerer.
+        source = rail_source_contacts.get(rail)
+        if source is not None:
+            owner_id, port = source
+            if owner_id != identifier and not (
+                _supply_port_name(port) and port != "vbus"
+            ):
+                continue
+        _fail(
+            "conditioner_supply_source_unspecified",
+            f"Conditioner {identifier!r} draws {intent.power.rails[rail].voltage:g} V "
+            f"from {rail!r}, but that rail has no independent source contact. "
+            f"Bind power.rails[{rail!r}].from to the actual supply output or input connector "
+            "contact. If the requested source voltage differs, add a compatible reviewed "
+            "regulator fed by the requested source (after any required protection), not a "
+            "second external supply or a load pin.",
+            requirement_id=identifier,
+            sheet=requirements[identifier].sheet,
+            evidence=[f"load={identifier}.vplus", f"rail={rail}", f"source={source}"],
+        )
+
     for requirement_id, catalog in sorted(catalogs.items()):
         if catalog.source != "recipe":
             continue

@@ -4579,6 +4579,43 @@ def _reset_afe_intent(
 
 
 
+@pytest.mark.parametrize("source", [None, "afe.vplus", "buck.output"])
+def test_conditioner_needs_an_independent_positive_supply(source):
+    payload = _reset_afe_intent(
+        amplifier="TLV9062IDR", sensor="ambient-light", channels=1,
+        output_family="screw-terminal", output_contacts=2, source_voltage=24.0,
+        trim=True,
+    )
+    payload["requirements"] = [
+        row for row in payload["requirements"] if row["id"] != "analog_reset"
+    ]
+    afe = next(row for row in payload["requirements"] if row["id"] == "afe")
+    afe["supply"] = "+5_HOST"
+    afe["parameters"].pop("power_cycle_isolation")
+    afe.pop("supply_bindings")
+    payload["signals"] = [
+        row for row in payload["signals"] if row["name"] != "ISOLATION_RELEASE"
+    ]
+    rails = payload["power"]["rails"]
+    del rails["+5_ANALOG"]
+    rails["+5_HOST"]["from"] = source
+    if source != "buck.output":
+        payload["requirements"] = [
+            row for row in payload["requirements"] if row["id"] != "buck"
+        ]
+        with pytest.raises(ArchitectureIntentError) as raised:
+            derive_architecture(payload)
+        failure, = raised.value.diagnostics
+        assert failure.code == "conditioner_supply_source_unspecified"
+        assert failure.requirement_id == "afe"
+        assert "+5_HOST" in failure.message
+    else:
+        design = derive_architecture(payload)
+        requirements = {row.id: row for row in design.requirements}
+        assert requirements["afe"].ports["vplus"] == requirements["buck"].ports["output"]
+        assert requirements["buck"].ports["input"] == requirements["power_in"].ports["positive"]
+
+
 def test_bare_dual_opamp_does_not_bypass_the_conditioner_contract():
     payload = _reset_afe_intent(
         amplifier="MCP6002-I/SN",
