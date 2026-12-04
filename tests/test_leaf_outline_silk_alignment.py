@@ -108,16 +108,17 @@ def test_extractor_returns_none_for_non_poly_silk():
     assert _extract_leaf_outline_polyline_mm(silkscreen) is None
 
 
+@pytest.mark.parametrize("authored_edge", [False, True])
 @pytest.mark.parametrize("outboard_copper", [False, True])
 def test_native_leaf_mating_edge_cannot_grow_around_routed_copper(
-    tmp_path, outboard_copper,
+    tmp_path, outboard_copper, authored_edge,
 ):
     pcbnew = pytest.importorskip("pcbnew")
     import shutil
 
     if not shutil.which("kicad-cli"):
         pytest.skip("kicad-cli unavailable")
-    from kicraft.autoplacer.brain.connector_edge_gap import connector_edge_gaps
+    from kicraft.autoplacer.brain.connector_edge_gap import _mouth_bbox, connector_edge_gaps
     from kicraft.autoplacer.brain.leaf_routing import _leaf_mating_edges, _silk_for_leaf
     from kicraft.autoplacer.brain.types import TraceSegment
     from kicraft.autoplacer.hardware.adapter import KiCadAdapter
@@ -141,6 +142,12 @@ def test_native_leaf_mating_edge_cannot_grow_around_routed_copper(
     fp.SetReference("J1")
     fp.SetPosition(pcbnew.VECTOR2I(mm(20), mm(25)))
     board.Add(fp)
+    if authored_edge:
+        marker = pcbnew.PCB_TEXT(fp)
+        marker.SetText("PCB Edge")
+        marker.SetLayer(pcbnew.Dwgs_User)
+        marker.SetPosition(pcbnew.VECTOR2I(mm(20), _mouth_bbox(fp, pcbnew).GetBottom()))
+        fp.Add(marker)
     signal = pcbnew.NETINFO_ITEM(board, "SIG")
     board.Add(signal)
     pad = next(p for p in fp.Pads() if p.GetAttribute() == pcbnew.PAD_ATTRIB_PTH)
