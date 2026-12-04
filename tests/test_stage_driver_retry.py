@@ -4256,6 +4256,46 @@ def test_architecture_actual_audit_calls_share_four_call_budget(tmp_path, monkey
     assert posts == []
 
 
+@pytest.mark.parametrize("repair_usable", [True, False])
+def test_architecture_reserves_tight_budget_for_auditing_selected_draft(
+    tmp_path, monkeypatch, repair_usable,
+):
+    from kicraft.server import draft_audit
+
+    invalid = _header_board({"VBUS": {"voltage": 5.0, "from": "ghost.vbus"}})
+    first = _header_board({"VBUS": {"voltage": 5.0, "from": None}})
+    repaired = _header_board({"VCC": {"voltage": 5.0, "from": None}})
+    seen = []
+
+    def diagnose(stage, *, brief, upstream_state, candidate):
+        if "VBUS" in candidate["rail_voltages"]:
+            return [StageDiagnostic(
+                code="architecture_obligation_family_mismatch", severity="repair_required",
+                message="The chosen family does not own the required part.",
+            )]
+        return []
+
+    def audit(candidate, **kwargs):
+        assert kwargs["reserve_call"]() == 4
+        seen.append(candidate)
+        return []
+
+    monkeypatch.setattr(stage_driver_mod, "diagnose_stage", diagnose)
+    monkeypatch.setattr(draft_audit, "audit_architecture", audit)
+    repair_reply = repaired if repair_usable else {
+        "questions": [{"text": "Should I use a different connector?", "stage": "architecture",
+                       "options": ["Keep it", "Change it"], "blocking": True}]
+    }
+    client = _ladder_client([_bad_reply(json.dumps(x)) for x in (invalid, first, repair_reply)])
+    result = stage_driver_mod.drive_stage(
+        client, "architecture", "a header breakout", tmp_path / ".kicraft" / "state.json", tmp_path,
+        auto_default_questions=True,
+    )
+    assert result["commit_ok"]
+    assert seen == [repaired if repair_usable else first]
+    assert result["repair_attempted"] and result["repair_adopted"] is repair_usable
+
+
 @pytest.mark.parametrize("malformed_first", [False, True])
 def test_audit_receives_original_draft_after_normal_or_serialization(
     tmp_path, monkeypatch, malformed_first,
@@ -4347,10 +4387,13 @@ def test_denied_fourth_answer_audit_keeps_current_semantic_diagnostics(tmp_path,
     assert result["diagnostics"][0]["evidence"] == ["fourth-value"]
 
 
-def test_semantic_repair_fourth_answer_keeps_construction_refusal(tmp_path, monkeypatch):
+def test_semantic_repair_keeps_construction_refusal_under_call_budget(tmp_path, monkeypatch):
     from kicraft.server import draft_audit
 
+    seen = []
+
     def audit(candidate, **kwargs):
+        seen.append(candidate)
         assert kwargs["reserve_call"]()
         return []
 
@@ -4365,13 +4408,15 @@ def test_semantic_repair_fourth_answer_keeps_construction_refusal(tmp_path, monk
     bad = _header_board({"VBUS": {"voltage": 5.0, "from": "fourth_ghost.vbus"}})
     client = _ladder_client([
         _bad_reply("not json"), _bad_reply(json.dumps(good)), _bad_reply(json.dumps(bad)),
+        _bad_reply(json.dumps(bad)),
     ])
     result = stage_driver_mod.drive_stage(
         client, "architecture", "a header breakout", tmp_path / ".kicraft" / "state.json", tmp_path
     )
     assert result["failure_kind"] == "contract_rejected"
-    assert len(client.calls) == 3
+    assert len(client.calls) == 4
     assert "fourth_ghost" in json.dumps(result["diagnostic"])
+    assert not seen
 
 
 def test_decision_budget_counts_only_dispatchable_calls(tmp_path, monkeypatch):

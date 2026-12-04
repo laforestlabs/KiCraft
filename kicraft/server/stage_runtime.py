@@ -5107,6 +5107,7 @@ def _drive_stage(
                         **diagnostic.model_dump(exclude_none=True),
                     }
                 )
+        defer_draft_audit = False
         if stage == "architecture":
             completed_obj = complete_unsourced_external_rails(obj, diagnostics)
             if completed_obj is not obj:
@@ -5123,8 +5124,15 @@ def _drive_stage(
                 ):
                     last = terminal_usb
                     break
-            # Construction has accepted this answer; review the original parsed draft.
-            audit_findings = _audit_architecture_draft(
+            # When only a repair and its audit fit, don't audit the locally
+            # defective draft first. Audit that original only if we keep it.
+            defer_draft_audit = (
+                attempts + 2 == provider_call_budget
+                and semantic_mode in {"repair", "enforce"}
+                and semantic_repair_rounds < _MAX_SEMANTIC_REPAIR_ROUNDS
+                and any(d.severity in {"repair_required", "fab_gate"} for d in diagnostics)
+            )
+            audit_findings = [] if defer_draft_audit else _audit_architecture_draft(
                 active_client, outcome.payload["parsed"], run_id=run_id,
                 reserve_call=reserve_architecture_decision,
             )
@@ -5483,6 +5491,19 @@ def _drive_stage(
         if terminal_usb:
             last = terminal_usb
             break
+        if defer_draft_audit and not (
+            semantic_repair_adopted or transport_terminal or repair_rejected or auxiliary_budget_exhausted
+        ):
+            audit_findings = _audit_architecture_draft(
+                active_client, outcome.payload["parsed"], run_id=run_id,
+                reserve_call=reserve_architecture_decision,
+            )
+            diagnostics = [*diagnostics, *audit_findings]
+            audit_codes = [finding.code for finding in audit_findings]
+            provider_diagnostic_codes.extend(audit_codes)
+            defect_codes.extend(audit_codes)
+            severe.extend(finding for finding in audit_findings
+                          if finding.severity in {"repair_required", "fab_gate"})
         if auxiliary_budget_exhausted:
             last = {
                 "failure_kind": "provider_call_budget_exhausted",
