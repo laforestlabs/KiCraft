@@ -2870,7 +2870,8 @@ def derive_architecture(
             from kicraft.design.synthesis.symbol_pinout import lookup_pins
 
             record = reviewed_part(row.exact_part)
-            pinout = lookup_pins(record.symbol) if record is not None else None
+            # A declared contact belongs to the physical package, not schematic unit 1.
+            pinout = lookup_pins(record.symbol, all_units=True) if record is not None else None
             symbol_pins = (pinout or {}).get("pins", [])
             if symbol_pins:
                 numbers = {pin["number"] for pin in symbol_pins}

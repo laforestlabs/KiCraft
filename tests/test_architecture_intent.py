@@ -3414,6 +3414,40 @@ def test_reviewed_declared_contact_rejects_nonexistent_package_pin():
     assert "5=VSS" in diagnostic.evidence
 
 
+@pytest.mark.parametrize("selector", ["5", "9", "+"])
+def test_reviewed_multi_unit_package_contacts_in_architecture_response(selector):
+    from kicraft.server.stage_contracts import StageSchemaError
+
+    intent = _one_part_intent({
+        "id": "amp", "role": "analog_block", "family": "op-amp",
+        "exact_part": "MCP6002-I/SN",
+        "declared_ports": [
+            {"key": key, "direction": direction, "function": key, "pin": pin}
+            for key, direction, pin in [
+                ("in_b", "input", selector),
+                ("fb_b", "input", "6"),
+                ("out_b", "output", "7"),
+                ("vdd", "power", "8"),
+                ("gnd", "power", "V-"),
+            ]
+        ],
+    })
+    if selector != "5":
+        with pytest.raises(StageSchemaError) as exc:
+            _normalize_stage_response("architecture", intent, {})
+        diagnostic = exc.value.diagnostic
+        assert diagnostic["code"] == "declared_port_unknown_contact"
+        assert f"in_b={selector}" in diagnostic["message"]
+        assert all(f"{key}=" not in diagnostic["message"] for key in ("fb_b", "out_b", "vdd", "gnd"))
+        return
+
+    canonical, _ = _normalize_stage_response("architecture", intent, {})
+    amp = next(row for row in canonical["requirements"] if row["id"] == "amp")
+    assert {port["key"]: port["pin"] for port in amp["declared_interface"]["ports"]} == {
+        "in_b": "5", "fb_b": "6", "out_b": "7", "vdd": "8", "gnd": "4",
+    }
+
+
 @pytest.mark.parametrize(
     ("selector", "expected"),
     [("COIL_A", "1"), ("COIL_B", "4"), ("COM", "5"), ("NC", "3"), ("NO", "2")],
