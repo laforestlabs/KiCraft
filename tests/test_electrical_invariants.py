@@ -1510,6 +1510,44 @@ def test_selected_capacitor_rating_covers_actual_terminal_difference(
         assert any("E_CAPACITOR_VOLTAGE C1" in row for row in result.offenders)
 
 
+@pytest.mark.parametrize(
+    ("stress", "catalog_rating", "override", "expected"),
+    [
+        (24, None, {}, None),
+        (51, None, {}, "rated 50V"),
+        (24, "10V", {}, "rated 10V"),
+        (24, None, {"mpn": "CL31B106KBHNNNE"}, "no verified voltage rating"),
+        (24, None, {"sourcing_note": "LCSC C89632"}, "no verified voltage rating"),
+        (24, None, {"lcsc": "C89632"}, "no verified voltage rating"),
+        (24, None, {"footprint": "Capacitor_SMD:C_0603_1608Metric"}, "no verified voltage rating"),
+        (24, None, {"symbol": "Test:Part"}, "no verified voltage rating"),
+    ],
+)
+def test_exact_reviewed_capacitor_voltage_when_catalog_parameter_is_missing(
+    monkeypatch, stress, catalog_rating, override, expected,
+):
+    from kicraft.parts_library import jlcparts
+
+    monkeypatch.setattr(
+        jlcparts, "parameters",
+        lambda cid: {"attributes": {"Voltage Rating": catalog_rating}} if catalog_rating else None,
+    )
+    part = SimpleNamespace(**{
+        "ref": "C1", "value": "10uF", "mpn": "CL31B106KBHNFNE", "sheet": "POWER",
+        "symbol": "Device:C", "footprint": "Capacitor_SMD:C_1206_3216Metric",
+        "sourcing_note": "LCSC C913957", "lcsc": None, **override,
+    })
+    bom = _bom([part], {"VIN": [("C1", "1")], "GND": [("C1", "2")]})
+    result = validation.check_reviewed_input_operating_ranges(
+        SimpleNamespace(rail_voltages={"VIN": stress, "GND": 0}), bom,
+    )
+    if expected is None:
+        assert result.ok
+    else:
+        assert not result.ok
+        assert any("E_CAPACITOR_VOLTAGE C1" in e and expected in e for e in result.offenders)
+
+
 def test_same_capacitor_identity_does_not_share_voltage_stress_between_rails(
     reviewed, monkeypatch,
 ):

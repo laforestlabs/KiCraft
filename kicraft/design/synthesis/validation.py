@@ -2503,8 +2503,9 @@ def under_rated_capacitors(architecture, bom, nets=None) -> list[tuple[object, s
     C19702 is rated 10V but spans 18V across 'VIN18'/'GND'"): the draft re-emitted an identical
     candidate and the identical-rejection guard ended the stage.
 
-    ``rating`` is ``None`` when the catalog carries no verified voltage rating for the selection.
+    ``rating`` is ``None`` when neither the catalog nor an exact reviewed part supplies it.
     """
+    from kicraft.design.part_identity import reviewed_part
     from kicraft.design.part_research import catalog_ratings
     from kicraft.design.synthesis.fab_export import extract_lcsc_pin
     from kicraft.parts_library import jlcparts
@@ -2538,6 +2539,16 @@ def under_rated_capacitors(architecture, bom, nets=None) -> list[tuple[object, s
             attributes = (jlcparts.parameters(cid) or {}).get("attributes")
             ratings[cid] = catalog_ratings(attributes)[0].get("voltage_v")
         rating = ratings[cid]
+        if rating is None and (mpn := getattr(part, "mpn", None)):
+            # An empty catalog parameter does not erase a manufacturer's rating
+            # for the same selected order code and physical component.
+            record = reviewed_part(mpn)
+            if (
+                record is not None and record.manufacturer_sources and record.lcsc == cid
+                and getattr(part, "lcsc", None) in (None, cid)
+                and record.symbol == part.symbol and record.footprint == getattr(part, "footprint", None)
+            ):
+                rating = _fact_number(record.operating_limits, "voltage_max_v")
         if rating is None or rating <= 0 or not stress <= rating:
             under.append((part, cid, stress, rating))
     return under
