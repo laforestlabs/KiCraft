@@ -237,6 +237,46 @@ def test_autoplacer_json_omits_arrays_when_empty(tmp_path) -> None:
     assert "arrays" not in json.loads(out.read_text())
 
 
+def test_autoplacer_reserves_a_same_face_pmos_input_exit_only_between_leaves(tmp_path):
+    from kicraft.design.models import NetConnection, PinEndpoint, RecipeSelection
+    from kicraft.design.recipes.registry import expand_recipe
+    from kicraft.design.synthesis.autoplacer import write_autoplacer_json
+
+    selection = RecipeSelection(
+        recipe="reverse-polarity-pmos@1", instance="battery",
+        sheets={"power": "PROTECTION"},
+        port_bindings={"input": "PACK_PLUS", "output": "LOAD_PLUS", "gnd": "GND"},
+    )
+    expansion = expand_recipe(selection)
+    arch = Architecture(
+        sheets=[Sheet(name=n, stem=n, function=n) for n in ("PROTECTION", "INPUT")],
+        recipe_selections=[expansion.selection], inter_sheet_nets=[],
+        power_nets=["PACK_PLUS", "LOAD_PLUS", "GND"],
+    )
+    terminal = BomPart(ref="J1", value="Pack input", sheet="INPUT",
+                       symbol="Connector_Generic:Conn_01x02",
+                       footprint="Connector_PinHeader_2.54mm:PinHeader_1x02_P2.54mm_Vertical")
+    bom = BOM(
+        parts=[*expansion.parts, terminal],
+        connections=[*expansion.connections, NetConnection(
+            net_name="PACK_PLUS", sheet="INPUT", endpoints=[PinEndpoint(ref="J1", pin="1")],
+        )],
+        recipe_ownership=[expansion.ownership],
+    )
+    mosfet = next(p for p in expansion.parts if p.recipe_role == "mosfet")
+    spec, = json.loads(write_autoplacer_json(tmp_path, "CROSS", arch, bom).read_text())["breakout_specs"]
+    assert spec["ref"] == mosfet.ref and spec["pad"] == "7"
+    assert spec["width_mm"] == 0.5 and not spec.get("via_at_end")
+    assert spec["layer"] == "F.Cu"
+
+    # The source is now on the same leaf, so it routes with the protection
+    # components instead of requiring an interface launch.
+    terminal.sheet = "PROTECTION"
+    bom.connections[-1].sheet = terminal.sheet
+    assert "breakout_specs" not in json.loads(
+        write_autoplacer_json(tmp_path, "LOCAL", arch, bom).read_text())
+
+
 def test_synthesis_refs_match_autoplacer_named_refs(tmp_path, llups_like_state) -> None:
     run(llups_like_state, tmp_path)
     r = check_named_refs_exist(tmp_path, "DEMO33")

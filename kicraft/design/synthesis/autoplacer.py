@@ -686,6 +686,46 @@ def canonical_recipe_thermal_requirements(architecture: Architecture, bom: BOM) 
     return result
 
 
+def _reverse_protection_input_breakouts(architecture: Architecture, bom: BOM) -> list[dict]:
+    """Give the reviewed PMOS drain a way out before its source route can cage it."""
+    from kicraft.design.recipes.wave_b_power import REVERSE_POLARITY_PMOS
+
+    from .kicad_pro import POWER_NETCLASS
+
+    parts = {part.ref: part for part in bom.parts}
+    mosfet = next(group for group in REVERSE_POLARITY_PMOS.parts if group.role == "mosfet")
+    result = []
+    for owner in bom.recipe_ownership:
+        if owner.recipe != REVERSE_POLARITY_PMOS.recipe:
+            continue
+        net = owner.port_bindings.get("input")
+        if net not in architecture.power_nets:
+            continue
+        for ref in owner.refs:
+            part = parts[ref]
+            if (part.recipe_instance != owner.instance or part.recipe_id != owner.recipe
+                    or part.recipe_role != "mosfet"
+                    or (part.mpn, part.footprint) != (mosfet.mpn, mosfet.footprint)):
+                continue
+            # The middle outer drain pad of this land pattern has an outward
+            # full-width launch. A speculative via can fail the dangling gate
+            # if the parent completes the connection on the same face.
+            if not any(pin.ref == ref and pin.pin == "7" and pin.net == net
+                       for pin in owner.pins):
+                continue
+            local = {connection.net_name for connection in bom.connections
+                     if any(ep.ref == ref and ep.pin == "7" for ep in connection.endpoints)}
+            if local == {net} and any(
+                connection.net_name == net
+                and any(parts[ep.ref].sheet != part.sheet for ep in connection.endpoints)
+                for connection in bom.connections
+            ):
+                result.append({"ref": ref, "pad": "7", "length_mm": 1.25,
+                               "width_mm": POWER_NETCLASS["track_width"],
+                               "layer": "B.Cu" if part.side == "back" else "F.Cu"})
+    return result
+
+
 def canonical_silk_label_reservations(architecture: Architecture, bom: BOM, intent=None,
                                       project_root=None) -> dict:
     """Compile conservative placement envelopes from owned required content."""
@@ -799,6 +839,9 @@ def write_autoplacer_json(
         body["thermal_requirements"] = thermal
     if local_bypasses:
         body["local_bypasses"] = local_bypasses
+    breakouts = _reverse_protection_input_breakouts(architecture, bom)
+    if breakouts:
+        body["breakout_specs"] = breakouts
 
     # Start with BOM-derived values; fold in library fragments additively.
     ic_groups: dict[str, list[str]] = {ic: list(members) for ic, members in bom.ic_groups.items()}
