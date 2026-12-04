@@ -44,9 +44,24 @@ def required_labels(state, project_root=None) -> list[SilkLabel]:
 
 
 def merge_required_labels(state, optional, project_root=None) -> list[SilkLabel]:
-    required = required_labels(state, project_root)
-    return required + [label for label in optional if not label.required
-                       and not label.id.startswith("required:")]
+    labels = required_labels(state, project_root)
+    covered_pins = {(label.anchor.ref, pin.pin)
+                    for label in labels if label.anchor is not None
+                    for pin in label.pins}
+    for label in optional:
+        if label.required or label.id.startswith("required:"):
+            continue
+        if label.kind == "pinout" and label.anchor is not None:
+            # A reviewed contact has one authoritative physical marking.
+            # Optional text can still label other contacts on the connector.
+            pins = [pin for pin in label.pins
+                    if (label.anchor.ref, pin.pin) not in covered_pins]
+            if not pins:
+                continue
+            if len(pins) != len(label.pins):
+                label = label.model_copy(update={"pins": pins})
+        labels.append(label)
+    return labels
 
 
 def required_silk_defects(state, placed_ids=None, project_root=None) -> list[str]:

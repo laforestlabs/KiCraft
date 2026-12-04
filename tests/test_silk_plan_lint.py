@@ -333,6 +333,38 @@ def test_required_silk_lifecycle_survives_disabled_and_failed_provider(tmp_path,
     assert saved.stage_status["silk_plan"].semantic_clean
 
 
+def test_reopening_plan_keeps_only_the_reviewed_marking_on_each_contact(tmp_path, monkeypatch):
+    from kicraft.design.cli_app import run_silk_plan_authoring
+    from kicraft.design.models import SilkAnchor, SilkLabel, SilkPinText
+    from kicraft.design.synthesis.interface_facts import reviewed_interface_facts
+
+    state = _reviewed_interfaces_state()
+    facts = {fact["kind"]: fact["ref"] for fact in reviewed_interface_facts(state)}
+    led = SilkAnchor(ref=facts["led_output"])
+    hub = SilkAnchor(ref=facts["hub75"])
+    state.silk_plan.labels = [
+        SilkLabel(id="duplicate-led", kind="pinout", text="", anchor=led,
+                  pins=[SilkPinText(pin="2", text="DATA")]),
+        SilkLabel(id="hub-options", kind="pinout", text="", anchor=hub,
+                  pins=[SilkPinText(pin="1", text="P1"), SilkPinText(pin="2", text="G0")]),
+        SilkLabel(id="note", kind="note", text="Panel power external", anchor=hub),
+    ]
+    path = tmp_path / "state.json"
+    path.write_text(state.model_dump_json())
+    monkeypatch.setenv("KICRAFT_SILK_PLAN", "0")
+    run_silk_plan_authoring(path, tmp_path, lambda event: None)
+    saved = ConversationState.model_validate_json(path.read_text())
+    pins = {(label.anchor.ref, pin.pin): pin.text
+            for label in saved.silk_plan.labels for pin in label.pins}
+    assert pins[led.ref, "2"] == "DATA"
+    assert pins[hub.ref, "1"] == "1 R0"
+    assert pins[hub.ref, "2"] == "G0"
+    optional = {label.id: label for label in saved.silk_plan.labels if not label.required}
+    assert set(optional) == {"hub-options", "note"}
+    assert [pin.pin for pin in optional["hub-options"].pins] == ["2"]
+    assert optional["note"].text == "Panel power external"
+
+
 def test_required_pin_placement_receipt_is_checked():
     from kicraft.design.models import SilkPlan
     from kicraft.design.synthesis.silk_plan import (
