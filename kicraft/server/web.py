@@ -24,6 +24,7 @@ import shutil
 import ssl
 import stat
 import subprocess
+import sys
 import threading
 import time
 import urllib.error
@@ -5248,7 +5249,17 @@ def open_eval_dialog(project_dir, title: str) -> None:
             _render_scorecard(body, holder["report"])
 
     tmr = ui.timer(0.3, tick)
-    threading.Thread(target=worker, daemon=True).start()
+    if sys.platform == "linux":
+        from .deployment_idle import DeploymentActivity
+
+        try:
+            DeploymentActivity(_store().path).start_evaluation(worker)
+        except BlockingIOError:
+            tmr.active = False
+            ui.notify("Evaluation cannot start during a production restart.", color="warning")
+            return
+    else:
+        threading.Thread(target=worker, daemon=True).start()
     dlg.open()
 
 
@@ -9849,6 +9860,10 @@ _ADMIN_ROUTES_REGISTERED = True
 def main() -> None:
     Settings.from_env()  # fail fast if OPENROUTER_API_KEY is missing; also loads .env
     store = _store()
+    if sys.platform == "linux":
+        from .deployment_idle import DeploymentActivity
+
+        DeploymentActivity(store.path).register_service("web")
     if not (_signup_code() or store.signup_open()
             or any(c["enabled"] for c in store.list_invite_codes())):
         print("WARNING: public signup is off and no invite code exists; no one can "

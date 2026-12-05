@@ -313,7 +313,12 @@ def _store_from_env() -> AccountStore:
 
 
 def main() -> int:
-    BuildWorker(_store_from_env()).run_forever()
+    store = _store_from_env()
+    if sys.platform == "linux":
+        from .deployment_idle import DeploymentActivity
+
+        DeploymentActivity(store.path).register_service("build_worker")
+    BuildWorker(store).run_forever()
     return 0
 
 

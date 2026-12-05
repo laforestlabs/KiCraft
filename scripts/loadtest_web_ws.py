@@ -21,9 +21,11 @@ from __future__ import annotations
 
 import os
 import random
+import re
+from urllib.parse import urlsplit
 
 try:
-    from locust import HttpUser, between, task
+    from locust import HttpUser, between, events, task
 except ImportError as e:  # pragma: no cover - locust is an optional external tool
     raise SystemExit(
         "locust is not installed. `pip install locust` (it is intentionally not a "
@@ -32,6 +34,13 @@ except ImportError as e:  # pragma: no cover - locust is an optional external to
 _PUBLIC = ["/", "/login", "/signup", "/browse", "/samples", "/pricing"]
 # Optional: a signed file URL minted out of band (scripts/mint_loadtest_token.py).
 _TOKEN_URL = os.environ.get("KICRAFT_LOADTEST_TOKEN_URL", "")
+
+
+@events.test_start.add_listener
+def require_production_loadtest_lease(environment, **_kwargs) -> None:
+    if urlsplit(environment.host or "").hostname in {"kicraft.io", "www.kicraft.io"}:
+        if not re.fullmatch(r"[0-9a-f]{32}", os.environ.get("KICRAFT_REMOTE_LOADTEST_LEASE", "")):
+            raise SystemExit("Run production load tests through scripts/run-remote-loadtest.sh")
 
 
 class PublicBrowser(HttpUser):

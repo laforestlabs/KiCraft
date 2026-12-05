@@ -10,6 +10,14 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+if [[ "${1:-}" == --require-idle && $# == 1 ]]; then
+    exec .venv/bin/python -B -m kicraft.server.deployment_idle restart
+fi
+if (( $# != 0 )); then
+    echo "Usage: $0 [--require-idle]" >&2
+    exit 2
+fi
+
 ./deploy/restart-web.sh
 ./deploy/restart-build-worker.sh
 

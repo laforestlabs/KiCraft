@@ -110,6 +110,29 @@ cd ~/KiCraft && git pull
 ./deploy/deploy-production.sh
 ```
 
-`deploy-production.sh` refuses to restart unless all 34 fresh, real-provider
-design briefs commit all five stages. After the gate passes it restarts the web
-and build-worker processes and verifies both health checks.
+`deploy-production.sh` restarts the web and build worker and verifies their
+health. The real-provider design canary is separate.
+
+For automated campaign deploys on an instrumented serving release:
+
+1. Immediately before fast-forwarding, run
+   `.venv/bin/python -B -m kicraft.server.deployment_idle check`. It prints
+   a JSON snapshot and exits nonzero for active or unobservable work.
+2. Immediately before restart, use `./deploy/deploy-production.sh --require-idle`.
+   This repeats the check and prevents new Evaluate and registered off-host
+   load tests from starting through the restart. Project, queue, support and
+   host/build-slot probes are snapshots; the reported idle state is not a
+   reservation against new Design work.
+
+The first rollout of the monitor still requires normal deployment supervision:
+an old serving process with no current registration is **unobservable**, not
+idle. Do not replace an unknown check with the unguarded launcher.
+
+Run production off-host load tests as foreground processes through
+`bash scripts/run-remote-loadtest.sh SSH_HOST COMMAND [ARG ...]` from the
+load generator. It registers on the serving host before sending traffic and
+clears the lease after exit. If it is interrupted or loses access to the host,
+the lease remains a blocker. After verifying that the load generator and its
+traffic have stopped, clear that lease on the serving host with
+`.venv/bin/python -B -m kicraft.server.deployment_idle finish-loadtest ID`.
+Unregistered external load drivers are not covered by the idle check.
