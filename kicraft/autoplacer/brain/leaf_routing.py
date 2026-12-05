@@ -29,6 +29,7 @@ from kicraft.autoplacer.brain.subcircuit_render_diagnostics import (
     promote_to_round_snapshot,
 )
 from kicraft.autoplacer.brain.types import AntennaEdgeIntent, BoardState, Component, Layer, Point
+from kicraft.autoplacer.fab_profile import requires_two_ounce
 from kicraft.autoplacer.routing_board import (
     import_routed_copper,
     run_pcbnew_script,
@@ -197,6 +198,7 @@ def _leaf_router_config(
     """Scope native routing reservations to the leaf, not the entire board."""
     return {
         **cfg, "pcb_path": str(source_pcb), "usb_routing_scope": "leaf",
+        "board_requires_two_ounce": requires_two_ounce(cfg),
         "local_bypasses": [
             spec for spec in cfg.get("local_bypasses", ())
             if isinstance(ground := spec.get("ground_return"), dict)

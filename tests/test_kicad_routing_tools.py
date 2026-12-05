@@ -1231,7 +1231,10 @@ def _neck_ground_board(tmp_path, center):
     return board, spec, signal
 
 
-def test_leaf_prepares_ground_before_signal_copper_and_strips_only_its_mask(tmp_path):
+@pytest.mark.parametrize(("copper_oz", "expected_width"), [(1.0, 0.127), (2.0, 0.17)])
+def test_leaf_prepares_ground_before_signal_copper_and_strips_only_its_mask(
+    tmp_path, copper_oz, expected_width,
+):
     pcbnew = pytest.importorskip("pcbnew")
     from kicraft.autoplacer.brain.leaf_routing import (
         _finish_leaf_ground_planes, _leaf_router_config, _prepare_leaf_ground_reservations,
@@ -1263,13 +1266,16 @@ def test_leaf_prepares_ground_before_signal_copper_and_strips_only_its_mask(tmp_
     cfg = _leaf_router_config({
         "local_bypasses": [foreign, spec, split], "gnd_zone_net": "GND",
         "zone_clearance_mm": 0.17,
-        "thermal_requirements": [{"owner_ref": "ABSENT", "outer_copper_oz": 2.0}],
+        "thermal_requirements": [{"owner_ref": "ABSENT", "outer_copper_oz": copper_oz}],
         "routing_plane_ground_nets": ["GND"],
     }, {fp.GetReferenceAsString() for fp in board.GetFootprints()}, path)
 
     marker, pins = _prepare_leaf_ground_reservations(path, path, cfg)
     assert pins == {("U1", "1"), ("C1", "2")}
     prepared = pcbnew.LoadBoard(str(path))
+    ground_tracks = [track for track in prepared.GetTracks()
+                     if track.GetNetname() == "GND" and not isinstance(track, pcbnew.PCB_VIA)]
+    assert ground_tracks and min(track.GetWidth() for track in ground_tracks) == pcbnew.FromMM(expected_width)
     masks = [zone for zone in prepared.Zones() if zone.GetZoneName() == marker]
     assert masks and all(zone.GetIsRuleArea() for zone in masks)
     ground_zones = [zone for zone in prepared.Zones()

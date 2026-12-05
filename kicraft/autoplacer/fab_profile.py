@@ -103,9 +103,12 @@ TWO_OUNCE_HOLE_GAP_MM = 0.2
 
 
 def requires_two_ounce(cfg: dict[str, Any] | None) -> bool:
-    """Whether the selected, recipe-owned thermal contract requires 2 oz."""
-    return any(float(row.get("outer_copper_oz", 0)) >= 2.0
-               for row in ((cfg or {}).get("thermal_requirements") or []))
+    """Whether the board requires 2 oz, including in a scoped leaf config."""
+    cfg = cfg or {}
+    return cfg.get("board_requires_two_ounce") is True or any(
+        float(row.get("outer_copper_oz", 0)) >= 2.0
+        for row in (cfg.get("thermal_requirements") or [])
+    )
 
 
 # JLCPCB 2-layer, 1 oz, standard process. See the module docstring for the

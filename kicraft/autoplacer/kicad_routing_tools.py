@@ -789,6 +789,7 @@ def _stamp_local_ground_keepouts(
 
     keys = (
         "local_bypasses", "thermal_requirements", "fab_capability",
+        "board_requires_two_ounce",
         "gnd_zone_net", "gnd_zone_margin_mm", "zone_clearance_mm",
         "zone_min_thickness_mm", "gnd_plane_pad_connection",
         "zone_thermal_gap_mm", "zone_thermal_spoke_mm",
