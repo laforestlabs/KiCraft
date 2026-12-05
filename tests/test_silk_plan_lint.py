@@ -482,14 +482,20 @@ def test_reviewed_dc_inlet_requires_proven_center_positive_contacts(tmp_path):
     assert defect in required_silk_defects(state)
 
 
-def test_esp32s3_external_antenna_module_silk_proves_reset_and_boot():
-    from kicraft.design.models import RecipeSelection
+@pytest.mark.parametrize("recipe", [
+    "esp32-s3-mini-1u-n4r2-minimal@1",
+    "esp32-c3-mini-1-minimal@2",
+    "esp32-c3-mini-1-h4x-minimal@2",
+])
+@pytest.mark.parametrize("disconnected_role", ["boot_button", "mcu"])
+def test_esp32_module_silk_proves_reset_and_boot(recipe, disconnected_role):
+    from kicraft.design.models import RecipeSelection, SilkPlan
     from kicraft.design.recipes import expand_recipe
     from kicraft.design.synthesis.interface_facts import reviewed_interface_facts
-    from kicraft.design.synthesis.silk_plan import required_silk_defects
+    from kicraft.design.synthesis.silk_plan import required_labels, required_silk_defects
 
     selected = RecipeSelection(
-        recipe="esp32-s3-mini-1u-n4r2-minimal@1", instance="mcu",
+        recipe=recipe, instance="mcu", parameters={"native_usb": True},
         sheets={"mcu": "BOARD"}, port_bindings={
             "vdd": "+3V3", "gnd": "GND", "usb_dp": "USB_DP", "usb_dm": "USB_DM",
         },
@@ -497,7 +503,7 @@ def test_esp32s3_external_antenna_module_silk_proves_reset_and_boot():
     expanded = expand_recipe(selected)
     state = ConversationState(
         architecture=Architecture(
-            sheets=[Sheet(name="BOARD", stem="BOARD", function="ESP32-S3 controller")],
+            sheets=[Sheet(name="BOARD", stem="BOARD", function="ESP32 controller")],
             recipe_selections=[expanded.selection], rail_voltages={"+3V3": 3.3, "GND": 0},
             power_nets=["+3V3", "GND"], inter_sheet_nets=[],
         ),
@@ -510,10 +516,13 @@ def test_esp32s3_external_antenna_module_silk_proves_reset_and_boot():
         title: next(part.ref for part in state.bom.parts if part.recipe_role == role)
         for title, role in (("BOOT", "boot_button"), ("RESET", "reset_button"))
     }
+    state.silk_plan = SilkPlan(labels=required_labels(state))
+    assert not required_silk_defects(state)
     boot_ref = controls["BOOT"]
     signal = next(net for net in state.bom.connections
                   if any(ep.ref == boot_ref and ep.pin == "1" for ep in net.endpoints))
-    signal.endpoints = [ep for ep in signal.endpoints if ep.ref != boot_ref]
+    disconnected = next(part.ref for part in state.bom.parts if part.recipe_role == disconnected_role)
+    signal.endpoints = [ep for ep in signal.endpoints if ep.ref != disconnected]
     assert f"required silk {boot_ref}: control function not verified" in required_silk_defects(state)
 
 

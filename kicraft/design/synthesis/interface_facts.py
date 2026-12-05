@@ -318,8 +318,10 @@ def reviewed_interface_facts(state, project_root=None) -> list[dict]:
                 extra["estimated_low_frequency_output_w"] = estimate
                 notes.append(f"Estimated low-frequency output {estimate:g} W into {impedance:g} ohm; unmeasured.")
         elif role in {"boot_button", "reset_button"} and definition.family in {
-            "esp32-s3-module", "esp32-s3-wroom-1-module",
+            "esp32-c3-mini-1-module", "esp32-s3-module", "esp32-s3-wroom-1-module",
         }:
+            if not verified_roles(owner, selection, definition, ("mcu",)):
+                continue
             kind = "boot" if role == "boot_button" else "reset"
             lines = [kind.upper()]
         elif role == "updi_header":
