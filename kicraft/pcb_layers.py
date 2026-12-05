@@ -233,43 +233,50 @@ def preserve_usb_review_stamp(source, output, config):
         restore()
 
 
-def set_two_ounce_outer_stackup(pcb_path: str | Path) -> None:
-    """Declare a 1.6 mm two-layer board with 0.070 mm finished outer copper.
+def stamp_usb_two_layer_stack(pcb_path: str | Path) -> None:
+    """Make the new two-layer seed's nominal stack explicit; this is not fab approval."""
+    _set_two_layer_stackup(pcb_path, copper_mm=0.035, replace=False)
 
-    KiCad's Python bindings do not expose stackup item setters. Change only the
-    board setup expression; subsequent native loads preserve this stackup and
-    KiCad's Gerber job exporter reads it.
-    """
+
+def set_two_ounce_outer_stackup(pcb_path: str | Path) -> None:
+    """Declare a 1.6 mm two-layer board with 0.070 mm finished outer copper."""
+    _set_two_layer_stackup(pcb_path, copper_mm=0.070, replace=True)
+
+
+def _set_two_layer_stackup(pcb_path: str | Path, *, copper_mm: float, replace: bool) -> None:
+    """KiCad's Python bindings don't expose stackup item setters."""
     path = Path(pcb_path)
-    if declared_copper_layers(path) != ["F.Cu", "B.Cu"]:
-        raise ValueError("2 oz thermal stackup currently requires a two-layer board")
     text = path.read_text(encoding="utf-8")
-    setup = re.search(r"\(setup\s", text)
+    if tuple(name for name, _ in _layer_table(text)) != OUTER_COPPER_LAYERS:
+        raise ValueError("outer copper stackup requires a two-layer board")
+    setup = _child(text, "setup")
     if setup is None:
         raise ValueError("PCB has no setup block")
-    end = _sexpr_end(text, setup.start())
-    block = text[setup.start():end]
-    existing = re.search(r"\(stackup\s", block)
+    block = text[slice(*setup)]
+    existing = _child(block, "stackup")
+    if existing is not None and not replace:
+        return
+    core_mm = 1.6 - 2 * (0.01 + copper_mm)
     stack = (
         '(stackup\n'
         '  (layer "F.SilkS" (type "Top Silk Screen"))\n'
         '  (layer "F.Paste" (type "Top Solder Paste"))\n'
         '  (layer "F.Mask" (type "Top Solder Mask") (thickness 0.01))\n'
-        '  (layer "F.Cu" (type "copper") (thickness 0.07))\n'
-        '  (layer "dielectric 1" (type "core") (thickness 1.44) '
+        f'  (layer "F.Cu" (type "copper") (thickness {copper_mm:g}))\n'
+        f'  (layer "dielectric 1" (type "core") (thickness {core_mm:g}) '
         '(material "FR4") (epsilon_r 4.5) (loss_tangent 0.02))\n'
-        '  (layer "B.Cu" (type "copper") (thickness 0.07))\n'
+        f'  (layer "B.Cu" (type "copper") (thickness {copper_mm:g}))\n'
         '  (layer "B.Mask" (type "Bottom Solder Mask") (thickness 0.01))\n'
         '  (layer "B.Paste" (type "Bottom Solder Paste"))\n'
         '  (layer "B.SilkS" (type "Bottom Silk Screen"))\n'
         '  (copper_finish "None") (dielectric_constraints no)\n'
         ')'
     )
-    if existing:
-        block = block[:existing.start()] + stack + block[_sexpr_end(block, existing.start()):]
+    if existing is not None:
+        block = block[:existing[0]] + stack + block[existing[1]:]
     else:
         block = block[:-1] + "\n  " + stack + "\n)"
-    path.write_text(text[:setup.start()] + block + text[end:], encoding="utf-8")
+    path.write_text(text[:setup[0]] + block + text[setup[1]:], encoding="utf-8")
 
 
 def has_two_ounce_outer_stackup(pcb_path: str | Path) -> bool:

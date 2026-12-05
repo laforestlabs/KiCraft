@@ -447,6 +447,9 @@ def run(
         from kicraft.pcb_layers import set_two_ounce_outer_stackup
         set_two_ounce_outer_stackup(pcb)
         require_two_ounce_project_rules(pro, physical_cfg)
+    elif usb_contracts and copper_layers == 2:
+        from kicraft.pcb_layers import stamp_usb_two_layer_stack
+        stamp_usb_two_layer_stack(pcb)
     record_written(pcb)
     staged_models = stage_3d_models(
         project_dir, state.bom, owned_files=owned_files, on_written=record_written

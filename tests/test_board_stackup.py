@@ -214,6 +214,34 @@ def test_two_ounce_stackup_roundtrips_through_pcbnew(tmp_path):
     assert path.read_text().count("(stackup") == 1
 
 
+def test_nominal_two_layer_usb_stack_survives_native_save(tmp_path):
+    pcbnew = pytest.importorskip("pcbnew")
+    from kicraft.pcb_layers import _block, _children, _stack_properties, stamp_usb_two_layer_stack
+
+    path = _board(tmp_path, "usb-review.kicad_pcb", 2)
+    stamp_usb_two_layer_stack(path)
+    pcbnew.LoadBoard(str(path)).Save(str(path))
+    stack = _block(_block(path.read_text(), "setup"), "stackup")
+    material = [_stack_properties(stack[start:end]) for start, end in _children(stack)]
+    copper = [float(row["thickness"]) for row in material if row.get("type") == "copper"]
+    (core,) = [row for row in material if row.get("type") == "core"]
+    assert copper == [0.035, 0.035]
+    assert core["material"] == "FR4"
+    assert float(core["epsilon_r"]) == 4.5
+    assert float(core["thickness"]) == 1.51
+
+
+def test_nominal_usb_stamp_preserves_an_explicit_thermal_stack(tmp_path):
+    from kicraft.pcb_layers import (
+        has_two_ounce_outer_stackup, set_two_ounce_outer_stackup, stamp_usb_two_layer_stack,
+    )
+
+    path = _board(tmp_path, "thermal-usb-review.kicad_pcb", 2)
+    set_two_ounce_outer_stackup(path)
+    stamp_usb_two_layer_stack(path)
+    assert has_two_ounce_outer_stackup(path)
+
+
 def test_two_ounce_stackup_refuses_unsupported_multilayer_board(tmp_path):
     from kicraft.pcb_layers import set_two_ounce_outer_stackup
 
