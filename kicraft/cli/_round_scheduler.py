@@ -28,6 +28,7 @@ from typing import Any, Callable
 # leaf-phase rc is forwarded by cli_app._run_layout and mapped to a route
 # failure (rc6) by _layout_route_fab; distinct from argparse's 2.
 _RC_LEAF_FAILURE = 3
+LEAF_PHASE_DEADLINE_ENV = "KICRAFT_LEAF_PHASE_DEADLINE_MONOTONIC"
 
 # Below this remaining wall budget there is no point in a rescue round -- the
 # leaf solve needs a meaningful slice (>= the ~60s seed-bbox floor) plus the
@@ -172,9 +173,12 @@ class RoundScheduler:
             return Finalize("stop requested", announce=False)
         if self._next_round > self.rounds:
             return Finalize(f"all {self.rounds} round(s) run", announce=False)
-        # Wall budget: don't start a round the budget can't absorb -- finalize
-        # the best-so-far board instead of marching into a SIGKILL with zero
-        # artifacts (WS2). No EMA yet (round 1) -> always allowed to run.
+        # The first round can start without a duration estimate, but never
+        # after the budget has already expired.
+        if self.max_wall_s > 0 and elapsed_s >= self.max_wall_s:
+            return Finalize(f"[wall-budget] elapsed {elapsed_s:.0f}s reached "
+                            f"budget {self.max_wall_s:.0f}s; finalizing best-so-far")
+        # Skip further rounds the remaining budget cannot absorb.
         if self.max_wall_s > 0 and self.ema_round_s is not None:
             if elapsed_s + self.ema_round_s > self.max_wall_s:
                 remaining = self.max_wall_s - elapsed_s

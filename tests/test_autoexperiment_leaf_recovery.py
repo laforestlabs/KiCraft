@@ -14,10 +14,43 @@ from __future__ import annotations
 
 from pathlib import Path
 import json
+import sys
+
+import pytest
 
 from kicraft.cli import autoexperiment
 
 from kicraft.cli.autoexperiment import _board_only_leaf_dirs
+
+
+@pytest.mark.skipif(not Path("/proc/self/stat").is_file(), reason="Linux process-tree custody")
+def test_expired_leaf_phase_kills_detached_router_and_retains_output(tmp_path):
+    child = (
+        "import subprocess, sys, time\n"
+        "p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(10)'], "
+        "start_new_session=True)\n"
+        "print(p.pid, flush=True)\n"
+        "time.sleep(10)\n"
+    )
+    rc, stdout, stderr = autoexperiment._run_command(
+        [sys.executable, "-c", child], cwd=tmp_path, timeout_s=0.5,
+    )
+    assert rc == 124 and "leaf phase wall budget expired" in stderr
+    stat = Path("/proc") / str(int(stdout.strip())) / "stat"
+    try:
+        state = stat.read_text().rsplit(")", 1)[1].split()[0]
+    except FileNotFoundError:
+        return
+    assert state in {"Z", "X"}, "detached route must not continue after the leaf phase"
+
+
+def test_expired_phase_does_not_launch_native_work(tmp_path):
+    marker = tmp_path / "started"
+    rc, _, stderr = autoexperiment._run_command(
+        [sys.executable, "-c", f"open({str(marker)!r}, 'w').close()"],
+        cwd=tmp_path, timeout_s=0,
+    )
+    assert rc == 124 and "before launch" in stderr and not marker.exists()
 
 
 def _leaf(root: Path, name: str, *, serialized: bool, routed_board: bool) -> Path:
@@ -123,7 +156,10 @@ def test_convergence_input_fingerprint_tracks_source_and_config(tmp_path: Path, 
     assert second != autoexperiment._convergence_inputs(project, str(config))
 
 
-def test_leaves_only_retries_unresolved_and_keeps_qualified_snapshot(tmp_path, monkeypatch):
+@pytest.mark.parametrize(("budget", "expires"), [(None, False), (20, False), (20, True)])
+def test_leaves_only_retries_unresolved_and_keeps_qualified_snapshot(
+    tmp_path, monkeypatch, budget, expires,
+):
     """Exercise the production two-phase leaf CLI, not just cache helpers."""
     from types import SimpleNamespace
     from kicraft.autoplacer import fab_profile
@@ -146,6 +182,11 @@ def test_leaves_only_retries_unresolved_and_keeps_qualified_snapshot(tmp_path, m
     saved_a = []
 
     def solve(cmd, **kwargs):
+        if budget:
+            assert 0 < kwargs["timeout_s"] <= budget
+            assert autoexperiment.LEAF_PHASE_DEADLINE_ENV in kwargs["env"]
+        else:
+            assert kwargs["timeout_s"] is None
         commands.append(cmd)
         selectors = [cmd[i + 1] for i, item in enumerate(cmd) if item == "--only"]
         names = [item[1:] for item in selectors] if selectors else ["a", "b"]
@@ -181,13 +222,32 @@ def test_leaves_only_retries_unresolved_and_keeps_qualified_snapshot(tmp_path, m
                 (directory / filename).write_text(content)
                 (directory / f"round_{index:04d}_{filename}").write_text(content)
             results.append({"solved": {"instance_path": f"/{name}", "rounds": [record]}})
+        if expires:
+            # One sibling finished; the other left a route but no result
+            # after the deadline killed a worker during persistence.
+            for filename in ("metadata.json", "solved_layout.json"):
+                ((tmp_path / ".experiments" / "subcircuits" / "b") / filename).unlink()
+            return 124, "partial worker output", "warning: leaf phase wall budget expired"
         return 0, json.dumps({"results": results}), ""
 
     monkeypatch.setattr(autoexperiment, "_run_command", solve)
-    rc = autoexperiment.main([
+    argv = [
         str(pcb), "--schematic", str(schematic), "--leaves-only",
         "--rounds", "3", "--leaf-rounds", "1", "--workers", "1", "--seed", "0",
-    ])
+    ]
+    if budget:
+        argv.extend(["--max-wall-s", str(budget)])
+    rc = autoexperiment.main(argv)
+    if expires:
+        work = tmp_path / ".experiments"
+        report = json.loads((work / "run_status.json").read_text())
+        assert rc == 3 and report["phase"] == "failed"
+        assert "leaf phase wall budget expired" in report["latest_marker"]
+        assert len(commands) == 1
+        pins = json.loads((work / "pins.json").read_text())["pinned_leaves"]
+        assert pins["a"]["round"] == 0
+        assert "b" not in pins
+        return
     assert rc == 0
     assert len(commands) == 2
     assert [commands[1][i + 1] for i, item in enumerate(commands[1]) if item == "--only"] == ["/b"]

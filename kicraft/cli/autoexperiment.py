@@ -42,6 +42,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from kicraft.pcb_layers import USB_FOUR_LAYER_PROFILE
+from kicraft.proc_tree import kill_tree
 from kicraft.autoplacer.config import (
     CONFIG_SEARCH_SPACE,
     DEFAULT_CONFIG,
@@ -53,6 +54,7 @@ from kicraft.autoplacer.config import (
 )
 from kicraft.cli._round_scheduler import (  # noqa: F401 (streaks re-exported for tests)
     Finalize,
+    LEAF_PHASE_DEADLINE_ENV,
     RoundPlan,
     RoundScheduler,
     _RC_LEAF_FAILURE,
@@ -80,6 +82,7 @@ def _detect_project_files(project_dir):
 
 
 DEFAULT_SCHEMATIC, DEFAULT_PCB = _detect_project_files(PROJECT_DIR)
+_RC_LEAF_PHASE_TIMEOUT = 124
 
 
 @dataclass
@@ -246,18 +249,27 @@ def _run_command(
     cmd: list[str],
     *,
     cwd: Path,
-    timeout_s: int | None = None,
+    timeout_s: float | None = None,
     env: dict[str, str] | None = None,
 ) -> tuple[int, str, str]:
-    proc = subprocess.run(
-        cmd,
-        cwd=str(cwd),
-        text=True,
-        capture_output=True,
-        timeout=timeout_s,
-        env=env,
-    )
-    return proc.returncode, proc.stdout, proc.stderr
+    if timeout_s is None:
+        proc = subprocess.run(cmd, cwd=cwd, env=env, text=True, capture_output=True)
+        return proc.returncode, proc.stdout, proc.stderr
+    if timeout_s <= 0:
+        return _RC_LEAF_PHASE_TIMEOUT, "", "warning: leaf phase wall budget expired before launch"
+    with subprocess.Popen(
+        cmd, cwd=cwd, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        start_new_session=True,
+    ) as proc:
+        try:
+            stdout, stderr = proc.communicate(timeout=timeout_s)
+        except subprocess.TimeoutExpired:
+            # A router or pool worker may have detached into a different
+            # process group. Kill the owned tree, not just the Python driver.
+            kill_tree(proc.pid)
+            stdout, stderr = proc.communicate()
+            return _RC_LEAF_PHASE_TIMEOUT, stdout, stderr + "\nwarning: leaf phase wall budget expired"
+        return proc.returncode, stdout, stderr
 
 
 def _discover_artifact_dirs(project_dir: Path) -> list[Path]:
@@ -2956,6 +2968,7 @@ def main(argv: list[str] | None = None, *, history=None) -> int:
         ),
     )
 
+    leaf_phase_timed_out = False
     while True:
         decision = scheduler.plan_next(
             elapsed_s=time.monotonic() - start_ts,
@@ -3257,11 +3270,19 @@ def main(argv: list[str] | None = None, *, history=None) -> int:
             )
         else:
             solve_env: dict[str, str] | None = None
+            phase_deadline = start_ts + scheduler.max_wall_s if scheduler.max_wall_s > 0 else None
+            if phase_deadline is not None:
+                solve_env = dict(os.environ)
+                # Let cooperative workers return and persist their results
+                # before the subprocess deadline enforces the hard boundary.
+                reserve = min(5.0, scheduler.max_wall_s * 0.05)
+                solve_env[LEAF_PHASE_DEADLINE_ENV] = str(phase_deadline - reserve)
             if plan.leaf_deadline_s is not None:
                 # Rescue round: clamp the solve's per-leaf deadline to its
                 # budget slice -- the inherited KICRAFT_LEAF_SOLVE_MAX_WALL_S
                 # was sized for a full round and may exceed what is left.
-                solve_env = dict(os.environ)
+                if solve_env is None:
+                    solve_env = dict(os.environ)
                 solve_env["KICRAFT_LEAF_SOLVE_MAX_WALL_S"] = (
                     f"{plan.leaf_deadline_s:.0f}"
                 )
@@ -3278,6 +3299,7 @@ def main(argv: list[str] | None = None, *, history=None) -> int:
                 solve_cmd,
                 cwd=project_dir,
                 env=solve_env,
+                timeout_s=phase_deadline - time.monotonic() if phase_deadline is not None else None,
             )
             terminal_failures = _terminal_leaf_failures(solve_stderr)
             solve_evidence_path = round_dir / "solve_execution.json"
@@ -3312,16 +3334,18 @@ def main(argv: list[str] | None = None, *, history=None) -> int:
                 for line in failure_lines[-20:] or solve_stderr.splitlines()[-5:]:
                     print(f"  [solve] {line}")
 
-            # Keep the existing bounded abort and quality-streak policies.
-            solve_verdict = scheduler.observe_solve(
-                terminal_fail=terminal_failures,
-                quality_fail=_quality_rejected_leaves(solve_stderr),
-            )
-            if solve_verdict is not None:
-                print(solve_verdict.reason)
-                if solve_verdict.rc_hint is not None:
-                    return solve_verdict.rc_hint
-                break
+            leaf_phase_timed_out = solve_rc == _RC_LEAF_PHASE_TIMEOUT
+            if not leaf_phase_timed_out:
+                # Keep the existing bounded abort and quality-streak policies.
+                solve_verdict = scheduler.observe_solve(
+                    terminal_fail=terminal_failures,
+                    quality_fail=_quality_rejected_leaves(solve_stderr),
+                )
+                if solve_verdict is not None:
+                    print(solve_verdict.reason)
+                    if solve_verdict.rc_hint is not None:
+                        return solve_verdict.rc_hint
+                    break
 
         if reuse_enabled:
             try:
@@ -3345,7 +3369,8 @@ def main(argv: list[str] | None = None, *, history=None) -> int:
         # composition must both consume the selected snapshot, not whichever
         # board the most recent attempt happened to leave at the shared path.
         # --parents-only retains its existing pins unchanged.
-        if not args.parents_only and (reuse_enabled or not args.leaves_only):
+        if (not args.parents_only and not leaf_phase_timed_out
+                and (reuse_enabled or not args.leaves_only)):
             _auto_pin_best_leaves(project_dir, allow_incomplete=reuse_enabled)
             from kicraft.cli._leaf_replication import finalize_leaf_replication
 
@@ -3441,7 +3466,7 @@ def main(argv: list[str] | None = None, *, history=None) -> int:
         )
         if incomplete_leafs:
             print(f"[round {round_num}] parent deferred: leaf qualification incomplete")
-        if not args.leaves_only and not incomplete_leafs:
+        if not (args.leaves_only or incomplete_leafs or leaf_phase_timed_out):
             _write_live_status(
                 status_json_path,
                 status_txt_path,
@@ -3930,6 +3955,9 @@ def main(argv: list[str] | None = None, *, history=None) -> int:
             f"[{'KEPT' if round_result.kept else 'discard'}]"
         )
 
+        if leaf_phase_timed_out:
+            break
+
         scheduler.observe_duration(
             max(0.0, time.monotonic() - _round_mono_start)
         )
@@ -3941,9 +3969,10 @@ def main(argv: list[str] | None = None, *, history=None) -> int:
             print("[leaf-convergence] all required leaves accepted; stopping leaf cohorts")
             break
 
-    phase = "done"
+    leaf_phase_failed = args.leaves_only and leaf_phase_timed_out
+    phase = "failed" if leaf_phase_failed else "done"
+    terminal_marker = "leaf phase wall budget expired" if leaf_phase_failed else "run complete"
     if _check_stop_request(work_dir):
-        phase = "done"
         _safe_unlink(work_dir / "stop.now")
     # A failed round can leave a fresh but rejected router output at the
     # canonical path. Only the selected successful round may be promoted.
@@ -4019,7 +4048,7 @@ def main(argv: list[str] | None = None, *, history=None) -> int:
         best_score=max(scheduler.best_score, 0.0),
         kept_count=scheduler.kept_count,
         latest_score=max(scheduler.best_score, 0.0) if best_round else None,
-        latest_marker="run complete",
+        latest_marker=terminal_marker,
         start_ts=start_ts,
         current_stage="complete",
         leaf_total=_reported.leaf_total if _reported else 0,
@@ -4043,7 +4072,7 @@ def main(argv: list[str] | None = None, *, history=None) -> int:
             else ("parent_failed" if _reported else "complete")
         ),
         copper_accounting=final_parent_copper_accounting,
-        current_action="run complete",
+        current_action=terminal_marker,
         preview_paths=_discover_live_preview_paths(project_dir),
     )
 
@@ -4057,7 +4086,7 @@ def main(argv: list[str] | None = None, *, history=None) -> int:
     if args.leaves_only:
         print()
         print("=== Auto-pinning best round of each leaf ===")
-        _auto_pin_best_leaves(project_dir)
+        _auto_pin_best_leaves(project_dir, allow_incomplete=leaf_phase_timed_out)
         # Refresh replicated siblings from their representative's now-PINNED
         # geometry, so identical leaves ship byte-identical (not whatever round
         # last wrote them). See docs/plans/identical-leaf-reuse-plan.md.
@@ -4069,6 +4098,9 @@ def main(argv: list[str] | None = None, *, history=None) -> int:
                 f"    refreshed {_refreshed} replicated sibling leaf(s) from "
                 f"their pinned representatives"
             )
+        if leaf_phase_failed:
+            print(f"error: {terminal_marker}; refusing parent composition", file=sys.stderr)
+            return _RC_LEAF_FAILURE
     elif not parent_selected:
         print("error: no selected routed parent could be pinned", file=sys.stderr)
         return 6

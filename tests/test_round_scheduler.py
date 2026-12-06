@@ -39,7 +39,8 @@ def test_stop_request_wins_and_is_silent():
 
 def test_wall_budget_gate_needs_an_ema_and_uses_it():
     s = RoundScheduler(rounds=10, max_wall_s=100.0)
-    # No EMA yet -> round 1 always runs, even over budget.
+    assert isinstance(s.plan_next(elapsed_s=100, stop_requested=False), Finalize)
+    # The first round starts inside the budget without a duration estimate.
     assert isinstance(s.plan_next(elapsed_s=99, stop_requested=False), RoundPlan)
     s.observe_duration(60.0)
     # 50 elapsed + 60 EMA > 100 -> finalize with the wall-budget log line.
