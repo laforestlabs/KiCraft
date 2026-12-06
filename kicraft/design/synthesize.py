@@ -30,10 +30,9 @@ import uuid
 from collections.abc import Callable
 from pathlib import Path
 
-from kicraft.build_outcome import STACKUP_OUTER_COPPER_CONFLICT
 from kicraft.fsutil import atomic_write_text
 
-from .models import ArtifactPaths, ConversationState, StageDiagnostic, board_copper_layers
+from .models import ArtifactPaths, ConversationState, board_copper_layers
 from .synthesis.autoplacer import usb_routing_contracts, write_autoplacer_json
 from .synthesis.emitter import (
     build_sheet_instances,
@@ -274,30 +273,6 @@ def run(
     # Resolved before anything is written, so an impossible stack-up fails the run cleanly
     # instead of leaving half-emitted files behind.
     copper_layers = _requested_copper_layers(state)
-    from kicraft.autoplacer.fab_profile import requires_two_ounce, require_two_ounce_project_rules
-
-    if copper_layers != 2:
-        from .recipes.registry import get_recipe
-
-        thermal_rules = (
-            rule.parameters
-            for selection in state.architecture.recipe_selections
-            for rule in get_recipe(selection.recipe).placement_constraints
-            if rule.kind == "thermal_current_path"
-        )
-        if requires_two_ounce({"thermal_requirements": thermal_rules}):
-            message = (
-                f"The requested {copper_layers}-layer board conflicts with a selected circuit "
-                "that requires 2 oz outer copper. KiCraft supports this copper weight only on "
-                "two-layer boards. Change the stack-up only if two layers are acceptable, or "
-                "revise the circuit to use a qualified stack-up."
-            )
-            raise SynthesisValidationError([CheckResult(
-                "Fabrication stack-up", False, message,
-                diagnostic=StageDiagnostic(
-                    code=STACKUP_OUTER_COPPER_CONFLICT, severity="fab_gate", message=message,
-                ),
-            )])
 
     project_dir = project_dir.resolve()
     project_dir.mkdir(parents=True, exist_ok=True)
@@ -467,6 +442,7 @@ def run(
             artifacts=artifacts.model_copy(update={"status": "failed"}),
             results=[failure],
         ) from exc
+    from kicraft.autoplacer.fab_profile import requires_two_ounce, require_two_ounce_project_rules
     if requires_two_ounce(physical_cfg):
         from kicraft.pcb_layers import set_two_ounce_outer_stackup
         set_two_ounce_outer_stackup(pcb)

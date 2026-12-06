@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 
-from kicraft.build_outcome import REVIEW_REQUIRED_RC, STACKUP_OUTER_COPPER_CONFLICT
+from kicraft.build_outcome import REVIEW_REQUIRED_RC
 from kicraft.design.models import StageDiagnostic
 from kicraft.design.stage_state import (
     downstream_stages as _downstream_stages,
@@ -1383,14 +1383,6 @@ def classify_build_failure(ws, *, rc: int | None = None, synthesis_current: bool
     """Attribute one failed build to the smallest choice that can change it."""
     ws = Path(ws)
     diagnostics, pcb_errors = read_build_evidence(ws, synthesis_current=synthesis_current)
-    stackup = next((row for row in diagnostics if row["code"] == STACKUP_OUTER_COPPER_CONFLICT), None)
-    if stackup is not None:
-        return BuildFailure(
-            kind="capability_gap", action="none", owner_stage="synthesize",
-            fingerprint=_failure_fingerprint([stackup["code"]], (), [stackup["message"]]),
-            reason=stackup["message"], diagnostics=tuple(diagnostics),
-            stage="synthesize", diagnostic=stackup, user_required=True,
-        )
     for code, kind, owner, action in (
         ("usb_contract_compiler_invariant", "compiler_defect", "compiler", "none"),
         ("usb_contract_rebuild_required", "architecture_rebuild_required", "architecture", "none"),

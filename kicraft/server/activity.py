@@ -32,8 +32,6 @@ import json
 import re
 from functools import lru_cache
 
-from kicraft.build_outcome import STACKUP_OUTER_COPPER_CONFLICT
-
 # --------------------------------------------------------------------------- #
 # Event taxonomy
 # --------------------------------------------------------------------------- #
@@ -488,7 +486,7 @@ def reduce_activity(previous: dict | None, event: dict) -> dict:
         if (not typed_failure and status == "failed"
                 and failure_kind == prior_failure.get("kind")
                 and event.get("stage") == prior_failure.get("stage")
-                and is_typed_synthesis_diagnostic(prior_failure.get("diagnostic"))):
+                and is_usb_diagnostic(prior_failure.get("diagnostic"))):
             typed_failure = prior_failure
         if typed_failure:
             _set_build_failure(act, typed_failure)
@@ -497,7 +495,7 @@ def reduce_activity(previous: dict | None, event: dict) -> dict:
             act["failure"] = None
         elif status or failure_kind:
             # A later abort must not inherit an older build's diagnostic.
-            if is_typed_synthesis_diagnostic((act.get("failure") or {}).get("diagnostic")):
+            if is_usb_diagnostic((act.get("failure") or {}).get("diagnostic")):
                 _clear_build_failure(act)
             # The cause a structured event already recorded ("BOM failed")
             # outranks whatever the activity line holds at that moment: the last
@@ -676,7 +674,7 @@ def reduce_activity(previous: dict | None, event: dict) -> dict:
         failure = build_failure_from_event(event)
         if failure:
             _set_build_failure(act, failure)
-        elif event.get("outcome") == "applied" and is_typed_synthesis_diagnostic(event.get("diagnostic")):
+        elif event.get("outcome") == "applied" and is_usb_diagnostic(event.get("diagnostic")):
             _clear_build_failure(act)
             act["phase_status"] = "running"
         return act
@@ -686,7 +684,7 @@ def reduce_activity(previous: dict | None, event: dict) -> dict:
             _clear_build_failure(act)
             act["last_activity"] = "Checking draft verification"
         elif not event.get("ok"):
-            if is_typed_synthesis_diagnostic((act.get("failure") or {}).get("diagnostic")):
+            if is_usb_diagnostic((act.get("failure") or {}).get("diagnostic")):
                 return act
             message = "Board build failed"
             stage = act.get("stage")
@@ -881,13 +879,6 @@ def is_usb_diagnostic(diagnostic) -> bool:
     return isinstance(code, str) and code in _USB_DIAGNOSTIC_CODES
 
 
-def is_typed_synthesis_diagnostic(diagnostic) -> bool:
-    """Diagnostics carried as current, explicitly classified build failures."""
-    return isinstance(diagnostic, dict) and (
-        diagnostic.get("code") == STACKUP_OUTER_COPPER_CONFLICT or is_usb_diagnostic(diagnostic)
-    )
-
-
 def build_failure_from_event(event: dict) -> dict | None:
     """Project current typed evidence, not an intermediate recovery decision."""
     if event.get("kind") == "run_finished" and event.get("status") == "failed":
@@ -899,7 +890,7 @@ def build_failure_from_event(event: dict) -> dict | None:
         return None
     diagnostic = event.get("diagnostic")
     if (event.get("stage") != "synthesize" or not event.get("owner_stage")
-            or not is_typed_synthesis_diagnostic(diagnostic)):
+            or not is_usb_diagnostic(diagnostic)):
         return None
     return {
         "kind": event.get("failure_kind"),
@@ -915,7 +906,7 @@ def build_failure_from_event(event: dict) -> dict | None:
 def build_failure_issues(failure: dict) -> list[dict]:
     """Show the classified cause at the failing stage, not the owning stage."""
     diagnostic = failure.get("diagnostic")
-    if not is_typed_synthesis_diagnostic(diagnostic):
+    if not is_usb_diagnostic(diagnostic):
         return []
     diagnostic = {**diagnostic, "message": failure.get("message") or diagnostic.get("message")}
     issues = diagnostic_issues(failure.get("stage"), diagnostic, severity="error")
@@ -927,7 +918,7 @@ def build_failure_issues(failure: dict) -> list[dict]:
 
 def _clear_build_failure(act: dict) -> None:
     failure = act.get("failure") or {}
-    typed = is_typed_synthesis_diagnostic(failure.get("diagnostic"))
+    typed = is_usb_diagnostic(failure.get("diagnostic"))
     if typed or failure.get("kind") == "build_failed":
         act["failure"] = None
         if act.get("last_activity") == failure.get("message"):
