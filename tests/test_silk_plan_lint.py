@@ -597,3 +597,57 @@ def test_rp2040_swd_silk_requires_actual_run_and_bootsel_circuits(recipe):
     defects = required_silk_defects(state)
     assert f"required silk {reset_ref}: control function not verified" in defects
     assert f"required silk {facts['SWD']['ref']}: interface function not verified" in defects
+
+
+@pytest.mark.parametrize("recipe", ["stm32g030f6p6-minimal@2", "stm32g030k6t6-minimal@3"])
+def test_stm32g030_reset_and_swd_labels_require_owned_circuit(recipe, tmp_path):
+    from kicraft.design.models import RecipeSelection, SilkPlan
+    from kicraft.design.recipes import expand_recipe
+    from kicraft.design.synthesis.fab_export import _write_operating_sheet
+    from kicraft.design.synthesis.silk_plan import required_labels, required_silk_defects
+
+    expanded = expand_recipe(RecipeSelection(
+        recipe=recipe, instance="mcu", sheets={"mcu": "BOARD"},
+        port_bindings={"vdd": "+3V3", "gnd": "GND"},
+    ))
+    state = ConversationState(
+        architecture=Architecture(
+            sheets=[Sheet(name="BOARD", stem="BOARD", function="STM32G0 controller")],
+            recipe_selections=[expanded.selection], rail_voltages={"+3V3": 3.3, "GND": 0},
+            power_nets=["+3V3", "GND"], inter_sheet_nets=[],
+        ),
+        bom=BOM(parts=expanded.parts, connections=expanded.connections,
+                no_connect_pins=expanded.no_connect_pins, recipe_ownership=[expanded.ownership]),
+    )
+    refs = {part.recipe_role: part.ref for part in state.bom.parts}
+    reset, header = refs["reset_button"], refs["swd_header"]
+    labels = required_labels(state)
+    state.silk_plan = SilkPlan(labels=labels)
+    assert not required_silk_defects(state)
+    assert next(label.text for label in labels if label.id == f"required:{reset}:reset") == "RESET"
+    swd = next(label for label in labels if label.id == f"required:{header}:programming:pins")
+    assert [(pin.pin, pin.text) for pin in swd.pins] == [
+        ("1", "VTREF"), ("2", "GND"), ("3", "SWDIO"), ("4", "SWCLK"), ("5", "NRST"),
+    ]
+
+    operating = tmp_path / "operating_interfaces.txt"
+    _write_operating_sheet(operating, state, None, {})
+    text = operating.read_text()
+    assert "Pin 5: NRST" in text
+    assert "Contact 6 is intentionally not connected." in text
+
+    clock = next(net for net in state.bom.connections
+                 if any(ep.ref == header and ep.pin == "4" for ep in net.endpoints))
+    connected_clock = clock.endpoints
+    clock.endpoints = [ep for ep in clock.endpoints if ep.ref != refs["mcu"]]
+    defects = required_silk_defects(state)
+    assert f"required silk {header}: interface function not verified" in defects
+    assert f"required silk {reset}: control function not verified" in defects
+    clock.endpoints = connected_clock
+
+    ground = next(net for net in state.bom.connections
+                  if any(ep.ref == reset and ep.pin == "2" for ep in net.endpoints))
+    ground.endpoints = [ep for ep in ground.endpoints if ep.ref != reset]
+    defects = required_silk_defects(state)
+    assert f"required silk {reset}: control function not verified" in defects
+    assert f"required silk {header}: interface function not verified" in defects

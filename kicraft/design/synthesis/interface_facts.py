@@ -14,9 +14,13 @@ from kicraft.design.part_identity import reviewed_part
 from kicraft.design.qwiic import LOW_V, MIN_SINK_A, STANDARD_RISE_S
 from kicraft.design.recipe_versions import RP2040_RECIPE_IDS
 from kicraft.design.recipes.registry import expand_recipe, get_recipe
+from kicraft.design.recipes.wave_a_mcus import STM32G030F6P6_MINIMAL, STM32G030K6T6_MINIMAL
 from kicraft.design.recipes.wave_b_power import TPS54331_3V3_SHUNT_CONTROLS
 
 from .bench_power import BenchPowerEvidence, reviewed_bench_power
+
+
+_STM32G030_SWD_RECIPES = frozenset({STM32G030F6P6_MINIMAL.recipe, STM32G030K6T6_MINIMAL.recipe})
 
 
 def _qwiic_operating_notes(contract: I2CBusContract, *, interface: str = "Qwiic") -> list[str]:
@@ -345,6 +349,25 @@ def reviewed_interface_facts(state, project_root=None) -> list[dict]:
                 names = [("1", "VDD"), ("2", "GND"), ("3", "SWIO"), ("4", "NRST")]
             elif role == "reset_button":
                 kind, lines = "reset", ["RESET"]
+        elif recipe in _STM32G030_SWD_RECIPES and role in {"reset_button", "swd_header"}:
+            support = ("mcu", "reset_capacitor", "reset_pullup")
+            if role == "swd_header":
+                support += ("reset_button", "boot0_pulldown")
+            if not verified_roles(owner, selection, definition, support):
+                continue
+            if role == "reset_button":
+                kind, lines = "reset", ["RESET"]
+            else:
+                labels = {
+                    "vdd": "VTREF", "gnd": "GND", "swdio": "SWDIO",
+                    "swclk_boot0": "SWCLK", "nrst": "NRST",
+                }
+                contacts = [pin for pin in definition.pins if pin.role == role]
+                if len(contacts) != len(labels) or {pin.net for pin in contacts} != labels.keys():
+                    continue
+                kind, lines = "programming", ["SWD"]
+                names = [(pin.pin, labels[pin.net]) for pin in contacts]
+                notes = ["Contact 6 is intentionally not connected."]
         elif recipe in RP2040_RECIPE_IDS:
             if role == "bootsel":
                 if not verified_roles(owner, selection, definition, ("mcu", "flash", "bootsel_resistor")):
