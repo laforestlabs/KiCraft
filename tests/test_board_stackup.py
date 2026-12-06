@@ -248,3 +248,34 @@ def test_two_ounce_stackup_refuses_unsupported_multilayer_board(tmp_path):
     path = _board(tmp_path, "four-ounce.kicad_pcb", 4)
     with pytest.raises(ValueError, match="two-layer"):
         set_two_ounce_outer_stackup(path)
+
+
+def test_heavy_copper_recipe_refuses_unqualified_layer_count_before_emission(tmp_path):
+    from kicraft.design.models import BOM, ConversationState, RecipeSelection
+    from kicraft.design.recipes.registry import expand_recipe
+    from kicraft.design.synthesize import SynthesisValidationError, run
+
+    selection = RecipeSelection(recipe="ap63205-5v@2", instance="buck",
+                                sheets={"power": "POWER"}, port_bindings={
+                                    "input": "VIN", "gnd": "GND", "output": "VOUT",
+                                })
+    expanded = expand_recipe(selection)
+    state = ConversationState(
+        project_stem="BUCK",
+        intent=complete_intent_classification("Use a four-layer PCB.", {"goal": "5 V supply"}),
+        functional_spec={"blocks": []},
+        architecture={
+            "sheets": [{"name": "POWER", "stem": "POWER", "function": "Supply"}],
+            "power_nets": ["VIN", "GND", "VOUT"], "inter_sheet_nets": [],
+            "recipe_selections": [expanded.selection],
+        },
+        bom=BOM(parts=expanded.parts, connections=expanded.connections,
+                recipe_ownership=[expanded.ownership]),
+    )
+    output = tmp_path / "BUCK"
+    with pytest.raises(SynthesisValidationError) as exc:
+        run(state, output)
+    (result,) = exc.value.failures
+    assert result.diagnostic.code == "outer_copper_stackup_requires_two_layers"
+    assert "4-layer" in result.message and "2 oz outer copper" in result.message
+    assert not output.exists()

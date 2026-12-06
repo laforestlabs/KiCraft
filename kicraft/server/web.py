@@ -755,7 +755,7 @@ def _legacy_synth_failures(summary: dict) -> list[str]:
     # in the build callback and journaled with the classified cause.
     out: list[str] = []
     for c in summary.get("checks") or []:
-        if not isinstance(c, dict) or c.get("ok") or _activity.is_usb_diagnostic(c.get("diagnostic")):
+        if not isinstance(c, dict) or c.get("ok") or _activity.is_typed_synthesis_diagnostic(c.get("diagnostic")):
             continue
         name = str(c.get("name", "check"))
         offenders = [str(o) for o in (c.get("offenders") or [])]
@@ -2237,7 +2237,7 @@ def _derived_statuses(ws: Path | None, sj: dict, project_status: str | None,
     typed_synth_failure = (
         project_status in ("failed", "running", "interrupted")
         and current_failure.get("stage") == "synthesize"
-        and _activity.is_usb_diagnostic(current_failure.get("diagnostic"))
+        and _activity.is_typed_synthesis_diagnostic(current_failure.get("diagnostic"))
     )
     if signals is not None:
         derived = derive_stage_statuses(
@@ -2976,7 +2976,7 @@ def _project_signals(root: Path | None) -> dict:
     synth_failures = _legacy_synth_failures(synth_check)
     # The current typed failure is rendered by its stage's issue panel. A
     # leftover typed check file cannot provide even a generic assurance claim.
-    if any(isinstance(check, dict) and _activity.is_usb_diagnostic(check.get("diagnostic"))
+    if any(isinstance(check, dict) and _activity.is_typed_synthesis_diagnostic(check.get("diagnostic"))
            for check in synth_check.get("checks") or []):
         synth_check = {}
         if build_gate.get("reasons") == ["synthesis_failed"]:
@@ -3700,13 +3700,13 @@ def _project_assurance(*, status: str, derived: dict, signals: dict) -> dict:
 
     # Build-recovery history (RecoveryPolicy's durable stage_status entry).
     recovery = ss.get("build_recovery") if isinstance(ss.get("build_recovery"), dict) else {}
-    # USB proof failures belong to the synthesis issue (or earlier history),
+    # Typed synthesis failures belong to the synthesis issue (or earlier history),
     # not a second, supposedly successful recovery action in assurance.
     recovery_events = [
         e for e in recovery.get("recovery_events") or []
         if isinstance(e, dict)
         and (e.get("outcome") == "applied" or not any(
-            _activity.is_usb_diagnostic(row) for row in e.get("diagnostics") or ()))
+            _activity.is_typed_synthesis_diagnostic(row) for row in e.get("diagnostics") or ()))
     ]
     for event in recovery_events:
         action = str(event.get("action") or "")
@@ -3883,7 +3883,7 @@ def _issue(*, severity, stage, code, message, evidence=()) -> dict:
 
 def _merge_issues(*groups, failure: dict | None = None) -> list[dict]:
     """Deduplicate issues by stage, code, message and evidence."""
-    has_typed_failure = _activity.is_usb_diagnostic((failure or {}).get("diagnostic"))
+    has_typed_failure = _activity.is_typed_synthesis_diagnostic((failure or {}).get("diagnostic"))
     out: list[dict] = []
     index: dict[tuple, int] = {}
     for group in groups:
@@ -3934,7 +3934,7 @@ def _durable_issues(signals: dict, derived: dict, *, failure: dict | None = None
         for diagnostic in diagnostics:
             if not isinstance(diagnostic, dict):
                 continue
-            if stage == "build_recovery" and _activity.is_usb_diagnostic(diagnostic):
+            if stage == "build_recovery" and _activity.is_typed_synthesis_diagnostic(diagnostic):
                 continue  # ownership/history ledger, not a second open issue
             raw_sev = str(diagnostic.get("severity") or "").lower()
             severity = ("error" if entry.get("ok") is False or
@@ -4183,7 +4183,7 @@ def _project_presentation(p, *, live=None, job=None, activity=None,
         if not act.get("stage") and durable.get("stage"):
             act["stage"] = durable["stage"]
         durable_failure = live_cause or durable.get("failure") or {}
-        if _activity.is_usb_diagnostic(durable_failure.get("diagnostic")):
+        if _activity.is_typed_synthesis_diagnostic(durable_failure.get("diagnostic")):
             act.update(failure=durable_failure, stage=durable_failure["stage"], phase_status="failed")
         elif not (act.get("failure") or {}).get("message") and durable_failure:
             act["failure"] = durable_failure
@@ -4319,7 +4319,7 @@ def _project_presentation(p, *, live=None, job=None, activity=None,
     action = _plan_from(status, derived, sig)
     stopped = status in ("failed", "interrupted")
     stopped_before_emission = (stopped and failure.get("stage") == "synthesize"
-                              and _activity.is_usb_diagnostic(failure.get("diagnostic")))
+                              and _activity.is_typed_synthesis_diagnostic(failure.get("diagnostic")))
     if stopped_before_emission and failure.get("message"):
         detail = failure["message"]
     block_blind_retry = stopped and (
@@ -4662,7 +4662,7 @@ def _drive_build_queue(ws: Path, state: dict, progress, *,
 def _adopt_build_failure(state: dict, recovery: dict) -> bool:
     """Bind the callback's terminal classification before reporting the failure."""
     cause = recovery.get("cause")
-    if not isinstance(cause, dict) or not _activity.is_usb_diagnostic(cause.get("diagnostic")):
+    if not isinstance(cause, dict) or not _activity.is_typed_synthesis_diagnostic(cause.get("diagnostic")):
         return False
     cause = _activity.sanitize_activity_event(cause, workspace=state.get("ws"))
     state.update(build_cause=cause, failure_kind=cause["kind"],
@@ -8468,7 +8468,7 @@ def index(prompt: str = "", project: str = ""):
             state["activity"] = _reduce_attempt_activity(state["events"])
             failure = (state["activity"] or {}).get("failure") or {}
             if (state["failed"] and state["pcb_ready"]
-                    and not _activity.is_usb_diagnostic(failure.get("diagnostic"))):
+                    and not _activity.is_typed_synthesis_diagnostic(failure.get("diagnostic"))):
                 _mark_fab_invalid()
             _render_earlier_attempts(attempts[:-1])
             # No composer "Continue design": the summary (and the failure card)

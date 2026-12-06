@@ -280,7 +280,15 @@ def test_workspace_assurance_keeps_artifact_fact_without_repeating_stage_cause()
     assert web._workspace_assurance(assurance, "intent", issues) is assurance
 
 
-def test_typed_usb_failure_survives_reopen_at_the_native_stage_only(store, user_id):
+@pytest.mark.parametrize(("code", "owner", "kind", "message"), [
+    ("usb_contract_compiler_invariant", "compiler", "compiler_defect",
+     "U1.24 does not match its reviewed USB contact"),
+    ("outer_copper_stackup_requires_two_layers", "synthesize", "capability_gap",
+     "The requested 4-layer board requires unsupported 2 oz outer copper."),
+])
+def test_typed_synthesis_failure_survives_reopen_at_the_native_stage_only(
+    store, user_id, code, owner, kind, message,
+):
     pid = seed_project(store, user_id, "a USB device")
     root = store.projects_dir / str(user_id) / str(pid)
     meta = root / ".kicraft"
@@ -294,10 +302,11 @@ def test_typed_usb_failure_survives_reopen_at_the_native_stage_only(store, user_
         "bom": {"connections": [{"net_name": "USB_DP", "endpoints": []}]},
     }))
     finding = {
-        "code": "usb_contract_compiler_invariant",
-        "message": "U1.24 does not match its reviewed USB contact",
-        "usb_context": {"instance": "core", "endpoints": [{"ref": "U1", "pin": "24"}]},
+        "code": code,
+        "message": message,
     }
+    if kind == "compiler_defect":
+        finding["usb_context"] = {"instance": "core", "endpoints": [{"ref": "U1", "pin": "24"}]}
     (meta / "synthesis_check.json").write_text(json.dumps({"status": "failed",
         "checks": [{"ok": False, "name": "USB routing contract", "diagnostic": finding}],
     }))
@@ -305,23 +314,24 @@ def test_typed_usb_failure_survives_reopen_at_the_native_stage_only(store, user_
         {"kind": "run_started", "run_id": "compiled"},
         {"kind": "build_start", "stage": "synthesize", "run_id": "compiled"},
         {"kind": "build_done", "ok": False, "run_id": "compiled"},
-        {"kind": "recovery_action", "stage": "synthesize", "owner_stage": "compiler",
-         "outcome": "exhausted", "failure_kind": "compiler_defect",
+        {"kind": "recovery_action", "stage": "synthesize", "owner_stage": owner,
+         "outcome": "exhausted", "failure_kind": kind,
          "reason": finding["message"], "diagnostic": finding, "run_id": "compiled"},
         {"kind":  "run_finished", "status": "failed", "stage": "synthesize",
-         "failure_kind": "compiler_defect", "retryable": False, "run_id": "compiled"},
+         "failure_kind": kind, "retryable": False, "run_id": "compiled"},
     ]
     (root / "events.jsonl").write_text("".join(json.dumps(row) + "\n" for row in events))
     store.finish_project(pid, "failed", dir_path=str(root), stem="USB_BOARD")
     live = None
     for event in events:
         live = activity.reduce_activity(live, event)
-    assert live["failure"]["kind"] == "compiler_defect"
+    assert live["failure"]["kind"] == kind
     assert live["failure"]["message"] == finding["message"]
     project = store.get_project(pid)
     reopened = web._project_presentation(project)
     assert reopened["stage"] == "synthesize"
     assert reopened["action"] != "rebuild"
+    assert reopened["detail"] == message
     assert [row["code"] for row in reopened["issues"] if row["severity"] == "error"] == [
         finding["code"],
     ]
