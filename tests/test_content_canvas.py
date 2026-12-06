@@ -746,6 +746,38 @@ class TestLeafSolveDeadline:
         ]
         assert len(calls) == 2  # 1 compaction round + the guaranteed fallback
 
+    def test_phase_deadline_does_not_start_seed_bbox_after_budget_expires(self, monkeypatch):
+        from kicraft.cli import solve_subcircuits as ss
+
+        clock = _FakeClock()
+        monkeypatch.setattr(ss, "time", clock)
+        monkeypatch.setenv(ss.LEAF_PHASE_DEADLINE_ENV, "75")
+        tried = []
+
+        def plan(idx, extraction):
+            tried.append(extraction.local_state.board_width)
+            clock.t += 80.0
+            return False
+
+        with pytest.raises(RuntimeError, match="leaf_solve_deadline"):
+            _run_ladder(monkeypatch, dict(self._CFG), plan, rounds=5)
+        assert len(tried) == 1 and tried[0] < 100.0
+
+    def test_routing_spends_only_remaining_phase_budget(self, monkeypatch):
+        from kicraft.cli import solve_subcircuits as ss
+
+        clock = _FakeClock()
+        monkeypatch.setattr(ss, "time", clock)
+        cfg = {"kicad_routing_tools_timeout_s": 20}
+        monkeypatch.setenv(ss.LEAF_PHASE_DEADLINE_ENV, "100")
+        assert ss._leaf_route_budget(cfg)["kicad_routing_tools_timeout_s"] == 20
+        clock.t = 92
+        assert ss._leaf_route_budget(cfg)["kicad_routing_tools_timeout_s"] == 8
+        assert cfg["kicad_routing_tools_timeout_s"] == 20
+        clock.t = 100
+        with pytest.raises(ss.KicadRoutingToolsTimeoutError, match="deadline"):
+            ss._leaf_route_budget(cfg)
+
     def test_deadline_on_seed_bbox_rung_stops_after_first_round(self, monkeypatch):
         # Deadline expires ON the fallback: first round is guaranteed, further
         # rounds stop; the terminal error carries leaf_solve_deadline.
