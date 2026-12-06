@@ -23,6 +23,7 @@ import secrets
 import shutil
 import logging
 import sqlite3
+from contextlib import nullcontext
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -31,6 +32,7 @@ from kicraft.parts_library.core_blocks import (
     FUNCTION_KEY_RE as _FUNCTION_KEY_RE,
 )
 from .disposable_domains import DISPOSABLE_DOMAINS
+from .work_admission import admit_new_work
 
 log = logging.getLogger(__name__)
 
@@ -1549,7 +1551,7 @@ class AccountStore:
                        is_public: bool | None = None,
                        auto_default_questions: bool = True) -> int | None:
         """Check current verification/quota and reserve the design atomically."""
-        with self._conn() as conn:
+        with admit_new_work(self.path), self._conn() as conn:
             conn.execute("BEGIN IMMEDIATE")
             row = conn.execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone()
             row = self._downgrade_if_expired(conn, row)
@@ -1595,7 +1597,7 @@ class AccountStore:
 
     def begin_project_attempt(self, project_id: int) -> int:
         """Start a new attempt unless a run or build already owns the project."""
-        with self._conn() as conn:
+        with admit_new_work(self.path), self._conn() as conn:
             conn.execute("BEGIN IMMEDIATE")
             cur = conn.execute(
                 "UPDATE projects SET status='running', viewed_at=NULL, "
@@ -1818,7 +1820,7 @@ class AccountStore:
                              board_code: str | None = None,
                              log_path: str | None = None) -> int:
         """Queue an investigation row and return its id (status='queued')."""
-        with self._conn() as conn:
+        with admit_new_work(self.path), self._conn() as conn:
             conn.execute("BEGIN IMMEDIATE")
             if report_id is not None and conn.execute(
                     "SELECT 1 FROM support_reports WHERE id=?", (report_id,)).fetchone() is None:
@@ -2382,7 +2384,10 @@ class AccountStore:
         become two concurrent cli_app processes racing on the same
         build-in-place project dir (state.json, generated/); the second caller
         simply tails the job already in flight."""
-        with self._conn() as conn:
+        # A generation-bound build belongs to already admitted work and must
+        # still enqueue during a drain. A standalone job is a new admission.
+        admission = admit_new_work(self.path) if project_id is None else nullcontext()
+        with admission, self._conn() as conn:
             conn.execute("BEGIN IMMEDIATE")  # serialize the check-then-insert
             if project_id is not None:
                 project = conn.execute(

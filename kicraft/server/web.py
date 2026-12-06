@@ -33,7 +33,7 @@ import uuid
 import zipfile
 import zlib
 from concurrent.futures import ThreadPoolExecutor
-from functools import lru_cache
+from functools import lru_cache, wraps
 from pathlib import Path
 from urllib.parse import quote
 
@@ -52,6 +52,7 @@ from .accounts import (
 from .config import LEGAL_VERSION, Settings, default_legal_dir
 from .examples import BRIEF_SEED_MODULO, EXAMPLE_PROMPTS, generate_brief
 from .question_policy import normalize_question_options
+from .work_admission import ProductionDraining, active_project_worker
 from .kicanvas import KICANVAS_ASSET, KiCanvasSource, KiCanvasView
 from .layout_panel import (
     LayoutEditorPanel,
@@ -4670,6 +4671,17 @@ def _adopt_build_failure(state: dict, recovery: dict) -> bool:
     return True
 
 
+def _track_project_worker(function):
+    @wraps(function)
+    def run(state, *args, **kwargs):
+        if not state.get("project_id"):
+            return function(state, *args, **kwargs)
+        with active_project_worker(_store().path):
+            return function(state, *args, **kwargs)
+    return run
+
+
+@_track_project_worker
 def _rerun_build_worker(state: dict, kind: str) -> None:
     """Re-run one deterministic job (kind='manual_route': route + promote a
     saved manual layout; kind='build': full LLM-free rebuild, e.g. after a
@@ -4806,6 +4818,7 @@ class _AwaitingInputDuringLifecycle(Exception):
         self.result = result
 
 
+@_track_project_worker
 def _run_design(state: dict, stages, answers=None, *, mode: str = "design") -> None:
     """Drive `stages` for this page's session, streaming progress into `state`,
     then (on success) run the deterministic build. Shared by the initial design,
@@ -5254,6 +5267,10 @@ def open_eval_dialog(project_dir, title: str) -> None:
 
         try:
             DeploymentActivity(_store().path).start_evaluation(worker)
+        except ProductionDraining as exc:
+            tmr.active = False
+            ui.notify(str(exc), color="warning")
+            return
         except BlockingIOError:
             tmr.active = False
             ui.notify("Evaluation cannot start during a production restart.", color="warning")
@@ -6617,8 +6634,11 @@ def _clone_project_locked(source, cloner, make_private: bool):
     src = Path(source.dir_path) if source.dir_path else None
     if src is None or src.is_symlink() or not src.is_dir():
         return None, "missing"
-    pid = store.create_project(cloner.id, source.brief or "", is_public=not make_private,
-                               auto_default_questions=source.auto_default_questions)
+    try:
+        pid = store.create_project(cloner.id, source.brief or "", is_public=not make_private,
+                                   auto_default_questions=source.auto_default_questions)
+    except ProductionDraining:
+        return None, "draining"
     if pid is None:
         return None, "quota"
     dst = store.projects_dir / str(cloner.id) / str(pid)
@@ -6934,6 +6954,9 @@ def _clone_button(source, user) -> None:
     _clone_project, so the dialog is convenience, not the security boundary."""
     def do_clone(make_private):
         pid, err = _clone_project(source, user, make_private)
+        if err == "draining":
+            ui.notify(str(ProductionDraining()), color="warning")
+            return
         if err == "quota":
             ui.notify("You've used your design quota for this period. "
                       "See /pricing to upgrade.",
@@ -8563,8 +8586,12 @@ def index(prompt: str = "", project: str = ""):
                           "See Pricing to upgrade.", color="warning")
                 return
             auto_default_questions = bool(auto_default_chk.value)
-            pid = _store().create_project(u.id, brief.value,
-                                           auto_default_questions=auto_default_questions)
+            try:
+                pid = _store().create_project(u.id, brief.value,
+                                             auto_default_questions=auto_default_questions)
+            except ProductionDraining as exc:
+                ui.notify(str(exc), color="warning")
+                return
             if pid is None:
                 ui.notify("Unable to start a design. Verify your email and check your "
                           "remaining quota before trying again.", color="warning")

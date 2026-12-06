@@ -115,18 +115,27 @@ health. The real-provider design canary is separate.
 
 For automated campaign deploys on an instrumented serving release:
 
-1. Immediately before fast-forwarding, run
-   `.venv/bin/python -B -m kicraft.server.deployment_idle check`. It prints
-   a JSON snapshot and exits nonzero for active or unobservable work.
-2. Immediately before restart, use `./deploy/deploy-production.sh --require-idle`.
-   This repeats the check and prevents new Evaluate and registered off-host
-   load tests from starting through the restart. Project, queue, support and
-   host/build-slot probes are snapshots; the reported idle state is not a
-   reservation against new Design work.
+Run the drain and bounded cutover as one command from the serving checkout:
 
-The first rollout of the monitor still requires normal deployment supervision:
-an old serving process with no current registration is **unobservable**, not
-idle. Do not replace an unknown check with the unguarded launcher.
+```bash
+.venv/bin/python -B -m kicraft.server.deployment_idle drain \
+    --timeout-s 900 --base "$VERIFIED_SERVING_SHA" --candidate "$TESTED_SHA"
+```
+
+The drain pauses new Designs, retries, standalone builds, Support
+investigations, Evaluate, and registered off-host load tests. Already admitted
+work can still enqueue and complete its builds. Once the worker, all-owner work
+counts, leases, and build slots are clear, the command rechecks the serving
+base, fast-forwards, and runs the canonical health-checked restart under the
+same pause. Omit both SHA flags to restart without promoting a release.
+`deployment_idle check` is read-only; its output is not an admission pause.
+
+An expired drain or loss of visibility exits nonzero and reopens admissions
+without interrupting work. If the command already printed `promoted`, verify
+the checked-out and actually serving versions before retrying or reverting.
+The drain refuses to act on a legacy process with no matching registration:
+installing these files does not give observability into a process that has
+already started. Do not substitute the unguarded launcher.
 
 Run production off-host load tests as foreground processes through
 `bash scripts/run-remote-loadtest.sh SSH_HOST COMMAND [ARG ...]` from the

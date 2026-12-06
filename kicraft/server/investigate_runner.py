@@ -29,6 +29,7 @@ from pathlib import Path
 from kicraft.proc_tree import kill_tree
 
 from .accounts import AccountStore, SupportReport
+from .work_admission import ProductionDraining
 
 # Bound concurrent headless investigations: each saturates an LLM session and
 # costs real money, and they are admin/single-user triggered (never a flood).
@@ -101,6 +102,8 @@ def enqueue_investigation(store: AccountStore, report: SupportReport, *,
     try:
         inv_id = store.create_investigation(
             report_id=report.id, board_code=report.board_code, log_path=log_path)
+    except ProductionDraining:
+        raise
     except ValueError:
         # Account deletion can remove the report while enqueue is in flight.
         return None

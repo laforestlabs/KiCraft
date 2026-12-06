@@ -16,6 +16,7 @@ import re
 import sqlite3
 import subprocess
 import threading
+import time
 from collections import Counter
 from contextlib import ExitStack, closing, contextmanager
 from datetime import datetime, timezone
@@ -26,8 +27,9 @@ from kicraft.build_slots import slot_count, slots_dir
 from kicraft.fsutil import atomic_write_text
 
 from .config import Settings, load_dotenv
+from .work_admission import ProductionDraining, activity_directory, admit_new_work
 
-_PROTOCOL = 1
+_PROTOCOL = 2
 _ROLES = {"web", "build_worker"}
 _PROC = Path("/proc")
 _DEPLOY_SCRIPTS = {"deploy-production.sh", "restart-web.sh", "restart-build-worker.sh"}
@@ -46,7 +48,7 @@ class VisibilityError(ValueError):
 def _lease(path: Path, mode: int, *, create: bool = False, wait: bool = False):
     with path.open("a+b" if create else "rb") as lock:
         fcntl.flock(lock, mode if wait else mode | fcntl.LOCK_NB)
-        yield
+        yield lock.fileno()
 
 
 def _start_ticks(proc: Path) -> int:
@@ -63,8 +65,11 @@ def _sync_dir(path: Path) -> None:
 
 class DeploymentActivity:
     def __init__(self, database: Path) -> None:
-        database = database.resolve()
-        self.path = database.with_suffix(database.suffix + ".deployment-activity")
+        self.database = database.resolve()
+        self.path = activity_directory(self.database)
+        self.admission_lock = self.path / "admission.lock"
+        self.drain_intent = self.path / "drain-intent.lock"
+        self.project_workers = self.path / "project-workers.lock"
         self.restart_lock = self.path / "restart.lock"
         self.evaluate_lock = self.path / "evaluate.lock"
         self.remote = self.path / "remote-loadtests"
@@ -81,6 +86,9 @@ class DeploymentActivity:
         # Never replace the lock inode: a prior reader or worker may still hold it.
         self.restart_lock.touch(mode=0o600, exist_ok=True)
         self.evaluate_lock.touch(mode=0o600, exist_ok=True)
+        self.admission_lock.touch(mode=0o600, exist_ok=True)
+        self.drain_intent.touch(mode=0o600, exist_ok=True)
+        self.project_workers.touch(mode=0o600, exist_ok=True)
         pid = os.getpid()
         registration = {
             "protocol": _PROTOCOL,
@@ -95,6 +103,10 @@ class DeploymentActivity:
 
     def start_evaluation(self, target) -> threading.Thread:
         """Take the lease before starting the worker, including its startup gap."""
+        with admit_new_work(self.database):
+            return self._start_evaluation(target)
+
+    def _start_evaluation(self, target) -> threading.Thread:
         self._prepare()
         with ExitStack() as startup:
             startup.enter_context(_lease(self.restart_lock, fcntl.LOCK_SH, create=True))
@@ -115,17 +127,11 @@ class DeploymentActivity:
         return thread
 
     def evaluate_active(self) -> bool:
-        # Exclusivity is tested and released immediately, without modifying the file.
-        with self.evaluate_lock.open("rb") as lock:
-            try:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                return True
-            return False
+        return _held(self.evaluate_lock)
 
     def begin_remote_loadtest(self) -> str:
         self._prepare()
-        with _lease(self.restart_lock, fcntl.LOCK_SH, create=True):
+        with admit_new_work(self.database), _lease(self.restart_lock, fcntl.LOCK_SH, create=True):
             token = uuid4().hex
             with (self.remote / token).open("xb") as lease:
                 lease.write(datetime.now(timezone.utc).isoformat().encode())
@@ -254,10 +260,20 @@ def _inspect_slots(repo: Path, directory: str, count: int) -> dict:
             "ok": result.returncode == 0 and total == count}
 
 
+def _held(path: Path) -> bool:
+    # Probing the lock never alters the file or admits work.
+    try:
+        with _lease(path, fcntl.LOCK_EX):
+            return False
+    except BlockingIOError:
+        return True
+
+
 def snapshot(repo: Path, database: Path) -> dict:
     """Aggregate observations only; never print process arguments or DB rows."""
     activity = DeploymentActivity(database)
-    report: dict = {"utc": datetime.now(timezone.utc).isoformat(), "blockers": []}
+    report: dict = {"utc": datetime.now(timezone.utc).isoformat(), "blockers": [],
+                    "observable": False}
     blockers = report["blockers"]
     try:
         services, counts = _host_processes(repo.resolve())
@@ -274,9 +290,16 @@ def snapshot(repo: Path, database: Path) -> dict:
         directory, count, worker_since = _registered_slots(activity, services)
         if work["heartbeat_utc"] is None or datetime.fromisoformat(work["heartbeat_utc"]) < worker_since:
             blockers.append("Build worker has not heartbeated since it registered")
-        if not activity.restart_lock.is_file():
-            blockers.append("Restart gate is missing")
+        gates_present = all(p.is_file() for p in (
+            activity.restart_lock, activity.admission_lock, activity.drain_intent,
+        ))
+        if not gates_present:
+            blockers.append("Deployment gate is missing")
         evaluate = activity.evaluate_active()
+        drivers = _held(activity.project_workers)
+        report["project_workers"] = drivers
+        if drivers:
+            blockers.append("An admitted project driver has not exited")
         remote = sum(1 for _ in activity.remote.iterdir())
         report.update(evaluate=evaluate, remote_loadtests=remote)
         if evaluate or remote:
@@ -285,15 +308,25 @@ def snapshot(repo: Path, database: Path) -> dict:
         report["slots"] = slots
         if not slots["ok"] or any(slots[k] for k in ("held", "strict_leaks", "owner_unknown", "orphans")):
             blockers.append("Build slots are occupied or not fully observable")
+        fresh_heartbeat = age is not None and 0 <= age <= 15 and (
+            work["heartbeat_utc"] is not None
+            and datetime.fromisoformat(work["heartbeat_utc"]) >= worker_since
+        )
         latest_services, latest_counts = _host_processes(repo.resolve())
-        if latest_services != services or _registered_slots(activity, latest_services) != (
-            directory, count, worker_since,
-        ):
+        identities_match = latest_services == services and _registered_slots(
+            activity, latest_services,
+        ) == (directory, count, worker_since)
+        if not identities_match:
             blockers.append("Serving identities changed during the snapshot")
         if latest_counts != counts and any(latest_counts.values()):
             blockers.append("Host activity changed during the snapshot")
         if (not evaluate and activity.evaluate_active()) or (not remote and any(activity.remote.iterdir())):
             blockers.append("Evaluate or off-host load-test activity started during the snapshot")
+        report["observable"] = (
+            identities_match and fresh_heartbeat and not counts["unreadable"]
+            and not latest_counts["unreadable"] and slots["ok"] and not slots["owner_unknown"]
+            and gates_present
+        )
     except VisibilityError as exc:
         blockers.append(str(exc))
     except (OSError, ValueError, TypeError, IndexError, sqlite3.Error, subprocess.SubprocessError):
@@ -302,36 +335,147 @@ def snapshot(repo: Path, database: Path) -> dict:
     return report
 
 
+def _print_snapshot(report) -> None:
+    print(json.dumps(report, indent=2), flush=True)
+
+
+def _restart(repo: Path, database: Path, launcher_env: dict[str, str], admission_fd: int) -> int:
+    report = snapshot(repo, database)
+    _print_snapshot(report)
+    if not report["idle"]:
+        return 1
+    # Retain the admission pause if the controller goes away during the canonical
+    # restart. Both launchers close the descriptor before detaching the daemons.
+    result = subprocess.run(
+        ["./deploy/deploy-production.sh"], cwd=repo, capture_output=True,
+        env={**launcher_env, "KICRAFT_DEPLOY_ADMISSION_FD": str(admission_fd)},
+        pass_fds=(admission_fd,), start_new_session=True,
+    )
+    print(json.dumps({"restart_exit": result.returncode}), flush=True)
+    return result.returncode
+
+
+def _check_tree(repo: Path, head: str) -> None:
+    actual = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+    if actual != head:
+        raise VisibilityError("Serving checkout is not at the expected release")
+    diff = subprocess.run(
+        ["git", "--no-optional-locks", "diff", "--quiet", "HEAD", "--", ".", ":(exclude)tests/**"],
+        cwd=repo, capture_output=True,
+    )
+    overlays = subprocess.check_output(
+        ["git", "ls-files", "--others", "--exclude-standard", "--", "kicraft", "deploy", "scripts"],
+        cwd=repo,
+    )
+    if diff.returncode or overlays:
+        raise VisibilityError("Serving checkout has unrelated deployable differences")
+
+
+def drain_and_restart(repo: Path, database: Path, launcher_env: dict[str, str], *,
+                      timeout_s: float, base: str | None, candidate: str | None) -> int:
+    """Pause new work, drain admitted work, and keep custody through cutover."""
+    activity = DeploymentActivity(database)
+    report = snapshot(repo, database)
+    _print_snapshot(report)
+    if not report["observable"]:
+        return 1  # Never pause or act on a process that has not registered this protocol.
+    if base:
+        _check_tree(repo, base)
+    deadline = time.monotonic() + timeout_s
+    with ExitStack() as custody:
+        custody.enter_context(_lease(activity.drain_intent, fcntl.LOCK_EX))
+        while True:
+            try:
+                admission_fd = custody.enter_context(_lease(activity.admission_lock, fcntl.LOCK_EX))
+                break
+            except BlockingIOError:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise VisibilityError("Timed out waiting to acquire the admission pause")
+                time.sleep(min(remaining, 0.25))
+        previous = None
+        while True:
+            report = snapshot(repo, database)
+            state = (report["observable"], report["blockers"])
+            if state != previous:
+                _print_snapshot(report)
+                previous = state
+            if not report["observable"]:
+                return 1
+            if report["idle"]:
+                break
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise VisibilityError("Timed out draining admitted work; admissions resumed")
+            time.sleep(min(remaining, 1))
+        custody.enter_context(_lease(activity.restart_lock, fcntl.LOCK_EX))
+        if base and candidate:
+            _check_tree(repo, base)
+            ancestor = subprocess.run(
+                ["git", "merge-base", "--is-ancestor", base, candidate], cwd=repo,
+                capture_output=True,
+            )
+            if ancestor.returncode:
+                raise VisibilityError("Candidate is not a fast-forward of the verified base")
+            before = snapshot(repo, database)
+            _print_snapshot(before)
+            if not before["idle"]:
+                return 1
+            subprocess.run(["git", "merge", "--ff-only", candidate], cwd=repo, check=True,
+                           pass_fds=(admission_fd,))
+            _print_snapshot({"promoted": candidate})
+            _check_tree(repo, candidate)
+        return _restart(repo, database, launcher_env, admission_fd)
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command")
     commands.add_parser("check", help="Print a read-only JSON idle snapshot")
     commands.add_parser("restart", help="Repeat the idle guard and then run the canonical restart")
+    drain = commands.add_parser("drain", help="Pause admissions, wait for work, then restart")
+    drain.add_argument("--timeout-s", type=int, default=900)
+    drain.add_argument("--base")
+    drain.add_argument("--candidate")
     commands.add_parser("begin-loadtest", help="Register an off-host test before it sends traffic")
     finish = commands.add_parser("finish-loadtest", help="Clear the lease after all traffic stops")
     finish.add_argument("id")
     args = parser.parse_args(argv)
+    if args.command == "drain":
+        if args.timeout_s < 1 or bool(args.base) != bool(args.candidate):
+            parser.error("drain requires a positive timeout and either both release SHAs or neither")
+        if args.base and (args.base == args.candidate or any(
+            not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", sha) for sha in (args.base, args.candidate)
+        )):
+            parser.error("drain requires distinct full release SHAs")
     launcher_env = dict(os.environ)
     load_dotenv()
     database = Path(os.environ.get("KICRAFT_USERS_DB", str(Settings.users_db_path)))
     activity = DeploymentActivity(database)
     if args.command == "begin-loadtest":
-        print(activity.begin_remote_loadtest())
+        try:
+            print(activity.begin_remote_loadtest())
+        except (ProductionDraining, BlockingIOError):
+            print("Serving host is pausing new load tests for deployment.", file=sys.stderr)
+            return 1
     elif args.command == "finish-loadtest":
         activity.finish_remote_loadtest(args.id)
-    elif args.command == "restart":
+    elif args.command in ("restart", "drain"):
         try:
-            with _lease(activity.restart_lock, fcntl.LOCK_EX):
-                result = snapshot(Path.cwd(), database)
-                print(json.dumps(result, indent=2), flush=True)
-                if not result["idle"]:
-                    return 1
-                return subprocess.run(["./deploy/deploy-production.sh"], env=launcher_env).returncode
-        except BlockingIOError:
-            print(json.dumps({"idle": False, "blockers": ["Evaluate or restart holds the gate"]}))
+            if args.command == "drain":
+                return drain_and_restart(Path.cwd(), database, launcher_env, timeout_s=args.timeout_s,
+                                         base=args.base, candidate=args.candidate)
+            with _lease(activity.admission_lock, fcntl.LOCK_EX) as admission_fd, _lease(
+                activity.restart_lock, fcntl.LOCK_EX,
+            ):
+                return _restart(Path.cwd(), database, launcher_env, admission_fd)
+        except (BlockingIOError, FileNotFoundError):
+            _print_snapshot({"idle": False, "blockers": ["A deployment gate is busy or unavailable"]})
             return 1
-        except FileNotFoundError:
-            print(json.dumps({"idle": False, "blockers": ["Restart gate is not installed"]}))
+        except VisibilityError as exc:
+            _print_snapshot({"idle": False, "blockers": [str(exc)]})
+            return 1
+        except subprocess.CalledProcessError as exc:
+            _print_snapshot({"idle": False, "blockers": [f"Release operation exited {exc.returncode}"]})
             return 1
     else:
         result = snapshot(Path.cwd(), database)

@@ -20,7 +20,9 @@ workers() {
     local pid
     while read -r pid; do
         [ -n "$pid" ] || continue
-        [ "$(readlink -f "/proc/$pid/cwd" 2>/dev/null || true)" = "$REPO" ] && echo "$pid"
+        if [ "$(readlink -f "/proc/$pid/cwd" 2>/dev/null || true)" = "$REPO" ]; then
+            echo "$pid"
+        fi
     done < <(pgrep -f "$PATTERN" || true)
 }
 
@@ -82,7 +84,13 @@ fi
 
 echo "==== $(date -Is) restart-web.sh ====" >> "$LOG"
 cd "$REPO"
-setsid nohup .venv/bin/python -m kicraft.server.web >> "$LOG" 2>&1 < /dev/null &
+(
+    if [[ -n "${KICRAFT_DEPLOY_ADMISSION_FD:-}" ]]; then
+        exec {KICRAFT_DEPLOY_ADMISSION_FD}>&-
+        unset KICRAFT_DEPLOY_ADMISSION_FD
+    fi
+    exec setsid nohup .venv/bin/python -m kicraft.server.web
+) >> "$LOG" 2>&1 < /dev/null &
 pid=$!
 
 for _ in $(seq 1 30); do              # up to 15s for startup

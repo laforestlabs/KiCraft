@@ -45,6 +45,7 @@ from .render_serving import _register_project_dir, _resolve_project_token
 from .spend_guard import SpendGuard
 from .stage_state_io import KICRAFT
 from .storage import _discover_generated_dir
+from .work_admission import ProductionDraining
 from ..parts_library import jlcparts
 from kicraft.tuning.benchmark import BENCHMARK_PROMPTS
 
@@ -1475,7 +1476,11 @@ def admin_support_page():
             from . import investigate_runner
 
             log_dir = store.projects_dir.parent / "support_investigations"
-            inv_id = investigate_runner.enqueue_investigation(store, r, log_dir=log_dir)
+            try:
+                inv_id = investigate_runner.enqueue_investigation(store, r, log_dir=log_dir)
+            except ProductionDraining as exc:
+                ui.notify(str(exc), color="warning")
+                return
             if inv_id is None:
                 ui.notify(
                     "Nothing locatable to investigate, or one is already running for this report.",
