@@ -50,7 +50,6 @@ from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
-from kicraft.cli._round_scheduler import LEAF_PHASE_DEADLINE_ENV
 from kicraft.layout_history import HistoryDescriptor
 
 
@@ -514,17 +513,6 @@ def _repair_leaf_placement_legality(
     return repair_leaf_placement_legality(extraction, solved_components, cfg)
 
 
-def _leaf_route_budget(cfg: dict[str, Any]) -> dict[str, Any]:
-    deadline = os.environ.get(LEAF_PHASE_DEADLINE_ENV)
-    if deadline is None:
-        return cfg
-    remaining = float(deadline) - time.monotonic()
-    if remaining <= 0:
-        raise KicadRoutingToolsTimeoutError("leaf phase deadline expired before routing")
-    return {**cfg, "kicad_routing_tools_timeout_s":
-            min(float(cfg.get("kicad_routing_tools_timeout_s", 120)), remaining)}
-
-
 def _route_local_subcircuit(
     extraction: ExtractedSubcircuitBoard,
     solved_components: dict[str, Component],
@@ -799,7 +787,7 @@ def _solve_one_round(
             routing, route_timing = _route_local_subcircuit(
                 extraction,
                 solved_components,
-                _leaf_route_budget(cfg),
+                cfg,
                 # Headless build/worker runs set subcircuit_render_intermediate
                 # False to skip per-round diagnostic renders; the winning round's
                 # canonical renders are produced downstream and are unaffected.
@@ -1141,7 +1129,6 @@ def _solve_leaf_subcircuit(
         1.0 - max(0.0, min(0.9, _seed_bbox_reserve_frac))
     )
     _deadline_hit = False
-    phase_deadline = float(os.environ.get(LEAF_PHASE_DEADLINE_ENV, "inf"))
 
     # Best median pad->pin distance any round has produced so far; the
     # place-quality gate never skips a round that beats it.
@@ -1149,9 +1136,6 @@ def _solve_leaf_subcircuit(
 
     canvas_attempts_run: list[str] = []
     for attempt_index, canvas_fill in enumerate(canvas_fills):
-        if time.monotonic() >= phase_deadline:
-            failure_reasons.append("leaf_solve_deadline")
-            break
         if _deadline_hit and canvas_fill is not None:
             # Deadline tripped on an earlier rung: skip the remaining
             # compaction rungs and go straight to the seed-bbox fallback.
@@ -1191,10 +1175,6 @@ def _solve_leaf_subcircuit(
 
         for local_round_index in range(effective_rounds):
             _elapsed_s = time.monotonic() - leaf_total_start
-            if leaf_total_start + _elapsed_s >= phase_deadline:
-                _deadline_hit = True
-                failure_reasons.append("leaf_solve_deadline")
-                break
             if (
                 leaf_solve_max_wall_s > 0
                 and canvas_fill is not None

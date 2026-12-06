@@ -42,7 +42,6 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from kicraft.pcb_layers import USB_FOUR_LAYER_PROFILE
-from kicraft.proc_tree import kill_tree
 from kicraft.autoplacer.config import (
     CONFIG_SEARCH_SPACE,
     DEFAULT_CONFIG,
@@ -54,7 +53,6 @@ from kicraft.autoplacer.config import (
 )
 from kicraft.cli._round_scheduler import (  # noqa: F401 (streaks re-exported for tests)
     Finalize,
-    LEAF_PHASE_DEADLINE_ENV,
     RoundPlan,
     RoundScheduler,
     _RC_LEAF_FAILURE,
@@ -248,27 +246,18 @@ def _run_command(
     cmd: list[str],
     *,
     cwd: Path,
-    timeout_s: float | None = None,
+    timeout_s: int | None = None,
     env: dict[str, str] | None = None,
 ) -> tuple[int, str, str]:
-    if timeout_s is None:
-        proc = subprocess.run(cmd, cwd=cwd, env=env, text=True, capture_output=True)
-        return proc.returncode, proc.stdout, proc.stderr
-    if timeout_s <= 0:
-        return 124, "", "warning: leaf phase wall budget expired before launch"
-    with subprocess.Popen(
-        cmd, cwd=cwd, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-        start_new_session=True,
-    ) as proc:
-        try:
-            stdout, stderr = proc.communicate(timeout=timeout_s)
-        except subprocess.TimeoutExpired:
-            # A router or pool worker may have detached into a different
-            # process group. Kill the owned tree, not just the Python driver.
-            kill_tree(proc.pid)
-            stdout, stderr = proc.communicate()
-            return 124, stdout, stderr + "\nwarning: leaf phase wall budget expired"
-        return proc.returncode, stdout, stderr
+    proc = subprocess.run(
+        cmd,
+        cwd=str(cwd),
+        text=True,
+        capture_output=True,
+        timeout=timeout_s,
+        env=env,
+    )
+    return proc.returncode, proc.stdout, proc.stderr
 
 
 def _discover_artifact_dirs(project_dir: Path) -> list[Path]:
@@ -3268,19 +3257,11 @@ def main(argv: list[str] | None = None, *, history=None) -> int:
             )
         else:
             solve_env: dict[str, str] | None = None
-            phase_deadline = start_ts + scheduler.max_wall_s if scheduler.max_wall_s > 0 else None
-            if phase_deadline is not None:
-                solve_env = dict(os.environ)
-                # Let cooperative workers return and persist their results
-                # before the subprocess deadline enforces the hard boundary.
-                reserve = min(5.0, scheduler.max_wall_s * 0.05)
-                solve_env[LEAF_PHASE_DEADLINE_ENV] = str(phase_deadline - reserve)
             if plan.leaf_deadline_s is not None:
                 # Rescue round: clamp the solve's per-leaf deadline to its
                 # budget slice -- the inherited KICRAFT_LEAF_SOLVE_MAX_WALL_S
                 # was sized for a full round and may exceed what is left.
-                if solve_env is None:
-                    solve_env = dict(os.environ)
+                solve_env = dict(os.environ)
                 solve_env["KICRAFT_LEAF_SOLVE_MAX_WALL_S"] = (
                     f"{plan.leaf_deadline_s:.0f}"
                 )
@@ -3297,7 +3278,6 @@ def main(argv: list[str] | None = None, *, history=None) -> int:
                 solve_cmd,
                 cwd=project_dir,
                 env=solve_env,
-                timeout_s=phase_deadline - time.monotonic() if phase_deadline is not None else None,
             )
             terminal_failures = _terminal_leaf_failures(solve_stderr)
             solve_evidence_path = round_dir / "solve_execution.json"
