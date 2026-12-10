@@ -9884,7 +9884,18 @@ if "_ADMIN_ROUTES_REGISTERED" in globals():  # set below => this is a reload
 _ADMIN_ROUTES_REGISTERED = True
 
 
+async def _healthz() -> PlainTextResponse:
+    from .service_control import HEALTH_BODY
+
+    return PlainTextResponse(HEALTH_BODY, headers={"Cache-Control": "no-store"})
+
+
 def main() -> None:
+    from .service_control import HEALTH_PATH, unmanaged_launch
+
+    if unmanaged_launch("web"):
+        print("KiCraft web is owned by the persistent systemd user unit", flush=True)
+        return
     Settings.from_env()  # fail fast if OPENROUTER_API_KEY is missing; also loads .env
     store = _store()
     if sys.platform == "linux":
@@ -9907,6 +9918,7 @@ def main() -> None:
     except Exception:  # pragma: no cover - diagnostics only
         print("WARNING: host-metrics sampler failed to start; "
               "/admin usage charts will be empty until restart.")
+    app.get(HEALTH_PATH, include_in_schema=False)(_healthz)
     ui.run(
         host=os.environ.get("KICRAFT_WEB_HOST", "127.0.0.1"),
         port=int(os.environ.get("KICRAFT_WEB_PORT", "8080")),

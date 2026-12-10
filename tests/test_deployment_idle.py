@@ -84,6 +84,9 @@ def test_read_only_snapshot_fails_closed_on_active_or_unverified_work(instrument
         _process(idle._PROC, 122, "python3", "-m", "kicraft.eval.self_eval", "private-value", cwd=repo)
     report = idle.snapshot(repo, database)
     assert not report["idle"]
+    assert report["activity_idle"] is (blocker in {"heartbeat", "previous-worker-heartbeat"})
+    if report["activity_idle"]:
+        assert report["service_pids"] == {"web": 120, "build_worker": 121}
     assert report["blockers"]
     assert "private-value" not in json.dumps(report)
 

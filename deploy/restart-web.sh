@@ -10,6 +10,11 @@
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+manager="$(cd "$REPO" && .venv/bin/python -B -m kicraft.server.service_control mode)"
+if [[ "$manager" == user ]]; then
+    echo "Managed services require deploy/deploy-production.sh --require-idle" >&2
+    exit 2
+fi
 LOG="${KICRAFT_WEB_LOG:-$REPO/logs/kicraft_web.log}"
 # This canonical Caddy-backed restart defaults to loopback even when an older
 # .env says 0.0.0.0; an explicit invoking-environment override still wins.

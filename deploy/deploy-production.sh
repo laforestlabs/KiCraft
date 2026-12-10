@@ -18,6 +18,14 @@ if (( $# != 0 )); then
     exit 2
 fi
 
+manager="$(.venv/bin/python -B -m kicraft.server.service_control mode)"
+if [[ "$manager" == user ]]; then
+    if [[ -z "${KICRAFT_DEPLOY_ADMISSION_FD:-}" ]]; then
+        exec .venv/bin/python -B -m kicraft.server.deployment_idle restart
+    fi
+    exec .venv/bin/python -B -m kicraft.server.service_control restart
+fi
+
 ./deploy/restart-web.sh
 ./deploy/restart-build-worker.sh
 

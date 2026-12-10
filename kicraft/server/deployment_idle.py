@@ -194,6 +194,18 @@ def _host_processes(repo: Path) -> tuple[dict[str, list[Path]], dict[str, int]]:
     return services, dict(counts)
 
 
+def _service_registration(activity: DeploymentActivity, role: str, proc: Path, boot: str) -> dict:
+    try:
+        record = json.loads((activity.path / f"{role}.json").read_text())
+    except (OSError, ValueError) as exc:
+        raise VisibilityError(f"Serving {role} has no readable idle-monitor registration") from exc
+    if not isinstance(record, dict) or (
+        record.get("protocol"), record.get("pid"), record.get("start_ticks"), record.get("boot_id")
+    ) != (_PROTOCOL, int(proc.name), _start_ticks(proc), boot):
+        raise VisibilityError(f"Idle-monitor registration does not match the current {role}")
+    return record
+
+
 def _registered_slots(
     activity: DeploymentActivity, services: dict[str, list[Path]],
 ) -> tuple[str, int, datetime]:
@@ -203,15 +215,7 @@ def _registered_slots(
     for role, processes in services.items():
         if len(processes) != 1:
             raise VisibilityError(f"Expected one serving {role} process")
-        proc = processes[0]
-        try:
-            record = json.loads((activity.path / f"{role}.json").read_text())
-        except (OSError, ValueError) as exc:
-            raise VisibilityError(f"Serving {role} has no readable idle-monitor registration") from exc
-        if not isinstance(record, dict) or (
-            record.get("protocol"), record.get("pid"), record.get("start_ticks"), record.get("boot_id")
-        ) != (_PROTOCOL, int(proc.name), _start_ticks(proc), boot):
-            raise VisibilityError(f"Idle-monitor registration does not match the current {role}")
+        record = _service_registration(activity, role, processes[0], boot)
         directory, count = record.get("slots_dir"), record.get("slot_count")
         if not isinstance(directory, str) or not Path(directory).is_absolute() or (
             type(count) is not int or count <= 0
@@ -273,7 +277,7 @@ def snapshot(repo: Path, database: Path) -> dict:
     """Aggregate observations only; never print process arguments or DB rows."""
     activity = DeploymentActivity(database)
     report: dict = {"utc": datetime.now(timezone.utc).isoformat(), "blockers": [],
-                    "observable": False}
+                    "observable": False, "activity_idle": False}
     blockers = report["blockers"]
     try:
         services, counts = _host_processes(repo.resolve())
@@ -285,11 +289,7 @@ def snapshot(repo: Path, database: Path) -> dict:
         if any(work[k] for k in ("projects", "builds", "support")):
             blockers.append("Projects, build jobs, or support work are active")
         age = work["heartbeat_age_s"]
-        if age is None or not 0 <= age <= 15:
-            blockers.append("Build worker heartbeat is missing or stale")
         directory, count, worker_since = _registered_slots(activity, services)
-        if work["heartbeat_utc"] is None or datetime.fromisoformat(work["heartbeat_utc"]) < worker_since:
-            blockers.append("Build worker has not heartbeated since it registered")
         gates_present = all(p.is_file() for p in (
             activity.restart_lock, activity.admission_lock, activity.drain_intent,
         ))
@@ -308,10 +308,9 @@ def snapshot(repo: Path, database: Path) -> dict:
         report["slots"] = slots
         if not slots["ok"] or any(slots[k] for k in ("held", "strict_leaks", "owner_unknown", "orphans")):
             blockers.append("Build slots are occupied or not fully observable")
-        fresh_heartbeat = age is not None and 0 <= age <= 15 and (
-            work["heartbeat_utc"] is not None
-            and datetime.fromisoformat(work["heartbeat_utc"]) >= worker_since
-        )
+        beat = work["heartbeat_utc"]
+        current_heartbeat = beat is not None and datetime.fromisoformat(beat) >= worker_since
+        fresh_heartbeat = current_heartbeat and age is not None and 0 <= age <= 15
         latest_services, latest_counts = _host_processes(repo.resolve())
         identities_match = latest_services == services and _registered_slots(
             activity, latest_services,
@@ -322,11 +321,20 @@ def snapshot(repo: Path, database: Path) -> dict:
             blockers.append("Host activity changed during the snapshot")
         if (not evaluate and activity.evaluate_active()) or (not remote and any(activity.remote.iterdir())):
             blockers.append("Evaluate or off-host load-test activity started during the snapshot")
-        report["observable"] = (
-            identities_match and fresh_heartbeat and not counts["unreadable"]
-            and not latest_counts["unreadable"] and slots["ok"] and not slots["owner_unknown"]
-            and gates_present
+        visible = (
+            identities_match and not counts["unreadable"] and not latest_counts["unreadable"]
+            and slots["ok"] and not slots["owner_unknown"] and gates_present
         )
+        if visible:
+            report["service_pids"] = {role: int(procs[0].name) for role, procs in latest_services.items()}
+        # A hang recovery needs proof that nothing will be interrupted, not a
+        # fresh heartbeat from the very process that may need restarting.
+        report["activity_idle"] = visible and not blockers
+        report["observable"] = visible and fresh_heartbeat
+        if age is None or not 0 <= age <= 15:
+            blockers.append("Build worker heartbeat is missing or stale")
+        if not current_heartbeat:
+            blockers.append("Build worker has not heartbeated since it registered")
     except VisibilityError as exc:
         blockers.append(str(exc))
     except (OSError, ValueError, TypeError, IndexError, sqlite3.Error, subprocess.SubprocessError):

@@ -47,6 +47,5 @@ if [ -f .env ]; then
 fi
 
 echo "[restore] restarting services"
-[ -x deploy/restart-web.sh ] && deploy/restart-web.sh || echo "[restore] run deploy/restart-web.sh manually"
-[ -x deploy/restart-build-worker.sh ] && deploy/restart-build-worker.sh || true
+deploy/deploy-production.sh
 echo "[restore] done"

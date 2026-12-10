@@ -1,0 +1,11 @@
+[Unit]
+Description=Check KiCraft availability and recover idle stalled services
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/KiCraft
+TimeoutStartSec=120s
+RuntimeDirectory=kicraft-watchdog
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+ExecStart=%h/KiCraft/.venv/bin/python -B -m kicraft.server.watchdog --state %t/kicraft-watchdog/state.json --public-url https://kicraft.io/healthz

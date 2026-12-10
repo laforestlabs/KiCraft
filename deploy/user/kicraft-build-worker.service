@@ -1,0 +1,21 @@
+[Unit]
+Description=KiCraft build worker (queued place and route)
+StartLimitIntervalSec=5min
+StartLimitBurst=3
+
+[Service]
+Type=simple
+WorkingDirectory=%h/KiCraft
+ExecStart=%h/KiCraft/.venv/bin/python -m kicraft.server.build_worker
+Environment=KICRAFT_USER_SERVICE=build_worker
+Environment=PYTHONUNBUFFERED=1
+StandardOutput=append:%h/KiCraft/logs/kicraft_build_worker.log
+StandardError=inherit
+Restart=always
+RestartSec=5s
+# Let the worker requeue jobs before the cgroup is killed on timeout.
+KillMode=mixed
+TimeoutStopSec=30s
+
+[Install]
+WantedBy=default.target

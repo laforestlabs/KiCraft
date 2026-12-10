@@ -71,21 +71,80 @@ ENV
 chmod 600 .env
 ```
 
-## 4. Run it under systemd
+## 4. Run web and worker as persistent user services
+
+Use the `kicraft` account's systemd user manager. Both services run from
+`~/KiCraft`, read the existing `.env`, and share the same build-slot gate.
+The web unit binds only `127.0.0.1:8080`. Systemd supervises crashes (at most
+three starts in five minutes); **lingering and enabled units** are what also
+bring the apps back after logout or reboot. Check `Linger=yes` with
+`loginctl show-user "$(id -u)" --property=Linger`. If needed, have an
+administrator run `sudo loginctl enable-linger kicraft`.
+An explicit stop does not trigger crash restart. Systemd gives each app up to
+30 seconds to shut down gracefully before killing any remaining processes.
+
+On an **existing** installation, do not enable the user units over running
+processes. The one-time cutover must hold the deployment admission and
+restart locks, prove all owners' admitted work, leases and build slots are
+drained, and identify the existing app processes and their supervisors
+before transferring ownership. A read-only idle snapshot is not a lock.
+If anything is busy or unobservable, do not replace the existing processes.
+
+`deploy/install-user-availability.sh --stage` is the staging step of that
+cutover. It copies the units into the persistent user systemd config
+(`~/.config/systemd/user` by default), creates the default app log directory
+if needed, and refuses to replace differing installed units. It does not
+reload, enable or start any units, or write the ownership marker.
+
+Only for a **cold install with no prior daemons or work**, run as `kicraft`:
+
 ```bash
-sudo cp deploy/kicraft-web.service /etc/systemd/system/kicraft-web.service
-sudo systemctl daemon-reload
-sudo systemctl enable --now kicraft-web
-systemctl status kicraft-web          # should be active (running)
-curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:8080/login   # 200
+(
+    set -e
+    cd "$HOME/KiCraft"
+    ./deploy/install-user-availability.sh --stage
+    umask 077
+    mkdir -p "$HOME/.config/kicraft"
+    set -o noclobber
+    printf '%s\n' "$(pwd -P)" > "$HOME/.config/kicraft/user-service-checkout"
+    systemctl --user daemon-reload
+    systemctl --user enable --now kicraft-build-worker.service kicraft-web.service kicraft-watchdog.timer
+)
+# Once startup completes, verify local web health and observable worker registration.
+curl -fsS http://127.0.0.1:8080/healthz
+(cd "$HOME/KiCraft" && .venv/bin/python -B -m kicraft.server.deployment_idle check)
 ```
+
+The marker contains one line: the canonical checkout path. Legacy system
+app units that start from that same checkout defer when they see the marker;
+the marker neither stops an already running instance nor affects another
+checkout. Do not install the legacy system app units on a fresh managed host.
+
+App output still appends to `~/KiCraft/logs/kicraft_web.log` and
+`~/KiCraft/logs/kicraft_build_worker.log`. Inspect the recovery timer with
+`systemctl --user list-timers kicraft-watchdog.timer` and its decisions with
+`journalctl --user -u kicraft-watchdog.service`.
+
+The timer checks about 45 seconds after boot and then about 20 seconds after
+each check finishes. The watchdog uses local web health and the current worker's
+heartbeat. The public probe can expose DNS, TLS or proxy problems, but a
+public-only failure does not trigger an app restart. Recovery requires
+repeated failure and proof under the locks that the affected processes are
+still the same and all owners' work is idle. It won't interrupt admitted
+work, override a stopped unit, repair Caddy, or call a model provider.
+Stop the watchdog timer during planned maintenance that deliberately degrades
+a running service; start it again afterward.
 
 ## 5. TLS + reverse proxy with Caddy
 ```bash
 sudo cp deploy/Caddyfile /etc/caddy/Caddyfile
+sudo systemctl enable --now caddy
 sudo systemctl reload caddy
 journalctl -u caddy -f                 # watch it obtain the kicraft.io certificate
 ```
+On subsequent boots Caddy runs as a system service, independently of the
+KiCraft user services. After TLS is ready, verify the public proxy path with
+`curl -fsS https://kicraft.io/healthz`.
 Caddy fetches a Let's Encrypt cert automatically once DNS resolves to the box and 80/443 are open.
 
 ## 6. Create your account and verify
@@ -99,23 +158,17 @@ Caddy fetches a Let's Encrypt cert automatically once DNS resolves to the box an
 
 ## Cost-safety on the live box (recap)
 - Spend is capped in code (`KICRAFT_DAILY_USD_CEILING` / `KICRAFT_TOTAL_USD_CEILING`) on top of your prepaid OpenRouter balance with auto top-up OFF. The worst case is bounded by the smaller of those.
-- Kill switch: `KICRAFT_KILL_SWITCH=1` in `.env` then `sudo systemctl restart kicraft-web` halts all model calls instantly.
+- Kill switch: set `KICRAFT_KILL_SWITCH=1` in `.env` and use the guarded restart below to load it. Editing `.env` alone does not change a running process.
 - Registration is invite-only by default: signups need either a code minted at `/admin/invites` (codes can grant a tier for N days or forever, carry a max-use cap, and can be disabled) or the legacy `KICRAFT_SIGNUP_CODE` env code (plain Free tier). The same page has the public-launch switch that lets the Free tier register with no code. Per-user tier quotas (free 1/week, pro 5/month, max 25/month) bound each account on top of the global ceilings.
 - The box is fixed-price; load turns into a queue, not a bigger bill.
 
 ## Updating
-```bash
-cd ~/KiCraft && git pull
-.venv/bin/pip install -e ".[server,design]"
-./deploy/deploy-production.sh
-```
 
-`deploy-production.sh` restarts the web and build worker and verifies their
-health. The real-provider design canary is separate.
+On a managed host, do not `git pull` or reinstall packages in the serving
+checkout while work is running. Fetch or otherwise make the tested commit
+available first, without changing the serving worktree.
 
-For automated campaign deploys on an instrumented serving release:
-
-Run the drain and bounded cutover as one command from the serving checkout:
+Run the drain and bounded cutover as one command from `~/KiCraft`:
 
 ```bash
 .venv/bin/python -B -m kicraft.server.deployment_idle drain \
@@ -130,12 +183,17 @@ base, fast-forwards, and runs the canonical health-checked restart under the
 same pause. Omit both SHA flags to restart without promoting a release.
 `deployment_idle check` is read-only; its output is not an admission pause.
 
+The canonical `deploy/deploy-production.sh` restarts the managed web and
+worker units and verifies their health. The real-provider design canary is
+separate. Unit files are installed copies, not checkout links: if a release
+changes them, arrange a separately guarded unit-file update rather than
+overwriting them with the staging installer.
+
 An expired drain or loss of visibility exits nonzero and reopens admissions
 without interrupting work. If the command already printed `promoted`, verify
 the checked-out and actually serving versions before retrying or reverting.
 The drain refuses to act on a legacy process with no matching registration:
-installing these files does not give observability into a process that has
-already started. Do not substitute the unguarded launcher.
+staging the units does not make that process observable.
 
 Run production off-host load tests as foreground processes through
 `bash scripts/run-remote-loadtest.sh SSH_HOST COMMAND [ARG ...]` from the

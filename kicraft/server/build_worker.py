@@ -313,6 +313,11 @@ def _store_from_env() -> AccountStore:
 
 
 def main() -> int:
+    from .service_control import unmanaged_launch
+
+    if unmanaged_launch("build_worker"):
+        _log("owned by the persistent systemd user unit")
+        return 0
     store = _store_from_env()
     if sys.platform == "linux":
         from .deployment_idle import DeploymentActivity

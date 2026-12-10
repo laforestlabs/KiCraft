@@ -13,6 +13,11 @@
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+manager="$(cd "$REPO" && .venv/bin/python -B -m kicraft.server.service_control mode)"
+if [[ "$manager" == user ]]; then
+    echo "Managed services require deploy/deploy-production.sh --require-idle" >&2
+    exit 2
+fi
 LOG="${KICRAFT_BUILD_WORKER_LOG:-$REPO/logs/kicraft_build_worker.log}"
 PATTERN='^([^ ]*/)?python([0-9.]*)? -m kicraft\.server\.build_worker( |$)'
 
