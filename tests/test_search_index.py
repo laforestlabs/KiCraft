@@ -10,6 +10,8 @@ import json
 
 import pytest
 
+from account_fixtures import seed_project
+
 from kicraft.server.accounts import AccountStore, build_fts_document
 
 
@@ -31,7 +33,7 @@ def _state(goal, *, named_parts=None, bom_mpns=None, blocks=None):
 
 def _indexed(store, user_id, brief, state, *, status="ok", is_public=True, stem="BOARD"):
     """Create + finish a project, persist its state.json, and index it."""
-    pid = store.create_project(user_id, brief, is_public=is_public)
+    pid = seed_project(store, user_id, brief, is_public=is_public)
     pdir = store.projects_dir / str(user_id) / str(pid)
     (pdir / ".kicraft").mkdir(parents=True, exist_ok=True)
     (pdir / ".kicraft" / "state.json").write_text(json.dumps(state), encoding="utf-8")
@@ -44,6 +46,16 @@ def test_fts_available(store):
     # The browser's part/function search needs FTS5 in the bundled SQLite. The app
     # still runs without it (LIKE fallback), but these tests can't exercise it.
     assert store._fts_enabled is True
+
+
+def test_public_review_draft_is_searchable_but_not_fab_ready(store):
+    u = store.create_user("draft@e.st", "pw")
+    pid = _indexed(store, u.id, "USB draft", _state("USB board"),
+                   status="review_required")
+    store.set_quality(pid, "fab_ready")
+    assert [row["id"] for row in store.list_public_projects(query="USB")] == [pid]
+    assert store.list_public_projects(badge="fab_ready") == []
+    assert store.get_project(pid).quality is None
 
 
 def test_build_fts_document_flattens_state():
@@ -111,7 +123,7 @@ def test_reindex_removes_on_private(store):
 
 def test_backfill_indexes_existing(store):
     u = store.create_user("a@e.st", "pw")
-    pid = store.create_project(u.id, "esp board")          # ok+public but not indexed
+    pid = seed_project(store, u.id, "esp board")          # ok+public but not indexed
     pdir = store.projects_dir / str(u.id) / str(pid)
     (pdir / ".kicraft").mkdir(parents=True, exist_ok=True)
     (pdir / ".kicraft" / "state.json").write_text(

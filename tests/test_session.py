@@ -8,8 +8,11 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 
 from kicraft.server.session import (
+    commit_slot,
     downstream_stages,
     null_downstream,
     read_state,
@@ -22,6 +25,18 @@ from kicraft.server.session import (
 def _write_state(ws: Path, data: dict) -> None:
     (ws / ".kicraft").mkdir(parents=True, exist_ok=True)
     (ws / ".kicraft" / "state.json").write_text(json.dumps(data), encoding="utf-8")
+
+
+def test_commit_slot_stamps_manual_zero_provider_snapshot(tmp_path):
+    ok, result = commit_slot(tmp_path, "intent", {"goal": "Status LED board"})
+    assert ok, result
+    status = read_state(tmp_path)["stage_status"]["intent"]
+    assert status["ok"] and status["execution_source"] == "manual"
+    assert status["stage_drive_id"] == result["stage_drive_id"]
+    assert status["drafts"] == status["repair_attempts"] == status["audit_calls"] == 0
+    assert status["cost_usd"] == status["uncertain_exposure_usd"] == 0
+    assert status["provider_ok"] is None and status["first_draft_accepted"] is None
+    assert "attempts" not in status
 
 
 # ---- remaining_stages (resume math) ---------------------------------------
@@ -110,6 +125,158 @@ def test_null_downstream_of_bom_clears_only_wiring(tmp_path):
     assert sj["bom"]["no_connect_pins"] == []
 
 
+def test_bom_invalidation_preserves_compiler_wires_but_requires_wiring(tmp_path):
+    state = {
+        "intent": {}, "functional_spec": {}, "architecture": {},
+        "bom": {
+            "parts": [{"ref": "U1"}, {"ref": "R1"}],
+            "connections": [
+                {"net_name": "VCC", "endpoints": [
+                    {"ref": "U1", "pin": "1"}, {"ref": "R1", "pin": "1"}
+                ]},
+            ],
+            "lowerer_ownership": [{"ref": "U1", "pin": "1", "net": "VCC"}],
+        },
+        "stage_status": {"wiring": {"ok": True}},
+    }
+    _write_state(tmp_path, state)
+    assert null_downstream(tmp_path, "bom") == ["wiring"]
+    saved = read_state(tmp_path)
+    assert saved["bom"]["connections"] == [
+        {"net_name": "VCC", "endpoints": [{"ref": "U1", "pin": "1"}]}
+    ]
+    assert saved["wiring_complete"] is False
+    assert remaining_stages(saved) == ["wiring"]
+    assert derive_stage_statuses(saved)["wiring"] == "pending"
+    assert derive_stage_statuses(saved, sheets_exist=True, pcb_ready=True, zip_ok=True)["fab"] == "pending"
+
+
+def test_legacy_and_explicit_wiring_completion():
+    state = {
+        "intent": {}, "functional_spec": {}, "architecture": {},
+        "bom": {"connections": [{"net_name": "VCC", "endpoints": [{"ref": "U1", "pin": "1"}]}]},
+    }
+    # Legacy projects without a marker or status retain their historical meaning.
+    assert remaining_stages(state) == []
+    assert derive_stage_statuses(state)["wiring"] == "done"
+    state["wiring_complete"] = False
+    state["stage_status"] = {"wiring": {"ok": True}}
+    assert remaining_stages(state) == ["wiring"]
+    assert derive_stage_statuses(state)["wiring"] == "pending"
+    state["wiring_complete"] = True
+    assert remaining_stages(state) == []
+    assert derive_stage_statuses(state)["wiring"] == "done"
+    state["stage_status"]["wiring"] = {"ok": False}
+    assert remaining_stages(state) == ["wiring"]
+    assert derive_stage_statuses(state)["wiring"] == "failed"
+
+
+def test_legacy_compiler_only_graph_needs_committed_wiring_status():
+    state = {
+        "intent": {}, "functional_spec": {}, "architecture": {},
+        "bom": {
+            "parts": [{"ref": "U1"}, {"ref": "R1"}],
+            "connections": [{"net_name": "VCC", "endpoints": [{"ref": "U1", "pin": "1"}]}],
+            "lowerer_ownership": [{"ref": "U1", "pin": "1", "net": "VCC"}],
+        },
+    }
+    assert remaining_stages(state) == ["wiring"]
+    assert derive_stage_statuses(state)["wiring"] == "pending"
+    # The same compiler-only graph may be complete; only its durable historical
+    # commit status distinguishes it from a partial graph in a legacy file.
+    state["stage_status"] = {"wiring": {"ok": True}}
+    assert remaining_stages(state) == []
+    assert derive_stage_statuses(state)["wiring"] == "done"
+
+
+@pytest.mark.parametrize("recipe", [
+    "rp2040-minimal@1", "rp2040-minimal@2", "rp2040-minimal@3",
+    "drv8833-dual-motor@1", "drv8833-dual-motor@2", "drv8833-dual-motor@3",
+    "esp32-c3-mini-1-minimal@1", "esp32-c3-mini-1-h4x-minimal@1",
+    "tps54331-adjustable@1", "tps54331-12v-1a@1",
+])
+@pytest.mark.parametrize("ownership", ["manifest", "part"])
+def test_legacy_recipe_bom_requires_regeneration(recipe, ownership):
+    bom = {"parts": [{"ref": "U1"}], "connections": [{"net_name": "V"}]}
+    if ownership == "manifest":
+        bom["recipe_ownership"] = [{"recipe": recipe}]
+    else:
+        bom["parts"][0]["recipe_id"] = recipe
+    state = {
+        "intent": {}, "functional_spec": {}, "architecture": {}, "bom": bom,
+        "wiring_complete": True, "stage_status": {"bom": {"ok": True}, "wiring": {"ok": True}},
+    }
+    needs_architecture = recipe.startswith("rp2040-minimal@")
+    assert remaining_stages(state) == (
+        ["architecture", "bom", "wiring"] if needs_architecture else ["bom", "wiring"]
+    )
+    statuses = derive_stage_statuses(state, sheets_exist=True, pcb_ready=True, zip_ok=True)
+    assert statuses["architecture"] == ("pending" if needs_architecture else "done")
+    assert statuses["bom"] == statuses["wiring"] == statuses["fab"] == "pending"
+
+
+@pytest.mark.parametrize("ambiguous", [False, True])
+def test_resume_discards_legacy_derived_state_before_driver(tmp_path, monkeypatch, ambiguous):
+    from kicraft.server import session
+
+    selection = {
+        "recipe": "rp2040-minimal@2", "instance": "core", "sheets": {},
+        "parameters": {} if ambiguous else {"native_usb": True},
+    }
+    original = {
+        "intent": {"goal": "keep"}, "functional_spec": {"blocks": []},
+        "architecture": {"recipe_selections": [selection]},
+        "bom": {"parts": [{"ref": "U1", "recipe_id": "rp2040-minimal@2"}]},
+        "wiring_complete": True,
+        "stage_status": {"architecture": {"ok": True}, "bom": {"ok": True}, "wiring": {"ok": True}},
+    }
+    _write_state(tmp_path, original)
+    expected = ["architecture", "bom", "wiring"]
+    assert remaining_stages(original) == expected
+    seen = []
+
+    def stop_at_driver(stages, brief, workspace, **kwargs):
+        seen.extend(stages)
+        return [], None, workspace / ".kicraft" / "state.json"
+
+    monkeypatch.setattr(session, "drive_chain", stop_at_driver)
+    run_session(tmp_path, "", ["wiring"])
+    saved = read_state(tmp_path)
+    assert seen == expected
+    assert saved["intent"] == original["intent"]
+    assert saved["functional_spec"] == original["functional_spec"]
+    assert saved["bom"] is None
+    assert saved["wiring_complete"] is False
+    assert saved["architecture"] is None
+
+
+
+@pytest.mark.parametrize("contents", ["{broken", "[]"])
+@pytest.mark.parametrize("update", ["status", "questions"])
+def test_state_updates_refuse_to_overwrite_unreadable_existing_state(tmp_path, contents, update):
+    from kicraft.server.stage_state_io import attach_questions, stamp_stage_status
+
+    path = tmp_path / "state.json"
+    path.write_text(contents, encoding="utf-8")
+    with pytest.raises(RuntimeError):
+        if update == "status":
+            stamp_stage_status(path, "bom", False)
+        else:
+            attach_questions(path, "bom", [{"stage": "bom", "text": "Question?"}])
+    assert path.read_text(encoding="utf-8") == contents
+
+
+@pytest.mark.parametrize("contents", ["{broken", "[]"])
+def test_build_recovery_refuses_to_overwrite_unreadable_state(tmp_path, contents):
+    from kicraft.server.session import write_build_recovery
+
+    path = tmp_path / ".kicraft" / "state.json"
+    path.parent.mkdir()
+    path.write_text(contents, encoding="utf-8")
+    with pytest.raises(RuntimeError):
+        write_build_recovery(tmp_path, ok=False)
+    assert path.read_text(encoding="utf-8") == contents
+
 # ---- record_answers + read_state ------------------------------------------
 
 
@@ -170,10 +337,24 @@ class _FakeClient:
         }
 
 
-def test_run_session_parks_on_question_then_resumes(tmp_path):
+@pytest.mark.parametrize("relative", [False, True])
+def test_run_session_defaults_direct_question_without_parking(tmp_path, monkeypatch, relative):
     brief = "a USB-powered LED"
-    q_reply = json.dumps(
-        {"questions": [{"text": "Battery?", "options": ["LiPo"], "blocking": True}]}
+    workspace = tmp_path / "board"
+    if relative:
+        monkeypatch.chdir(tmp_path)
+        workspace = Path("board")
+    question = json.dumps(
+        {
+            "questions": [
+                {
+                    "text": "Which battery chemistry?",
+                    "stage": "intent",
+                    "options": ["LiPo", "Alkaline"],
+                    "blocking": True,
+                }
+            ]
+        }
     )
     intent_slot = json.dumps(
         {
@@ -181,29 +362,45 @@ def test_run_session_parks_on_question_then_resumes(tmp_path):
             "constraints": [],
             "named_parts": [],
             "inferred_expertise": "intermediate",
-            "assumptions": [],
+            "assumptions": ["Alkaline battery selected (defaulted)"],
             "project_stem": "USB_LED",
         }
     )
+    client = _FakeClient([question, intent_slot])
 
-    # 1) the model asks a blocking question -> the session parks
-    res = run_session(tmp_path, brief, ["intent"], client=_FakeClient([q_reply]))
-    assert res["status"] == "awaiting_input"
-    assert res["questions"][0]["text"] == "Battery?"
-    assert read_state(tmp_path)["open_questions"][0]["text"] == "Battery?"  # persisted
+    result = run_session(workspace, brief, ["intent"], client=client)
 
-    # 2) the user answers -> the stage commits (answers suppress re-asking)
-    res2 = run_session(
-        tmp_path,
-        brief,
-        ["intent"],
-        answers=[{"text": "Battery?", "answer": "LiPo 1S"}],
-        client=_FakeClient([intent_slot]),
+    assert result["status"] == "ok"
+    state = read_state(workspace)
+    assert state["intent"]["goal"] == brief
+    assert state["open_questions"] == []
+    assert state["stage_status"]["intent"]["ok"] is True
+
+
+def test_run_session_preserves_explicit_interactive_question_policy(tmp_path):
+    question = json.dumps(
+        {
+            "questions": [
+                {
+                    "text": "Which battery chemistry?",
+                    "stage": "intent",
+                    "options": ["LiPo", "Alkaline"],
+                    "blocking": True,
+                }
+            ]
+        }
     )
-    assert res2["status"] == "ok"
-    assert read_state(tmp_path)["intent"]["goal"] == "a USB-powered LED"
-    # The driver stamps the durable outcome the GUI restores stage tabs from.
-    assert read_state(tmp_path)["stage_status"]["intent"]["ok"] is True
+
+    result = run_session(
+        tmp_path,
+        "a USB-powered LED",
+        ["intent"],
+        client=_FakeClient([question]),
+        auto_default_questions=False,
+    )
+
+    assert result["status"] == "awaiting_input"
+    assert result["questions"][0]["options"] == ["LiPo", "Alkaline"]
 
 
 # ---- derive_stage_statuses: electrical_review tab -----------------------------

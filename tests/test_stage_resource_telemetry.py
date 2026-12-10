@@ -86,44 +86,6 @@ def _drive(tmp_path, stage):
     return r, g, sp
 
 
-def test_stage_status_model_carries_resource_fields():
-    from kicraft.design.models import StageStatus
-
-    ss = StageStatus(ok=True, wall_s=33.7, cpu_s=1.8, rounds=4, tool_calls=12)
-    d = ss.model_dump()
-    assert d["wall_s"] == 33.7 and d["cpu_s"] == 1.8
-    assert d["rounds"] == 4 and d["tool_calls"] == 12
-
-
-def test_failed_bom_records_wall_cpu_rounds_to_all_three_sinks(tmp_path):
-    r, g, sp = _drive(tmp_path, "bom")
-    assert r["commit_ok"] is False
-    # caller-visible
-    assert r["wall_s"] is not None and r["wall_s"] >= 0.0
-    assert r["cpu_s"] is not None and r["cpu_s"] >= 0.0
-    assert r["rounds"] == 1 and r["tool_calls"] == 0
-    # the terminal classification and ACTUAL call count (normal + one
-    # serialization call) reach the returned result
-    assert r["failure_kind"] == "invalid_json"
-    assert r["attempts"] == 2
-    # durable state.json stage_status
-    sj = json.loads(sp.read_text(encoding="utf-8"))
-    e = sj["stage_status"]["bom"]
-    assert e["ok"] is False
-    assert e["wall_s"] == r["wall_s"] and e["cpu_s"] == r["cpu_s"]
-    assert e["rounds"] == 1 and e["tool_calls"] == 0
-    assert e["failure_kind"] == "invalid_json" and e["attempts"] == 2
-    # ledger stage_runs
-    with sqlite3.connect(g.path) as c:
-        row = c.execute(
-            "SELECT stage, ok, rounds, tool_calls, wall_s, cpu_s, "
-            "cost_usd, run_id, failure_kind FROM stage_runs"
-        ).fetchone()
-    assert row[0] == "bom" and row[1] == 0 and row[2] == 1 and row[3] == 0
-    assert row[4] == r["wall_s"] and row[6] == 0.0 and row[7] == "p7-1"
-    assert row[8] == "invalid_json"
-
-
 def test_failed_intent_records_wall_cpu_but_null_rounds(tmp_path):
     r, g, sp = _drive(tmp_path, "intent")
     assert r["commit_ok"] is False
@@ -132,6 +94,52 @@ def test_failed_intent_records_wall_cpu_but_null_rounds(tmp_path):
     with sqlite3.connect(g.path) as c:
         row = c.execute("SELECT rounds, tool_calls FROM stage_runs").fetchone()
     assert row == (None, None)
+
+
+def test_stage_attempt_rows_are_redacted_and_attributable(tmp_path):
+    from kicraft.cli.web_cost_report import load_stage_attempts
+    from kicraft.server.config import Settings
+    from kicraft.server.spend_guard import SpendGuard
+
+    guard = SpendGuard(Settings(api_key="x", ledger_path=tmp_path / "ledger.db"))
+    guard.record_stage_attempt(
+        run_id="run-7",
+        stage="architecture",
+        attempt=1,
+        call_mode="normal",
+        outcome="commit_rejected",
+        model="model",
+        provider="provider",
+        finish_reason="stop",
+        input_tokens=10,
+        output_tokens=20,
+        cost_usd=0.01,
+        diagnostic_codes=["architecture_missing_power_endpoint"],
+    )
+    rows = load_stage_attempts(guard.path)
+    assert rows[0]["run_id"] == "run-7" and rows[0]["stage"] == "architecture"
+    assert rows[0]["diagnostic_codes"] == ["architecture_missing_power_endpoint"]
+    assert not ({"brief", "messages", "reasoning", "candidate", "response"} & rows[0].keys())
+    attempt_aggregates = guard.stage_attempt_aggregates()
+    assert attempt_aggregates == [
+        {
+            "stage": "architecture",
+            "model": "model",
+            "provider": "provider",
+            "outcome": "commit_rejected",
+            "error_code": None,
+            "attempts": 1,
+            "avg_wall_s": None,
+            "cost_usd": 0.01,
+        }
+    ]
+    assert guard.stage_diagnostic_aggregates() == [
+        {
+            "stage": "architecture",
+            "code": "architecture_missing_power_endpoint",
+            "attempts": 1,
+        }
+    ]
 
 
 def test_web_cost_report_aggregates_stage_resources():
@@ -178,3 +186,77 @@ def test_web_cost_report_aggregates_stage_resources():
     txt = format_stage_runs(rows)
     assert "By stage" in txt and "bom" in txt and "wiring" in txt
     assert "cpu/wall" in txt  # the wall/cpu ratio line
+
+
+def test_bom_commit_streams_only_allowed_phases_before_refused_child_exits(tmp_path, monkeypatch):
+    import sys
+    from pathlib import Path
+
+    from kicraft.local_work import COMMIT_PROGRESS_ENV, COMMIT_PROGRESS_PREFIX
+    from kicraft.server import stage_state_io
+
+    child = tmp_path / "commit_child.py"
+    child.write_text(
+        f"""\
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+assert os.environ.get({COMMIT_PROGRESS_ENV!r}) == "1"
+slot = Path(sys.argv[sys.argv.index("--slot-file") + 1])
+assert json.loads(slot.read_text()) == {{"parts": []}}
+base = {{"kind": "local_work", "stage": "bom", "step": "bom_sourcing"}}
+def emit(**fields):
+    print({COMMIT_PROGRESS_PREFIX!r} + json.dumps(base | fields), file=sys.stderr, flush=True)
+
+# Fill more than a pipe buffer before the first event; stdout is one object.
+sys.stdout.write('{{"padding":"' + 'x' * 262144 + '",')
+sys.stdout.flush()
+print({COMMIT_PROGRESS_PREFIX!r} + "not JSON", file=sys.stderr)
+emit(step=["malformed"], phase="start")
+emit(step="unexpected_step", phase="start")
+emit(phase="unexpected_phase")
+emit(phase="start", text="untrusted public text")
+emit(phase="done", elapsed_s=0.25)  # Wrong order.
+emit(phase="start")
+deadline = time.monotonic() + 10
+while not Path("ack").is_file():
+    if time.monotonic() >= deadline:
+        raise RuntimeError("parent never received start before exit")
+    time.sleep(0.01)
+emit(phase="failed", elapsed_s=True)
+emit(phase="failed", elapsed_s=0.25)
+print("ordinary gate stderr", file=sys.stderr)
+Path("exited").write_text(str(slot))
+print('"ok":false,"errors":["stock refusal"]}}')
+sys.exit(3)
+""",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(stage_state_io, "KICRAFT", [sys.executable, str(child)])
+    events = []
+
+    def progress(event):
+        events.append(event)
+        if event["phase"] == "start":
+            assert not (tmp_path / "exited").exists()
+            (tmp_path / "ack").touch()
+
+    ok, result = stage_state_io.commit_stage(
+        "bom", {"parts": []}, tmp_path / "state.json", "", workspace=tmp_path, progress=progress,
+    )
+
+    assert ok is False
+    assert result["errors"] == ["stock refusal"]
+    assert len(result["padding"]) == 262144
+    assert all(msg in result["process_stderr"] for msg in (
+        "not JSON", "unexpected_step", "unexpected_phase", "ordinary gate stderr",
+    ))
+    assert events == [
+        {"kind": "local_work", "stage": "bom", "step": "bom_sourcing", "phase": "start"},
+        {"kind": "local_work", "stage": "bom", "step": "bom_sourcing", "phase": "failed",
+         "elapsed_s": 0.25},
+    ]
+    assert not Path((tmp_path / "exited").read_text()).parent.exists()

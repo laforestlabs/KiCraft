@@ -14,39 +14,46 @@ from __future__ import annotations
 
 import asyncio
 import datetime as dt
+import hashlib
 import hmac
 import importlib
 import json
 import os
 import re
 import shutil
-import zipfile
 import ssl
+import stat
 import subprocess
+import sys
 import threading
 import time
 import urllib.error
 import urllib.request
+import uuid
+import zipfile
+import zlib
 from concurrent.futures import ThreadPoolExecutor
+from functools import lru_cache, wraps
 from pathlib import Path
 from urllib.parse import quote
 
 from nicegui import app, ui
+from starlette.background import BackgroundTask
 from starlette.requests import Request
-from starlette.responses import PlainTextResponse, RedirectResponse
+from starlette.responses import PlainTextResponse, RedirectResponse, StreamingResponse
 
 from .accounts import (
     _RESET_TTL_SECONDS,
     _VERIFY_TTL_SECONDS,
-    DEFAULT_TIER,
     TIERS,
     AccountStore,
-    grant_expiry,
     is_admin,
 )
 from .config import LEGAL_VERSION, Settings, default_legal_dir
-from .examples import EXAMPLE_PROMPTS
-from .kicanvas import KICANVAS_ASSET, KiCanvasSource, KiCanvasView, kicanvas_head
+from .examples import BRIEF_SEED_MODULO, EXAMPLE_PROMPTS, generate_brief
+from .question_policy import normalize_question_options
+from .work_admission import ProductionDraining, active_project_worker
+from .kicanvas import KICANVAS_ASSET, KiCanvasSource, KiCanvasView
 from .layout_panel import (
     LayoutEditorPanel,
     leaf_artifacts_exist,
@@ -57,7 +64,6 @@ from .rules_panel import PlacementRulesPanel
 from .mailer import send_reset_email, send_verification_email
 from ..parts_library import Tier
 from ..parts_library import jlcparts, lcsc_retail
-from ..tuning.benchmark import briefs as _selfeval_briefs
 from .parts_catalog import (
     _content_hash_key,
     catalog,
@@ -75,19 +81,31 @@ from .session import (
     derive_stage_statuses,
     downstream_stages,
     maybe_bom_reconcile,
+    null_downstream,
     read_state,
     record_answers,
     remaining_stages,
+    run_build_recovery,
     run_session,
 )
 from .spend_guard import SpendGuard
 from kicraft import __version__ as KICRAFT_VERSION
+from kicraft.build_outcome import REVIEW_REQUIRED_RC, review_archive_notice
 from kicraft.build_slots import ACQUIRED_MARKER, slot_count
+from kicraft.design.advisories import advisory_code
+from kicraft.fsutil import atomic_write_text
 
+from . import activity as _activity
 from . import billing, notify
-from .build_worker import JOB_KIND_COMMANDS, _kill_build
+from .build_worker import JOB_KIND_COMMANDS, _kill_build, job_command
 from .stage_driver import DESIGN_STAGES
-from .stagetabs import StageTabs, _build_substage, demo_events
+from .stagetabs import (
+    StageTabs,
+    _build_substage,
+    _render_section,
+    demo_events,
+    issues_section,
+)
 from . import stage_diagram
 from .storage import (
     _discover_generated_dir,
@@ -149,6 +167,10 @@ _theme.install()
 # the floor keeps it usable on short screens. One constant so the two views
 # never drift apart.
 _BUILD_VIEW_STYLE = "height:calc(100vh - 250px);min-height:540px"
+# How much of an OBSERVED build log (a build this page does not drive and which
+# recorded no start offset) is tailed on attach: enough for the current phase,
+# bounded so a huge legacy log cannot flood the pane in one tick.
+_OBSERVED_LOG_TAIL_BYTES = 20000
 
 # Shown in the reset email; derived from the token TTL so the two never drift.
 _RESET_TTL_MINUTES = _RESET_TTL_SECONDS // 60
@@ -171,6 +193,17 @@ def _store() -> AccountStore:
 # Build jobs currently driven by a live thread of THIS process; the orphan
 # reaper leaves these alone. set add/discard are atomic under the GIL.
 _ACTIVE_JOBS: set[int] = set()
+
+# Serialize attempt start with orphan recovery's workspace side effects.
+# SQLite generation guards remain authoritative across processes.
+_ATTEMPT_LOCK = threading.RLock()
+
+
+def _begin_project_attempt(state: dict) -> None:
+    pid = state.get("project_id")
+    if pid:
+        with _ATTEMPT_LOCK:
+            state["attempt_generation"] = _store().begin_project_attempt(pid)
 
 
 def _drain_build_log(path: Path, offset: int, remainder: str, progress) -> tuple[int, str]:
@@ -198,28 +231,136 @@ def _iso_age_s(iso: str) -> float:
         return 0.0
 
 
+def _attempt_elapsed_s(activity: dict, *, now: dt.datetime | None = None) -> float:
+    """A stopped attempt's duration must not grow while its saved page is open."""
+    try:
+        started = dt.datetime.fromisoformat(activity["started_at"])
+        ended = activity.get("finished_at")
+        if not ended and activity.get("phase_status") in (
+            "complete", "review_required", "failed", "interrupted", "awaiting_input",
+        ):
+            ended = activity.get("last_event_at")
+        stop = dt.datetime.fromisoformat(ended) if ended else (
+            now if now is not None else dt.datetime.now(dt.timezone.utc)
+        )
+        return max(0.0, (stop - started).total_seconds())
+    except (KeyError, ValueError, TypeError):
+        return 0.0
+
+
 def _finalize_orphan(job) -> None:
+    with _ATTEMPT_LOCK:
+        _finalize_orphan_locked(job)
+
+
+def _finalize_orphan_locked(job) -> None:
     """Finalize a project whose driving web thread died (a restart): persist
     whatever the build produced, close the project row, and email the owner.
     The LLM-stage transcript is gone with the old process; the artifacts and the
-    outcome are what the user actually needs back."""
+    outcome are what the user actually needs back.
+
+    Identity is recovered on FAILURE as well as success: a stem committed before
+    the crash is still this project's name, and dropping it is what left a
+    finished-but-failed run showing "(building...)" on every surface."""
     store = _store()
     p = store.get_project(job.project_id)
-    if p is None or p.status != "running":
+    if (p is None or p.status != "running"
+            or job.attempt_generation is None
+            or p.attempt_generation != job.attempt_generation
+            or not any(candidate.id == job.id for candidate in store.list_unfinalized_builds())):
         return
-    ws = Path(job.workspace)
+    live = _LIVE_RUNS.get(job.project_id)
+    if (live is not None and live.get("running")
+            and live.get("attempt_generation") == job.attempt_generation):
+        # A driver can release its finished job before enqueueing a recovery
+        # build. Reaping that job would close the active project between jobs.
+        return
+    ws = Path(job.workspace) if job.workspace else None
     st: dict = {"project_id": job.project_id, "user_id": job.user_id,
                 "brief": p.brief or "", "events": [], "status": None,
                 "ok": (job.status == "done" and job.rc == 0),
-                "spend": _project_spend_usd(job.project_id), "notify_force": True}
-    if st["ok"] and ws.is_dir():
-        st["stem"] = _read_project_stem(ws)
-        st["zip"] = _zip_generated(ws)
-        st["ok"] = bool(st["zip"])
+                "spend": _project_spend_usd(job.project_id), "notify_force": True,
+                "dir_path": str(ws) if ws is not None else p.dir_path,
+                "attempt_generation": job.attempt_generation,
+                "orphan_job_id": job.id}
+    if ws is not None and ws.is_dir():
+        st["stem"] = _read_project_stem(ws) or p.project_stem
+        pd = _current_attempt_project_dir(ws, job.attempt_generation, job.kind)
+        if job.status in ("done", "failed"):
+            from kicraft.layout_history_export import recover_terminated_capture
+            recover_terminated_capture(pd, generation=job.attempt_generation, build_rc=job.rc)
+        if job.status == "done" and job.rc == REVIEW_REQUIRED_RC:
+            _adopt_review_outcome(st, ws, pd)
+        elif st["ok"]:
+            st["zip"] = _zip_generated(ws, pd)
+            st["ok"] = bool(st["zip"])
+    else:
+        st["stem"] = p.project_stem
+    if not st["ok"] and st.get("status") != "review_required":
+        st.setdefault("failure_kind", "orphaned_build")
+    _record_reconciliation(
+        st, status=st.get("status") or ("ok" if st["ok"] else "failed"),
+        message=(_DRAFT_EVIDENCE_UNAVAILABLE if st.get("failure_kind") == "draft_evidence_unavailable"
+                 else "The build finished after the web process restarted."
+                 if st["ok"] or st.get("status") == "review_required"
+                 else "The build was interrupted when the web process restarted."))
     _persist_project(st)
 
 
+# A live run appends to its journal (`provenance.jsonl`) continuously, so a
+# workspace untouched for this long is proof its worker is gone. The widest quiet
+# gap observed on a healthy run is under two minutes (a stage retrying between
+# state writes), so this leaves real headroom on top of the 120 s query floor.
+_ORPHAN_ACTIVITY_GRACE_S = 300.0
+
+
+def _workspace_is_producing(root: Path | None, grace_s: float) -> bool:
+    """Whether a project's workspace has been written to within `grace_s`.
+
+    The in-process registry is the primary liveness signal, but it is not the
+    only one a reaper may rely on: a run that is still producing rewrites its
+    journal/state continuously, so a workspace that went quiet is the durable
+    proof that its worker is gone. Reaping on the registry alone risks ending a
+    healthy run's row while its stages are still running."""
+    if root is None:
+        return False
+    cutoff = time.time() - grace_s
+    for candidate in (
+        root / "events.jsonl",
+        root / "provenance.jsonl",
+        root / ".kicraft" / "state.json",
+        root / ".kicraft" / "build.log",
+        root / ".kicraft" / "bom_prices.json",
+    ):
+        try:
+            if candidate.stat().st_mtime >= cutoff:
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def _build_target(state: dict, ws: Path) -> Path | None:
+    """The ``generated/<stem>`` directory a build should populate for an open
+    design, or None when the workspace has no committed design to build.
+
+    A design that committed its stages but never produced a board has no
+    ``generated/`` directory yet -- the BUILD creates it. Requiring one first
+    made "Rebuild board" a dead end for exactly the design that needed a first
+    build, and it is the state every legacy-owned design lands in (this tree
+    manufactures legacy designs from their committed state)."""
+    if state.get("project_dir"):
+        return Path(state["project_dir"])
+    stem = _read_project_stem(ws)
+    return (ws / "generated" / stem) if stem else None
+
+
 def _reconcile_orphan_projects() -> None:
+    with _ATTEMPT_LOCK:
+        _reconcile_orphan_projects_locked()
+
+
+def _reconcile_orphan_projects_locked() -> None:
     """Close runs lost to a web restart BEFORE they reached the build queue.
 
     A run is an in-process thread tracked in _LIVE_RUNS; the project row's
@@ -228,17 +369,41 @@ def _reconcile_orphan_projects() -> None:
     build-job reaper above never sees it (no build_jobs row was ever enqueued),
     it renders as a phantom 'interrupted' with no way back, and it keeps burning
     a quota slot. Mark such rows 'interrupted' (durable, frees the slot),
-    preserving any spend already incurred on the lost stages. The _LIVE_RUNS
-    guard protects a healthy run live in THIS process; the query's NOT IN
-    build_jobs filter leaves every build-stage orphan to _finalize_orphan, which
-    can still recover artifacts. No email: an infra restart is not a design
-    failure, and the row + its Retry button are enough."""
+    preserving whatever identity the workspace committed (stem, dir, pipeline) so
+    the row keeps its name and a rebuilt/continued run has somewhere to go. The
+    _LIVE_RUNS guard protects a healthy run live in THIS process; the query's
+    NOT IN build_jobs filter leaves every build-stage orphan to _finalize_orphan,
+    which can still recover artifacts. No email: an infra restart is not a design
+    failure, and the row + its action button are enough."""
     store = _store()
     for p in store.list_orphaned_running_projects():
         if p.id in _LIVE_RUNS:  # live in this process -> not an orphan
             continue
-        store.finish_project(p.id, "interrupted",
-                             cost_usd=_project_spend_usd(p.id))
+        root = _project_root_for(p, p.id)
+        if _workspace_is_producing(root, _ORPHAN_ACTIVITY_GRACE_S):
+            continue  # still writing: its worker is alive, whatever the registry says
+        stem = (_project_signals(root)["stem"] if root is not None else None) \
+            or p.project_stem
+        dir_path = str(root) if root is not None else p.dir_path
+        state: dict = {"project_id": p.id, "user_id": p.user_id,
+                       "brief": p.brief or "", "events": [], "dir_path": dir_path,
+                       "stem": stem}
+        # Conditional: the run's own worker may have written its real outcome
+        # between the query above and this write. A janitor must never overwrite
+        # a terminal result with its own guess.
+        landed = store.finish_project_if_running(
+            p.id, "interrupted", cost_usd=_project_spend_usd(p.id), stem=stem,
+            dir_path=dir_path, expected_attempt_generation=p.attempt_generation,
+            require_no_attempt_job=True)
+        if not landed:
+            continue
+        # Only journal the reconciliation for a row this sweep actually closed:
+        # an event describing a write that did not land would be a phantom cause.
+        _record_reconciliation(
+            state, status="interrupted",
+            message="The run was interrupted before it reached the board build.")
+        print(f"[reap] project {p.id} marked interrupted: no live run in this "
+              f"process and its workspace is idle", flush=True)
 
 
 def _orphan_reaper() -> None:
@@ -308,15 +473,13 @@ def _signup_code() -> str:
 
 
 def _client_ip(request) -> str:
-    """Best-effort client IP for the per-IP signup throttle. Honors
-    X-Forwarded-For (the box runs behind a proxy) and falls back to the direct
-    peer address. Empty string when no request/peer is available."""
+    """Client address from the ASGI server's trusted-proxy processing.
+
+    Never read X-Forwarded-For here: a direct caller can forge it. Uvicorn
+    rewrites the ASGI peer only for its configured trusted proxies.
+    """
     if request is None:
         return ""
-    fwd = request.headers.get("x-forwarded-for") if hasattr(request, "headers") else None
-    if fwd:
-        # leftmost is the originating client; subsequent hops are proxies
-        return fwd.split(",")[0].strip()
     peer = getattr(request, "client", None)
     return peer.host if peer else ""
 
@@ -377,9 +540,9 @@ async def stripe_webhook(request: Request):
     """Stripe webhook: the authoritative sync path for paid tiers.
 
     Raw Starlette endpoint (signature verification needs the exact body bytes).
-    Flow: verify signature -> claim the event id (duplicate deliveries ack with
-    200 and do nothing) -> sync from re-fetched subscription state. A handler
-    failure releases the claim and 500s so Stripe retries the event later.
+    Verify the signature, skip completed events, then sync from re-fetched
+    subscription state. Mark completion only after the handler succeeds so a
+    crash during processing cannot suppress Stripe's retry.
     """
     settings = Settings.from_env()
     if not settings.billing_enabled:
@@ -396,34 +559,170 @@ async def stripe_webhook(request: Request):
     event_type = str(event.get("type") or "")
     if not event_id:
         return PlainTextResponse("no event id", status_code=400)
-    if not store.record_billing_event(event_id, event_type):
+    if store.billing_event_processed(event_id):
         return PlainTextResponse("duplicate", status_code=200)
     try:
         outcome = await asyncio.to_thread(
             billing.handle_event, store, settings, event,
             billing.gateway(settings))
+        store.record_billing_event(event_id, event_type)
     except Exception as e:
-        store.forget_billing_event(event_id)
         print(f"[billing] {event_type} {event_id} failed: {e}", flush=True)
         return PlainTextResponse("handler error", status_code=500)
     print(f"[billing] {event_type} {event_id}: {outcome}", flush=True)
     return PlainTextResponse("ok", status_code=200)
 
 
-def _zip_generated(ws: Path) -> str | None:
-    """Zip the user-facing KiCad project. Skips the internal .experiments/ tree
-    (per-round search state, renders): it dwarfs the actual project files and
-    is useless to the person opening the download in KiCad."""
-    gen = ws / "generated"
-    if not gen.is_dir():
+def _current_attempt_project_dir(ws: Path, generation: int, kind: str) -> Path | None:
+    """Resolve the artifact pointer only if it belongs to this build attempt."""
+    project_dir = _discover_generated_dir(ws)
+    if project_dir is None:
         return None
+    if kind == "manual_route":
+        return project_dir
+    stem = _read_project_stem(ws)
+    if not stem:
+        return None
+    expected = ws / "generated" / f"attempt-{generation}" / stem
+    return project_dir if project_dir.resolve() == expected.resolve() else None
+
+
+def _zip_generated(ws: Path, project_dir: Path | None) -> str | None:
+    """Package release inputs, binding all fabrication artifacts to the promoted PCB."""
+    if project_dir is None or not project_dir.is_dir():
+        return None
+    stem = _read_project_stem(ws)
+    provenance = sorted(project_dir.glob("*.provenance.json"))
+    promoted = []
+    for path in provenance:
+        record = json.loads(path.read_text(encoding="utf-8"))
+        name = Path(record.get("promoted_pcb", "")).name
+        if name and (project_dir / name).is_file():
+            promoted.append((project_dir / name, path))
+    if len(promoted) > 1:
+        raise ValueError("Multiple promoted PCBs in release directory")
+    board = promoted[0][0] if promoted else (
+        project_dir / f"{stem}.kicad_pcb" if stem else None
+    )
+    if board is not None and not board.is_file():
+        board = None
+    if board is None and list(project_dir.glob("*.kicad_pcb")):
+        raise ValueError("Cannot identify promoted PCB from provenance or project state")
+    board_hash = hashlib.sha256(board.read_bytes()).hexdigest() if board else None
+    selected: set[Path] = set()
+    if board:
+        selected.add(board)
+        stem = board.stem
+        if promoted:
+            selected.add(promoted[0][1])
+        project = project_dir / f"{stem}.kicad_pro"
+        if not project.is_file():
+            raise ValueError("Promoted PCB has no matching KiCad project")
+        selected.add(project)
+    selected.update(p for p in project_dir.glob("*.kicad_sch")
+                    if not p.stem.endswith("_best") and not p.name.startswith(("~", "#", "_autosave")))
+    for name in ("sym-lib-table", "fp-lib-table"):
+        path = project_dir / name
+        if path.is_file():
+            selected.add(path)
+    for directory in ("3dmodels", "symbols", "footprints"):
+        root = project_dir / directory
+        if root.is_dir():
+            selected.update(p for p in root.rglob("*") if p.is_file() and not p.is_symlink())
+    for pattern in ("*.kicad_sym", "*.pretty"):
+        for path in project_dir.glob(pattern):
+            if path.is_file():
+                selected.add(path)
+            elif path.is_dir():
+                selected.update(p for p in path.rglob("*") if p.is_file() and not p.is_symlink())
+
+    receipts = sorted(project_dir.glob("*_fab_*.receipt.json"))
+    matching = []
+    for path in receipts:
+        receipt = json.loads(path.read_text(encoding="utf-8"))
+        if receipt.get("board_sha256") == board_hash and receipt.get("board") == (board.name if board else None):
+            matching.append((path, receipt))
+    if board and not matching:
+        raise ValueError("Fabrication receipt missing or does not match promoted PCB hash")
+    if matching:
+        receipt_path, receipt = matching[-1]
+        if "operating_interfaces.txt" not in receipt.get("files", {}):
+            raise ValueError("Release requires a hash-bound operating/interface sheet")
+        archive_name = receipt.get("archive", "")
+        if Path(archive_name).name != archive_name:
+            raise ValueError("Invalid fabrication archive path")
+        archive = project_dir / archive_name
+        if not archive.is_file() or hashlib.sha256(archive.read_bytes()).hexdigest() != receipt.get("archive_sha256"):
+            raise ValueError("Fabrication archive hash mismatch")
+        selected.update((receipt_path, archive))
+        for name, digest in receipt.get("files", {}).items():
+            if Path(name).name != name:
+                raise ValueError("Invalid fabrication file path")
+            path = project_dir / "fab" / name
+            if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+                raise ValueError(f"Fabrication file hash mismatch: {name}")
+            selected.add(path)
+    if board:
+        for suffix, label in (
+            (".usb-routing.receipt.json", "USB physical"),
+            (".silk.receipt.json", "Silkscreen"),
+            (".escape-cleanup.receipt.json", "Escape cleanup"),
+            (".dangling.receipt.json", "Dangling copper"),
+            (".verification.receipt.json", "Verification"),
+        ):
+            path = board.with_suffix(suffix)
+            if not path.is_file() and label != "USB physical":
+                raise ValueError(f"{label} receipt is required for release")
+            if path.is_file():
+                record = json.loads(path.read_text(encoding="utf-8"))
+                if record.get("board_sha256") != board_hash:
+                    raise ValueError(f"{label} receipt does not match promoted PCB hash")
+                accepted = (record.get("fab_acceptable") is True if label == "Verification"
+                            else record.get("ok") is True)
+                if not accepted:
+                    raise ValueError(f"{label} receipt records an incomplete delivery")
+                selected.add(path)
+    if (project_dir / "layout-history.json").is_file():
+        from kicraft.layout_history_export import published_capture
+        publication = published_capture(project_dir)
+        history = publication[0] if publication else {}
+        expected_generation = next(
+            (int(part[8:]) for part in project_dir.parts
+             if part.startswith("attempt-") and part[8:].isdigit()), None,
+        )
+        if (publication and history.get("final_board_sha256") == board_hash
+                and history.get("final_board_path") == (board.name if board else None)
+                and (expected_generation is None or history.get("generation") == expected_generation)):
+            selected.update((publication[1], publication[1].parent / "manifest.json"))
+        else:
+            print("[layout-history] omitted stale, unavailable or hash-mismatched history from release", flush=True)
+    selected = {p for p in selected if p.is_file() and not p.is_symlink()}
+    manifest = {
+        "schema_version": 1, "board": board.name if board else None,
+        "board_sha256": board_hash,
+        "files": {str(p.relative_to(project_dir)): hashlib.sha256(p.read_bytes()).hexdigest()
+                  for p in sorted(selected)},
+    }
     out = ws / "kicraft_project.zip"
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zf:
-        for p in sorted(gen.rglob("*")):
-            rel = p.relative_to(gen)
-            if ".experiments" in rel.parts or p.is_dir():
-                continue
-            zf.write(p, str(rel))
+        for path in sorted(selected):
+            zf.write(path, str(Path(project_dir.name) / path.relative_to(project_dir)))
+        if board:
+            zf.writestr(str(Path(project_dir.name) / "release_manifest.json"),
+                        json.dumps(manifest, indent=2, sort_keys=True) + "\n")
+    if board:
+        with zipfile.ZipFile(out) as zf:
+            for name, digest in manifest["files"].items():
+                if hashlib.sha256(zf.read(str(Path(project_dir.name) / name))).hexdigest() != digest:
+                    out.unlink(missing_ok=True)
+                    raise ValueError(f"Release file changed during packaging: {name}")
+        if hashlib.sha256(board.read_bytes()).hexdigest() != board_hash:
+            out.unlink(missing_ok=True)
+            raise ValueError("Promoted PCB changed during release packaging")
+        receipt = {"schema_version": 1, "board": board.name, "board_sha256": board_hash,
+                   "archive": out.name, "archive_sha256": hashlib.sha256(out.read_bytes()).hexdigest()}
+        out.with_suffix(".receipt.json").write_text(
+            json.dumps(receipt, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     return str(out)
 
 
@@ -443,22 +742,20 @@ def _erc_offenders(ws: Path) -> list[str]:
 
 # Single source of truth lives in kicraft.server.session (shared with the
 # self-eval driver, WS6); kept re-exported here for back-compat callers/tests.
-from .session import bom_reconcile_instruction as _bom_reconcile_instruction  # noqa: E402
+from .session import bom_reconcile_instruction as _bom_reconcile_instruction  # noqa: E402,F401
 
 
 def _synth_check_failures(ws: Path | None) -> list[str]:
-    """Failing synthesis-check lines (check name + each offender) from the build's
-    synthesis_check.json, so a FAILED run shows WHAT broke -- e.g. the 9.12 ERC
-    dangling-wire list -- right next to the schematic. [] if all passed or absent."""
-    if ws is None:
-        return []
-    try:
-        sc = json.loads((_kicraft_dir(ws) / "synthesis_check.json").read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return []
+    """Legacy synthesis-check lines from the workspace root, not an artifact dir."""
+    return _legacy_synth_failures(_json_dict(ws / _SYNTH_CHECK_REL)) if ws else []
+
+
+def _legacy_synth_failures(summary: dict) -> list[str]:
+    # Typed rows have no attempt identity on disk. Their currentness is proved
+    # in the build callback and journaled with the classified cause.
     out: list[str] = []
-    for c in sc.get("checks") or []:
-        if c.get("ok"):
+    for c in summary.get("checks") or []:
+        if not isinstance(c, dict) or c.get("ok") or _activity.is_usb_diagnostic(c.get("diagnostic")):
             continue
         name = str(c.get("name", "check"))
         offenders = [str(o) for o in (c.get("offenders") or [])]
@@ -684,35 +981,39 @@ def _build_place_route_progress(run_status: dict, leaf_prog: list[dict]) -> dict
     """Build a 'progress' inspector section from run_status.json fields."""
     h = run_status.get("hierarchy") or {}
     phase_raw = run_status.get("phase", "")
-    pct = run_status.get("progress_percent", 0)
+    stage_raw = h.get("current_stage")
+    pct = None
     elapsed = run_status.get("elapsed_s", 0)
     eta = run_status.get("eta_s", 0)
     action = h.get("current_action") or run_status.get("current_action") or ""
 
-    if phase_raw == "done" or h.get("current_stage") == "complete":
-        phase = "Layout complete"
-        bar_color = "#34d399"
-        action = f"{h.get('leaf_total','?')} leaves, parent routed"
-    elif h.get("current_stage") == "leaves" or phase_raw == "leaf":
-        phase = "Leaf phase"
+    if phase_raw == "done" or stage_raw in {"done", "complete"}:
+        phase = "Routed candidate ready" if h.get("parent_routed") else "Routing run finished"
+        bar_color = "#34d399" if h.get("parent_routed") else "#60a5fa"
+    elif stage_raw in {"leaves", "solve_leafs"} or phase_raw == "leaf":
+        phase = "Leaf solves"
         bar_color = "#60a5fa"
-        completed = h.get("leaf_workers", {}).get("completed", 0)
-        total = h.get("leaf_total", 0)
+        total = h.get("leaf_total") or len(leaf_prog)
+        completed = (h.get("leaf_workers") or {}).get("completed")
+        if completed is None:
+            completed = sum(item.get("status") == "Routed" for item in leaf_prog)
         if total:
+            pct = 100 * completed / total
             action = f"solving leaf circuits ({completed}/{total})"
-    elif h.get("current_stage") == "parent" or phase_raw in ("parent", "compose"):
-        phase = "Parent phase"
+    elif stage_raw in {"parent", "route_parent"} or phase_raw in ("parent", "compose"):
+        phase = "Parent attempt budget"
         bar_color = "#a78bfa"
         round_num = run_status.get("round", 0)
         total_rounds = run_status.get("total_rounds", 0)
         if total_rounds:
-            action = f"compose + route round {round_num}/{total_rounds}"
+            pct = 100 * round_num / total_rounds
+            action = f"compose + route attempt {round_num}/{total_rounds}"
     else:
-        phase = "Place & route"
+        phase = "Scoring candidate" if stage_raw == "score_round" else "Routing"
         bar_color = "#60a5fa"
 
     elapsed_str = _fmt_duration(elapsed) if elapsed else ""
-    eta_str = _fmt_eta(eta) if eta and phase_raw != "done" else ""
+    eta_str = _fmt_eta(eta) if eta and pct is not None else ""
 
     chips = []
     for d in (leaf_prog or []):
@@ -790,7 +1091,7 @@ def _read_state_json(ws: Path) -> dict:
     try:
         data = json.loads(_state_path(ws).read_text(encoding="utf-8"))
         return data if isinstance(data, dict) else {}
-    except (OSError, json.JSONDecodeError):
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError):
         return {}
 
 
@@ -868,7 +1169,7 @@ class _SourceUnavailable(Exception):
 # KC-4AZ7PE: JLC dump said millions, storefront had 0); OOS rows can no longer
 # win kw/mpn picks and id keys never price a substitute part — drop v5 caches
 # so old picks re-resolve and pick up the retail reading.
-_PRICE_SCHEMA = 6
+_PRICE_SCHEMA = 7
 
 # easyeda.com product endpoint: serves the same data KiCraft fetches symbols and
 # footprints from, and -- unlike jlcpcb.com's keyword-search API -- is NOT behind
@@ -929,11 +1230,13 @@ def _easyeda_lcsc_price(cid: str) -> dict | None:
             continue
         if price <= 0:
             continue
+        jlc_stock = (result.get("lcsc") or {}).get("stock")
         cand = {"unit_price": price, "lcsc": str(d.get("number") or cid).upper(),
-                "stock": int(d.get("stock") or 0)}
-        if best is None or (cand["stock"] > 0 and best["stock"] == 0):
-            best = cand
-    return best
+                "stock": int(jlc_stock) if jlc_stock is not None else None}
+        in_stock = int(d.get("stock") or 0) > 0
+        if best is None or (in_stock and not best[1]):
+            best = (cand, in_stock)
+    return best[0] if best is not None else None
 
 
 def _attach_retail(pick: dict) -> dict:
@@ -1095,14 +1398,23 @@ def _silk_sections(sj: dict, arts: dict) -> list[dict]:
     placed_ids = set(placed)
     # Legend lines carry synthetic ids "legend:N"; separate them from content labels.
     n_legend = sum(1 for p in placed if p.startswith("legend:"))
-    n_labels_placed = len(placed) - n_legend
+    dropped_ids = {item.partition(": ")[0] for item in place_dropped}
+    label_status: dict[str, str] = {}
+    for label in labels:
+        lid = str(label.get("id", ""))
+        owned = {item for item in placed_ids if item == lid or item.startswith(lid + ":")}
+        dropped = any(item == lid or item.startswith(lid + ":") for item in dropped_ids)
+        pins = label.get("pins") or []
+        expected = {f"{lid}:{pin['pin']}" for pin in pins} if label.get("kind") == "pinout" and pins else {lid}
+        complete = not dropped and (lid in placed_ids or expected <= placed_ids)
+        label_status[lid] = "yes" if complete else "partial" if owned else "no"
 
     secs: list[dict] = [{"type": "kv", "title": "Silkscreen", "rows": [
         ("title", silk.get("title") or "(board stem)"),
         ("board code", silk.get("board_code") or "(pending)"),
         ("rev", silk.get("rev", "")),
         ("legend lines", n_legend),
-        ("labels placed", f"{n_labels_placed} / {len(labels)}"),
+        ("labels complete", f"{sum(value == 'yes' for value in label_status.values())} / {len(labels)}"),
         ("dropped (no space)", len(place_dropped))]}]
 
     if labels:
@@ -1118,7 +1430,7 @@ def _silk_sections(sj: dict, arts: dict) -> list[dict]:
             anchor = (lb.get("anchor") or {}).get("ref") or ""
             rows.append([lb.get("kind", "note"), text, anchor,
                          lb.get("priority", 2),
-                         "yes" if lid in placed_ids else "no"])
+                         label_status[lid]])
         note = None
         if any(lb.get("kind") == "table" for lb in labels):
             note = ("Tables (e.g. DIP-switch settings) are LLM-authored from the "
@@ -1149,12 +1461,9 @@ def _pcb_error_section(
     arts = sj.get("artifacts") or {}
     raw_errors = arts.get("pcb_errors") or []
     errors = [item for item in raw_errors if isinstance(item, dict)]
-    legacy_failed = (
-        not errors
-        and (arts.get("status") == "failed" or any(
-            "error:" in str(line).lower() for line in (build_lines or [])
-        ))
-    )
+    # Build logs retain failed candidates during automatic recovery. They are
+    # evidence, not the current attempt's terminal status.
+    legacy_failed = not errors and arts.get("status") == "failed"
     if legacy_failed:
         # Legacy projects predate pcb_errors. Preserve useful bounded evidence
         # without pretending that a location exists.
@@ -1279,8 +1588,45 @@ def _bom_position_mismatch_refs(parts: list, project_dir: Path | None) -> set[st
         return set()
 
 
+def _step_model_summary(artifacts: dict) -> str:
+    if not artifacts.get("step_file"):
+        return "not exported"
+    missing = artifacts.get("step_model_missing_refs")
+    if not isinstance(missing, list) or not all(isinstance(ref, str) for ref in missing):
+        return "exported; body-reference coverage unmeasured"
+    if missing:
+        return "exported; missing bodies: " + ", ".join(missing)
+    return "exported; all expected assembly references present"
+
+
+def _electrical_review_state(sj: dict) -> str:
+    """Read review completeness from persisted evidence, not an empty findings list."""
+    coverage = sj.get("review_coverage")
+    if not isinstance(coverage, dict):
+        return "unknown"
+    identities = ("refs", "nets")
+    for kind in identities:
+        expected = coverage.get(f"expected_{kind}")
+        included = coverage.get(f"included_{kind}")
+        if (not isinstance(expected, list) or not isinstance(included, list)
+                or not all(isinstance(item, str) for item in expected + included)
+                or set(expected) != set(included)):
+            return "incomplete"
+    if (coverage.get("complete") is not True
+            or coverage.get("omitted_mandatory") != []):
+        return "incomplete"
+    statuses = sj.get("stage_status")
+    entry = statuses.get("electrical_review") if isinstance(statuses, dict) else None
+    if not isinstance(entry, dict) or any(
+        entry.get(key) is not True for key in ("ok", "provider_ok", "schema_ok")
+    ) or not isinstance(entry.get("semantic_clean"), bool):
+        return "incomplete"
+    return "complete"
+
+
 def _inspector_spec(stage: str, sj: dict, run_status: dict, project_dir: Path | None,
-                    build_lines: list[str], *, prices: dict | None = None) -> list[dict]:
+                    build_lines: list[str], *, prices: dict | None = None,
+                    assurance: dict | None = None, workspace: Path | None = None) -> list[dict]:
     """Build the structured project-state spec for a stage's inspector window.
 
     Pure-data stages read their committed slot from `sj` (state.json); the build
@@ -1290,6 +1636,10 @@ def _inspector_spec(stage: str, sj: dict, run_status: dict, project_dir: Path | 
     `prices` is the part-price lookup the BOM cost column reads (defaults to the
     process-wide `_PRICE_CACHE`; the demo passes a canned map so it needs no
     network).
+
+    `assurance` is the page's derived assurance reading (see _project_assurance);
+    when given it leads the Fab inspector, so the export tab states what the
+    package is and is not before the download button.
     """
     prices = _PRICE_CACHE if prices is None else prices
     if stage == "intent":
@@ -1409,6 +1759,22 @@ def _inspector_spec(stage: str, sj: dict, run_status: dict, project_dir: Path | 
                  "rows": rows,
                  "foot": [["", "TOTAL (est.)", total_txt, "", "", "", "", ""]],
                  "note": note}]
+        accessories = [
+            [part.get("ref"), accessory.get("quantity"), accessory.get("mpn"),
+             accessory.get("lcsc")]
+            for part in parts for accessory in (part.get("accessories") or ())
+        ]
+        if accessories:
+            secs[1]["foot"][0][1] = "PCB TOTAL (est.)"
+            secs[1]["note"] += (
+                "; hand-fitted accessories are listed separately and are not "
+                "included in the PCB price estimate")
+            secs.append({
+                "type": "table", "title": "Hand-fitted procurement accessories",
+                "columns": ["owner ref", "quantity", "MPN", "LCSC"],
+                "rows": accessories,
+                "note": "Procure and fit these non-PCB items; see accessories.csv in the package.",
+            })
         return secs
 
     if stage == "wiring":
@@ -1436,9 +1802,9 @@ def _inspector_spec(stage: str, sj: dict, run_status: dict, project_dir: Path | 
             sheets = sorted(p.name for p in project_dir.glob("*.kicad_sch"))
             if sheets:
                 secs.append({"type": "list", "title": "Schematic sheets", "items": sheets})
-            fails = _synth_check_failures(project_dir.parent.parent)
-            if fails:  # WHY a failed run is failed -- shown even after reopen (no log)
-                secs.append({"type": "list", "title": "Checks failed", "items": fails})
+        fails = _synth_check_failures(workspace)
+        if fails:
+            secs.append({"type": "list", "title": "Checks failed", "items": fails})
         log = _build_lines_for("synthesize", build_lines)
         if log:
             secs.append({"type": "list", "title": "Synthesis", "items": log})
@@ -1487,10 +1853,10 @@ def _inspector_spec(stage: str, sj: dict, run_status: dict, project_dir: Path | 
     if stage == "electrical_review":
         secs = []
         arts = sj.get("artifacts") or {}
-        # Prefer structured findings: top-level state.review_findings (written
-        # by the post-wiring review), then artifacts.review_findings (legacy
-        # build-tail location); fall back to parsing build_log lines.
-        raw = sj.get("review_findings") or arts.get("review_findings") or []
+        # Coverage marks the top-level findings as authoritative, including [].
+        covered = isinstance(sj.get("review_coverage"), dict)
+        raw = (sj.get("review_findings") or []) if covered else (
+            sj.get("review_findings") or arts.get("review_findings") or [])
         if raw:
             findings = [{"severity": f.get("severity", "note"),
                          "area": f.get("area", ""),
@@ -1498,21 +1864,35 @@ def _inspector_spec(stage: str, sj: dict, run_status: dict, project_dir: Path | 
                          "suggestion": f.get("suggestion", "")}
                         for f in raw]
         else:
-            findings = _parse_review_findings(build_lines)
+            findings = [] if covered else _parse_review_findings(build_lines)
+        review_state = _electrical_review_state(sj)
+        blocked = any(f["severity"] == "blocker" for f in findings)
+        n_blockers = sum(1 for f in findings if f["severity"] == "blocker")
+        n_warnings = sum(1 for f in findings if f["severity"] == "warning")
+        n_notes = sum(1 for f in findings if f["severity"] == "note")
+        statuses = sj.get("stage_status")
+        entry = statuses.get("electrical_review") if isinstance(statuses, dict) else None
+        if not isinstance(entry, dict):
+            entry = {}
+        if review_state == "unknown":
+            status = "Electrical review incomplete (coverage unknown)"
+        elif review_state == "incomplete":
+            status = "Electrical review incomplete"
+        elif blocked:
+            status = "BLOCKED"
+        elif not findings and entry.get("semantic_clean") is True:
+            status = "Complete — no findings"
+        else:
+            status = "Complete — findings require review"
+        secs.append({"type": "kv", "title": "Review outcome",
+                     "rows": [("status", status),
+                              ("blockers", n_blockers),
+                              ("warnings", n_warnings),
+                              ("notes", n_notes)]})
         if findings:
-            blocked = any(f["severity"] == "blocker" for f in findings)
-            n_blockers = sum(1 for f in findings if f["severity"] == "blocker")
-            n_warnings = sum(1 for f in findings if f["severity"] == "warning")
-            n_notes = sum(1 for f in findings if f["severity"] == "note")
-            status = "BLOCKED" if blocked else ("reviewed" if findings else "pending")
-            secs.append({"type": "kv", "title": "Review outcome",
-                         "rows": [("status", status),
-                                  ("blockers", n_blockers),
-                                  ("warnings", n_warnings),
-                                  ("notes", n_notes)]})
             secs.append({"type": "findings", "title": "Findings",
                          "items": findings})
-        else:
+        elif not covered:
             log = _build_lines_for("electrical_review", build_lines)
             if log:
                 secs.append({"type": "list", "title": "Electrical review", "items": log})
@@ -1520,13 +1900,16 @@ def _inspector_spec(stage: str, sj: dict, run_status: dict, project_dir: Path | 
 
     if stage == "fab":
         secs = []
+        if assurance:
+            secs.append({"type": "assurance", "assurance": assurance})
         arts = sj.get("artifacts") or {}
         if arts:
+            draft = arts.get("status") == "review_required"
             secs.append({"type": "kv", "title": "Artifacts", "rows": [
-                ("status", arts.get("status", "")),
-                ("fab package", "ready" if arts.get("fab_zip") else "pending"),
-                ("STEP model", "ready" if arts.get("step_file") else "pending"),
-                ("3D render", "ready" if arts.get("board_3d_png") else "pending")]})
+                ("status", "Editable draft — confirmation needed" if draft else arts.get("status", "")),
+                ("fab package", "not exported" if draft else "ready" if arts.get("fab_zip") else "pending"),
+                ("STEP model", "not exported" if draft else _step_model_summary(arts)),
+                ("3D render", "not exported" if draft else "ready" if arts.get("board_3d_png") else "pending")]})
             secs.extend(_silk_sections(sj, arts))
         log = _build_lines_for("fab", build_lines)
         if log:
@@ -1565,30 +1948,56 @@ def _draft_sections(stage: str, parsed, *, prices: dict | None = None) -> list[d
 
 def _collect_support_diagnostics(state: dict) -> dict:
     """Snapshot a run's troubleshooting context for a support report: what was
-    asked, how far the run got, and the concrete failure evidence (build-log
-    tail, failed synthesis checks, ERC offenders). Deliberately a bounded
-    summary, not the full event stream (which _persist_project already saves
-    per project): this payload is what automated review reads first."""
+    asked, how far the run got, the current attempt/stage/failure, and the
+    concrete failure evidence (build-log tail, failed synthesis checks, ERC
+    offenders, the same bounded issue list the screen shows). Deliberately a
+    bounded summary, not the full event stream (which _persist_project already
+    saves per project): this payload is what automated review reads first."""
     events = state.get("events") or []
     # Read root: the scratch workspace, or (on a reopen) the durable project
     # root -- so a reopened FAILED project still yields its synth-check / ERC
     # evidence in the support report instead of an empty one.
-    read_root = Path(state["ws"]) if state.get("ws") else None
+    root = state.get("ws") or state.get("dir_path")
+    read_root = Path(root) if root else None
     build_tail = [e.get("text", "") for e in events
                   if e.get("kind") == "build_log"][-60:]
+    sj = read_state(read_root) if read_root else {}
     # Durable per-stage outcomes first (they cover stages run before a resume);
     # the in-memory event scan remains as the legacy fallback.
-    ss = (read_state(read_root) if read_root else {}).get("stage_status") or {}
+    ss = sj.get("stage_status") or {}
     stages_done = ([s for s in DESIGN_STAGES
                     if isinstance(ss.get(s), dict) and ss[s].get("ok")]
                    or [e.get("stage") for e in events if e.get("kind") == "stage_done"])
-    ws = read_root
     if state.get("status"):
         run_status = state["status"]
+    elif state.get("failed"):
+        # A REOPENED failed project carries ok=None (only a live run sets
+        # ok=False). Reporting it as "running" made a dead run look alive to
+        # automated review.
+        run_status = "failed"
     elif state.get("ok") is None:
-        run_status = "running"
+        run_status = "running" if state.get("running") else "unknown"
     else:
         run_status = "ok" if state.get("ok") else "failed"
+    act = state.get("activity") or {}
+    signals = _project_signals(read_root) if read_root is not None else dict(_EMPTY_SIGNALS)
+    generated = signals.get("generated")
+    durable = signals.get("attempt_outcome") or {}
+    if (durable.get("run_id") and not _same_attempt(durable, state.get("run_id"))
+            and not state.get("running")):
+        act = {}
+        failure = durable.get("failure")
+    else:
+        failure = (state.get("build_cause") or act.get("failure")
+                   or (durable.get("failure") if _same_attempt(durable, state.get("run_id")) else None))
+    issues = _merge_issues(
+        _durable_issues(
+            signals, _derived_statuses(read_root, sj, run_status, bool(state.get("zip")),
+                                       signals=signals, failure=failure or {}),
+            failure=failure or {}),
+        act.get("issues") or [],
+        failure=failure or {},
+    )
     return {
         "captured_at": dt.datetime.now(dt.timezone.utc).isoformat(),
         "app_version": KICRAFT_VERSION,
@@ -1596,15 +2005,27 @@ def _collect_support_diagnostics(state: dict) -> dict:
         "project_id": state.get("project_id"),
         "user_id": state.get("user_id"),
         "brief": (state.get("brief") or "")[:2000],
-        "stem": state.get("stem"),
+        "stem": state.get("stem") or signals.get("stem"),
         "run_status": run_status,
+        "run_id": state.get("run_id"),
+        "stage": (failure or {}).get("stage") or act.get("stage") or _attempt_stage(state),
+        # The exception classification and a bounded message only: a provider
+        # exception's text can carry a response body or request headers.
+        "failure": failure or (
+            {"kind": state.get("failure_kind"),
+             "stage": act.get("stage") or _attempt_stage(state),
+             "retryable": bool(state.get("retryable")),
+             "retry_action": state.get("retry_action"), "message": None}
+            if state.get("failure_kind") else None),
+        "issues": issues[:20],
         "stages_done": stages_done,
         "awaiting_input": bool(state.get("awaiting_input")),
         "pcb_ready": bool(state.get("pcb_ready")),
         "spend_usd": state.get("spend"),
         "build_log_tail": build_tail,
-        "failed_checks": _synth_check_failures(ws),
-        "erc_errors": (_erc_offenders(ws) if ws else []),
+        "failed_checks": signals.get("synth_failures") or [],
+        "erc_errors": _erc_offenders(read_root) if read_root else [],
+        "generated_dir": generated,
     }
 
 
@@ -1625,8 +2046,8 @@ def _file_failure_report(state: dict) -> None:
 
 
 def _investigation_log_dir() -> Path:
-    """Where headless /kicraft-investigate runs tee their stdout: a sibling of
-    the projects dir (not per-project, since a report may have no project)."""
+    """Where headless kicraft-investigate skill runs tee their stdout: a sibling
+    of the projects dir (not per-project, since a report may have no project)."""
     return _store().projects_dir.parent / "support_investigations"
 
 
@@ -1663,7 +2084,7 @@ def _auto_investigate_error_if_enabled(report_id: int | None) -> None:
 
 
 def _auto_investigate_if_enabled(report_id: int) -> None:
-    """Kick off a headless /kicraft-investigate run for a report a *user* filed
+    """Kick off a headless kicraft-investigate skill run for a report a user filed
     (the manual Support button or feedback attached to a failed run), gated by
     the admin toggle. Not called for the silent per-failure auto-file, which
     would investigate every failed build. Best-effort: triage must never break
@@ -1696,6 +2117,11 @@ def _project_dir(state: dict) -> Path | None:
 
 
 def _persist_project(state: dict) -> None:
+    with _ATTEMPT_LOCK:
+        _persist_project_locked(state)
+
+
+def _persist_project_locked(state: dict) -> None:
     """Finalize a build-in-place run: write brief.txt + events.jsonl into the project
     dir (the build already wrote .kicraft/, generated/ and the zip there), point the
     row at the zip, and record the projects-table row. Best-effort: a persistence
@@ -1705,6 +2131,15 @@ def _persist_project(state: dict) -> None:
     if not pid or not uid:
         return
     store = _store()
+    generation = state.get("attempt_generation")
+    if generation is None:
+        print(f"[persist] project {pid} has no attempt identity; refusing finalization",
+              flush=True)
+        return
+    current = store.get_project(pid)
+    if (current is None or current.status != "running"
+            or current.attempt_generation != generation):
+        return
     # An explicit status (e.g. "awaiting_input" when a run parks on a question)
     # wins; otherwise derive ok/failed from the run outcome.
     status = state.get("status") or ("ok" if state.get("ok") else "failed")
@@ -1719,30 +2154,48 @@ def _persist_project(state: dict) -> None:
         # Never truncate an existing transcript with an empty snapshot: a
         # restart-recovery finalize (_finalize_orphan) has no in-memory events,
         # and the file on disk is the project's only persisted design timeline.
-        events = state.get("events", [])
+        # Otherwise merge the on-disk transcript with the in-memory feed (one
+        # copy per event) and write it atomically -- a torn write here would cost
+        # the whole timeline.
+        events = list(state.get("_earlier_events") or []) + list(state.get("events") or [])
         if events or not (base / "events.jsonl").exists():
-            with (base / "events.jsonl").open("w", encoding="utf-8") as f:
-                for ev in events:
-                    f.write(json.dumps(ev, ensure_ascii=False, default=str) + "\n")
+            merged = _merge_event_history(
+                _read_event_jsonl(base / "events.jsonl"), events)
+            atomic_write_text(base / "events.jsonl",
+                              _serialize_events(merged, workspace=str(base)))
         # Build-in-place: this project's .kicraft/, generated/ and kicraft_project.zip
         # are already under `base` (the build dir IS the durable dir) -- nothing to
-        # copy. Point the row at the zip if the build produced one.
-        z = base / "kicraft_project.zip"
-        if z.is_file():
-            zip_path = str(z)
-            state["zip"] = zip_path
+        # copy. Adopt the zip ONLY for a CURRENT successful, validated package: a
+        # leftover kicraft_project.zip from an earlier build must never be
+        # re-offered as this run's download (the file itself is kept as evidence).
+        if status == "ok" and state.get("zip"):
+            z = Path(str(state["zip"]))
+            if z.is_file():
+                zip_path = str(z)
+                state["zip"] = zip_path
     except Exception as e:  # never crash the worker on persistence
         state.setdefault("events", []).append(
             {"kind": "build_log", "text": f"persist error: {e}"})
     finally:
+        _close_journal(state)
         try:
-            store.finish_project(pid, status, stem=stem, cost_usd=state.get("spend"),
-                                 dir_path=dir_path, zip_path=zip_path)
+            # Review and silkscreen calls finish after the main-stage estimate.
+            spend = _project_spend_usd(pid)
+            if spend is not None:
+                state["spend"] = spend
+            landed = store.finish_project_if_running(
+                pid, status, stem=stem, cost_usd=state.get("spend"),
+                dir_path=dir_path, zip_path=zip_path,
+                expected_attempt_generation=generation,
+                expected_job_id=state.get("orphan_job_id"))
+            if not landed:
+                return
         except Exception as e:
             # This write flips the durable row to its terminal status; losing it
             # silently leaves a phantom 'running' project with no diagnostics.
             print(f"[persist] finish_project({pid}, {status}) failed: {e}",
                   flush=True)
+            return
         # Catalog: stamp the quality badge and (re)index for the community browser.
         # reindex_search indexes only public, completed projects and removes anything
         # else, so a failed/awaiting/private run is correctly kept out. Best-effort:
@@ -1767,24 +2220,44 @@ def _persist_project(state: dict) -> None:
 
 
 def _derived_statuses(ws: Path | None, sj: dict, project_status: str | None,
-                      zip_ok: bool) -> dict[str, str]:
+                      zip_ok: bool, *, signals: dict | None = None,
+                      failure: dict | None = None) -> dict[str, str]:
     """Every tab's durable status for a (re)opened project (the pure mapping is
     session.derive_stage_statuses; this reads the filesystem signals it needs
     from the workspace: generated sheets, synth-check failures, the routed
     board). Feeds StageTabs.set_statuses so a reopened project's stage icons
-    reflect the stages that actually completed."""
-    sheets = pcb = False
-    checks_failed = False
-    if ws is not None:
-        pd = _discover_generated_dir(ws)
-        if pd is not None:
-            sheets = any(pd.glob("*.kicad_sch"))
-            pcb = (pd / f"{pd.name}.kicad_pcb").is_file()
-        checks_failed = bool(_synth_check_failures(ws))
-    return derive_stage_statuses(sj, project_status=project_status,
-                                 sheets_exist=sheets,
-                                 synth_checks_failed=checks_failed,
-                                 pcb_ready=pcb, zip_ok=zip_ok)
+    reflect the stages that actually completed.
+
+    Pass `signals` (from :func:`_project_signals`) to reuse an already-read,
+    mtime-cached reading instead of touching the filesystem again."""
+    if signals is None and ws is not None:
+        signals = _project_signals(ws)
+    state = sj or (signals.get("state") or {} if signals is not None else {})
+    current_failure = _presentation_failure(signals, failure)
+    typed_synth_failure = (
+        project_status in ("failed", "running", "interrupted")
+        and current_failure.get("stage") == "synthesize"
+        and _activity.is_usb_diagnostic(current_failure.get("diagnostic"))
+    )
+    if signals is not None:
+        derived = derive_stage_statuses(
+            state, project_status=project_status,
+            sheets_exist=signals["sheets"] and not typed_synth_failure,
+            synth_checks_failed=signals["checks_failed"] or typed_synth_failure,
+            pcb_ready=signals["pcb"] and not typed_synth_failure,
+            zip_ok=zip_ok and not typed_synth_failure)
+    else:
+        derived = derive_stage_statuses(state, project_status=project_status,
+                                        sheets_exist=False,
+                                        synth_checks_failed=False,
+                                        pcb_ready=False, zip_ok=zip_ok)
+    if typed_synth_failure:
+        derived.update(synthesize="failed", place_route="pending", fab="pending")
+    if (_electrical_review_state(state) != "complete"
+            and (derived.get("electrical_review") in ("done", "warning", "failed")
+                 or all(derived.get(stage) in ("done", "warning") for stage in DESIGN_STAGES))):
+        derived["electrical_review"] = "warning"
+    return derived
 
 
 # Live design runs, keyed by project id. A run's worker registers its state dict
@@ -1798,20 +2271,39 @@ def _derived_statuses(ws: Path | None, sj: dict, project_status: str | None,
 _LIVE_RUNS: dict[int, dict] = {}
 
 
+def _newest_project_job(pid, uid):
+    """This project's newest build job (any status), or None.
+
+    Owner-scoped through ``project_build_jobs`` so a page can never look up
+    another user's job, and NULL when the pair is incomplete."""
+    if not pid or not uid:
+        return None
+    try:
+        return _store().project_build_jobs(int(uid)).get(int(pid))
+    except Exception:  # never block a write action on a read hiccup
+        return None
+
+
 def _project_run_live(state: dict) -> bool:
-    """True when a run for this page's project is already live anywhere in this
-    process. The rebuild/resume guards must check _LIVE_RUNS as well as the
-    page-local dict: two tabs opened on the same FINISHED project each hold an
-    independent state dict (open_project's non-live branch), so guarding only
-    state['running'] lets both start a build in the same build-in-place
-    project dir -- two cli_app processes racing on one state.json."""
+    """True when a run for this page's project is already under way.
+
+    The rebuild/resume guards must check three signals, not just the page-local
+    dict. Two tabs opened on the same FINISHED project each hold an independent
+    state dict, so guarding only state['running'] lets both start a build in the
+    same build-in-place project dir -- two cli_app processes racing on one
+    state.json. And a build SURVIVES the web process through the host queue, so
+    after a restart `_LIVE_RUNS` is empty while this project's newest job is
+    still queued/running: duplicate execution has to be refused then too."""
     if state.get("running"):
         return True
     pid = state.get("project_id")
     if not pid:
         return False
     live = _LIVE_RUNS.get(pid)
-    return live is not None and live is not state and bool(live.get("running"))
+    if live is not None and live is not state and live.get("running"):
+        return True
+    job = _newest_project_job(pid, state.get("user_id"))
+    return job is not None and job.status in ("queued", "running")
 
 
 def _fresh_run_state() -> dict:
@@ -1831,24 +2323,305 @@ def _fresh_run_state() -> dict:
         "failed": False,
         "user_id": None, "project_id": None, "brief": "",
         "status": None, "awaiting_input": False, "questions": [],
-        "prices_rev": 0,
+        "auto_default_questions": True,
+        "prices_rev": 0, "run_id": None, "_event_seq": 0,
+        # The reduced activity of the CURRENT attempt (activity.reduce_activity),
+        # folded event by event as the stream arrives; None until the first event.
+        "activity": None,
+        # Failure facts a terminal stage hands off (stage_runtime -> run_session),
+        # reused by the presentation instead of re-deriving them from prose.
+        "failure_kind": None, "retryable": False, "retry_action": None,
+        # The attempt's durability writer (see _EventJournal) and whether it ever
+        # failed, so the page can say once that history was not saved.
+        "journal": None, "journal_failed": False,
         # Support: the project's human-quotable id, and the auto-filed error
         # report's row id once a failure has been logged (see _file_failure_report).
         "board_code": None, "support_report_id": None,
     }
 
 
-def _load_events(dir_path) -> list[dict]:
-    """Read back the persisted event stream (events.jsonl) for a reopened project.
-    Inverse of the write in _persist_project. The build timeline + LLM-reasoning
-    panel renders from state['events']; events.jsonl is written at finalize but was
-    never read back, so a reopened project showed a blank timeline. Best-effort and
-    per-line tolerant so one corrupt line never blanks the whole history."""
-    if not dir_path:
-        return []
-    f = Path(dir_path) / "events.jsonl"
+class _EventJournal:
+    """Append-only journal for ONE attempt's durable activity.
+
+    The writer belongs to the run (never to a page widget), so a second tab
+    cannot close or double-write it. Structural and terminal records are flushed
+    and fsynced as they happen -- a crash mid-stage then still leaves an ordered,
+    attributable history. Build-log lines are fsynced at most once a second (and
+    always at attempt exit) so a chatty build does not pay a disk barrier per
+    line. A failed append is latched: the live activity stays in memory, the page
+    says once that history could not be saved, and the ordinary final atomic
+    snapshot still happens.
+    """
+
+    _BUILD_LOG_FSYNC_S = 1.0
+
+    __slots__ = ("path", "stream", "last_fsync", "failed")
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self.stream = None
+        self.last_fsync = 0.0
+        self.failed = False
+
+    def append(self, record: dict, *, kind: str) -> None:
+        if self.failed:
+            return
+        try:
+            if self.stream is None:
+                self.path.parent.mkdir(parents=True, exist_ok=True)
+                self.stream = self.path.open("a", encoding="utf-8")
+            self.stream.write(
+                json.dumps(record, ensure_ascii=False, default=str) + "\n")
+            self.stream.flush()
+            now = time.monotonic()
+            if kind != "build_log" or now - self.last_fsync >= self._BUILD_LOG_FSYNC_S:
+                os.fsync(self.stream.fileno())
+                self.last_fsync = now
+        except OSError:
+            self.failed = True
+
+    def close(self) -> None:
+        stream, self.stream = self.stream, None
+        if stream is None:
+            return
+        try:
+            stream.flush()
+            os.fsync(stream.fileno())
+        except OSError:
+            pass
+        try:
+            stream.close()
+        except OSError:
+            pass
+
+
+def _journal_for(state: dict) -> _EventJournal | None:
+    """This attempt's journal writer, opened on first use. None for a run with no
+    durable project dir (an id-less admin/self-eval scratch run) or once an
+    append has failed."""
+    journal = state.get("journal")
+    if journal is not None:
+        return None if journal.failed else journal
     try:
-        lines = f.read_text(encoding="utf-8").splitlines()
+        project_dir = _project_dir(state)
+    except OSError:  # a storage failure must not break the run itself
+        return None
+    if project_dir is None:
+        return None
+    journal = _EventJournal(project_dir / "provenance.jsonl")
+    state["journal"] = journal
+    return journal
+
+
+def _close_journal(state: dict) -> None:
+    """Flush and close the attempt's journal (attempt exit)."""
+    journal = state.get("journal")
+    if isinstance(journal, _EventJournal):
+        journal.close()
+    state["journal"] = None
+
+
+def _record_progress_event(state: dict, event: dict, *, run_id: str | None = None) -> dict:
+    """Append progress in memory and journal the structural subset durably.
+
+    Every event -- including token deltas -- gets an envelope (``version``,
+    ``run_id``, ``seq``, UTC ISO ``ts``, ``event_id``), so the final transcript
+    snapshot and the crash journal merge deterministically. Only the explicit
+    structural kinds in :data:`activity.DURABLE_ACTIVITY_KINDS` are appended to
+    ``provenance.jsonl`` while the run is in flight; the sanitized copy is what
+    both the journal and the live UI see, so a credential can never reach either.
+    """
+    recorded = dict(event)
+    active_run_id = run_id or state.get("run_id")
+    state["_event_seq"] = int(state.get("_event_seq") or 0) + 1
+    recorded.setdefault("version", 1)
+    recorded.setdefault("run_id", active_run_id)
+    recorded.setdefault("seq", state["_event_seq"])
+    recorded.setdefault("ts", _activity.now_iso())
+    recorded.setdefault(
+        "event_id", f"{recorded.get('run_id') or 'local'}:{recorded['seq']}")
+    # Attribute an implicit event (tool call, retry, delta, build log) to the
+    # most recently announced stage before anything reads it.
+    act = state.get("activity")
+    _activity.attribute_stage(recorded, act.get("stage") if act else None)
+    kind = recorded.get("kind")
+    if kind in _activity.DURABLE_ACTIVITY_KINDS:
+        recorded = _activity.sanitize_activity_event(
+            recorded, workspace=state.get("ws"))
+        journal = _journal_for(state)
+        if journal is not None:
+            journal.append(recorded, kind=str(kind))
+            if journal.failed:
+                state["journal_failed"] = True
+    state["activity"] = _activity.reduce_activity(state.get("activity"), recorded)
+    state.setdefault("events", []).append(recorded)
+    return recorded
+
+
+def _start_attempt(state: dict, *, mode: str) -> str:
+    """Begin ONE attempt of a project's design/build run.
+
+    Mints a distinct run id (``p<project_id>-<uuid4 hex>``; also the spend
+    ledger's attribution key), resets the per-attempt event sequence and reduced
+    activity, opens a fresh journal, and emits ``run_started``. A continuation
+    reusing the same process or a reopened page thus starts a NEW attempt whose
+    older events stay history rather than current status.
+    """
+    _close_journal(state)
+    run_id = f"p{state.get('project_id')}-{uuid.uuid4().hex}"
+    state["run_id"] = run_id
+    state["_event_seq"] = 0
+    state.update(activity=None, build_cause=None, failure_kind=None,
+                 retryable=False, retry_action=None, support_report_id=None)
+    state["journal_failed"] = False
+    # Keep the earlier attempts out of the live cursor: every attempt persists on
+    # exit, so those events are already on disk, and replaying them here could let
+    # an old failure overwrite the newer attempt's status.
+    earlier = state.get("events")
+    if earlier:
+        state["_earlier_events"] = list(earlier)
+        state["events"] = []
+    _record_progress_event(
+        state, {"kind": "run_started", "run_id": run_id, "mode": mode})
+    return run_id
+
+
+def _finish_attempt(state: dict) -> None:
+    """Emit the attempt's single terminal event, then close its journal.
+
+    Emitted before the final transcript snapshot so the durable terminal record
+    exists even if the snapshot never lands. The auto-filed support report's id
+    is included only when the report was actually created.
+    """
+    if state.get("status") == "review_required":
+        status = "review_required"
+    elif state.get("status") == "awaiting_input":
+        status = "awaiting_input"
+    elif state.get("ok") is False:
+        status = "failed"
+    elif state.get("ok"):
+        status = "ok"
+    else:
+        status = "interrupted"
+    event = {
+        "kind": "run_finished",
+        "status": status,
+        "stage": "place_route" if status == "review_required" else _attempt_stage(state),
+    }
+    for key in ("failure_kind", "retryable", "retry_action"):
+        if state.get(key) is not None:
+            event[key] = state.get(key)
+    if state.get("failure_kind") == "draft_evidence_unavailable":
+        event.update(stage="place_route", message=_DRAFT_EVIDENCE_UNAVAILABLE)
+    if status == "failed" and (cause := state.get("build_cause")):
+        event.update(stage=cause["stage"], owner_stage=cause["owner_stage"],
+                     diagnostic=cause["diagnostic"], message=cause["message"])
+    if status == "failed" and state.get("support_report_id") is not None:
+        event["support_report_id"] = state.get("support_report_id")
+    _record_progress_event(state, event)
+    _close_journal(state)
+
+
+def _attempt_stage(state: dict) -> str | None:
+    """The stage this attempt last reached: its reduced activity's stage, else
+    the last stage it announced an event for."""
+    act = state.get("activity") or {}
+    if act.get("stage"):
+        return act["stage"]
+    for event in reversed(state.get("events") or []):
+        if isinstance(event, dict) and event.get("run_id") == state.get("run_id"):
+            if event.get("stage"):
+                return event["stage"]
+    return None
+
+
+def _record_reconciliation(state: dict, *, status: str, message: str) -> None:
+    """Record a restart-reconciliation outcome on a project's timeline.
+
+    Uses the project's EXISTING/latest run id (recovered from its durable
+    history) so an infrastructure restart never mints a fictitious design
+    attempt, and continues that run's sequence so the new record sorts after
+    everything already on disk. Written through the ordinary journal path and
+    merged into the transcript by :func:`_persist_project`."""
+    history = _load_events(state.get("dir_path"))
+    run_id = None
+    seq = 0
+    for event in history:
+        if not isinstance(event, dict):
+            continue
+        if event.get("run_id"):
+            run_id = event["run_id"]
+        raw = event.get("seq")
+        if isinstance(raw, int) and raw > seq:
+            seq = raw
+        else:
+            derived = _activity.seq_from_event_id(event.get("event_id"))
+            if derived is not None and derived > seq:
+                seq = derived
+    if run_id:
+        state["run_id"] = run_id
+    state["_event_seq"] = seq
+    _record_progress_event(
+        state,
+        {"kind": "run_finished", "status": status, "message": message,
+         "failure_kind": state.get("failure_kind"),
+         "stage": "place_route" if status == "review_required"
+         or state.get("failure_kind") == "draft_evidence_unavailable" else None,
+         "reconciled": True},
+    )
+    _close_journal(state)
+
+
+def _merge_event_history(disk_events, memory_events) -> list[dict]:
+    """Merge the on-disk transcript with the in-memory feed, one copy per event.
+
+    Versioned events are identified by ``event_id`` and the in-memory copy wins
+    (it is the current writer's). Metadata-free legacy rows are preserved from
+    disk unless the in-memory feed already carries metadata-free rows of its own
+    -- a reopened project's events were loaded from that very file, so re-adding
+    them would duplicate the whole history."""
+    disk = [e for e in (disk_events or []) if isinstance(e, dict)]
+    memory = [e for e in (memory_events or []) if isinstance(e, dict)]
+    if not memory:
+        return disk
+    out: list[dict] = []
+    seen: set[str] = set()
+    if not any(not e.get("event_id") for e in memory):
+        out.extend(e for e in disk if not e.get("event_id"))
+    for event in memory:
+        event_id = event.get("event_id")
+        if event_id is not None:
+            key = str(event_id)
+            if key in seen:
+                continue
+            seen.add(key)
+        out.append(event)
+    for event in disk:
+        event_id = event.get("event_id")
+        if event_id is None:
+            continue
+        key = str(event_id)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(event)
+    return out
+
+
+def _serialize_events(events, *, workspace: str | None) -> str:
+    """The ``events.jsonl`` payload: sanitized, attempt-ordered, one line each."""
+    lines: list[str] = []
+    for group in _activity.group_attempts(events):
+        for event in group["events"]:
+            safe = _activity.sanitize_activity_event(event, workspace=workspace)
+            lines.append(
+                json.dumps(safe, ensure_ascii=False, default=str) + "\n")
+    return "".join(lines)
+
+
+def _read_event_jsonl(path: Path) -> list[dict]:
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
     except OSError:
         return []
     out: list[dict] = []
@@ -1857,12 +2630,102 @@ def _load_events(dir_path) -> list[dict]:
         if not line:
             continue
         try:
-            ev = json.loads(line)
+            event = json.loads(line)
         except json.JSONDecodeError:
             continue
-        if isinstance(ev, dict):
-            out.append(ev)
+        if isinstance(event, dict):
+            out.append(event)
     return out
+
+
+def _load_events(dir_path) -> list[dict]:
+    """Restore the project's full event history in deterministic attempt order.
+
+    The transcript (the complete record, written at finalize) and the crash
+    journal (written as the run went) are merged and deduplicated by
+    ``event_id``, then grouped back into attempts: metadata-free legacy rows as
+    one older-history group first, then every versioned attempt oldest-first,
+    each attempt ordered by its numeric ``seq`` (timestamp fallback for the older
+    provenance rows that predate ``seq``). A journal-only event therefore lands
+    inside its own attempt instead of being appended after the newest one, so an
+    old failure can never masquerade as the current outcome.
+    """
+    if not dir_path:
+        return []
+    root = Path(dir_path)
+    events = _read_event_jsonl(root / "events.jsonl")
+    seen = {
+        str(event["event_id"])
+        for event in events
+        if event.get("event_id") is not None
+    }
+    for event in _read_event_jsonl(root / "provenance.jsonl"):
+        event_id = event.get("event_id")
+        if event_id is not None and str(event_id) in seen:
+            continue
+        events.append(event)
+        if event_id is not None:
+            seen.add(str(event_id))
+    out: list[dict] = []
+    for group in _activity.group_attempts(events):
+        out.extend(group["events"])
+    return out
+
+
+def _load_attempts(dir_path) -> list[dict]:
+    """`_load_events` grouped into attempts (see :func:`activity.group_attempts`)."""
+    return _activity.group_attempts(_load_events(dir_path))
+
+
+def _reduce_attempt_activity(events) -> dict | None:
+    """Fold a persisted attempt's events into an activity.
+
+    Reading history, not replaying it as a state change: nothing is journaled,
+    re-emitted, or written back."""
+    act = None
+    for event in events or []:
+        if isinstance(event, dict):
+            act = _activity.reduce_activity(act, event)
+    return act
+
+
+def _select_stage(pres: dict, derived: dict) -> str | None:
+    """The one stage the workspace should show once history has been replayed.
+
+    Priority: the stage that asked a question, then the active/queued stage, then
+    the actual failing stage, then the first current warning, then Fab when a
+    download is ready, else the first incomplete stage (or the last completed
+    one, so a finished project does not land on a blank tab).
+    """
+    order = _activity.stage_order()
+    if pres.get("status") == "awaiting_input" and pres.get("stage"):
+        return pres["stage"]
+    if pres.get("status") in ("running", "queued", "retrying", "finalizing",
+                              "starting") and pres.get("stage"):
+        return pres["stage"]
+    if pres.get("status") in ("failed", "unavailable") and pres.get("stage"):
+        return pres["stage"]
+    if pres.get("status") == "interrupted" and pres.get("stage"):
+        # An interrupted attempt's own last stage is what the user was watching.
+        return pres["stage"]
+    if pres.get("status") == "review_required":
+        return "place_route"
+    for key in order:
+        if derived.get(key) == "failed":
+            return key
+    for key in order:
+        if derived.get(key) == "warning":
+            return key
+    if pres.get("download_ready"):
+        return "fab"
+    last_done = None
+    for key in order:
+        if derived.get(key) in ("done", "warning"):
+            last_done = key
+    for key in order:
+        if derived.get(key) == "pending":
+            return key
+    return last_done
 
 
 def _pick_default_project(user_id: int):
@@ -1878,30 +2741,1794 @@ def _pick_default_project(user_id: int):
         if p.status == "running" and p.id in _LIVE_RUNS:
             return p
     for p in projs:
-        if p.status in ("ok", "failed") and p.dir_path and not p.viewed_at:
+        if p.status in ("ok", "review_required", "failed") and p.dir_path and not p.viewed_at:
             return p
     return None
 
 
-def _row_status_display(status, live) -> tuple[str, bool]:
-    """The status text + live-colour flag for one 'My Projects' row.
+# --------------------------------------------------------------------------- #
+# Presentation contract (one reading of a project, shared by every surface)
+# --------------------------------------------------------------------------- #
 
-    A row paints from two independent signals -- the durable DB `status` (text)
-    and whether a live run dict exists in this process (`live`, the colour) --
-    which must never contradict. Rules:
-      * a 'running' row with no live worker reads as 'interrupted' (the run was
-        lost to a restart/crash), and
-      * the green "this is an active design" colour is granted only to a status
-        that is genuinely live ('running'/'awaiting_input'); a stale
-        'interrupted'/'failed'/'ok' row that briefly coexists with a live dict
-        (e.g. during a rebuild, before its status flips back to 'running') must
-        stay grey rather than masquerade as live.
-    Returns (shown_text, is_live)."""
-    shown = status
-    if status == "running" and live is None:
-        shown = "interrupted"
-    is_live = live is not None and shown in ("running", "awaiting_input")
-    return shown, is_live
+_EMPTY_SIGNALS: dict = {
+    "state": {}, "stem": None, "generated": None, "sheets": False, "pcb": False,
+    "checks_failed": False, "synth_failures": [], "zip_ok": False, "history": False,
+    "build_warnings": [], "pcb_errors": [], "review_findings": [],
+    "stage_status": {}, "state_mtime": None, "attempt_outcome": {},
+    # Assurance evidence: the structured build verdict, the synthesis-check summary
+    # and any independent fulfilment verification recorded for this run. All three
+    # are read from the run's own persisted files (never a second database).
+    "build_gate": {}, "synth_check": {}, "fulfillment": {},
+    "brief": None,
+}
+
+# Disk-derived readings keyed by project root: the My-projects list polls every
+# 2 s, so re-reading state.json and globbing generated/ per row per poll would be
+# pure waste. The cache key is a signature of the files a presentation reads.
+_DISK_SIGNALS: dict[str, tuple[tuple, dict]] = {}
+
+
+_GATE_ID_RE = re.compile(r"\b9\.\d+\b")
+
+
+def _gate_cause(text) -> str | None:
+    """The failure sentence a driver's output line is allowed to supply, or None.
+
+    Design gates identify themselves by number ("9.11 net coverage: ..."), so a
+    durable cause is quoted only when the line carries one. Drivers also print
+    ordinary prose ("native design: keeping post-wiring authorship ...") that
+    describes what the pipeline is DOING, and reporting that as the reason a run
+    stopped is worse than reporting nothing."""
+    sentence = _activity.human_failure_text(text)
+    return sentence if sentence and _GATE_ID_RE.search(sentence) else None
+
+
+def _read_event_tail(path: Path, limit_bytes: int = 65536) -> list[dict]:
+    """The parseable tail of an event transcript, bounded.
+
+    Only the end of the file is needed (a run's terminal record is its last
+    event) and a project's transcript can be tens of MB, so the read is capped to
+    the last few dozen events -- enough for a terminal `run_finished`, the
+    `stage_done` before it and the driver's output line -- and the first
+    (possibly partial) line is dropped. This runs on a cache miss while a run is
+    live, so the bound is what keeps the poll cheap."""
+    try:
+        with path.open("rb") as f:
+            f.seek(0, os.SEEK_END)
+            size = f.tell()
+            f.seek(max(0, size - limit_bytes))
+            chunk = f.read()
+    except OSError:
+        return []
+    lines = chunk.decode("utf-8", "replace").splitlines()
+    if size > limit_bytes and lines:
+        lines = lines[1:]
+    out: list[dict] = []
+    for line in lines:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(event, dict):
+            out.append(event)
+    return out
+
+
+def _durable_attempt_outcome(root: Path | None) -> dict:
+    """Read only the newest attempt's bounded transcript/journal tail.
+
+    Typed terminal recovery can be seen while the support report is being
+    filed. The terminal event is authoritative when present.
+    """
+    if root is None:
+        return {}
+    events = _read_event_tail(root / "events.jsonl")
+    seen = {event.get("event_id") for event in events if event.get("event_id")}
+    events.extend(event for event in _read_event_tail(root / "provenance.jsonl")
+                  if event.get("event_id") and event["event_id"] not in seen)
+    # Older writers announced the attempt ID once, then wrote ID-less rows.
+    # Associate only the rows following that announcement, never pre-run history.
+    run_id = None
+    for index, event in enumerate(events):
+        if event.get("kind") == "run_started":
+            run_id = event.get("run_id")
+        elif not event.get("run_id") and run_id:
+            events[index] = {**event, "run_id": run_id}
+    attempt = _activity.current_attempt(_activity.group_attempts(events))
+    if not attempt:
+        # CLI-only native runs have no owner journal. Require both published
+        # digests so a legacy or superseded check cannot disable recovery.
+        try:
+            gate = json.loads((root / _BUILD_GATE_REL).read_text(encoding="utf-8"))
+            if (gate.get("ok") is not False or "synthesis_failed" not in gate.get("reasons", ())
+                    or gate.get("synthesis_check_sha256") != hashlib.sha256((root / _SYNTH_CHECK_REL).read_bytes()).hexdigest()
+                    or gate.get("state_sha256") != hashlib.sha256(_state_path(root).read_bytes()).hexdigest()):
+                return {}
+            from .session import classify_build_failure
+
+            failure = classify_build_failure(root, rc=5).cause()
+        except (AttributeError, OSError, TypeError, ValueError):
+            return {}
+        return {"stage": failure["stage"], "failure": failure} if failure else {}
+    identity = {"run_id": attempt["run_id"]} if attempt["run_id"] else {}
+    outcome: dict = {}
+    cause_text: str | None = None
+    stage_statement: str | None = None
+    typed_failure = None
+    for event in attempt["events"]:
+        kind = event.get("kind")
+        if kind == "run_started":
+            outcome, cause_text, stage_statement = {}, None, None
+            typed_failure = None
+        elif kind == "build_start" or kind == "run_error":
+            cause_text = None
+            typed_failure = None
+        elif kind == "build_done" and (event.get("ok") or event.get("review_required")):
+            cause_text = None
+            typed_failure = None
+        elif kind == "recovery_action":
+            if current := _activity.build_failure_from_event(event):
+                typed_failure = current
+            elif event.get("outcome") == "applied":
+                cause_text = None
+                typed_failure = None
+        elif kind == "stage_done" and event.get("ok") is False:
+            stage_statement = f"{_activity.stage_label(event.get('stage')) or 'Stage'} failed"
+        elif kind == "build_log":
+            text = _gate_cause(event.get("text"))
+            if text:
+                cause_text = text
+        elif kind == "run_finished":
+            terminal = _activity.build_failure_from_event(event)
+            if not (typed_failure and event.get("status") == "failed"
+                    and event.get("stage") == typed_failure["stage"]
+                    and event.get("failure_kind") == typed_failure["kind"]):
+                typed_failure = terminal
+            elif terminal:
+                typed_failure = terminal
+            outcome = {
+                "stage": event.get("stage"),
+                "status": str(event.get("status") or ""),
+                "failure_kind": event.get("failure_kind"),
+                "message": _activity.human_failure_text(event.get("message")),
+                "retryable": event.get("retryable"),
+                "retry_action": event.get("retry_action"),
+            }
+    if typed_failure:
+        return {**identity, "stage": typed_failure["stage"], "failure": typed_failure}
+    if outcome.get("status") not in ("failed", "interrupted"):
+        return identity
+    message = (outcome.get("message") if outcome.get("failure_kind") == "draft_evidence_unavailable"
+               else cause_text or stage_statement)
+    if not message:
+        return identity
+    stage = outcome.get("stage")
+    return {
+        **identity,
+        "stage": stage,
+        "failure": {
+            "kind": outcome.get("failure_kind") or "stage_failed",
+            "stage": stage,
+            "retryable": bool(outcome.get("retryable")),
+            "retry_action": outcome.get("retry_action"),
+            "message": message,
+        },
+    }
+
+
+def _same_attempt(outcome: dict, run_id: str | None) -> bool:
+    return not run_id or run_id == outcome.get("run_id")
+
+
+def _presentation_failure(signals: dict | None, failure: dict | None) -> dict:
+    if failure is not None:
+        return failure
+    return ((signals or {}).get("attempt_outcome") or {}).get("failure") or {}
+
+
+def _project_signals(root: Path | None) -> dict:
+    """The durable facts a presentation needs for one project root.
+
+    Cached by (state.json, generated/, zip, board, transcript, build verdict,
+    synthesis summary, recorded verification) mtimes. Recorded fulfilment is
+    rechecked on cache hits because its referenced artifacts and selection can
+    change independently of those mtimes. A mid-write state.json keeps the
+    previous reading rather than blanking the row.
+    """
+    if root is None:
+        return dict(_EMPTY_SIGNALS)
+    key = str(root)
+    prior = _DISK_SIGNALS.get(key)
+    gen_root = root / "generated"
+    zip_path = root / "kicraft_project.zip"
+    build_gate_path = root / _BUILD_GATE_REL
+    synth_check_path = root / _SYNTH_CHECK_REL
+    audit_path = root / _FULFILLMENT_AUDIT_REL
+    evidence_path = root / _ACCEPTANCE_EVIDENCE_REL
+    brief_path = root / "brief.txt"
+    prior_gen = prior[1]["generated"] if prior else None
+    probe = (Path(prior_gen) / f"{Path(prior_gen).name}.kicad_pcb") if prior_gen else None
+    sig = (_mtime(_state_path(root)), _mtime(gen_root), _mtime(zip_path),
+           _mtime(probe) if probe is not None else None,
+           _mtime(root / "events.jsonl"), _mtime(root / "provenance.jsonl"),
+           _mtime(build_gate_path), _mtime(synth_check_path),
+           _mtime(audit_path), _mtime(evidence_path), _mtime(brief_path))
+    if prior is not None and prior[0] == sig:
+        if audit_path.is_file() or evidence_path.is_file():
+            prior[1]["fulfillment"] = _verified_fulfillment(root, prior[1]["brief"])
+        return prior[1]
+    sj = _read_state_json(root)
+    if not sj and prior is not None:
+        sj = prior[1]["state"]  # preserve committed facts, but still read the latest journal
+    stem = sj.get("project_stem") or _read_project_stem(root)
+    generated = _discover_generated_dir(root)
+    artifacts = sj.get("artifacts") or {}
+    brief = None
+    try:
+        brief = brief_path.read_text(encoding="utf-8").strip() or None
+    except OSError:
+        brief = None  # no recorded brief: the verification's brief binding can't be checked
+    synth_check = _json_dict(synth_check_path)
+    build_gate = _json_dict(build_gate_path)
+    synth_failures = _legacy_synth_failures(synth_check)
+    # The current typed failure is rendered by its stage's issue panel. A
+    # leftover typed check file cannot provide even a generic assurance claim.
+    if any(isinstance(check, dict) and _activity.is_usb_diagnostic(check.get("diagnostic"))
+           for check in synth_check.get("checks") or []):
+        synth_check = {}
+        if build_gate.get("reasons") == ["synthesis_failed"]:
+            build_gate = {}
+    info = {
+        "state": sj,
+        "stem": stem or (generated.name if generated else None),
+        "generated": str(generated) if generated else None,
+        "sheets": bool(generated) and any(generated.glob("*.kicad_sch")),
+        "pcb": bool(generated) and (generated / f"{generated.name}.kicad_pcb").is_file(),
+        "checks_failed": bool(synth_failures),
+        "synth_failures": synth_failures,
+        "zip_ok": zip_path.is_file(),
+        "history": (root / "events.jsonl").is_file()
+        or (root / "provenance.jsonl").is_file(),
+        "build_warnings": list(artifacts.get("build_warnings") or []),
+        "pcb_errors": list(artifacts.get("pcb_errors") or []),
+        "review_findings": list(
+            (sj.get("review_findings") or []) if isinstance(sj.get("review_coverage"), dict)
+            else (sj.get("review_findings") or artifacts.get("review_findings") or [])),
+        "stage_status": sj.get("stage_status") or {},
+        "state_mtime": sig[0],
+        # Why the newest attempt ended, from its own transcript: the only durable
+        # statement of a stage that never committed (see _durable_attempt_outcome).
+        "attempt_outcome": _durable_attempt_outcome(root),
+        "build_gate": build_gate,
+        "synth_check": synth_check,
+        "fulfillment": _verified_fulfillment(root, brief),
+        "brief": brief,
+    }
+    _DISK_SIGNALS[key] = (sig, info)
+    return info
+
+
+# --------------------------------------------------------------------------- #
+# Assurance: what a project's OWN current evidence does and does not support
+# --------------------------------------------------------------------------- #
+# ONE derived reading, shared by the workspace summary, the project list and the
+# export/download surfaces. It is deliberately not a second status store: every
+# fact comes from persisted evidence (committed slots, stage_status, review
+# findings, the build verdict files, and any independent fulfilment verification
+# recorded for this run), so a reopen derives exactly the same answer.
+#
+# What may NOT promote assurance: parts coverage, a committed review stage, the
+# presence of a package on disk, or an accepted substitution/assumption ledger
+# entry -- a ledger records a change, not the user's consent to it.
+_FULFILLMENT_AUDIT_REL = Path("eval") / "product_acceptance.json"
+_ACCEPTANCE_EVIDENCE_REL = Path("eval") / "acceptance_evidence.json"
+_BUILD_GATE_REL = Path(".kicraft") / "build_gate.json"
+_SYNTH_CHECK_REL = Path(".kicraft") / "synthesis_check.json"
+
+# Assurance level -> (short label, colour). One table so every surface badges the
+# same reading the same way.
+_ASSURANCE_LEVELS: dict[str, tuple[str, str]] = {
+    "verified": ("Software-verified complete export", "#34d399"),
+    "generated": ("Generated package · independently unverified", "#60a5fa"),
+    "review_required": ("Generated with recorded gaps · review required", "#eab308"),
+    "limited": ("Recorded capability limitation", "#f59e0b"),
+    "partial": ("Incomplete or failed preview", "#f87171"),
+    "clarification": ("Waiting for your answer", "#a78bfa"),
+    "working": ("Work in progress", "#94a3b8"),
+    "none": ("No design evidence yet", "#64748b"),
+}
+
+# RecoveryPolicy's durable action vocabulary, in plain user-facing words (plan
+# §9.2: explain the action actually taken, never an internal contract name).
+_RECOVERY_ACTION_TEXT: dict[str, str] = {
+    "repair_wiring": "repaired the wiring the evidence pointed at",
+    "backtrack_bom": "reassigned the responsible component choice",
+    "backtrack_architecture": "reassigned the responsible architecture choice",
+    "try_reviewed_alternative": "switched to an available reviewed alternative",
+    "rebuild": "rebuilt the affected board",
+    "none": "stopped without changing the design",
+}
+
+_MAX_ASSURANCE_LINES = 24
+
+
+def _json_dict(path: Path) -> dict:
+    """A JSON object read from disk, or {} when absent/unreadable/invalid."""
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    return payload if isinstance(payload, dict) else {}
+
+
+def _file_sha256(path: Path) -> str | None:
+    try:
+        return "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()
+    except OSError:
+        return None
+
+_DRAFT_EVIDENCE_UNAVAILABLE = "The build did not produce a current, verifiable editable draft."
+
+
+def _draft_file_id(s: os.stat_result) -> tuple[int, int, int, int, int]:
+    if not stat.S_ISREG(s.st_mode):
+        raise ValueError("draft input is not a regular file")
+    return s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns
+
+
+def _draft_stamp(path: Path) -> tuple[int, int, int, int, int]:
+    return _draft_file_id(path.stat())
+
+
+@lru_cache(maxsize=32)
+def _draft_source_members(archive: Path, stamp: tuple, stem: str, operating_notes: bool) -> tuple[str, ...]:
+    """Accept only the source-file classes the draft producer packages."""
+    notice = "DRAFT-NOT-FOR-FABRICATION.txt"
+    required = {
+        f"{stem}.kicad_pcb", f"{stem}.kicad_sch", f"{stem}.kicad_pro",
+        f"{stem}_autoplacer.json", f"{stem}.verification.receipt.json",
+        f"{stem}.engineering-review.receipt.json",
+    }
+    if operating_notes:
+        required.add("operating_interfaces.txt")
+    with zipfile.ZipFile(archive) as z:
+        entries = z.infolist()
+    names = [info.filename for info in entries]
+    if len(names) != len(set(names)) or not required.union({notice}).issubset(names):
+        raise ValueError("draft archive is missing required sources or has duplicates")
+    for info in entries:
+        name = info.filename
+        path = Path(name)
+        if (path.is_absolute() or path.as_posix() != name or ".." in path.parts
+                or "\\" in name or stat.S_IFMT(info.external_attr >> 16) not in (0, stat.S_IFREG)):
+            raise ValueError("invalid draft archive member")
+        if len(path.parts) == 1:
+            if (name in required or name in (notice, "sym-lib-table", "fp-lib-table",
+                                              f"{stem}.kicad_dru", f"{stem}.usb-routing.receipt.json")
+                    or path.suffix in (".kicad_sch", ".kicad_sym")):
+                continue
+        elif ((path.parts[0] == "3dmodels" and path.suffix in (".step", ".stp", ".wrl"))
+              or (path.parts[0].endswith(".pretty") and path.suffix == ".kicad_mod")):
+            continue
+        raise ValueError("draft archive contains non-source data")
+    return tuple(name for name in names if name != notice)
+
+
+@lru_cache(maxsize=32)
+def _draft_archive_matches(archive: Path, stamp: tuple, sources: tuple,
+                           board: Path, provenance: Path, provenance_stamp: tuple,
+                           generation: int, notice: bytes) -> bool:
+    # Stamps invalidate the cache when files change independently of state.json.
+    review_path = board.with_suffix(".engineering-review.receipt.json")
+    verify_path = board.with_suffix(".verification.receipt.json")
+    review, verify, promoted = map(_json_dict, (review_path, verify_path, provenance))
+    data = board.read_bytes()
+    digest = hashlib.sha256(data).hexdigest()
+    if (review.get("mode") != "engineering_review"
+            or review.get("physical_ok") is not True
+            or review.get("fabrication_approved") is not False
+            or review.get("board_sha256") != digest
+            or type(review.get("attempt_generation")) is not int
+            or review["attempt_generation"] != generation
+            or not review.get("run_id") or review["run_id"] != promoted.get("run_id")
+            or review.get("run_started_at") is None
+            or review["run_started_at"] != promoted.get("run_started_at")
+            or promoted.get("fresh") is not True or promoted.get("source_kind") != "routed"
+            or promoted.get("md5") != hashlib.md5(data).hexdigest()
+            or review.get("verification_receipt") != verify_path.name
+            or verify.get("ok") is not True
+            or verify.get("physical_ok") is not True
+            or verify.get("review_required") is not True
+            or verify.get("fab_acceptable") is not False
+            or verify.get("board_sha256") != digest):
+        return False
+    with zipfile.ZipFile(archive) as z:
+        with z.open("DRAFT-NOT-FOR-FABRICATION.txt") as entry:
+            if entry.read(len(notice) + 1) != notice:
+                return False
+        for name, source, source_stamp in sources:
+            if z.getinfo(name).file_size != source_stamp[2]:
+                return False
+            with z.open(name) as entry, source.open("rb") as original:
+                for chunk in iter(lambda: original.read(1 << 20), b""):
+                    if entry.read(len(chunk)) != chunk:
+                        return False
+                if entry.read(1):
+                    return False
+    return True
+
+
+def _current_review_zip(root: Path | None, generation, *, state: dict | None = None
+                        ) -> tuple[str, tuple[int, int, int, int, int]] | None:
+    """Resolve only a physically verified draft bound to this attempt and run."""
+    if root is None or type(generation) is not int:
+        return None
+    sj = state if state is not None else _read_state_json(root)
+    arts = sj.get("artifacts")
+    stem = sj.get("project_stem")
+    if (not isinstance(arts, dict) or not isinstance(stem, str)
+            or not stem or Path(stem).name != stem
+            or arts.get("status") != "review_required" or arts.get("fab_zip")):
+        return None
+    architecture = sj.get("architecture")
+    bench_power = isinstance(architecture, dict) and bool(architecture.get("bench_power_contract"))
+    operating_notes = bench_power or (isinstance(architecture, dict)
+                                      and bool(architecture.get("i2c_bus_contracts")))
+    try:
+        root = root.resolve()
+        generated = root / "generated"
+
+        def local(value):
+            path = Path(value)
+            path = path if path.is_absolute() else root / path
+            if path.is_symlink():
+                raise ValueError("draft artifact pointer is a symbolic link")
+            path = path.resolve()
+            path.relative_to(generated)
+            return path
+
+        project = local(arts["project_dir"])
+        board = local(arts["routed_pcb"])
+        archive = local(arts["review_zip"])
+        if (project.name != stem or board != project / f"{stem}.kicad_pcb"
+                or archive != project / f"{stem}_review.zip"):
+            return None
+        stamp = _draft_stamp(archive)
+        members = _draft_source_members(archive, stamp, stem, operating_notes)
+        sources = []
+        for name in members:
+            source = project / name
+            if source.resolve() != source:
+                return None
+            sources.append((name, source, _draft_stamp(source)))
+        provenance = board.with_suffix(".provenance.json")
+        if provenance.resolve() != provenance:
+            return None
+        if _draft_archive_matches(archive, stamp, tuple(sources), board, provenance,
+                                  _draft_stamp(provenance), generation,
+                                  review_archive_notice(bench_power=bench_power)):
+            return str(archive), stamp
+    except (OSError, ValueError, TypeError, KeyError, RuntimeError, EOFError,
+            zipfile.BadZipFile, zlib.error):
+        pass
+    return None
+
+
+def _adopt_review_outcome(state: dict, ws: Path, project_dir: Path | None) -> None:
+    """RC 9 stops design recovery, but only evidence makes it a deliverable."""
+    state["zip"] = None
+    sj = _read_state_json(ws)
+    statuses = _derived_statuses(ws, sj, "review_required", False) if project_dir else {}
+    draft = (_current_review_zip(ws, state["attempt_generation"], state=sj)
+             if project_dir and all(statuses[s] in ("done", "warning") for s in DESIGN_STAGES)
+             else None)
+    if draft and Path(draft[0]).parent == project_dir.resolve():
+        state.update(status="review_required", ok=None, failed=False)
+    else:
+        state.update(status=None, ok=False, failed=True, failure_kind="draft_evidence_unavailable")
+
+
+@app.get("/project-draft/{project_id}/{generation}")
+def download_project_draft(project_id: int, generation: int):
+    """Recheck the logged-in owner, attempt and current evidence at file fetch."""
+    unavailable = PlainTextResponse("Draft is no longer available.", status_code=404,
+                                    headers={"Cache-Control": "private, no-store"})
+    user = _current_user()
+    if user is None or user.accepted_terms_version != LEGAL_VERSION:
+        return unavailable
+    with _ATTEMPT_LOCK:
+        p = _store().get_project(project_id)
+        if (p is None or p.user_id != user.id or p.status != "review_required"
+                or p.attempt_generation != generation):
+            return unavailable
+        live = _LIVE_RUNS.get(p.id)
+        job = _newest_project_job(p.id, user.id)
+        root = _project_root_for(p, p.id)
+        pres = _project_presentation(p, live=live, job=job,
+                                     state_json=_read_state_json(root) if root is not None else {})
+        path = pres["review_zip"]
+        if not path:
+            return unavailable
+        try:
+            stream = Path(path).open("rb")
+        except OSError:
+            return unavailable
+        try:
+            current = _store().get_project(project_id)
+            if (_draft_file_id(os.fstat(stream.fileno())) != pres["review_stamp"]
+                    or current is None or current.user_id != user.id
+                    or current.status != "review_required"
+                    or current.attempt_generation != generation):
+                stream.close()
+                return unavailable
+        except (OSError, ValueError):
+            stream.close()
+            return unavailable
+
+    def chunks():
+        with stream:
+            yield from iter(lambda: stream.read(1 << 20), b"")
+
+    return StreamingResponse(chunks(), media_type="application/zip", headers={
+        "Cache-Control": "private, no-store",
+        "Content-Disposition": f"attachment; filename*=UTF-8''{quote(Path(path).name)}",
+    }, background=BackgroundTask(stream.close))
+
+
+def _download_review_project(project_id: int, generation: int) -> None:
+    ui.download.from_url(f"/project-draft/{project_id}/{generation}")
+
+
+def _download_current_fab(project_id: int, generation: int, path: str) -> None:
+    """A stale browser button cannot deliver an earlier attempt's fab package."""
+    with _ATTEMPT_LOCK:
+        user = _current_user()
+        p = _store().get_project(project_id) if user else None
+        if (p is not None and p.user_id == user.id and p.status == "ok"
+                and p.attempt_generation == generation):
+            pres = _project_presentation(p, live=_LIVE_RUNS.get(project_id),
+                                         job=_newest_project_job(project_id, user.id))
+            if pres["zip_path"] == path:
+                ui.download(path)
+                return
+    ui.notify("This fabrication package is no longer current.", color="warning")
+
+
+def _stable_hash(value) -> str:
+    """The evaluator's own stable-hash convention (kicraft.eval.design_acceptance)."""
+    encoded = json.dumps(value, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return "sha256:" + hashlib.sha256(encoded).hexdigest()
+
+
+def _verified_artifact_staleness(payload: dict, root: Path) -> str | None:
+    """Why a recorded verification's hashed artifacts no longer describe this run."""
+    rows = payload.get("artifacts")
+    if not isinstance(rows, list) or not rows:
+        return "the recorded verification hashes no artifacts"
+    for row in rows:
+        if not isinstance(row, dict):
+            return "the recorded verification has an invalid artifact row"
+        rel = row.get("path")
+        if not isinstance(rel, str) or not rel or Path(rel).is_absolute():
+            return "the recorded verification names a non-local artifact"
+        path = root / rel
+        if not path.is_file():
+            return f"verified artifact {rel} is no longer on disk"
+        if _file_sha256(path) != row.get("sha256"):
+            return f"verified artifact {rel} changed since it was verified"
+    return None
+
+
+def _product_acceptance_current(payload: dict, root: Path,
+                               brief: str | None) -> tuple[bool, str]:
+    """(current, why-not) for an independent product-acceptance audit.
+
+    Every check re-verifies the recorded success against the files on disk; the
+    audit's own frozen-input hashes are not recomputable here, but a changed
+    artifact, a changed delivered-artifact selection or a different brief makes
+    the recorded success stale, and a stale success never counts.
+    """
+    if payload.get("schema_version") != 2:
+        return False, "the recorded verification uses an unsupported schema"
+    if payload.get("product_success") is not True or payload.get("errors"):
+        return False, "the recorded verification does not certify successful fulfilment"
+    verdicts = payload.get("obligations")
+    if not isinstance(verdicts, dict) or not verdicts:
+        return False, "the recorded verification carries no obligation verdicts"
+    for row in verdicts.values():
+        if not isinstance(row, dict) or row.get("status") != "pass" \
+                or row.get("reason") is not None:
+            return False, "the recorded verification has an unmet obligation"
+    why = _verified_artifact_staleness(payload, root)
+    if why:
+        return False, why
+    from kicraft.eval.product_acceptance import _artifact_inventory
+    if payload.get("artifact_inventory") != _artifact_inventory(root):
+        return False, "the delivered artifact selection changed since it was verified"
+    if brief and (payload.get("context") or {}).get("original_brief_hash") != _stable_hash(brief):
+        return False, "the recorded verification is for a different brief"
+    return True, ""
+
+
+def _acceptance_evidence_current(payload: dict, root: Path,
+                                 brief: str | None) -> tuple[bool, str]:
+    """(current, why-not) for filled acceptance evidence recorded for this run."""
+    if payload.get("schema_version") != 1:
+        return False, "the recorded acceptance evidence uses an unsupported schema"
+    for phase in ("generation", "fabrication", "software_fulfillment"):
+        record = payload.get(phase)
+        if not isinstance(record, dict) or record.get("status") != "pass":
+            return False, f"the recorded acceptance evidence does not verify {phase}"
+    gates = payload.get("common_gates")
+    if not isinstance(gates, dict) or any(gates.get(g) != "pass" for g in ("erc", "drc")):
+        return False, "the recorded acceptance evidence has no passing ERC/DRC verdicts"
+    results = payload.get("obligations")
+    if not isinstance(results, dict) or not results:
+        return False, "the recorded acceptance evidence carries no obligation results"
+    for row in results.values():
+        if not isinstance(row, dict) or row.get("status") != "pass":
+            return False, "the recorded acceptance evidence has an unmet obligation"
+    paths = (payload.get("fabrication") or {}).get("artifact_paths")
+    if not isinstance(paths, list) or not paths:
+        return False, "the recorded acceptance evidence names no delivered artifacts"
+    for rel in paths:
+        if not isinstance(rel, str) or not rel or Path(rel).is_absolute() \
+                or not (root / rel).is_file():
+            return False, f"the recorded acceptance evidence names a missing artifact {rel!r}"
+    if brief and payload.get("brief_hash") != _stable_hash(brief):
+        return False, "the recorded acceptance evidence is for a different brief"
+    return True, ""
+
+
+def _verified_fulfillment(root: Path, brief: str | None) -> dict:
+    """Independent fulfilment verification recorded FOR THIS RUN and still current.
+
+    The product-acceptance audit binds its result to artifact hashes. Filled
+    acceptance evidence does not bind artifact contents, so it cannot certify
+    that the current export is the one independently reviewed.
+    """
+    stale = ""
+    audit = _json_dict(root / _FULFILLMENT_AUDIT_REL)
+    if audit:
+        ok, why = _product_acceptance_current(audit, root, brief)
+        if ok:
+            return {"verified": True, "carrier": "an independent product-acceptance audit",
+                    "stale": None}
+        stale = why
+    evidence = _json_dict(root / _ACCEPTANCE_EVIDENCE_REL)
+    if evidence:
+        ok, why = _acceptance_evidence_current(evidence, root, brief)
+        if ok:
+            return {"verified": False, "carrier": None,
+                    "stale": stale or "the recorded acceptance evidence does not bind artifact contents"}
+        stale = stale or why
+    return {"verified": False, "carrier": None, "stale": stale or None}
+
+
+def _normalized_token(value) -> str:
+    """Case/punctuation-insensitive identity token for part-name comparison."""
+    return re.sub(r"[^a-z0-9]+", "", str(value or "").casefold())
+
+
+def _user_required_tokens(intent: dict, arch: dict) -> list[str]:
+    """Identity tokens for parts the USER required (never a model-selected one)."""
+    raw = [str(part) for part in (intent.get("named_parts") or [])]
+    raw.extend(str(identity) for identity in (arch.get("protected_identities") or []))
+    for row in arch.get("requirements") or []:
+        if isinstance(row, dict) and row.get("exact_part"):
+            raw.append(str(row["exact_part"]))
+    return [token for token in (_normalized_token(item) for item in raw) if token]
+
+
+def _deviation_consent(questions, wanted: str, got: str) -> str | None:
+    """The recorded user answer that approves substituting `wanted`, or None.
+
+    A ledger entry or a default is not consent. Require an affirmative answer to
+    a question that identifies both parts and asks about the substitution; a
+    denial or an unrelated answer must never promote an export's assurance.
+    """
+    tokens = [_normalized_token(wanted), _normalized_token(got)]
+    if not all(tokens):
+        return None
+    for question in questions or []:
+        if not isinstance(question, dict):
+            continue
+        answer = str(question.get("answer") or "").strip()
+        text = str(question.get("text") or "")
+        if not re.match(r"^(?:yes|approve|approved|agree|agreed)\b", answer, re.I):
+            continue
+        if re.search(r"\b(?:no|not|never|don't|do not|reject)\b", answer, re.I):
+            continue
+        if not re.search(r"\b(?:use|replace|substitut\w*|alternative|instead|swap)\b",
+                         text, re.I):
+            continue
+        haystack = _normalized_token(f"{text} {answer}")
+        if all(token in haystack for token in tokens):
+            return answer
+    return None
+
+
+def _project_assurance(*, status: str, derived: dict, signals: dict) -> dict:
+    """The honest assurance reading of one project, from its own persisted evidence.
+
+    Levels, strongest first:
+
+    ``verified``         a CURRENT independent verification of this exact export
+    ``generated``        a completed, fabrication-gate-clean export with no
+                         recorded review gap -- still not independently verified
+    ``review_required``  design committed, but recorded gaps must be reviewed
+    ``limited``          a recorded requirement KiCraft could not realize
+    ``partial``          build failed/exhausted, or the design never completed
+    ``clarification``    waiting on the user's answer
+    ``working``          work in flight (no assurance claim yet)
+    ``none``             nothing to assess
+
+    ``stale_preview`` is True when board artifacts exist that the CURRENT accepted
+    design no longer matches (an upstream edit invalidated them, or the attempt
+    that produced them failed): those artifacts stay on disk as history but are
+    never presented as this design's delivery.
+    """
+    sj = signals.get("state") or {}
+    ss = signals.get("stage_status") or {}
+    arts = sj.get("artifacts") or {}
+    intent = sj.get("intent") or {}
+    spec = sj.get("functional_spec") or {}
+    arch = sj.get("architecture") or {}
+    bom = sj.get("bom") or {}
+    questions = [q for q in (sj.get("open_questions") or []) if isinstance(q, dict)]
+    gate = signals.get("build_gate") or {}
+    flow = signals.get("fulfillment") or {}
+    design_complete = all(derived.get(s) in ("done", "warning") for s in DESIGN_STAGES)
+    artifacts_present = bool(
+        signals.get("sheets") or signals.get("pcb") or signals.get("zip_ok"))
+
+    evidence: list[str] = []
+    assumptions: list[str] = []
+    limitations: list[str] = []
+    auto_actions: list[str] = []
+    # A gap that must be resolved by a human (consent, a blocking finding, a
+    # broken verification) or by the design itself. Advisories alone do not block
+    # verification -- they are recorded properties the export did not prove.
+    blocking_notes: list[str] = []
+
+    def limit(note: str, *, blocking: bool = False) -> None:
+        limitations.append(note)
+        if blocking:
+            blocking_notes.append(note)
+
+    from kicraft.design.qwiic import QWIIC_FAMILIES
+
+    has_qwiic = any(isinstance(row, dict) and row.get("family") in QWIIC_FAMILIES
+                    for row in arch.get("requirements") or ())
+    has_bench_power = bool(arch.get("bench_power_contract"))
+    if has_qwiic or has_bench_power:
+        facts = []
+        if (sj.get("wiring_complete") is not False and bom.get("connections")
+                and (arch.get("i2c_bus_contracts") or has_bench_power)):
+            from kicraft.design.models import ConversationState
+            from kicraft.design.synthesis.interface_facts import reviewed_interface_facts
+
+            try:
+                state = ConversationState(architecture=arch, bom=bom)
+            except ValueError:
+                pass  # old or incomplete state is not current operating evidence
+            else:
+                facts = reviewed_interface_facts(state)
+        if has_qwiic:
+            qwiic = [fact for fact in facts if fact["kind"] == "qwiic" and fact["notes"]]
+            if qwiic:
+                for fact in qwiic:
+                    assumptions.extend(f"Qwiic {fact['ref']}: {note}" for note in fact["notes"])
+            else:
+                assumptions.append(
+                    "Qwiic operating limits are unproven without a bus contract verified against wiring."
+                )
+        if has_bench_power:
+            bench = next((fact for fact in facts if fact["kind"] == "power_input" and fact["notes"]), None)
+            if bench:
+                evidence.append(f"Bench power {bench['ref']}: fitted parts and shared supply/return verified against wiring.")
+                assumptions.extend(f"Bench power {bench['ref']}: {note}" for note in bench["notes"])
+                limit("Bench power is engineering review only: startup, load transients and thermal operation "
+                      "have not been measured. No assembly or fabrication authorization.")
+            else:
+                limit("Bench power operating limits are unproven without the contract verified against wiring.")
+
+    committed = [s for s in DESIGN_STAGES if derived.get(s) in ("done", "warning")]
+    if design_complete:
+        evidence.append("All five design stages committed")
+    elif committed:
+        evidence.append("Committed stages: "
+                        + ", ".join(_activity.stage_label(s) or s for s in committed))
+
+    # Recorded assumptions/defaults. An assumption or auto-defaulted answer is
+    # what KiCraft decided, never what the user approved.
+    for label, rows in (
+        ("Intent", intent.get("assumptions")),
+        ("Functional spec", spec.get("assumptions")),
+        ("Architecture", arch.get("assumptions")),
+        ("BOM", bom.get("assumptions")),
+    ):
+        for line in rows or []:
+            text = str(line).strip()
+            if not text or advisory_code(text):
+                continue  # advisories are reported below, as recorded gaps
+            assumptions.append(f"{label}: {text}")
+
+    # Advisory findings: properties the derivation could not prove about an
+    # otherwise buildable design (kicraft.design.advisories is the one reader).
+    for row in arch.get("advisories") or []:
+        if isinstance(row, dict) and row.get("code"):
+            limit(f"Advisory {row['code']}: {row.get('message') or ''}".strip())
+    for line in bom.get("assumptions") or []:
+        if advisory_code(line):
+            limit(str(line).strip())
+
+    declared = [str(name) for name in (arch.get("declared_interfaces") or [])]
+    if declared:
+        limit("Pin functions declared by the model for parts no reviewed recipe covers "
+              "(not independently verified): " + ", ".join(declared))
+    unresolved = [str(name) for name in (arch.get("unresolved_requirement_ids") or [])]
+    if unresolved:
+        limit("Requirements outside reviewed circuit-recipe coverage (including deterministic primitive lowering): "
+              + ", ".join(unresolved))
+
+    # Part substitutions: a required part keeps its own consent requirement; a
+    # model-selected part's automatic alternative is reported as an action, not
+    # as a limitation.
+    required_tokens = _user_required_tokens(intent, arch)
+    deviations: list[dict] = []
+    for row in bom.get("substitutions") or []:
+        if not isinstance(row, dict):
+            continue
+        wanted, got = str(row.get("wanted") or ""), str(row.get("got") or "")
+        reason = str(row.get("reason") or "")
+        token = _normalized_token(wanted)
+        required = bool(token) and any(
+            other and (other in token or token in other) for other in required_tokens)
+        consent = _deviation_consent(questions, wanted, got)
+        deviations.append({"wanted": wanted, "got": got, "reason": reason,
+                           "required": required, "consent": consent})
+        if required and consent is None:
+            limit(f"Change to a required part with no recorded user approval: "
+                  f"{wanted} → {got}" + (f" ({reason})" if reason else ""), blocking=True)
+        elif required:
+            evidence.append(
+                f"User-approved change to a required part: {wanted} → {got} "
+                f"(recorded answer: {consent})")
+        else:
+            auto_actions.append(
+                f"Chose an available alternative automatically: {wanted} → {got}"
+                + (f" ({reason})" if reason else ""))
+
+    # Auto-defaulted questions: recorded, and explicitly not consent.
+    for question in questions:
+        default = str(question.get("default_applied") or "").strip()
+        answered = bool(str(question.get("answer") or "").strip())
+        if default and not answered and not question.get("reconcile_target"):
+            auto_actions.append(
+                f"Defaulted a cosmetic choice automatically: "
+                f"{question.get('text') or ''} → {default}")
+
+    # Build/verification evidence: the routed-board verdict, the synthesis checks
+    # and the recorded independent verification (if any).
+    if gate:
+        if gate.get("fab_acceptable") is True:
+            counts = ", ".join(f"{gate.get(key, 0)} {key}"
+                               for key in ("shorts", "unconnected", "courtyard", "keepout"))
+            evidence.append(f"Routed-board fabrication gate passed ({counts})")
+        else:
+            reasons = ", ".join(str(r) for r in (gate.get("reasons") or [])[:4])
+            limit("The routed board is not fabrication-acceptable"
+                  + (f": {reasons}" if reasons else ""), blocking=True)
+    elif design_complete and signals.get("zip_ok"):
+        limit("No routed-board fabrication gate is recorded for this export",
+              blocking=True)
+    for warning in gate.get("warnings") or []:
+        limit(f"Fabrication caution: {warning}")
+    synth_check = signals.get("synth_check") or {}
+    if synth_check:
+        if str(synth_check.get("status")) == "ok":
+            evidence.append("Synthesis checks passed")
+        else:
+            failures = ", ".join(str(name) for name in (synth_check.get("failed_checks") or []))
+            limit("Synthesis checks did not pass"
+                  + (f": {failures}" if failures else ""), blocking=True)
+    if design_complete and signals.get("zip_ok") and not synth_check:
+        limit("No synthesis-check summary is recorded for this export", blocking=True)
+
+    review_state = _electrical_review_state(sj)
+    if design_complete and review_state != "complete":
+        detail = " (coverage unknown)" if review_state == "unknown" else ""
+        limit(f"Electrical review incomplete{detail}; circuit review is unverified",
+              blocking=True)
+    elif review_state == "complete":
+        evidence.append("Electrical review completed with complete evidence")
+
+
+    findings = [f for f in (signals.get("review_findings") or []) if isinstance(f, dict)]
+    blockers = [f for f in findings if str(f.get("severity")) == "blocker"]
+    if blockers:
+        limit(f"Electrical review recorded {len(blockers)} blocker(s) the pipeline did not clear; "
+              "each needs a human review before fabrication", blocking=True)
+
+    # Durable findings remain blockers. Only explicit library/resource
+    # diagnostics establish a capability limit; compiler/input/procurement
+    # failures do not prove that the user's requirement is unsupported.
+    capability: list[str] = []
+    for stage in (*DESIGN_STAGES, "electrical_review"):
+        entry = ss.get(stage)
+        if not isinstance(entry, dict):
+            continue
+        if stage == "electrical_review" and review_state != "complete":
+            # Missing review evidence is a capability gap, not a circuit finding.
+            continue
+        label = _activity.stage_label(stage) or stage
+        if entry.get("repair_required") or entry.get("semantic_clean") is False:
+            limit(f"{label}: committed with findings that still need review", blocking=True)
+        for diagnostic in entry.get("diagnostics") or []:
+            if not isinstance(diagnostic, dict):
+                continue
+            severity = str(diagnostic.get("severity") or "")
+            if severity not in ("repair_required", "fab_gate"):
+                continue
+            detail = (f"{diagnostic.get('code') or 'finding'}: "
+                      f"{diagnostic.get('message') or 'a required property could not be established'}")
+            scope = (f" (requirement {diagnostic['requirement_id']})"
+                     if diagnostic.get("requirement_id") else "")
+            if entry.get("ok") is False:
+                finding_codes = {
+                    str(diagnostic.get("code") or ""),
+                    *(str(finding.get("code") or "")
+                      for finding in diagnostic.get("findings") or []
+                      if isinstance(finding, dict)),
+                }
+                if any(code == "unknown_part_refused" or code.startswith("unavailable_recipe_")
+                       for code in finding_codes):
+                    capability.append(f"{label}: {detail}{scope}")
+                limit(f"{label} stopped on: {detail}{scope}", blocking=True)
+            else:
+                limit(f"{label}: {detail}{scope}", blocking=True)
+        if entry.get("fab_safe") is False:
+            limit(f"{label}: recorded as not fabrication-safe", blocking=True)
+
+    # A recorded verification that no longer matches this export.
+    if flow.get("stale"):
+        limit(f"Recorded independent verification is stale: {flow['stale']}", blocking=True)
+
+    # Build-recovery history (RecoveryPolicy's durable stage_status entry).
+    recovery = ss.get("build_recovery") if isinstance(ss.get("build_recovery"), dict) else {}
+    # USB proof failures belong to the synthesis issue (or earlier history),
+    # not a second, supposedly successful recovery action in assurance.
+    recovery_events = [
+        e for e in recovery.get("recovery_events") or []
+        if isinstance(e, dict)
+        and (e.get("outcome") == "applied" or not any(
+            _activity.is_usb_diagnostic(row) for row in e.get("diagnostics") or ()))
+    ]
+    for event in recovery_events:
+        action = str(event.get("action") or "")
+        auto_actions.append(
+            f"Recovered automatically: {_RECOVERY_ACTION_TEXT.get(action, action or 'recovery action')}"
+            f" — {event.get('reason') or ''} ({event.get('outcome') or 'unknown'})")
+    recovered = any(str(event.get("outcome")) == "applied" for event in recovery_events)
+    exhausted_reason = next(
+        (str(event.get("reason") or "") for event in reversed(recovery_events)
+         if str(event.get("outcome")) == "exhausted"), "")
+
+    open_unanswered = [q for q in questions
+                       if not str(q.get("answer") or "").strip() and not q.get("reconcile_target")]
+    blocking_open = [q for q in open_unanswered if q.get("blocking", True)]
+    for question in open_unanswered:
+        if question in blocking_open:
+            continue
+        if not str(question.get("default_applied") or "").strip():
+            limit("A recorded question was never answered or defaulted: "
+                  f"{question.get('text') or ''}")
+
+    verified = bool(flow.get("verified")) and design_complete
+    stale_preview = artifacts_present and not design_complete
+    zip_fresh = bool(signals.get("zip_ok")) and derived.get("fab") in ("done", "warning")
+
+    if status in ("running", "retrying", "queued", "starting", "finalizing"):
+        level = "working"
+    elif status == "awaiting_input" or blocking_open:
+        level = "clarification"
+    elif not design_complete:
+        level = "limited" if capability else "partial"
+    elif status == "review_required":
+        level = "review_required"
+    elif status in ("failed", "interrupted") or not zip_fresh:
+        level = "partial"
+    elif capability:
+        level = "limited"
+    elif verified and not blocking_notes:
+        level = "verified"
+    elif limitations:
+        level = "review_required"
+    else:
+        level = "generated"
+
+    # The one line every download/status surface shows. Recorded ASSUMPTIONS and
+    # automatic actions do not by themselves downgrade the label (they are
+    # decisions KiCraft made and records); a recorded LIMITATION or a blocking
+    # finding does, and leads the sentence.
+    lead = (blocking_notes or limitations or [""])[0]
+    if level == "verified":
+        summary = (f"Independently verified by {flow.get('carrier')} against this exact "
+                   "export. Hardware qualification is still the user's to obtain.")
+        if limitations:
+            summary += " Recorded, unproven properties are listed in the details."
+    elif level == "generated":
+        summary = ("A current, fabrication-gate-clean package exists. No independent "
+                   "fulfilment verification is recorded for this export.")
+    elif status == "review_required":
+        summary = ("Physical verification passed for this editable draft. "
+                   "USB fabrication confirmation is still required; no fabrication package was exported.")
+    elif level == "review_required":
+        summary = f"Generated, but review is required before fabrication: {lead}"
+    elif level == "limited":
+        summary = ("KiCraft stopped on a requirement it could not realize with the reviewed "
+                   f"library: {capability[0] if capability else lead}. A different part, range "
+                   "or board choice — or your explicit approval — may resolve it.")
+    elif level == "partial":
+        if stale_preview:
+            summary = ("The board on disk is a preview of an earlier design and does not match "
+                       "the current accepted design. Nothing here is fabrication-ready.")
+        elif exhausted_reason:
+            summary = (f"The build exhausted its allowed recovery and did not deliver: "
+                       f"{exhausted_reason}")
+        elif lead:
+            summary = f"The build did not produce a current, fabrication-ready package: {lead}"
+        else:
+            summary = "The build did not produce a current, fabrication-ready package."
+    elif level == "clarification":
+        summary = "The design is waiting on your answer before it can continue."
+    elif level == "working":
+        summary = "Work is in progress; no assurance claim is made yet."
+    else:
+        summary = "No design evidence is available for this project yet."
+
+    if recovered and level in ("verified", "generated", "review_required"):
+        applied = next((str(event.get("action") or "") for event in recovery_events
+                        if str(event.get("outcome")) == "applied"), "")
+        summary += (" It was recovered automatically after a recorded failure ("
+                    f"{_RECOVERY_ACTION_TEXT.get(applied, applied or 'recovery action')}); "
+                    "see the actions below.")
+
+    def _capped(lines: list[str]) -> list[str]:
+        if len(lines) <= _MAX_ASSURANCE_LINES:
+            return lines
+        return [*lines[:_MAX_ASSURANCE_LINES],
+                f"… {len(lines) - _MAX_ASSURANCE_LINES} more recorded item(s) in state.json"]
+
+    label, color = _ASSURANCE_LEVELS[level]
+    return {
+        "level": level,
+        "label": label,
+        "color": color,
+        "summary": summary,
+        "evidence": _capped(evidence),
+        "assumptions": _capped(assumptions),
+        "limitations": _capped(limitations),
+        "auto_actions": _capped(auto_actions),
+        "capability": _capped(capability),
+        "deviations": deviations,
+        "recovered": recovered,
+        "exhausted_reason": exhausted_reason,
+        "stale_preview": stale_preview,
+        "verified_export": level == "verified",
+    }
+
+
+def _project_field(p, name: str, default=None):
+    """One project attribute, from a `Project` row or a plain dict (the public
+    browse/search rows are dicts)."""
+    if isinstance(p, dict):
+        return p.get(name, default)
+    return getattr(p, name, default)
+
+
+def _project_display_name(p, stem: str | None = None) -> str:
+    """The presentation name of a project row (see activity.project_title).
+
+    `stem` lets a caller pass a more current identity (the live run's stem or the
+    committed on-disk one) than the database column holds.
+    """
+    return _activity.project_title(
+        _project_field(p, "brief"),
+        stem if stem is not None else _project_field(p, "project_stem"),
+        board_code=_project_field(p, "board_code"),
+        project_id=_project_field(p, "id"),
+    )
+
+
+def _project_root_for(p, pid) -> Path | None:
+    """A project's durable root: its recorded dir_path, else the owned directory
+    `projects_dir/<uid>/<pid>` when that exists (a legacy row can lose dir_path
+    while the directory survives). Never created on read."""
+    dir_path = getattr(p, "dir_path", None)
+    if dir_path:
+        return Path(dir_path)
+    uid = getattr(p, "user_id", None)
+    if uid and pid:
+        candidate = _store().projects_dir / str(uid) / str(pid)
+        if candidate.is_dir():
+            return candidate
+    return None
+
+
+def _resolve_stem(p, live, signals: dict) -> str | None:
+    """The project's identity, most-current source first: the live run's stem,
+    then the committed on-disk stem, then the database row's."""
+    if live is not None and live.get("stem"):
+        return str(live["stem"])
+    if signals.get("stem"):
+        return str(signals["stem"])
+    stem = getattr(p, "project_stem", None)
+    return str(stem) if stem else None
+
+
+def _issue(*, severity, stage, code, message, evidence=()) -> dict:
+    return {
+        "severity": severity,
+        "stage": stage,
+        "code": str(code or ""),
+        "message": str(message or ""),
+        "evidence": [str(item) for item in evidence],
+    }
+
+
+def _merge_issues(*groups, failure: dict | None = None) -> list[dict]:
+    """Deduplicate issues by stage, code, message and evidence."""
+    has_typed_failure = _activity.is_usb_diagnostic((failure or {}).get("diagnostic"))
+    out: list[dict] = []
+    index: dict[tuple, int] = {}
+    for group in groups:
+        for issue in group or []:
+            if not isinstance(issue, dict):
+                continue
+            if has_typed_failure and issue.get("code") == "build_failed":
+                continue  # a queue exit code adds nothing to the typed cause
+            key = (issue.get("stage"), issue.get("code"), issue.get("message"),
+                   tuple(issue.get("evidence") or []))
+            if key in index:
+                out[index[key]] = issue
+            else:
+                index[key] = len(out)
+                out.append(issue)
+    return out
+
+
+def _durable_issues(signals: dict, derived: dict, *, failure: dict | None = None) -> list[dict]:
+    """Findings a project's durable artifacts still carry, most specific first.
+
+    Committed-with-findings is a warning, not a failed design; a fabrication
+    blocker or a failed verification is an error. Deduplicated by
+    stage+code+evidence, and scoped to what the CURRENT artifacts say -- an
+    earlier rejected candidate is history, not an open blocker. A stage that
+    already carries a concrete finding does not also get the generic "did not
+    complete" marker."""
+    concrete = _activity.build_failure_issues(_presentation_failure(signals, failure))
+    stages_with_concrete_error = {issue["stage"] for issue in concrete}
+    stopped_before_emission = "synthesize" in stages_with_concrete_error
+    review_state = _electrical_review_state(signals.get("state") or {})
+    if review_state != "complete" and (
+        "electrical_review" in (signals.get("stage_status") or {})
+        or all(derived.get(stage) in ("done", "warning") for stage in DESIGN_STAGES)
+    ):
+        detail = " (coverage unknown)" if review_state == "unknown" else ""
+        concrete.append(_issue(severity="warning", stage="electrical_review",
+                               code="electrical_review_incomplete",
+                               message=f"Electrical review incomplete{detail}"))
+    for stage, entry in (signals.get("stage_status") or {}).items():
+        if not isinstance(entry, dict):
+            continue
+        if stage == "electrical_review" and review_state != "complete":
+            continue
+        diagnostics = list(entry.get("diagnostics") or [])
+        if isinstance(entry.get("diagnostic"), dict):
+            diagnostics.append(entry["diagnostic"])
+        for diagnostic in diagnostics:
+            if not isinstance(diagnostic, dict):
+                continue
+            if stage == "build_recovery" and _activity.is_usb_diagnostic(diagnostic):
+                continue  # ownership/history ledger, not a second open issue
+            raw_sev = str(diagnostic.get("severity") or "").lower()
+            severity = ("error" if entry.get("ok") is False or
+                        raw_sev in ("fab_gate", "error", "blocker") else
+                        "info" if raw_sev in ("info", "note") else "warning")
+            findings = _activity.diagnostic_issues(stage, diagnostic, severity=severity)
+            if findings and severity == "error":
+                stages_with_concrete_error.add(str(stage))
+            concrete.extend(findings)
+        if entry.get("ok") is False and str(stage) not in stages_with_concrete_error:
+            detail = (_activity.human_failure_text(entry.get("schema_error"))
+                      or _activity.human_failure_text(entry.get("errors"))
+                      or _activity.human_failure_text(entry.get("error")))
+            if detail:
+                stages_with_concrete_error.add(str(stage))
+                concrete.append(_issue(severity="error", stage=stage,
+                                       code=entry.get("failure_kind") or "stage_failed",
+                                       message=detail))
+        if entry.get("ok") is not False and (entry.get("repair_required") or entry.get("semantic_clean") is False):
+            concrete.append(_issue(
+                severity="warning", stage=stage, code="committed_with_findings",
+                message=f"{_activity.stage_label(stage) or stage} committed with findings",
+            ))
+    for legacy_failure in (() if stopped_before_emission else signals.get("synth_failures") or ()):
+        stages_with_concrete_error.add("synthesize")
+        concrete.append(_issue(
+            severity="error", stage="synthesize", code="synthesis_check",
+            message=str(legacy_failure)))
+    for error in (() if stopped_before_emission else signals.get("pcb_errors") or ()):
+        if not isinstance(error, dict):
+            continue
+        stage = str(error.get("stage") or "place_route")
+        stages_with_concrete_error.add(stage)
+        concrete.append(_issue(
+            severity="error" if error.get("severity") != "warning" else "warning",
+            stage=stage,
+            code=error.get("code") or error.get("kind") or "pcb_error",
+            message=error.get("message") or error.get("explanation") or "PCB error",
+            evidence=error.get("refs") or error.get("nets") or [],
+        ))
+    for finding in signals.get("review_findings") or []:
+        if not isinstance(finding, dict):
+            continue
+        raw_sev = str(finding.get("severity") or "note").lower()
+        concrete.append(_issue(
+            severity="error" if raw_sev == "blocker" else
+            "warning" if raw_sev == "warning" else "info",
+            stage="electrical_review",
+            code=f"review_{raw_sev}",
+            message=finding.get("issue") or finding.get("area") or "review finding",
+            evidence=[finding.get("suggestion")] if finding.get("suggestion") else [],
+        ))
+    for warning in (() if stopped_before_emission else signals.get("build_warnings") or ()):
+        concrete.append(_issue(
+            severity="warning", stage="fab",
+            code="build_warning", message=str(warning)))
+    generic = [
+        _issue(severity="error", stage=stage, code="stage_failed",
+               message=f"{_activity.stage_label(stage) or stage} did not complete")
+        for stage, state in (derived or {}).items()
+        if state == "failed" and str(stage) not in stages_with_concrete_error
+        and not (stage == "electrical_review" and review_state != "complete")
+    ]
+    return concrete + generic
+
+
+def _relevant_stage(derived: dict, act: dict, *, failing: bool = False) -> str | None:
+    """The stage a presentation should foreground: the failure's stage when there
+    is one, else the failed stage, else the last completed one, else the next
+    pending one."""
+    failure = act.get("failure") or {}
+    if failing and failure.get("stage"):
+        return failure["stage"]
+    if act.get("stage"):
+        return act["stage"]
+    order = _activity.stage_order()
+    for key in order:
+        if derived.get(key) == "failed":
+            return key
+    last_done = None
+    for key in order:
+        if derived.get(key) in ("done", "warning"):
+            last_done = key
+    if last_done:
+        return last_done
+    for key in order:
+        if derived.get(key) == "pending":
+            return key
+    return None
+
+
+# The activity reducer's own terminal markers (activity.reduce_activity): they say
+# THAT a run ended, never why, so they are not a cause for the detail line.
+_GENERIC_TERMINAL_LINES = ("Run stopped", "Run was interrupted", "Run finished")
+
+
+def _is_bare_stage_statement(text) -> bool:
+    """Whether the text is just ``<Stage> failed``: it names the stage but says
+    nothing about why, so a specific recorded offender should outrank it."""
+    body = str(text or "").strip()
+    if not body:
+        return True
+    if body == "Stage failed":
+        return True
+    return any(body == f"{_activity.stage_label(stage)} failed"
+               for stage in _activity.stage_order())
+
+
+def _headline_for(status: str, stage: str | None, act: dict, issues=()) -> str:
+    """The one-line statement of what is happening / what happened."""
+    label = _activity.stage_label(stage)
+    if status in ("running", "starting"):
+        return _activity.stage_activity(stage) if stage else "Starting the design run"
+    if status == "retrying":
+        return f"Retrying {label}" if label else "Retrying the current stage"
+    if status == "queued":
+        return "Queued for board build"
+    if status == "awaiting_input":
+        return "Waiting for your answer"
+    if status == "finalizing":
+        return "Finalizing the board build"
+    if status == "review_required":
+        return "Draft ready — USB fabrication confirmation needed"
+    if status == "complete":
+        return "Generation complete"
+    if status == "complete_with_warnings":
+        return "Generation complete, with cautions"
+    if status == "stale":
+        return "Stale preview: the board on disk is not this design's delivery"
+    if status == "failed":
+        failure = act.get("failure") or {}
+        if failure.get("message"):
+            return str(failure["message"])
+        # No statement of its own: the concrete finding names the cause far better
+        # than "this stage did not complete" does.
+        concrete = _first_evidence_issue([i for i in issues or ()
+                                          if i.get("severity") == "error"])
+        if concrete and concrete != f"Build stopped during {label}":
+            return concrete
+        return f"Build stopped during {label}" if label else "The run stopped"
+    if status == "interrupted":
+        return "Run was interrupted"
+    if status == "unavailable":
+        return "Files unavailable"
+    return "No saved activity is available for this run"
+
+
+def _plan_from(status: str, derived: dict, signals: dict) -> str | None:
+    """The single action a surface should offer, from actual prerequisites.
+
+    "Recoverable" means the workspace holds something to resume or rebuild from --
+    a committed state, produced artifacts, a package, or a recorded attempt. A
+    directory that exists but was never written to is NOT recoverable: the honest
+    action there is to start over from the brief."""
+    recoverable = bool(signals.get("state")) or bool(signals.get("generated")) \
+        or bool(signals.get("zip_ok")) or bool(signals.get("history"))
+    # A design stage that FAILED -- or one still parked on an unanswered question
+    # -- is design work still owed: re-driving it is the one action that can
+    # finish the design. Counting only never-started stages made the LAST stage
+    # (wiring) failing read as "design finished", which offered Rebuild board for
+    # a design that was never committed to be built.
+    design_left = any(derived.get(key) in ("pending", "failed", "parked")
+                      for key in DESIGN_STAGES)
+    if status == "awaiting_input":
+        return "answer"
+    if status in ("complete", "complete_with_warnings"):
+        return "download"
+    if status == "review_required":
+        return "download_review"
+    if status == "stale":
+        # The artifacts on disk are not this design's delivery: finish (or rebuild
+        # from) the current design state before any download is offered again.
+        if not recoverable:
+            return "new_from_brief"
+        return "continue" if design_left else "rebuild"
+    if status in ("failed", "interrupted"):
+        if recoverable:
+            return "continue" if design_left else "rebuild"
+        return "new_from_brief"
+    if status == "unavailable":
+        return "rebuild" if recoverable else "new_from_brief"
+    if status in ("running", "queued", "finalizing", "starting", "retrying"):
+        return None
+    return "support"
+
+
+def _project_presentation(p, *, live=None, job=None, activity=None,
+                          state_json=None, signals=None) -> dict:
+    """One truthful reading of a project, for the list and the workspace.
+
+    Precedence, in order:
+      1. A genuinely running live attempt owns its activity; an active queue job
+         is genuine work too. A NEW attempt resets an old terminal presentation,
+         and a stale (non-running) live dict never overrides a terminal DB
+         outcome.
+      2. A parked live/DB run with outstanding questions is `awaiting_input` --
+         never running, never green. A queued job is `queued`; a running job is
+         running; a finished job whose project row has not caught up is
+         `finalizing`.
+      3. Otherwise the durable DB/run outcome and the artifact-derived stage
+         facts win over historical events: `ok` plus a valid current package is
+         Complete (with warnings when the current build carries them); a missing
+         package on an `ok` legacy row is "Files unavailable" with Rebuild,
+         never a false Download.
+      4. A `running` row with neither a live attempt nor an unfinished build job
+         is Interrupted. An interrupted historical event never defeats a newer
+         active attempt.
+      5. Completion is never inferred from silence, elapsed time, a created PCB
+         file, or the mere existence of a zip.
+
+    `status` is presentation-only (see :data:`activity.PRESENTATION_STATUSES`);
+    the durable DB status is untouched. `action` names the single affordance to
+    to offer -- `answer|continue|rebuild|download|download_review|open|new_from_brief|support|None`
+    -- and the handlers stay in this module.
+    """
+    pid = getattr(p, "id", None)
+    root = _project_root_for(p, pid)
+    sig = signals if signals is not None else (
+        _project_signals(root) if root is not None else dict(_EMPTY_SIGNALS))
+    sj = state_json if state_json is not None else (sig.get("state") or {})
+    db_status = getattr(p, "status", None) or "unavailable"
+    generation = _project_field(p, "attempt_generation")
+    if getattr(job, "attempt_generation", None) not in (None, generation):
+        job = None  # a previous generation's queue entry cannot own this attempt
+    live = live if isinstance(live, dict) else None
+    act = activity if activity is not None else (
+        (live.get("activity") if live else None) or {})
+    if not isinstance(act, dict):
+        act = {}
+    # A stopped run's cause must survive two degradations: a driver's raw stdout
+    # dump on the activity line, and a reopened project whose live activity is
+    # gone while its transcript still names the failing stage. The durable
+    # reading fills what the live one lacks, and only text a person may be shown
+    # is carried into the headline, the detail, and the announcement.
+    act = dict(act)
+    durable = sig.get("attempt_outcome") or {}
+    live_running = bool(live and live.get("running"))
+    live_cause = (live or {}).get("build_cause")
+    if (durable.get("run_id") and act.get("run_id")
+            and not _same_attempt(durable, act["run_id"])):
+        if live_running:
+            durable = {}  # the latest live run may not have journaled yet
+        else:
+            act, live_cause = {}, None  # the page still holds the previous attempt
+    if durable or live_cause:
+        if not act.get("stage") and durable.get("stage"):
+            act["stage"] = durable["stage"]
+        durable_failure = live_cause or durable.get("failure") or {}
+        if _activity.is_usb_diagnostic(durable_failure.get("diagnostic")):
+            act.update(failure=durable_failure, stage=durable_failure["stage"], phase_status="failed")
+        elif not (act.get("failure") or {}).get("message") and durable_failure:
+            act["failure"] = durable_failure
+        elif durable_failure.get("message") and _is_bare_stage_statement(
+                (act.get("failure") or {}).get("message")):
+            # "BOM failed" says WHICH stage stopped, not which rule refused it:
+            # the offender sentence the transcript recorded is the actionable one.
+            act["failure"] = {**act["failure"], "message": durable_failure["message"]}
+    failure = dict(act.get("failure") or {})
+    if failure:
+        failure["message"] = _activity.human_failure_text(failure.get("message"))
+        act["failure"] = failure
+    act["last_activity"] = _activity.human_failure_text(act.get("last_activity"))
+    live_parked = bool(live and live.get("awaiting_input"))
+    live_failed = bool(live and live.get("ok") is False and live.get("done"))
+    job_status = getattr(job, "status", None)
+    job_active = job_status in ("queued", "running")
+    zip_ref = getattr(p, "zip_path", None)
+
+    derived = _derived_statuses(
+        root, sj, db_status,
+        zip_ref if (zip_ref and not live_running and not job_active) else None,
+        signals=sig, failure=failure)
+
+    status = db_status
+    detail = act.get("last_activity") or ""
+    if detail in _GENERIC_TERMINAL_LINES:
+        detail = ""  # a terminal marker is not a cause: fall through to the finding
+    issues = _merge_issues(_durable_issues(sig, derived, failure=failure),
+                           act.get("issues") or [], failure=failure)
+    concrete_error_stages = {i.get("stage") for i in issues
+                             if i.get("severity") == "error"
+                             and i.get("code") != "stage_failed"}
+    issues = [i for i in issues if not (i.get("code") == "stage_failed"
+              and i.get("stage") in concrete_error_stages)]
+    last_event_at = act.get("last_event_at")
+    stage = act.get("stage")
+    download_ready = False
+
+    if live_running:
+        # 1. Real work in this process: report the attempt as it actually is.
+        local_step = _activity.active_local_work_text(act)
+        phase = act.get("phase_status")
+        if phase == "starting" and not act.get("started_at"):
+            status = "starting"
+        elif phase in ("queued", "awaiting_input", "failed"):
+            status = phase
+        else:
+            status = "retrying" if not local_step and _retrying(act) else "running"
+            detail = local_step or detail
+        if status == "failed":
+            stage = _relevant_stage(derived, act, failing=True)
+    elif live_parked:
+        status = "awaiting_input"
+        stage = stage or _question_stage(live)
+    elif job_active:
+        status = "queued" if job_status == "queued" else "running"
+        stage = stage or ("fab" if job_status == "running" else None)
+    elif job_status == "done" and db_status == "running":
+        status = "finalizing"
+        stage = "place_route" if getattr(job, "rc", None) == REVIEW_REQUIRED_RC else stage or "fab"
+    elif job_status == "failed" and db_status == "running":
+        status = "failed"
+        stage = stage or _relevant_stage(derived, act, failing=True)
+    elif db_status == "awaiting_input":
+        status = "awaiting_input"
+        stage = stage or _question_stage(live) or _relevant_stage(derived, act)
+    elif db_status == "ok":
+        package_ok = bool(zip_ref) and Path(zip_ref).is_file()
+        if not package_ok:
+            status = "unavailable"
+            stage = stage or _relevant_stage(derived, act)
+            detail = detail or ("This project's finished package is no longer on "
+                                "disk.")
+        elif not all(derived.get(s) in ("done", "warning") for s in DESIGN_STAGES):
+            # `ok` says an earlier attempt finished, not that the CURRENT accepted
+            # design produced the artifacts on disk: an upstream edit invalidated
+            # them. They stay viewable as history, never as this design's delivery.
+            status = "stale"
+            stage = stage or _relevant_stage(derived, act)
+            detail = detail or ("A board from an earlier accepted design is on disk; "
+                               "it does not match the current design state.")
+        else:
+            has_warnings = bool(derived.get("fab") == "warning"
+                                or derived.get("place_route") == "warning"
+                                or derived.get("electrical_review") == "warning"
+                                or sig.get("build_warnings"))
+            status = "complete_with_warnings" if has_warnings else "complete"
+            stage = stage or "fab"
+    elif db_status == "review_required":
+        current_review = _current_review_zip(root, generation, state=sj)
+        if (current_review and all(derived.get(s) in ("done", "warning")
+                                   for s in DESIGN_STAGES)):
+            status = "review_required"
+            stage = "place_route"
+            detail = "Editable source only; USB fabrication parameters require fabricator confirmation."
+        else:
+            status = "stale"
+            stage = "place_route"
+            detail = "The draft or its verification no longer matches the current attempt."
+    elif db_status == "failed" or live_failed:
+        status = "failed"
+        stage = _relevant_stage(derived, act, failing=True)
+    elif db_status == "interrupted":
+        status = "interrupted"
+        stage = _relevant_stage(derived, act)
+    elif db_status == "running":
+        # 4. A running row with no live attempt and no unfinished job at all was
+        # lost (a restart before it could reach the queue, or after it finished).
+        status = "interrupted"
+        stage = _relevant_stage(derived, act)
+    else:
+        status = "unavailable"
+
+    if not detail:
+        detail = _fallback_detail(status, sig, act, issues)
+    # A queued job's real position and (approximate) ETA, when a host queue
+    # exists: the label says "approximate" and an unavailable average omits it.
+    queue_note = ""
+    if status == "queued" and job is not None:
+        try:
+            ahead, _depth, _running = _store().build_queue_position(job.id)
+            avg = _store().avg_build_seconds()
+            queue_note = "Next in queue" if ahead <= 0 else f"{ahead} ahead in queue"
+            if avg:
+                queue_note += f" · est. ~{_fmt_eta(avg * (ahead + 1))}"
+        except Exception:  # a queue read must never break the presentation
+            queue_note = ""
+    if not detail:
+        detail = queue_note
+
+    headline = _headline_for(status, stage, act, issues)
+    action = _plan_from(status, derived, sig)
+    stopped = status in ("failed", "interrupted")
+    stopped_before_emission = (stopped and failure.get("stage") == "synthesize"
+                              and _activity.is_usb_diagnostic(failure.get("diagnostic")))
+    if stopped_before_emission and failure.get("message"):
+        detail = failure["message"]
+    block_blind_retry = stopped and (
+        (stopped_before_emission and not failure.get("retryable"))
+        or any(issue.get("stage") == stage and issue.get("severity") == "error"
+               and issue.get("code") in ("usb_contract_compiler_invariant", "usb_contract_rebuild_required")
+               for issue in issues)
+    )
+    if block_blind_retry:
+        action = "support"
+    # The honest assurance reading of this project's own evidence (see
+    # _project_assurance). Derived, never stored: a reopen reads the same files
+    # and reaches the same answer, and no surface may claim more than this.
+    assurance_signals = (
+        {**sig, "sheets": False, "pcb": False, "zip_ok": False, "fulfillment": {}}
+        if stopped_before_emission else sig
+    )
+    assurance = _project_assurance(status=status, derived=derived, signals=assurance_signals)
+    if db_status == "review_required" and status == "stale":
+        assurance["stale_preview"] = True
+        assurance["summary"] = ("The saved draft or its verification is stale; "
+                                "it is not a current fabrication-ready delivery.")
+    # A previous generation remains inspectable while a new build starts, but
+    # it is not evidence for the current attempt or a current download.
+    artifact_dir = sig.get("generated")
+    manual_route = ((getattr(job, "kind", None) == "manual_route"
+                     and getattr(job, "attempt_generation", None) == generation)
+                    or (live is not None and act.get("mode") == "manual_route"))
+    older_generation = (
+        root is not None and artifact_dir and isinstance(generation, int)
+        and generation > 0 and not manual_route and status != "review_required"
+        and Path(artifact_dir).parent != root / "generated" / f"attempt-{generation}")
+    if artifact_dir and (stopped_before_emission or older_generation):
+        assurance["stale_preview"] = True
+        assurance["summary"] += (" The displayed files are from an earlier build."
+                                 if stopped_before_emission else
+                                 " The displayed board is from an earlier attempt.")
+
+    if status in ("complete", "complete_with_warnings"):
+        # A download is offered only for the CURRENT validated package: the
+        # attempt's own zip, no work in flight, and a fab stage that actually
+        # produced it. Never a leftover filename discovered on disk, and never a
+        # stale preview whose artifacts no longer match the accepted design.
+        if live_running or job_active:
+            zip_ref = None
+        elif live is not None and live.get("zip"):
+            zip_ref = str(live["zip"])
+        download_ready = bool(
+            zip_ref and Path(zip_ref).is_file() and derived.get("fab") in ("done", "warning")
+            and not assurance["stale_preview"])
+    else:
+        zip_ref = None
+
+    return {
+        "title": _project_display_name(p, _resolve_stem(p, live, sig)),
+        "attempt_generation": generation,
+        "status": status,
+        "stage": stage,
+        "headline": headline,
+        "detail": detail,
+        "last_event_at": last_event_at,
+        "issues": issues,
+        "action": action,
+        "block_blind_retry": block_blind_retry,
+        "stopped_before_emission": stopped_before_emission,
+        "download_ready": download_ready,
+        "zip_path": zip_ref if download_ready else None,
+        "review_zip": current_review[0] if status == "review_required" else None,
+        "review_stamp": current_review[1] if status == "review_required" else None,
+        "queue_note": queue_note,
+        # What this project's evidence does and does not support: the label and
+        # the recorded evidence/assumptions/limitations every surface shows next
+        # to a status or a download.
+        "assurance": assurance,
+        # The artifact-derived per-stage outcomes this reading was based on, so a
+        # caller (the workspace's replay selection) can reuse it instead of
+        # re-deriving.
+        "derived": derived,
+    }
+
+
+def _retrying(act: dict) -> bool:
+    """Whether the last structural thing this attempt did was a retry."""
+    return (act.get("phase_status") == "running"
+            and bool(act.get("last_activity"))
+            and str(act.get("last_activity")).startswith("Retrying "))
+
+
+def _question_stage(live) -> str | None:
+    if not live:
+        return None
+    for question in live.get("questions") or []:
+        if isinstance(question, dict) and question.get("stage"):
+            return str(question["stage"])
+    return None
+
+
+def _fallback_detail(status: str, sig: dict, act: dict, issues=()) -> str:
+    """What to say when the attempt left no activity line of its own."""
+    failure = act.get("failure") or {}
+    if failure.get("message"):
+        return str(failure["message"])
+    if status in ("failed", "interrupted"):
+        # Prefer the concrete recorded evidence over a generic sentence -- and
+        # never invent a cause when there is none.
+        concrete = _first_evidence_issue(issues)
+        if concrete:
+            return concrete
+    if status == "interrupted":
+        if not sig.get("state") and not sig.get("generated") and not sig.get("zip_ok") \
+                and not sig.get("history"):
+            return "No saved activity is available for this run."
+        return "The run stopped before it could report progress."
+    if status == "failed":
+        return "Run stopped; no detailed cause was saved."
+    if status in ("complete", "complete_with_warnings"):
+        return "Generation complete. Review the recorded evidence and limitations before fabrication."
+    if status == "stale":
+        return ("The board on disk is a preview of an earlier design and does not match "
+                "the current one; continue or rebuild before downloading.")
+    return ""
+
+
+# Presentation status -> (Material icon, colour, accessible text). One table so
+# the list and the workspace badge the same state the same way; a waiting run is
+# never green, a queued one is never a failure.
+_STATUS_BADGE: dict[str, tuple[str, str, str]] = {
+    "starting": ("hourglass_empty", "#94a3b8", "Starting"),
+    "running": ("autorenew", "#4ade80", "Running"),
+    "retrying": ("restart_alt", "#fbbf24", "Retrying"),
+    "queued": ("hourglass_top", "#fbbf24", "Queued for board build"),
+    "awaiting_input": ("help", "#a78bfa", "Waiting for your answer"),
+    "finalizing": ("hourglass_bottom", "#94a3b8", "Finalizing"),
+    "complete": ("check_circle", "#4ade80", "Generated"),
+    "review_required": ("warning", "#eab308", "Draft ready — USB fabrication confirmation needed"),
+    "complete_with_warnings": ("warning", "#eab308", "Generated with cautions"),
+    "stale": ("history_toggle_off", "#eab308", "Stale preview"),
+    "failed": ("cancel", "#f87171", "Failed"),
+    "interrupted": ("link_off", "#94a3b8", "Interrupted"),
+    "unavailable": ("folder_off", "#94a3b8", "Files unavailable"),
+}
+_SEVERITY_COLOR = {"error": "#f87171", "warning": "#eab308", "info": "#94a3b8"}
+
+
+def _status_badge(status: str) -> tuple[str, str, str]:
+    return _STATUS_BADGE.get(status, _STATUS_BADGE["unavailable"])
+
+
+def _relative_age(iso: str | None) -> str:
+    """A short 'how long ago' for a timestamp, '' when there is none."""
+    if not iso:
+        return ""
+    seconds = _iso_age_s(iso)
+    if seconds < 45:
+        return "just now"
+    if seconds < 3600:
+        return f"{int(seconds // 60)}m ago"
+    if seconds < 86400:
+        return f"{int(seconds // 3600)}h ago"
+    return f"{int(seconds // 86400)}d ago"
+
+
+def _workspace_assurance(assurance: dict, stage: str | None,
+                         issues: list[dict]) -> dict:
+    """Avoid repeating the failed stage's diagnostic outside its issue panel."""
+    if not stage or not any(i.get("stage") == stage for i in issues):
+        return assurance
+    label = _activity.stage_label(stage) or stage
+    result = dict(assurance)
+    result["limitations"] = [line for line in assurance.get("limitations") or []
+                             if not str(line).startswith(f"{label} stopped on: ")]
+    result["capability"] = [line for line in assurance.get("capability") or []
+                            if not str(line).startswith(f"{label}: ")]
+    if assurance.get("level") in ("partial", "limited") and not assurance.get("stale_preview"):
+        result["summary"] = "The build did not produce a current, fabrication-ready package."
+    return result
+
+
+def _issue_summary(issues: list[dict]) -> str:
+    """One short line for a set of issues, counted by severity."""
+    if not issues:
+        return ""
+    errors = sum(1 for i in issues if i.get("severity") == "error")
+    warnings = sum(1 for i in issues if i.get("severity") == "warning")
+    notes = len(issues) - errors - warnings
+    parts = []
+    if errors:
+        parts.append(f"{errors} error{'s' if errors != 1 else ''}")
+    if warnings:
+        parts.append(f"{warnings} warning{'s' if warnings != 1 else ''}")
+    if notes:
+        parts.append(f"{notes} note{'s' if notes != 1 else ''}")
+    return " · ".join(parts)
+
+
+def _first_evidence_issue(issues) -> str:
+    """The most concrete error message among a project's issues.
+
+    A specific finding (a route failure, a DRC violation, a diagnostic) says far
+    more than the generic "this stage did not complete" marker, so it wins."""
+    generic = {"stage_failed", "build_failed"}
+    for issue in issues or []:
+        if issue.get("severity") == "error" and issue.get("code") not in generic \
+                and issue.get("message"):
+            return str(issue["message"])
+    for issue in issues or []:
+        if issue.get("severity") == "error" and issue.get("message"):
+            return str(issue["message"])
+    return ""
 
 
 def _execute_claimed_job_local(ws: Path, state: dict, job_id: int, progress,
@@ -1911,7 +4538,9 @@ def _execute_claimed_job_local(ws: Path, state: dict, job_id: int, progress,
     clock restarts at the slot-acquired marker so time spent queued for a host
     build slot is not billed against the job."""
     timeout_s = 1800.0
-    cmd = list(JOB_KIND_COMMANDS[kind])
+    cmd = job_command(kind, JOB_KIND_COMMANDS[kind], ws,
+                      project_id=state.get("project_id"),
+                      attempt_generation=state.get("attempt_generation"))
     if kind == "build":
         quality = _store().build_quality_for_user(state.get("user_id"))
         if quality:  # tier override (free tier -> draft); None = default
@@ -1922,6 +4551,8 @@ def _execute_claimed_job_local(ws: Path, state: dict, job_id: int, progress,
     # operator env override wins.
     env = {**os.environ}
     env.setdefault("KICRAFT_BUILD_MAX_WALL_S", f"{timeout_s * 0.9:.0f}")
+    if state.get("attempt_generation") is not None:
+        env["KICRAFT_ATTEMPT_GENERATION"] = str(state["attempt_generation"])
     proc = subprocess.Popen(
         cmd, cwd=str(ws), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         text=True, errors="replace", bufsize=1, start_new_session=True,
@@ -1947,10 +4578,16 @@ def _execute_claimed_job_local(ws: Path, state: dict, job_id: int, progress,
         if ACQUIRED_MARKER in text:
             wd["deadline"] = time.monotonic() + timeout_s
     rc = proc.wait()
+    from kicraft.layout_history_export import recover_terminated_capture
+    recover_terminated_capture(
+        _current_attempt_project_dir(ws, state.get("attempt_generation"), kind),
+        generation=state.get("attempt_generation"), build_rc=rc,
+    )
     if wd["killed"]:
         progress({"kind": "build_log", "text": "[build exceeded 30m, killed]"})
     _store().finish_build(job_id, rc=rc)
-    progress({"kind": "build_done", "ok": rc == 0})
+    progress({"kind": "build_done", "ok": rc == 0,
+              "review_required": rc == REVIEW_REQUIRED_RC})
     return rc
 
 
@@ -1966,7 +4603,6 @@ def _drive_build_queue(ws: Path, state: dict, progress, *,
     tails the job's log file into the live event stream. A worker death
     mid-build surfaces here as the row going back to 'queued' (the
     reaper requeues it), which this loop simply handles again."""
-    progress({"kind": "build_start"})
     store = _store()
     log_path = ws / ".kicraft" / "build.log"
     # The worker APPENDS to build.log, so start tailing at the current end
@@ -1979,7 +4615,13 @@ def _drive_build_queue(ws: Path, state: dict, progress, *,
         offset = 0
     job_id = store.enqueue_build(
         workspace=str(ws), project_id=state.get("project_id"),
-        user_id=state.get("user_id"), log_path=str(log_path), kind=kind)
+        user_id=state.get("user_id"), log_path=str(log_path), kind=kind,
+        attempt_generation=state.get("attempt_generation"))
+    # Announce the build WITH its job identity and log origin, so a reopened page
+    # can tail the right job and never attribute an earlier build's log lines to
+    # this attempt.
+    progress({"kind": "build_start", "job_id": job_id, "log_offset": offset,
+              **({"stage": "synthesize"} if kind == "build" else {})})
     _ACTIVE_JOBS.add(job_id)
     try:
         last_pos = None
@@ -1993,7 +4635,8 @@ def _drive_build_queue(ws: Path, state: dict, progress, *,
                 log_path, offset, tail_buf, progress)
             if job.status in ("done", "failed"):
                 rc = job.rc if job.rc is not None else 1
-                progress({"kind": "build_done", "ok": rc == 0})
+                progress({"kind": "build_done", "ok": rc == 0,
+                          "review_required": rc == REVIEW_REQUIRED_RC})
                 return rc
             if job.status == "queued":
                 ahead, depth, running = store.build_queue_position(job_id)
@@ -2016,6 +4659,29 @@ def _drive_build_queue(ws: Path, state: dict, progress, *,
         _ACTIVE_JOBS.discard(job_id)
 
 
+def _adopt_build_failure(state: dict, recovery: dict) -> bool:
+    """Bind the callback's terminal classification before reporting the failure."""
+    cause = recovery.get("cause")
+    if not isinstance(cause, dict) or not _activity.is_usb_diagnostic(cause.get("diagnostic")):
+        return False
+    cause = _activity.sanitize_activity_event(cause, workspace=state.get("ws"))
+    state.update(build_cause=cause, failure_kind=cause["kind"],
+                 retryable=cause["retryable"], retry_action=cause["retry_action"],
+                 pcb_ready=False, zip=None, ok=False)
+    return True
+
+
+def _track_project_worker(function):
+    @wraps(function)
+    def run(state, *args, **kwargs):
+        if not state.get("project_id"):
+            return function(state, *args, **kwargs)
+        with active_project_worker(_store().path):
+            return function(state, *args, **kwargs)
+    return run
+
+
+@_track_project_worker
 def _rerun_build_worker(state: dict, kind: str) -> None:
     """Re-run one deterministic job (kind='manual_route': route + promote a
     saved manual layout; kind='build': full LLM-free rebuild, e.g. after a
@@ -2031,41 +4697,90 @@ def _rerun_build_worker(state: dict, kind: str) -> None:
     ws = Path(state["ws"])
     pid = state.get("project_id")
     if pid:
-        # Reset the durable row to 'running' BEFORE going live: a rebuild can
-        # target a project whose durable status is still 'interrupted'/'failed'/
-        # 'ok' (from a prior reap or build), and once _LIVE_RUNS holds this run
-        # the projects page would otherwise paint that stale status with the
-        # live-green colour. Mirrors the answer/continue resume paths.
-        _store().update_project_status(pid, "running")
+        # The UI reserves the generation before starting this thread.
         _LIVE_RUNS[pid] = state
 
-    def progress(ev):
-        state["events"].append(ev)
-
     try:
-        rc = _drive_build_queue(ws, state, progress, kind=kind)
+        # The attempt (run id, fresh journal, reduced activity) starts INSIDE the
+        # protected scope, so a setup failure still reaches the terminal path.
+        run_id = _start_attempt(
+            state, mode="manual_route" if kind == "manual_route" else "build")
+
+        def progress(ev):
+            _record_progress_event(state, ev, run_id=run_id)
+
+        def _run_build() -> int:
+            return _drive_build_queue(ws, state, progress, kind=kind)
+
+        recovery = None
+        if kind == "build":
+            # A user-requested rebuild shares the same build-to-design policy as
+            # the initial design: the durable recovery budget lives in
+            # state.json, so this cannot reset it. A manual route is the user's
+            # explicit instruction and never triggers a design revision.
+            brief = state.get("brief") or ((read_state(ws).get("intent") or {}).get("goal") or "")
+
+            def _redrive(stages, instruction: str):
+                if not brief:
+                    return {"status": "failed", "failure_kind": "unattributable"}
+                rr = run_session(
+                    ws, brief, stages, instruction=instruction, progress=progress,
+                    run_id=run_id,
+                    auto_default_questions=state.get("auto_default_questions", True),
+                )
+                if rr.get("guard"):
+                    state["spend"] = _project_spend_usd(state.get("project_id"))
+                return rr
+
+            recovery = run_build_recovery(
+                ws, brief, _run_build, progress=progress, run_id=run_id,
+                auto_default_questions=state.get("auto_default_questions", True),
+                redrive=_redrive,
+            )
+        rc = recovery.get("rc") if recovery is not None else _run_build()
+        if recovery is not None:
+            state["build_recovery"] = {
+                "status": recovery.get("status"),
+                "attempts": recovery.get("attempts"),
+                "max_attempts": recovery.get("max_attempts"),
+                "failure_kind": recovery.get("failure_kind"),
+            }
+            if recovery.get("status") == "awaiting_input":
+                state["questions"] = recovery.get("questions") or []
+                state["awaiting_input"] = True
+                state["status"] = "awaiting_input"
+                state["ok"] = None
+                return
+            if _adopt_build_failure(state, recovery):
+                return
         # Surface whatever board the build left behind -- on a failed verify
         # the promote tail keeps the failed candidate, and inspecting it is
         # the whole point of showing failures.
-        pd = _discover_generated_dir(ws)
+        pd = _current_attempt_project_dir(ws, state["attempt_generation"], kind)
         if pd is not None:
             state["pcb_ready"] = (pd / f"{pd.name}.kicad_pcb").is_file()
+        if rc == REVIEW_REQUIRED_RC:
+            _adopt_review_outcome(state, ws, pd)
+            return
         if rc != 0:
             state["ok"] = False
             return
         state["failed"] = False  # a rescued project is failed no longer
-        state["zip"] = _zip_generated(ws)
+        state["zip"] = _zip_generated(ws, pd)
         state["ok"] = bool(state["zip"])
     except Exception as e:  # surface, never crash the UI thread
-        progress({"kind": "build_log", "text": f"error: {e}"})
+        _record_run_error(state, e)
         state["ok"] = False
     finally:
-        if not state.get("ok"):
+        if state.get("status") not in ("awaiting_input", "review_required") and not state.get("ok"):
             # A failed (re)build has no valid package: drop any stale zip so
             # the persisted row offers no download that mismatches the board.
+            # A PARKED rebuild is not a failure: it waits for the user's answer,
+            # so it keeps its accepted state and files no failure report.
             state["zip"] = None
             state["failed"] = True
-            _file_failure_report(state)
+            _file_failure_report(state)  # filed before the terminal event
+        _finish_attempt(state)
         _persist_project(state)
         state["done"] = True
         state["running"] = False
@@ -2095,7 +4810,16 @@ def _ensure_workspace(state: dict) -> Path | None:
     return pd
 
 
-def _run_design(state: dict, stages, answers=None) -> None:
+class _AwaitingInputDuringLifecycle(Exception):
+    """Stop an advisory lifecycle when its re-drive needs a user answer."""
+
+    def __init__(self, result: dict) -> None:
+        super().__init__("The wiring re-drive is awaiting user input.")
+        self.result = result
+
+
+@_track_project_worker
+def _run_design(state: dict, stages, answers=None, *, mode: str = "design") -> None:
     """Drive `stages` for this page's session, streaming progress into `state`,
     then (on success) run the deterministic build. Shared by the initial design,
     resume/continue, and answering a parked question.
@@ -2112,27 +4836,34 @@ def _run_design(state: dict, stages, answers=None) -> None:
     pid = state.get("project_id")
     if pid:
         _LIVE_RUNS[pid] = state
-    # Stamp every model call of this run with a stable id so the spend ledger can
-    # attribute cost per run/stage (see kicraft.cli.web_cost_report).
-    run_id = f"p{state.get('project_id')}-{int(time.time())}"
-
-    # Core-components registry rows for the architecture/bom prompts, fetched
-    # fresh each run so admin edits apply to reruns. Registry trouble must never
-    # block a design run; it degrades to "no defaults block".
-    core_defaults = None
-    if Settings.from_env().enable_core_defaults:
-        try:
-            core_defaults = _store().list_core_components(include_disabled=False)
-        except Exception:
-            core_defaults = None
-
-    def progress(ev):
-        state["events"].append(ev)
 
     try:
-        res = run_session(ws, state.get("brief", ""), stages, answers=answers,
-                          progress=progress, run_id=run_id,
-                          core_defaults=core_defaults)
+        # Mint this attempt inside the protected scope: a configuration/session
+        # setup failure must still reach the terminal path (a run_finished event
+        # plus a persisted row), not strand the project at 'running' forever.
+        # The run id also stamps every model call so the spend ledger can
+        # attribute cost per run/stage (see kicraft.cli.web_cost_report).
+        run_id = _start_attempt(state, mode=mode)
+
+        # Core-components registry rows for the architecture/bom prompts, fetched
+        # fresh each run so admin edits apply to reruns. Registry trouble must never
+        # block a design run; it degrades to "no defaults block".
+        core_defaults = None
+        if Settings.from_env().enable_core_defaults:
+            try:
+                core_defaults = _store().list_core_components(include_disabled=False)
+            except Exception:
+                core_defaults = None
+
+        def progress(ev):
+            _record_progress_event(state, ev, run_id=run_id)
+
+        auto_default_questions = state.get("auto_default_questions", True)
+        res = run_session(
+            ws, state.get("brief", ""), stages, answers=answers,
+            progress=progress, run_id=run_id, core_defaults=core_defaults,
+            auto_default_questions=auto_default_questions,
+        )
         if res.get("guard"):
             state["spend"] = _project_spend_usd(state.get("project_id"))
 
@@ -2143,9 +4874,57 @@ def _run_design(state: dict, stages, answers=None) -> None:
         # concrete shortfall so the parts get added and wiring re-checks, then
         # adopt that outcome. Budgeted (BOM_RECONCILE_MAX_PASSES, with a
         # no-change cutoff) so it can never run away on cost while real deficit
-        # CHAINS still resolve (fix-plan N3); if it still can't resolve, the
-        # user is asked as a last resort. Shared with the self-eval driver
-        # (kicraft.server.session).
+        # CHAINS still resolve (fix-plan N3); an exhausted internal deficit is an
+        # honest design failure, never a question for the user. Shared with the
+        # self-eval driver (kicraft.server.session).
+
+        def _adopt_awaiting_input(result: dict) -> None:
+            """Park with the same durable/live fields as the initial session."""
+            state["status"] = "awaiting_input"
+            state["awaiting_input"] = True
+            state["questions"] = result.get("questions") or []
+            state["ok"] = None
+
+        def _bom_reconcile_exhausted(result: dict) -> dict:
+            """Turn an internal exhausted BOM repair into an honest failure."""
+            deficits = bom_reconcile_deficits(result)
+            error = "\n".join(
+                str(question.get("text") or "").strip()
+                for question in deficits
+                if str(question.get("text") or "").strip()
+            ) or "BOM reconciliation exhausted before the wiring deficit was resolved."
+            stage = result.get("last_stage") or "wiring"
+            state_path = ws / ".kicraft" / "state.json"
+            try:
+                from .stage_state_io import stamp_stage_status
+
+                stamp_stage_status(
+                    state_path, stage, False, error=error,
+                    failure_kind="bom_reconcile_exhausted",
+                )
+                saved = json.loads(state_path.read_text(encoding="utf-8"))
+                saved["open_questions"] = []
+                atomic_write_text(state_path, json.dumps(saved, indent=2) + "\n")
+            except (OSError, json.JSONDecodeError):
+                pass
+            progress(
+                {
+                    "kind": "stage_done",
+                    "stage": stage,
+                    "ok": False,
+                    "failure_kind": "bom_reconcile_exhausted",
+                    "errors": [error],
+                }
+            )
+            state["error"] = error
+            return {
+                **result,
+                "status": "failed",
+                "questions": [],
+                "failure_kind": "bom_reconcile_exhausted",
+                "error": error,
+            }
+
         _bom_passes = int(state.get("bom_reconcile_passes") or 0)
         while (res.get("status") == "awaiting_input"
                and bom_reconcile_deficits(res)):
@@ -2154,55 +4933,61 @@ def _run_design(state: dict, stages, answers=None) -> None:
                 ws, state.get("brief", ""), res, progress=progress,
                 run_id=run_id, core_defaults=core_defaults,
                 reconcile_passes=_bom_passes,
+                auto_default_questions=auto_default_questions,
             )
-            if _bom_passes == _prev:
-                break  # budget exhausted -> the park surfaces to the user
-            state["bom_reconcile_passes"] = _bom_passes
             if res.get("guard"):
                 state["spend"] = _project_spend_usd(state.get("project_id"))
+            if _bom_passes == _prev:
+                if res.get("status") == "awaiting_input" and bom_reconcile_deficits(res):
+                    res = _bom_reconcile_exhausted(res)
+                break
+            state["bom_reconcile_passes"] = _bom_passes
 
         if res["status"] == "awaiting_input":
             # Park: the run is saved as awaiting_input and the question surfaces in
             # the UI; the user can answer now or reopen the project later.
-            state["status"] = "awaiting_input"
-            state["awaiting_input"] = True
-            state["questions"] = res.get("questions") or []
-            state["ok"] = None
+            _adopt_awaiting_input(res)
             return
 
         state["awaiting_input"] = False
         state["questions"] = []
         if res["status"] != "ok":
+            state["failure_kind"] = res.get("failure_kind")
+            state["retryable"] = bool(res.get("retryable"))
+            state["retry_action"] = res.get("retry_action")
             state["ok"] = False
             return
-        # R3: LLM electrical review post-wiring, BEFORE the build. The review
-        # needs only intent+bom+netlist (all present at wiring commit). It
-        # deliberately ignores routed geometry. A corroborated blocker gets
-        # ONE wiring re-drive (mirroring the ERC-recovery pattern below),
-        # then proceeds; a second blocker surfaces in the persisted findings.
-        # run_post_wiring_review owns the lifecycle: stage events + build_log
-        # lines for the GUI tab, durable persistence for reopen.
+        # Advisory post-wiring review/repair and silkscreen authoring run through
+        # the same lifecycle as batch self-evaluation. They intentionally remain
+        # fail-soft: neither a review nor a cosmetic plan can fulfill a delivery.
+        pending_post_wiring_result: dict | None = None
         try:
-            from kicraft.design.cli_app import run_post_wiring_review
+            from kicraft.design.cli_app import run_post_wiring_lifecycle
 
-            def _rewire(instr: str) -> None:
-                rr = run_session(ws, state.get("brief", ""), ["wiring"],
-                                 instruction=instr, progress=progress,
-                                 run_id=run_id)
+            def _rewire(instr: str, stages=None) -> None:
+                nonlocal pending_post_wiring_result
+                stage_list = list(stages or ["wiring"])
+                if stage_list and stage_list[0] != "wiring":
+                    # A review-directed change above wiring invalidates its
+                    # dependent wiring data; rebuild it from the new choice.
+                    try:
+                        null_downstream(ws, stage_list[0])
+                    except RuntimeError:
+                        pass
+                rr = run_session(
+                    ws,
+                    state.get("brief", ""),
+                    stage_list,
+                    instruction=instr,
+                    progress=progress,
+                    run_id=run_id,
+                    auto_default_questions=auto_default_questions,
+                )
                 if rr.get("guard"):
                     state["spend"] = _project_spend_usd(state.get("project_id"))
-
-            run_post_wiring_review(ws / ".kicraft" / "state.json", ws,
-                                   progress, _rewire)
-        except Exception:  # noqa: BLE001
-            pass  # fail-soft: review must never block a sound build
-
-        # Author the silkscreen content plan (LLM authors WHAT the board
-        # says; the build tail decides WHERE — or drops it honestly). Runs
-        # here because the build worker is a no-LLM process: the plan is
-        # committed to state.silk_plan and consumed deterministically.
-        try:
-            from kicraft.design.cli_app import run_silk_plan_authoring
+                if rr.get("status") == "awaiting_input":
+                    pending_post_wiring_result = rr
+                    raise _AwaitingInputDuringLifecycle(rr)
 
             board_code = None
             if pid:
@@ -2211,17 +4996,29 @@ def _run_design(state: dict, stages, answers=None) -> None:
                     board_code = getattr(proj, "board_code", None)
                 except Exception:  # noqa: BLE001
                     board_code = None
-            run_silk_plan_authoring(ws / ".kicraft" / "state.json", ws,
-                                    progress, board_code=board_code)
+            state["post_wiring_lifecycle"] = run_post_wiring_lifecycle(
+                ws / ".kicraft" / "state.json",
+                ws,
+                progress,
+                _rewire,
+                board_code=board_code,
+                run_id=run_id,
+                execution_mode="web",
+            )
+        except _AwaitingInputDuringLifecycle as pause:
+            pending_post_wiring_result = pause.result
         except Exception:  # noqa: BLE001
-            pass  # fail-soft: silk is cosmetic, never blocks a build
+            pass  # advisory lifecycle must never block a sound build
+        if pending_post_wiring_result is not None:
+            _adopt_awaiting_input(pending_post_wiring_result)
+            return
 
         # Deterministic (zero-LLM) build: synthesize -> place -> route -> verify ->
         # fab. `build` re-runs synthesize first, so the schematic appears as soon
         # as that step writes the sheets.
         stem = _read_project_stem(ws)
         if stem:
-            project_dir = ws / "generated" / stem
+            project_dir = ws / "generated" / f"attempt-{state['attempt_generation']}" / stem
             state["stem"] = stem
             state["project_dir"] = str(project_dir)
             state["token"] = _register_project_dir(project_dir)
@@ -2229,45 +5026,68 @@ def _run_design(state: dict, stages, answers=None) -> None:
         def _run_build() -> int:
             return _drive_build_queue(ws, state, progress)
 
-        rc = _run_build()
-        # Bounded ERC recovery: build fails (exit 5) at the §9.12 ERC gate when the
-        # wiring slot leaves a real electrical error. Feed the concrete ERC errors
-        # back into ONE wiring re-drive, then rebuild once. Capped at a single pass
-        # (a flag, not a loop) so recovery can never run away on cost.
-        if rc != 0 and not state.get("erc_recovered"):
-            offenders = _erc_offenders(ws)
-            if offenders:
-                state["erc_recovered"] = True
-                progress({"kind": "build_log",
-                          "text": f"[erc-recover] {len(offenders)} ERC error(s); "
-                                  "re-driving wiring once to fix them"})
-                instr = ("The synthesized board failed KiCad ERC with the errors below. "
-                         "Adjust connections / no_connect_pins to resolve them, keeping "
-                         "every other net consistent:\n- " + "\n- ".join(offenders[:20]))
-                rr = run_session(ws, state.get("brief", ""), ["wiring"],
-                                 instruction=instr, progress=progress, run_id=run_id)
-                if rr.get("guard"):
-                    state["spend"] = _project_spend_usd(state.get("project_id"))
-                if rr.get("status") == "ok":
-                    rc = _run_build()
+        def _redrive(stages, instruction: str):
+            """Session owns the revision; the worker only returns build evidence."""
+            rr = run_session(
+                ws, state.get("brief", ""), stages,
+                instruction=instruction, progress=progress, run_id=run_id,
+                auto_default_questions=auto_default_questions,
+            )
+            if rr.get("guard"):
+                state["spend"] = _project_spend_usd(state.get("project_id"))
+            return rr
+
+        # Shared build-to-design recovery (web / headless / self-eval parity):
+        # the deterministic build worker returns the exit code and durable
+        # evidence; this session owner selects the smallest owning choice and
+        # re-drives it under the run's existing spend/time ceilings. The
+        # per-project budget is durable, so a rebuild/re-entry cannot reset it.
+        recovery = run_build_recovery(
+            ws, state.get("brief", ""), _run_build,
+            progress=progress, run_id=run_id,
+            auto_default_questions=auto_default_questions,
+            redrive=_redrive,
+        )
+        state["build_recovery"] = {
+            "status": recovery.get("status"),
+            "attempts": recovery.get("attempts"),
+            "max_attempts": recovery.get("max_attempts"),
+            "failure_kind": recovery.get("failure_kind"),
+        }
+        if recovery.get("status") == "awaiting_input":
+            _adopt_awaiting_input(
+                {"status": "awaiting_input", "questions": recovery.get("questions") or []}
+            )
+            return
+        if _adopt_build_failure(state, recovery):
+            return
+        rc = recovery.get("rc")
         # Surface whatever board the build left behind: on a failed verify the
         # promote tail keeps the failed candidate so it can be inspected.
-        pd = _discover_generated_dir(ws)
+        pd = _current_attempt_project_dir(ws, state["attempt_generation"], "build")
         if pd is not None:
             state["pcb_ready"] = (pd / f"{pd.name}.kicad_pcb").is_file()
+        if rc == REVIEW_REQUIRED_RC:
+            _adopt_review_outcome(state, ws, pd)
+            return
         if rc != 0:
+            state["failure_kind"] = recovery.get("failure_kind") or state.get("failure_kind")
             state["ok"] = False
             return
 
-        state["zip"] = _zip_generated(ws)
+        state["zip"] = _zip_generated(ws, pd)
         state["ok"] = bool(state["zip"])
     except Exception as e:  # surface, never crash the UI thread
-        progress({"kind": "build_log", "text": f"error: {e}"})
+        _record_run_error(state, e)
         state["ok"] = False
     finally:
-        _persist_project(state)
         if state.get("ok") is False:  # terminal failure (parked runs have ok=None)
+            # Filed BEFORE the terminal event: its report id rides along on
+            # run_finished, and a persistence/support hiccup can never replace the
+            # pipeline's own cause (each step is independently best-effort).
             _file_failure_report(state)
+        _finish_attempt(state)
+        _persist_project(state)
         state["done"] = True
         state["running"] = False
         # Terminal runs leave the live registry (their persisted project row,
@@ -2277,6 +5097,32 @@ def _run_design(state: dict, stages, answers=None) -> None:
         if (pid and state.get("status") != "awaiting_input"
                 and _LIVE_RUNS.get(pid) is state):
             _LIVE_RUNS.pop(pid, None)
+
+
+def _record_run_error(state: dict, exc: BaseException) -> None:
+    """The terminal technical record for an unexpected exception.
+
+    Persisted as its classification plus the exception TYPE and one bounded,
+    sanitized line -- a provider exception's text can carry a response body or
+    request headers, which are not a public summary."""
+    state["build_cause"] = None
+    state["failure_kind"] = state.get("failure_kind") or "unexpected_error"
+    _record_progress_event(state, {
+        "kind": "run_error",
+        "stage": _attempt_stage(state),
+        "failure_kind": state.get("failure_kind"),
+        "exception_type": type(exc).__name__,
+        "message": _run_error_message(exc),
+        "retryable": bool(state.get("retryable")),
+        "retry_action": state.get("retry_action"),
+    })
+
+
+def _run_error_message(exc: BaseException) -> str:
+    text = " ".join(str(exc).split())
+    if not text:
+        return type(exc).__name__
+    return f"{type(exc).__name__}: {text[:400]}"
 
 
 def _design_worker(brief: str, state: dict) -> None:
@@ -2416,7 +5262,21 @@ def open_eval_dialog(project_dir, title: str) -> None:
             _render_scorecard(body, holder["report"])
 
     tmr = ui.timer(0.3, tick)
-    threading.Thread(target=worker, daemon=True).start()
+    if sys.platform == "linux":
+        from .deployment_idle import DeploymentActivity
+
+        try:
+            DeploymentActivity(_store().path).start_evaluation(worker)
+        except ProductionDraining as exc:
+            tmr.active = False
+            ui.notify(str(exc), color="warning")
+            return
+        except BlockingIOError:
+            tmr.active = False
+            ui.notify("Evaluation cannot start during a production restart.", color="warning")
+            return
+    else:
+        threading.Thread(target=worker, daemon=True).start()
     dlg.open()
 
 
@@ -2468,6 +5328,11 @@ def privacy_page():
 def login_page(prompt: str = ""):
     ui.dark_mode().enable()
     ui.query("body").style("background:var(--kc-bg)")
+    # The request peer is available at page load, not in the websocket callback.
+    try:
+        login_ip = _client_ip(app.get_request())
+    except Exception:
+        login_ip = ""
     with ui.card().classes("absolute-center w-96") \
             .style("background:var(--kc-surface);border:1px solid var(--kc-border)"):
         ui.label("KiCraft").classes("text-2xl font-bold text-white")
@@ -2476,7 +5341,8 @@ def login_page(prompt: str = ""):
         pw = ui.input("Password", password=True, password_toggle_button=True).classes("w-full")
 
         def submit():
-            user = _store().authenticate(email.value or "", pw.value or "")
+            user = _store().authenticate(email.value or "", pw.value or "",
+                                         client_ip=login_ip)
             if user:
                 app.storage.user["user_id"] = user.id
                 app.storage.user["email"] = user.email
@@ -2572,16 +5438,12 @@ def signup_page(prompt: str = ""):
             try:
                 user = store.create_user(
                     email.value or "", pw.value or "",
-                    tier=grant["tier"] if grant else DEFAULT_TIER,
-                    tier_expires_at=grant_expiry(grant["duration_days"]) if grant
-                    else None,
+                    invite_code=code_str if grant else None,
                     accepted_terms_version=LEGAL_VERSION,
                     allow_training=bool(allow_training.value))
             except ValueError as e:
                 ui.notify(str(e), color="negative")
                 return
-            if grant:  # only a real signup consumes one of the code's uses
-                store.record_invite_use(grant["id"])
             # Mint + send the verification link. The user is auto-logged-in but
             # unverified, so the Design button stays disabled until they click.
             token = store.create_verification_token(user.id)
@@ -2946,9 +5808,10 @@ def profile_page():
                          "community browser from your projects page.") \
                     .classes("text-xs").style("color:#94a3b8")
             else:
-                ui.label("Your completed projects are public and appear in the "
-                         "community browser. Upgrade to Pro to keep projects "
-                         "private.").classes("text-xs").style("color:#94a3b8")
+                ui.label("New completed projects are public in the community browser. "
+                         "Projects made private before a downgrade remain private. "
+                         "Upgrade to Pro to change visibility.") \
+                    .classes("text-xs").style("color:#94a3b8")
             with ui.row().classes("items-center gap-2 mt-1"):
                 ui.button("Manage your projects", icon="folder",
                           on_click=lambda: ui.navigate.to("/projects")) \
@@ -3013,7 +5876,7 @@ def projects_page():
         rows_box = ui.column().classes("w-full gap-2")
 
         # One reusable confirm dialog, built once OUTSIDE the rebuildable rows so a
-        # render_rows() refresh never deletes it mid-handler. A row's Delete button
+        # row refresh never deletes it mid-handler. A row's Delete button
         # parks its target here, then opens it.
         del_target = {"pid": None, "stem": None}
         with ui.dialog() as del_dialog, ui.card().classes("gap-2") \
@@ -3031,7 +5894,7 @@ def projects_page():
                     .mark("confirm-delete")
 
         def _ask_delete(p):
-            del_target.update(pid=p.id, stem=p.project_stem or f"project {p.id}")
+            del_target.update(pid=p.id, stem=_project_display_name(p))
             del_msg.text = f'"{del_target["stem"]}" will be deleted.'
             del_dialog.open()
 
@@ -3063,111 +5926,292 @@ def projects_page():
             # Notify + refresh BEFORE closing the dialog: closing first drops the
             # slot ui.notify resolves through, so the toast is lost (and the list
             # never repaints). The clicked button lives in the dialog, not in
-            # rows_box, so render_rows() does not delete it.
+            # rows_box, so the refresh does not delete it.
             ui.notify(f'Deleted "{del_target["stem"]}".', color="positive")
-            render_rows()
+            _refresh_rows(force=True)
             del_dialog.close()
 
-        def render_rows():
-            rows_box.clear()
-            with rows_box:
-                # Self-eval runs are NOT user projects -- they live on their own
-                # page (/admin/self-eval), browsable to full depth there, and never
-                # in a board list. Defensively drop any stray EV- row so a leftover
-                # from before the decoupling never resurfaces here.
-                shown = [p for p in _store().list_projects(user.id)
-                         if not (p.board_code or "").startswith("EV-")]
-                if not shown:
-                    ui.label("No projects yet. Describe a board in the workspace "
-                             "to begin.").classes("text-sm").style("color:#64748b")
-                    return
-                for p in shown:
-                    _render_row(p)
+        # Each row is built ONCE and then updated in place, so a 2 s poll cannot
+        # steal focus, collapse a disclosure, or reset a switch. A row is rebuilt
+        # only when its action set changes (a new button would otherwise land
+        # under the cursor), and the roster is rebuilt only when projects are
+        # added or removed -- never merely to reorder.
+        rows: dict[int, dict] = {}
+        row_order: list[int] = []
 
-        def _render_row(p):
-            live = _LIVE_RUNS.get(p.id)
+        def _roster() -> list:
+            # Self-eval runs are NOT user projects -- they live on their own page
+            # (/admin/self-eval), browsable to full depth there, and never in a
+            # board list. Defensively drop any stray EV- row so a leftover from
+            # before the decoupling never resurfaces here.
+            return [p for p in _store().list_projects(user.id)
+                    if not (p.board_code or "").startswith("EV-")]
+
+        def _actions_sig(p, pres, live) -> tuple:
+            return (
+                pres["action"], pres["download_ready"], pres["status"], pres.get("review_zip"),
+                pres["zip_path"], p.attempt_generation,
+                bool(p.dir_path or live is not None), bool(p.brief),
+                live is None, bool(p.dir_path) and is_admin(user),
+            )
+
+        def _build_row(p, pres, live) -> dict:
+            handles: dict = {}
             with ui.card().classes("w-full gap-2") \
-                    .style("background:var(--kc-surface);border:1px solid var(--kc-border)"):
+                    .style("background:var(--kc-surface);"
+                           "border:1px solid var(--kc-border)"):
                 with ui.row().classes("w-full items-center gap-3"):
-                    ui.label(p.project_stem or "(building…)") \
-                        .classes("text-sm font-semibold").style("color:#e2e8f0")
-                    if p.board_code:
-                        ui.label(p.board_code).classes("text-xs font-mono") \
-                            .style("color:#64748b") \
-                            .tooltip("Board ID. Quote it when reporting an issue.")
-                    # A 'running' row with no live worker is a run the server lost
-                    # (restart/crash mid-run): say so instead of a phantom run.
-                    shown, is_live = _row_status_display(p.status, live)
-                    ui.label(shown).classes("text-xs").style(
-                        "color:#4ade80" if is_live else "color:#94a3b8")
-                    ui.label(p.created_at[:19].replace("T", " ")) \
-                        .classes("text-xs").style("color:#64748b")
+                    handles["title"] = ui.label().classes("text-sm font-semibold") \
+                        .style("color:#e2e8f0")
+                    handles["code"] = ui.label().classes("text-xs font-mono") \
+                        .style("color:#64748b") \
+                        .tooltip("Board ID. Quote it when reporting an issue.")
+                    with ui.row().classes("items-center gap-1"):
+                        handles["badge_icon"] = ui.icon("radio_button_unchecked").style("font-size:1rem")
+                        handles["badge"] = ui.label().classes("text-xs")
+                    handles["when"] = ui.label().classes("text-xs") \
+                        .style("color:#64748b")
                     ui.space()
-                    # Open deep-links into the workspace, which attaches to the
-                    # live run when there is one (see index()'s ?project= branch).
-                    if p.dir_path or live is not None:
-                        ui.button("Open", icon="folder_open",
-                                  on_click=lambda pp=p: ui.navigate.to(
-                                      f"/?project={pp.id}")) \
-                            .props("flat dense no-caps")
-                    # A lost ('interrupted', incl. the dynamic running+no-live
-                    # window) or failed run can be restarted in one click from its
-                    # saved brief: deep-link it into the composer (no run starts
-                    # until the user clicks Design, so no quota slot is spent here).
-                    if live is None and shown in ("interrupted", "failed") and p.brief:
-                        ui.button("Retry", icon="replay",
-                                  on_click=lambda pp=p: ui.navigate.to(
-                                      f"/?prompt={quote(pp.brief or '')}")) \
-                            .props("flat dense no-caps")
-                    if p.zip_path and Path(p.zip_path).is_file():
-                        ui.button("Download", icon="download",
-                                  on_click=lambda zp=p.zip_path: ui.download(zp)) \
-                            .props("flat dense no-caps")
-                    if p.dir_path and is_admin(user):
-                        ui.button("Evaluate", icon="fact_check",
-                                  on_click=lambda pp=p: open_eval_dialog(
-                                      pp.dir_path,
-                                      pp.project_stem or f"project {pp.id}")) \
-                            .props("flat dense no-caps").style("color:#a78bfa")
-                    # Delete is offered only for a project with no live worker, so
-                    # an in-flight run can't be purged from under itself; the
-                    # handler re-checks liveness + ownership before deleting.
-                    if live is None:
-                        ui.button("Delete", icon="delete",
-                                  on_click=lambda pp=p: _ask_delete(pp)) \
-                            .props("flat dense no-caps").style("color:#f87171") \
-                            .mark("row-delete")
-                # Visibility is only meaningful for a completed board -- the
-                # community browser lists status=='ok' only. Paid plans get a real
-                # toggle; free plans see the always-public note.
-                if p.status == "ok":
-                    with ui.row().classes("w-full items-center gap-2"):
-                        if can_private:
-                            sw = ui.switch("Public in the community",
-                                           value=p.is_public)
+                    handles["actions"] = ui.row().classes("items-center gap-1")
+                    handles["actions_sig"] = None
+                with ui.row().classes("w-full items-start gap-2 min-w-0"):
+                    handles["stage"] = ui.label().classes("text-xs shrink-0") \
+                        .style("color:#94a3b8")
+                    handles["headline"] = ui.label().classes("text-xs min-w-0") \
+                        .style("color:#e2e8f0")
+                handles["detail"] = ui.label().classes("text-xs min-w-0 w-full") \
+                    .style("color:#64748b;white-space:normal")
+                # What the evidence supports, next to the status: the list must not
+                # imply a fabrication-ready board from a status badge or a Download.
+                handles["assurance"] = ui.label().classes(
+                    "text-xs min-w-0 w-full font-semibold") \
+                    .style("white-space:normal")
+                handles["assurance"].set_visibility(False)
+                handles["issues"] = ui.row().classes("w-full items-center gap-2")
+                handles["issues_sig"] = None
+                # The community catalog lists completed fabrication builds and
+                # drafts. Paid plans can change visibility; free plans cannot.
+                handles["visibility"] = ui.column().classes("w-full gap-1")
+                handles["vis_sig"] = None
+            handles["key"] = None
+            return handles
 
-                            def _flip(e, pid=p.id):
-                                # Re-check tier server-side: a downgraded/forged
-                                # session must not move a project in the catalog.
-                                if not _can_make_private(_current_user()):
-                                    ui.notify("Only paid plans can change "
-                                              "visibility.", color="warning")
-                                    return
-                                _store().set_visibility(pid, bool(e.value))
-                                _store().reindex_search(pid)
-                                ui.notify(
-                                    "Now public in the community."
-                                    if e.value else "Now private.",
-                                    color="positive")
+        def _paint_row(handles, p, pres, live) -> None:
+            assurance = pres.get("assurance") or {}
+            key = (pres["title"], pres["status"], pres["stage"], pres["headline"],
+                   pres["detail"], pres["last_event_at"], pres["action"],
+                   pres["download_ready"], p.status, p.is_public, p.board_code,
+                   p.created_at, p.finished_at, _actions_sig(p, pres, live),
+                   json.dumps(pres["issues"], sort_keys=True),
+                   json.dumps(assurance, sort_keys=True))
+            if key == handles["key"]:
+                return  # nothing observable changed: leave the widgets alone
+            handles["key"] = key
 
-                            sw.on_value_change(_flip)
-                        else:
-                            ui.icon("public").classes("text-sm") \
-                                .style("color:#34d399")
-                            ui.label("Public in the community browser") \
-                                .classes("text-xs").style("color:#94a3b8")
+            icon, color, text = _status_badge(pres["status"])
+            badge = text
+            if pres["stage"] and pres["status"] in ("running", "retrying", "queued"):
+                badge = f"{text} · {_activity.stage_label(pres['stage'])}"
+            handles["title"].text = pres["title"]
+            handles["code"].text = p.board_code or ""
+            handles["code"].set_visibility(bool(p.board_code))
+            handles["badge_icon"].name = icon
+            handles["badge_icon"].style(f"color:{color}")
+            handles["badge"].text = badge
+            handles["badge"].style(f"color:{color}")
+            stamp = pres["last_event_at"] or p.finished_at or p.created_at
+            handles["when"].text = _relative_age(stamp)
+            handles["when"].tooltip(f"Last update {stamp}" if stamp else "")
+            handles["stage"].text = _activity.stage_label(pres["stage"])
+            handles["stage"].set_visibility(bool(pres["stage"]))
+            handles["headline"].text = pres["headline"]
+            detail = pres["detail"] if pres["detail"] != pres["headline"] else ""
+            handles["detail"].text = detail
+            handles["detail"].set_visibility(bool(detail))
 
-        render_rows()
+            # Assurance: shown whenever it qualifies the status/detail line, i.e.
+            # for every state except "work in flight / nothing to judge".
+            assurance = pres.get("assurance") or {}
+            if assurance.get("level") in (None, "working", "none"):
+                handles["assurance"].set_visibility(False)
+            else:
+                label = str(assurance.get("label") or "")
+                summary = str(assurance.get("summary") or "")
+                handles["assurance"].text = (f"{label} — {summary}" if label and summary
+                                             else label or summary)
+                handles["assurance"].style(
+                    f"color:{assurance.get('color') or '#94a3b8'}")
+                handles["assurance"].set_visibility(bool(label or summary))
+                detail_lines = [str(line) for line in
+                                [*(assurance.get("capability") or ()),
+                                 *(assurance.get("limitations") or ())]]
+                handles["assurance"].tooltip("\n".join(detail_lines))
+
+            sig = _actions_sig(p, pres, live)
+            if sig != handles["actions_sig"]:
+                handles["actions_sig"] = sig
+                handles["actions"].clear()
+                with handles["actions"]:
+                    _render_actions(p, pres, live)
+
+            issues = pres["issues"]
+            if handles["issues_sig"] != _issue_summary(issues):
+                handles["issues_sig"] = _issue_summary(issues)
+                handles["issues"].clear()
+                handles["issues"].set_visibility(bool(issues))
+                if issues:
+                    with handles["issues"]:
+                        worst = "error" if any(i["severity"] == "error" for i in issues) \
+                            else "warning"
+                        ui.icon("report_problem").style(
+                            f"color:{_SEVERITY_COLOR[worst]};font-size:1rem")
+                        ui.label(_issue_summary(issues)).classes("text-xs") \
+                            .style(f"color:{_SEVERITY_COLOR[worst]}") \
+                            .tooltip("\n".join(
+                                f"{i['severity']}: {i['message']}" for i in issues[:8]))
+
+            vis_sig = (p.status, p.is_public, can_private)
+            if vis_sig != handles["vis_sig"]:
+                handles["vis_sig"] = vis_sig
+                handles["visibility"].clear()
+                handles["visibility"].set_visibility(p.status in ("ok", "review_required"))
+                if p.status in ("ok", "review_required"):
+                    with handles["visibility"]:
+                        _render_visibility(p)
+
+        def _render_actions(p, pres, live) -> None:
+            # Open deep-links into the workspace, which attaches to the live run
+            # when there is one (see index()'s ?project= branch).
+            if p.dir_path or live is not None:
+                ui.button("Open", icon="folder_open",
+                          on_click=lambda pp=p: ui.navigate.to(
+                              f"/?project={pp.id}")) \
+                    .props("flat dense no-caps")
+            action = pres["action"]
+            if action == "answer":
+                ui.button("Answer questions", icon="help",
+                          on_click=lambda pp=p: ui.navigate.to(f"/?project={pp.id}")) \
+                    .props("flat dense no-caps").style("color:#a78bfa") \
+                    .tooltip("Open the design and answer its questions")
+            elif action == "continue":
+                ui.button("Continue design", icon="play_arrow",
+                          on_click=lambda pp=p: ui.navigate.to(f"/?project={pp.id}")) \
+                    .props("flat dense no-caps color=primary")
+            elif action == "rebuild":
+                ui.button("Rebuild board", icon="restart_alt",
+                          on_click=lambda pp=p: ui.navigate.to(f"/?project={pp.id}")) \
+                    .props("flat dense no-caps")
+            elif action == "support":
+                ui.button("Get help", icon="support_agent",
+                          on_click=lambda pp=p: ui.navigate.to(f"/?project={pp.id}")) \
+                    .props("flat dense no-caps")
+            elif action == "new_from_brief" and p.brief:
+                # No recoverable workspace: start over from the saved brief. No run
+                # starts until the user clicks Design, so no quota slot is spent.
+                ui.button("Start a new design from this brief", icon="replay",
+                          on_click=lambda pp=p: ui.navigate.to(
+                              f"/?prompt={quote(pp.brief or '')}")) \
+                    .props("flat dense no-caps")
+            if pres.get("review_zip"):
+                ui.button("Download editable draft source (.zip)", icon="download",
+                          on_click=lambda pid=p.id, gen=p.attempt_generation:
+                          _download_review_project(pid, gen)) \
+                    .props("flat dense no-caps") \
+                    .tooltip("Editable source only; not approved for fabrication.")
+            if pres["download_ready"] and pres["zip_path"]:
+                assurance = pres.get("assurance") or {}
+                btn = ui.button("Download", icon="download",
+                                on_click=lambda pid=p.id, gen=p.attempt_generation, zp=pres["zip_path"]:
+                                _download_current_fab(pid, gen, zp)) \
+                    .props("flat dense no-caps")
+                if assurance.get("level") == "verified":
+                    btn.tooltip("Download the package whose export was independently verified.")
+                else:
+                    btn.tooltip("Download the generated KiCad package. Independent fulfilment "
+                                "verification is not recorded for this export — review before "
+                                "fabrication.")
+            if p.dir_path and is_admin(user):
+                ui.button("Evaluate", icon="fact_check",
+                          on_click=lambda pp=p: open_eval_dialog(
+                              pp.dir_path, _project_display_name(pp))) \
+                    .props("flat dense no-caps").style("color:#a78bfa")
+            # Delete is offered only for a project with no live worker, so an
+            # in-flight run can't be purged from under itself; the handler
+            # re-checks liveness + ownership before deleting.
+            if live is None:
+                ui.button("Delete", icon="delete",
+                          on_click=lambda pp=p: _ask_delete(pp)) \
+                    .props("flat dense no-caps").style("color:#f87171") \
+                    .mark("row-delete")
+
+        def _render_visibility(p) -> None:
+            if can_private:
+                sw = ui.switch("Public in the community", value=p.is_public)
+
+                def _flip(e, pid=p.id):
+                    # A long-lived page can outlive a logout or a plan change.
+                    actor = _current_user()
+                    if not _can_make_private(actor):
+                        ui.notify("Only paid plans can change visibility.", color="warning")
+                        return
+                    if actor.id != user.id:
+                        ui.notify("This project is no longer available.", color="warning")
+                        return
+                    _store().set_visibility(pid, bool(e.value))
+                    _store().reindex_search(pid)
+                    ui.notify("Now public in the community." if e.value
+                              else "Now private.", color="positive")
+
+                sw.on_value_change(_flip)
+            else:
+                with ui.row().classes("items-center gap-1"):
+                    ui.icon("public" if p.is_public else "lock").classes("text-sm") \
+                        .style("color:#34d399" if p.is_public else "color:#94a3b8")
+                    ui.label("Public in the community browser" if p.is_public else
+                             "Private (retained after downgrade)") \
+                        .classes("text-xs").style("color:#94a3b8")
+
+        def _refresh_rows(*, force: bool = False) -> None:
+            """Repaint the list: one projects query + one build-job query per
+            refresh, disk reads cached by mtime, rows updated in place."""
+            shown = _roster()
+            jobs = {}
+            try:
+                jobs = _store().project_build_jobs(user.id)
+            except Exception:
+                jobs = {}
+            ids = [p.id for p in shown]
+            if force or ids != row_order or (rows and not shown):
+                rows_box.clear()
+                rows.clear()
+                row_order[:] = ids
+                with rows_box:
+                    if not shown:
+                        ui.label("No projects yet. Describe a board in the "
+                                 "workspace to begin.") \
+                            .classes("text-sm").style("color:#64748b")
+                        return
+                    for p in shown:
+                        live = _LIVE_RUNS.get(p.id)
+                        pres = _project_presentation(
+                            p, live=live, job=jobs.get(p.id),
+                            activity=(live or {}).get("activity"))
+                        handles = _build_row(p, pres, live)
+                        rows[p.id] = handles
+                        _paint_row(handles, p, pres, live)
+                return
+            for p in shown:
+                live = _LIVE_RUNS.get(p.id)
+                pres = _project_presentation(
+                    p, live=live, job=jobs.get(p.id),
+                    activity=(live or {}).get("activity"))
+                _paint_row(rows[p.id], p, pres, live)
+
+        _refresh_rows(force=True)
+        # Poll while the page is connected (the timer stops with the websocket), so
+        # a run that starts, queues, or finishes anywhere shows up here without a
+        # manual reload.
+        ui.timer(2.0, _refresh_rows)
 
 
 # --------------------------------------------------------------------------- #
@@ -3249,7 +6293,8 @@ def _render_pricing(user, error: str = "") -> None:
         '<a class="kc-nav-signin" href="/login">Sign in</a>'
         '<a class="kc-btn kc-btn-primary" href="/signup">Start building</a>')
     error_banner = ('<p class="kc-price-error">We could not start checkout. '
-                    'Nothing was charged; please try again.</p>') if error else ""
+                    'If you have a checkout in progress, complete it or contact '
+                    'billing support before trying again.</p>') if error else ""
 
     faq = "".join(
         f'<div class="kc-faq-item"><h3>{q}</h3><p>{a}</p></div>' for q, a in (
@@ -3413,7 +6458,7 @@ async def billing_success_page(session_id: str = ""):
 # is only ever minted for a project that passes _public_project_or_none.
 # --------------------------------------------------------------------------- #
 _QUALITY_CHIP = {
-    "fab_ready": ("Fab-ready", "#34d399"),
+    "fab_ready": ("Synthesis checks passed", "#34d399"),
     "erc_errors": ("Has ERC issues", "#fbbf24"),
     "unverified": ("Unverified", "#64748b"),
 }
@@ -3524,12 +6569,50 @@ def _public_project_or_none(project_id):
     except (TypeError, ValueError):
         return None
     p = _store().get_project(pid)
-    if p is None or p.status != "ok" or not p.is_public:
+    if p is None or p.status not in ("ok", "review_required") or not p.is_public:
         return None
     return p
 
 
+def _rebase_cloned_artifacts(src: Path, dst: Path) -> None:
+    """Point copied artifact paths at the clone, never back at the source."""
+    path = _state_path(dst)
+    if not path.is_file():
+        return
+    state = json.loads(path.read_text(encoding="utf-8"))
+    artifacts = state.get("artifacts")
+    if not isinstance(artifacts, dict):
+        return
+    source_root = src.resolve()
+
+    def rebase(value):
+        if value is None:
+            return None
+        candidate = Path(value)
+        candidate = candidate if candidate.is_absolute() else src / candidate
+        relative = candidate.resolve().relative_to(source_root)
+        copied = dst / relative
+        if not copied.exists():
+            raise ValueError("artifact was not included in the cloned project")
+        return str(copied)
+
+    for key in ("project_dir", "root_sch", "kicad_pro", "autoplacer_json",
+                "custom_footprint_dir", "routed_pcb", "fab_zip", "step_file",
+                "board_3d_png", "layout_history_manifest"):
+        if artifacts.get(key) is not None:
+            artifacts[key] = rebase(artifacts[key])
+    if artifacts.get("leaf_schs") is not None:
+        artifacts["leaf_schs"] = [rebase(value) for value in artifacts["leaf_schs"]]
+    atomic_write_text(path, json.dumps(state, indent=2) + "\n")
+
+
 def _clone_project(source, cloner, make_private: bool):
+    # Serialize in-process attempt starts and clone snapshots of the same board.
+    with _ATTEMPT_LOCK:
+        return _clone_project_locked(source, cloner, make_private)
+
+
+def _clone_project_locked(source, cloner, make_private: bool):
     """Copy a source project into ``cloner``'s account as a new, re-runnable project.
 
     The caller supplies the source visibility/completion gate. The public detail
@@ -3540,25 +6623,67 @@ def _clone_project(source, cloner, make_private: bool):
     tree keeps the `.kicraft/` + `generated/` layout so the clone opens + rebuilds in
     place. events.jsonl is NOT copied: the clone starts a fresh history."""
     store = _store()
-    if not store.can_design(cloner):
-        return None, "quota"
+    fresh_source = store.get_project(source.id)
+    if (fresh_source is None or fresh_source.status != "ok"
+            or (source.is_public and not fresh_source.is_public)
+            or _project_run_live({"project_id": source.id, "user_id": source.user_id})):
+        return None, "missing"
+    source = fresh_source
+    # The store reserves quota atomically after validating the source below.
     make_private = bool(make_private and _can_make_private(cloner))
     src = Path(source.dir_path) if source.dir_path else None
-    if src is None or not src.is_dir():
+    if src is None or src.is_symlink() or not src.is_dir():
         return None, "missing"
-    pid = store.create_project(cloner.id, source.brief or "", is_public=not make_private)
+    try:
+        pid = store.create_project(cloner.id, source.brief or "", is_public=not make_private,
+                                   auto_default_questions=source.auto_default_questions)
+    except ProductionDraining:
+        return None, "draining"
+    if pid is None:
+        return None, "quota"
     dst = store.projects_dir / str(cloner.id) / str(pid)
     zip_path = None
     try:
+        # Copy only the selected project, not historical generations, and never
+        # follow or retain symlinked evidence.
+        current = _discover_generated_dir(src)
+        if current is None:
+            saved = _load_persisted_state(src)
+            if not isinstance(saved, dict) or saved.get("artifacts") is not None:
+                raise ValueError("source has no current project")
+        relative = current.relative_to(src) if current is not None else None
+        ancestors = ([src.joinpath(*relative.parts[:i])
+                      for i in range(1, len(relative.parts) + 1)]
+                     if relative is not None else [])
+        for candidate in (src / ".kicraft", src / "brief.txt",
+                          src / "kicraft_project.zip", *ancestors):
+            if candidate.is_symlink():
+                raise ValueError("source contains a symlink")
+        for tree in (src / ".kicraft", current):
+            if tree is not None and tree.is_dir() and any(p.is_symlink() for p in tree.rglob("*")):
+                raise ValueError("source contains a symlink")
         dst.mkdir(parents=True, exist_ok=True)
         if (src / "brief.txt").is_file():
             shutil.copy2(src / "brief.txt", dst / "brief.txt")
-        for sub in (".kicraft", "generated"):
-            if (src / sub).is_dir():
-                shutil.copytree(src / sub, dst / sub, dirs_exist_ok=True)
-        if (src / "kicraft_project.zip").is_file():
+        trees = [(src / ".kicraft", dst / ".kicraft")]
+        if current is not None:
+            trees.append((current, dst / relative))
+        for tree, target in trees:
+            if tree.is_dir():
+                shutil.copytree(tree, target, dirs_exist_ok=True, symlinks=True)
+                if any(p.is_symlink() for p in target.rglob("*")):
+                    raise ValueError("source changed to contain a symlink")
+        _rebase_cloned_artifacts(src, dst)
+        if (current is not None and source.zip_path
+                and Path(source.zip_path).resolve() == (src / "kicraft_project.zip").resolve()
+                and (src / "kicraft_project.zip").is_file()):
             zip_path = str(dst / "kicraft_project.zip")
             shutil.copy2(src / "kicraft_project.zip", zip_path)
+        after = store.get_project(source.id)
+        if (after is None or after.status != "ok"
+                or after.attempt_generation != source.attempt_generation
+                or (source.is_public and not after.is_public)):
+            raise ValueError("source changed during clone")
     except Exception:
         shutil.rmtree(dst, ignore_errors=True)
         try:
@@ -3581,8 +6706,10 @@ def _clone_project(source, cloner, make_private: bool):
 
 def _project_card(r: dict) -> None:
     """One browse-grid card for a public project dict (from list_public_projects)."""
-    stem = r.get("project_stem") or "Untitled board"
-    thumb = _board_thumb_url(r.get("dir_path"), r.get("project_stem"))
+    stem = _project_display_name(r)
+    is_draft = r.get("status") == "review_required"
+    # Do not mint a preview capability for an unchecked (possibly stale) draft.
+    thumb = None if is_draft else _board_thumb_url(r.get("dir_path"), r.get("project_stem"))
     card = ui.card().classes("w-72 gap-1 cursor-pointer") \
         .style("background:var(--kc-surface);border:1px solid var(--kc-border)")
     with card:
@@ -3596,6 +6723,9 @@ def _project_card(r: dict) -> None:
         with ui.row().classes("w-full items-center justify-between gap-1"):
             ui.label(stem).classes("text-base font-semibold text-white")
             _quality_chip(r.get("quality"))
+        if is_draft:
+            ui.label("Draft — not approved for fabrication").classes("text-xs") \
+                .style("color:#eab308")
         with ui.row().classes("items-center gap-3"):
             _stat_icon("visibility", r.get("view_count"))
             _stat_icon("content_copy", r.get("clone_count"))
@@ -3651,7 +6781,7 @@ def browse_page():
                 {"popularity": "Popular", "new": "New", "clones": "Most clones"},
                 value="popularity").props("dense no-caps")
             badge_toggle = ui.toggle(
-                {"all": "All", "fab_ready": "Fab-ready", "erc_errors": "Has ERC issues"},
+                {"all": "All", "fab_ready": "Synthesis checks passed", "erc_errors": "Has ERC issues"},
                 value="all").props("dense no-caps")
         count_label = ui.label().classes("text-xs").style("color:#64748b")
         grid = ui.row().classes("w-full flex-wrap gap-4")
@@ -3721,7 +6851,6 @@ def public_project_page(project_id: str):
 
     ui.dark_mode().enable()
     ui.query("body").style("background:var(--kc-bg)")
-    kicanvas_head()
     _mobile_head()
 
     with ui.header().classes("items-center justify-between") \
@@ -3755,14 +6884,22 @@ def public_project_page(project_id: str):
         viewed.append(p.id)
         app.storage.user["viewed_projects"] = viewed
 
-    gen = _persisted_generated_dir(p.dir_path, p.project_stem)
+    is_draft = p.status == "review_required"
+    current_draft = _project_presentation(p)["review_zip"] if is_draft else None
+    # Directory capabilities are not revoked on privacy changes. Do not issue
+    # one from the public listing for a draft's owner-only editable sources.
+    gen = None if is_draft else _persisted_generated_dir(p.dir_path, p.project_stem)
     token = _register_project_dir(gen) if gen else None
 
     with ui.column().classes("w-full mx-auto p-4 gap-3").style("max-width:1200px"):
         with ui.row().classes("w-full items-center justify-between gap-2"):
-            ui.label(p.project_stem or "Untitled board") \
+            ui.label(_project_display_name(p)) \
                 .classes("text-2xl font-bold text-white")
             _quality_chip(p.quality)
+        if is_draft:
+            ui.label("Draft ready — USB fabrication confirmation needed" if current_draft else
+                     "Saved draft unavailable — not approved for fabrication") \
+                .classes("text-sm").style("color:#eab308")
         if (p.brief or "").strip():
             ui.label(p.brief).classes("text-sm").style("color:#94a3b8")
 
@@ -3785,7 +6922,8 @@ def public_project_page(project_id: str):
             like_btn = ui.button(on_click=_on_like) \
                 .props("flat dense no-caps color=white").classes("text-xs")
             _refresh_like()
-            _clone_button(p, user)
+            if p.status == "ok":
+                _clone_button(p, user)
             ui.label("Community project").classes("text-xs").style("color:#64748b")
 
         if gen and token:
@@ -3800,6 +6938,9 @@ def public_project_page(project_id: str):
                         .style("background:var(--kc-surface);border:1px solid var(--kc-border)"):
                     ui.label("Board").classes("text-xs font-medium").style("color:#94a3b8")
                     KiCanvasView([KiCanvasSource(board[0], board[1])], height="h-[520px]")
+        elif current_draft:
+            ui.label("Editable sources are available only to the project owner.") \
+                .classes("text-sm").style("color:#64748b")
         else:
             ui.label("This project's files aren't available to preview.") \
                 .classes("text-sm").style("color:#64748b")
@@ -3813,6 +6954,9 @@ def _clone_button(source, user) -> None:
     _clone_project, so the dialog is convenience, not the security boundary."""
     def do_clone(make_private):
         pid, err = _clone_project(source, user, make_private)
+        if err == "draining":
+            ui.notify(str(ProductionDraining()), color="warning")
+            return
         if err == "quota":
             ui.notify("You've used your design quota for this period. "
                       "See /pricing to upgrade.",
@@ -3872,6 +7016,11 @@ def _render_bom_table(state) -> None:
                 ui.label(str(prt.get("mpn") or prt.get("sourcing_note") or "")) \
                     .classes("flex-grow font-mono").style("color:#94a3b8")
                 ui.label(str(prt.get("sheet") or "")).style("width:120px;color:#64748b")
+            for accessory in prt.get("accessories") or ():
+                ui.label(
+                    f"Hand-fit for {prt.get('ref')}: {accessory.get('quantity')} × "
+                    f"{accessory.get('mpn')} ({accessory.get('lcsc')})"
+                ).classes("text-xs pl-4").style("color:#94a3b8")
 
 
 @ui.page("/samples")
@@ -3889,7 +7038,6 @@ def samples_page():
 
     ui.dark_mode().enable()
     ui.query("body").style("background:var(--kc-bg)")
-    kicanvas_head()
     _mobile_head()
     if any(s.has_3d() for s in available_samples()):
         # <model-viewer> (Google @google/model-viewer 4.0.0, BSD-3) — self-hosted
@@ -3968,7 +7116,7 @@ def sample_detail_page(sample_id: str):
 
     The files are prebuilt static assets, so logged-out visitors can inspect the
     3D model, schematic, and routed board without starting a model run. The CTA
-    still sends visitors through signup before creating their own design.
+    sends signed-in users to the workspace and visitors through signup.
     """
     sample = next((s for s in available_samples() if s.id == sample_id), None)
     if sample is None:
@@ -3976,7 +7124,6 @@ def sample_detail_page(sample_id: str):
 
     ui.dark_mode().enable()
     ui.query("body").style("background:var(--kc-bg)")
-    kicanvas_head()
     _mobile_head()
     if sample.has_3d():
         ui.add_head_html(
@@ -3996,7 +7143,7 @@ def sample_detail_page(sample_id: str):
             ui.label(sample.title).classes("text-2xl font-bold text-white")
             ui.button("Use this design as a starting point", icon="bolt",
                       on_click=lambda: ui.navigate.to(
-                          f"/signup?prompt={quote(sample.prompt)}")) \
+                          f"{'/' if _current_user() else '/signup'}?prompt={quote(sample.prompt)}")) \
                 .props("color=primary unelevated")
         ui.label(sample.blurb).classes("text-sm").style("color:#94a3b8")
         ui.label(f"{sample.sheets} sheets / {sample.parts} parts / routed") \
@@ -4235,7 +7382,8 @@ def part_detail_page(name: str):
                             with ui.column().classes("gap-0 items-start"):
                                 ui.label("JLC stock").classes("text-xs") \
                                     .style("color:#64748b")
-                                ui.label(f"{res.get('stock') or 0:,}") \
+                                stock = res.get("stock")
+                                ui.label(f"{stock:,}" if stock is not None else "unverified") \
                                     .classes("text-sm font-mono text-white")
                             with ui.column().classes("gap-0 items-start"):
                                 ui.label("LCSC retail").classes("text-xs") \
@@ -4549,9 +7697,24 @@ def index(prompt: str = "", project: str = ""):
         return
     if user.accepted_terms_version != LEGAL_VERSION:
         return RedirectResponse("/consent")
+    requested = None
+    if project.strip():
+        # An explicit link must resolve or report availability, never silently
+        # substitute the current account's default project.
+        try:
+            requested = _store().get_project(int(project.strip()))
+        except (ValueError, OverflowError):
+            requested = None
+        if requested is None:
+            return RedirectResponse("/p/unavailable")
+        if requested.user_id != user.id:
+            if is_admin(user):
+                return RedirectResponse(f"/admin/projects/view?project={requested.id}")
+            # Reuse the public viewer's visibility gate and neutral unavailable
+            # panel; this does not grant access to another account's workspace.
+            return RedirectResponse(f"/p/{requested.id}")
     q0 = _store().quota_status(user)
 
-    kicanvas_head()
     _mobile_head()
     ui.add_head_html('<link rel="stylesheet" href="/static/kc_onboarding.css">')
     ui.add_head_html(
@@ -4578,6 +7741,9 @@ def index(prompt: str = "", project: str = ""):
 
     def _reset_view():
         live_sig = view.get("live_sig")  # page-level, survives project switches
+        previous_history = view.get("history_panel")
+        if previous_history is not None:
+            previous_history.dispose()
         view.clear()
         view.update(rendered=0, build_lines=[], fab_done=False,
                     sch_view=None, pcb_view=None, pcb_overlay_url=None,
@@ -4586,6 +7752,12 @@ def index(prompt: str = "", project: str = ""):
                     prices_rev_seen=0, prices_loaded_ws=None,
                     account_refreshed=False, viewed_marked=False,
                     support_prompted=False, live_sig=live_sig,
+                    # ---- summary / failure / replay bookkeeping ----
+                    # True while the first render tick is still replaying the
+                    # loaded history; the selection is applied exactly once after.
+                    replay_pending=False, summary_sig=None, failure_sig=None,
+                    failure_shown=False, announced_alert=None,
+                    question_inputs=[], place_route_detail=None,
                     # Manual layout editor: while True the place/route
                     # view slot belongs to the editor and the timer must
                     # not repaint the gallery/board over it.
@@ -4635,7 +7807,7 @@ def index(prompt: str = "", project: str = ""):
                 .props("flat dense no-caps color=white").classes("text-xs") \
                 .tooltip("Plans and upgrades")
             ui.button("Support", icon="support_agent",
-                      on_click=lambda: open_support_dialog(auto=False)) \
+                      on_click=lambda: open_support_dialog()) \
                 .props("flat dense no-caps color=white").classes("text-xs") \
                 .tooltip("Report a problem (the open board's ID and error "
                          "details are attached automatically)")
@@ -4662,7 +7834,7 @@ def index(prompt: str = "", project: str = ""):
                     ui.menu_item("Part library", lambda: ui.navigate.to("/parts"))
                     ui.menu_item("Browse", lambda: ui.navigate.to("/browse"))
                     ui.menu_item("Pricing", lambda: ui.navigate.to("/pricing"))
-                    ui.menu_item("Support", lambda: open_support_dialog(auto=False))
+                    ui.menu_item("Support", lambda: open_support_dialog())
                     if is_admin(user):
                         ui.menu_item("Admin", lambda: ui.navigate.to("/admin"))
                     ui.separator()
@@ -4689,7 +7861,7 @@ def index(prompt: str = "", project: str = ""):
         # their signup email. The Design button (managed in refresh_account_ui)
         # stays disabled until they verify; the Resend button mints a fresh link.
         with ui.row().classes("items-center gap-2 kc-unverified") as unverified_row:
-            unverified_label = ui.label(
+            ui.label(
                 "Verify your email to start designing. Check your inbox for the "
                 "confirmation link.").classes("text-xs").style("color:#f59e0b")
 
@@ -4755,12 +7927,16 @@ def index(prompt: str = "", project: str = ""):
             "Describe your board",
             placeholder="Describe your board, big or small. Be bold.") \
             .props("rows=4 stack-label").classes("w-full kc-brief")
+        auto_default_chk = ui.checkbox("Auto default questions?", value=True) \
+            .props("dense size=xs").classes("text-xs").style("color:#94a3b8") \
+            .tooltip("Use recommended defaults for ambiguity. Uncheck to answer clarification questions yourself.")
 
 
-        # One-click inspiration: "Surprise me" streams the vetted self-eval corpus
-        # (the cycling placeholder in kc_onboarding.js supplies passive ideas).
-        # Created here for position; its click handler is wired below once `start`
-        # exists so it can both load the next brief AND launch the run.
+        # One-click inspiration: "Surprise me" composes a fresh random brief
+        # (kicraft.server.examples.generate_brief; the cycling placeholder in
+        # kc_onboarding.js supplies passive ideas). Created here for position; its
+        # click handler is wired below once `start` exists so it can both load the
+        # next brief AND launch the run.
         chips_row = ui.row().classes("items-center gap-2 kc-chips")
 
         with ui.row().classes("items-center gap-2"):
@@ -4797,12 +7973,12 @@ def index(prompt: str = "", project: str = ""):
             design_btn.classes(add="kc-pulse")  # draw the eye to the next click
 
         with chips_row:
-            # Streams the vetted self-eval corpus in order and runs each one
-            # (handler wired below, once `start` is defined).
+            # Generates a fresh random brief and runs it (handler wired below,
+            # once `start` is defined).
             surprise_btn = ui.button("Surprise me", icon="casino") \
                 .props("flat rounded dense no-caps").classes("kc-chip") \
-                .tooltip("Run the next vetted self-eval brief — a known-good "
-                         "design. Click again for the next one.")
+                .tooltip("Generate a fresh random brief and run it — a different "
+                         "design every click, never one of the saved examples.")
 
         def _enter_run_view(prompt_text: str) -> None:
             """A design is open (started / attached / reopened): collapse the
@@ -4811,8 +7987,8 @@ def index(prompt: str = "", project: str = ""):
             header's "New design" button now."""
             prompt_label.text = (prompt_text or "").strip()
             prompt_display.set_visibility(True)
-            for el in (welcome_card, brief, chips_row, notify_chk,
-                       design_btn, new_btn, arrow_hint):
+            for el in (welcome_card, brief, auto_default_chk, chips_row, notify_chk,
+                       design_btn, new_btn, arrow_hint, continue_btn):
                 if el is not None:
                     el.set_visibility(False)
 
@@ -4820,7 +7996,7 @@ def index(prompt: str = "", project: str = ""):
             """Back to a blank composer: restore the prompt box and its chrome."""
             prompt_display.set_visibility(False)
             prompt_label.text = ""
-            for el in (brief, chips_row, notify_chk, design_btn):
+            for el in (brief, auto_default_chk, chips_row, notify_chk, design_btn):
                 if el is not None:
                     el.set_visibility(True)
 
@@ -4857,31 +8033,25 @@ def index(prompt: str = "", project: str = ""):
 
         support_dialog = ui.dialog()
 
-        def open_support_dialog(auto: bool = False):
+        def open_support_dialog() -> None:
             """(Re)build and open the support dialog over the open design.
 
-            auto=True is the post-error flavor: the failure was ALREADY filed
-            for automated review by the run worker (_file_failure_report), so
-            submitting only attaches the user's optional feedback to that row.
-            The manual flavor (the header's Support button) files a fresh
-            report with the same diagnostics snapshot."""
+            Reuses the run's already auto-filed error report when there is one, so
+            the user's optional note joins that row instead of filing a duplicate;
+            otherwise it files a fresh report with the same bounded diagnostics
+            snapshot shown on screen."""
             diag = _collect_support_diagnostics(state)
             code = state.get("board_code")
+            existing_report_id = state.get("support_report_id")
             support_dialog.clear()
             with support_dialog, ui.card().classes("w-[680px] max-w-[95vw] gap-2") \
                     .style("background:var(--kc-surface);border:1px solid var(--kc-border-strong)"):
-                ui.label("Something went wrong" if auto else "Contact support") \
+                ui.label("Contact support") \
                     .classes("text-lg font-bold text-white")
-                if auto:
-                    ui.label("This run failed. The technical details below were "
-                             "logged for review. Anything you can add about what "
-                             "you were trying to build helps us fix it faster.") \
-                        .classes("text-sm").style("color:#94a3b8")
-                else:
-                    ui.label("Report a problem with the open design or the app. "
-                             "The technical details below are attached "
-                             "automatically.") \
-                        .classes("text-sm").style("color:#94a3b8")
+                ui.label("Report a problem with the open design or the app. "
+                         "The technical details below are attached "
+                         "automatically.") \
+                    .classes("text-sm").style("color:#94a3b8")
                 with ui.row().classes("items-center gap-2"):
                     ui.label("Board ID").classes("text-xs").style("color:#64748b")
                     ui.label(code or "(no design open)") \
@@ -4900,26 +8070,29 @@ def index(prompt: str = "", project: str = ""):
 
                 def submit():
                     msg = (feedback.value or "").strip()
-                    rid = state.get("support_report_id") if auto else None
+                    rid = existing_report_id
                     try:
                         if rid is None:
                             rid = _store().create_support_report(
                                 user_id=user.id,
                                 project_id=state.get("project_id"),
                                 board_code=code,
-                                kind=("error_auto" if auto else "user"),
+                                kind="user",
                                 message=(msg or None), diagnostics=diag)
+                            # Remembered so a second submission attaches to the
+                            # same row rather than filing another report.
+                            state["support_report_id"] = rid
                         elif msg:
                             _store().set_support_report_message(rid, msg)
                     except Exception:
+                        # Never claim a report that was not recorded.
                         ui.notify("Could not record the report. Please try "
                                   "again.", color="negative")
                         return
-                    # A user just engaged (manual report, or feedback on a
-                    # failure) -- auto-investigate if the admin toggle is on. The
-                    # bare per-failure auto-file (auto=True, no message) is left
-                    # alone so we don't investigate every failed build.
-                    if rid is not None and (not auto or msg):
+                    # A user just engaged -- auto-investigate if the admin toggle
+                    # is on. A bare per-failure auto-file is left alone so we don't
+                    # investigate every failed build.
+                    if rid is not None and msg:
                         _auto_investigate_if_enabled(rid)
                     support_dialog.close()
                     ref = code or f"report #{rid}"
@@ -4932,6 +8105,90 @@ def index(prompt: str = "", project: str = ""):
                     ui.button("Send report", icon="send", on_click=submit) \
                         .props("color=primary")
             support_dialog.open()
+
+        # ---- workspace summary (always on screen, above the stage tabs) ------
+        # One truthful reading of the open design: who it is, what is happening,
+        # what needs attention, and the single action that makes sense next.
+        # Technical detail stays in the stage tabs; this is the summary.
+        summary_card = ui.column().classes("w-full gap-1") \
+            .style("background:var(--kc-surface);border:1px solid var(--kc-border);"
+                   "border-radius:8px;padding:10px 12px")
+        summary_card.set_visibility(False)
+        with summary_card:
+            with ui.row().classes("w-full items-center gap-2 flex-wrap"):
+                summary_title = ui.label().classes("text-sm font-semibold text-white")
+                summary_code = ui.label().classes("text-xs font-mono cursor-pointer") \
+                    .style("color:#94a3b8;border:1px solid var(--kc-border-strong);"
+                           "border-radius:4px;padding:1px 6px") \
+                    .tooltip("This board's unique ID. Click to copy; quote it "
+                             "when reporting an issue.")
+                with ui.row().classes("items-center gap-1"):
+                    summary_badge_icon = ui.icon("radio_button_unchecked").style("font-size:1rem")
+                    summary_badge = ui.label().classes("text-xs")
+                summary_age = ui.label().classes("text-xs").style("color:#64748b")
+            summary_headline = ui.label().classes("text-sm").style("color:#e2e8f0")
+            summary_detail = ui.label().classes("text-xs w-full") \
+                .style("color:#94a3b8;white-space:normal")
+            with ui.row().classes("w-full items-center gap-3 flex-wrap"):
+                summary_stage = ui.label().classes("text-xs").style("color:#94a3b8")
+                summary_activity = ui.label().classes("text-xs font-mono") \
+                    .style("color:#94a3b8")
+                summary_issues = ui.label().classes("text-xs")
+            summary_actions = ui.row().classes("items-center gap-2 flex-wrap")
+            summary_actions_sig = [None]
+            issues_box = ui.column().classes("w-full gap-2")
+            issues_box_sig = [None]
+            # WHAT the evidence does and does not support: always next to the
+            # status, so a status line or a download button is never read as more
+            # than the artifacts prove. Details (recorded evidence, assumptions,
+            # limitations, automatic actions, deviations) fold under one
+            # disclosure; only the honest label and the one-line summary show.
+            summary_assurance = ui.label().classes("text-xs w-full") \
+                .style("white-space:normal")
+            with ui.expansion("Evidence, assumptions and limitations", icon="fact_check") \
+                    .classes("w-full").props('dense header-class="text-xs text-grey-5"') as assurance_exp:
+                assurance_box = ui.column().classes("w-full gap-1")
+            assurance_exp.set_visibility(False)
+            assurance_sig = [None]
+
+            def _copy_summary_code():
+                code = state.get("board_code")
+                if code:
+                    ui.run_javascript(
+                        f"navigator.clipboard.writeText({json.dumps(code)})")
+                    ui.notify(f"Copied {code}.", color="positive")
+
+            summary_code.on("click", _copy_summary_code)
+
+            # The original brief, collapsed: the workspace shows a derived title,
+            # so the exact words the user typed must stay inspectable.
+            with ui.expansion("Original brief", icon="notes").classes("w-full") \
+                    .props('dense header-class="text-xs text-grey-5"'):
+                summary_brief = ui.label().classes("text-xs w-full") \
+                    .style("color:#cbd5e1;white-space:pre-wrap")
+
+            # Earlier attempts of the SAME project, collapsed: a continuation keeps
+            # its history, but history never overrides the current outcome.
+            earlier_exp = ui.expansion("Earlier attempts", icon="history") \
+                .classes("w-full").props('dense header-class="text-xs text-grey-5"')
+            earlier_exp.set_visibility(False)
+            earlier_box = ui.column().classes("w-full gap-1")
+
+            # Screen-reader regions: ordinary state changes are announced politely;
+            # a terminal failure or a question that needs the user is announced
+            # ONCE (never on every token or timer tick).
+            _sr_only = ("position:absolute;width:1px;height:1px;padding:0;margin:-1px;"
+                        "overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0")
+            summary_live = ui.label("").style(_sr_only).props("aria-live=polite role=status")
+            summary_alert = ui.label("").style(_sr_only).props("aria-live=assertive role=alert")
+
+        # Inline failure card: the cause, what survived, and what can be done --
+        # in the page, instead of a modal that hijacks the screen on every failure.
+        failure_card = ui.column().classes("w-full gap-2")
+        with failure_card:
+            failure_box = ui.column().classes("w-full gap-2 p-3") \
+                .style("border:1px solid #b91c1c;background:#450a0a;border-radius:8px")
+        failure_card.set_visibility(False)
 
         # Per-stage tabs: each phase gets its own tab with a project-state
         # inspector plus the LLM thinking + activity/log windows (LLM stages:
@@ -4971,6 +8228,7 @@ def index(prompt: str = "", project: str = ""):
             text is always accepted; chips are just shortcuts."""
             question_box.clear()
             view["questions_rendered"] = state.get("questions")
+            view["question_inputs"] = []
             qs = state.get("questions") or []
             if not (state.get("awaiting_input") and qs):
                 return
@@ -4997,26 +8255,35 @@ def index(prompt: str = "", project: str = ""):
                         ans = ui.input(placeholder="Type your answer…") \
                             .props("outlined dense") \
                             .classes("w-full").style("max-width:640px")
-                        opts = q.get("options") or []
+                        try:
+                            opts = normalize_question_options(q.get("options"))
+                        except ValueError:
+                            opts = []
                         if opts:
                             with ui.row().classes("items-center gap-2 flex-wrap"):
                                 ui.label("Quick pick").classes("text-xs") \
                                     .style("color:var(--kc-dim)")
-                                for opt in opts:
+                                for index, opt in enumerate(opts):
                                     ui.button(
-                                        opt,
+                                        f"{opt} (Recommended default)" if index == 0 else opt,
                                         on_click=lambda o=opt, a=ans: (
                                             a.set_value(o), a.run_method("focus"))) \
                                         .props("flat dense no-caps") \
-                                        .classes("kc-qchip text-xs")
+                                        .classes("kc-qchip text-xs" + (
+                                            " kc-qchip-recommended" if index == 0 else ""))
+                        else:
+                            ui.label("No recommendation was recorded for this older question.") \
+                                .classes("text-xs").style("color:var(--kc-dim)")
                         widgets.append((q, ans))
+                    view["question_inputs"] = [a for _q, a in widgets]
 
                     def submit_answers():
                         answers = [{"text": q.get("text", ""),
                                     "answer": (a.value or "").strip()}
-                                   for q, a in widgets]
-                        if not any(x["answer"] for x in answers):
-                            ui.notify("Type or pick at least one answer.",
+                                   for q, a in widgets if (a.value or "").strip()]
+                        if any(q.get("blocking", True) and not (a.value or "").strip()
+                               for q, a in widgets) or not answers:
+                            ui.notify("Answer each required question before continuing.",
                                       color="warning")
                             return
                         _answer_and_resume(stage, answers)
@@ -5039,10 +8306,13 @@ def index(prompt: str = "", project: str = ""):
             if not ws:
                 ui.notify("No open design.", color="warning")
                 return
+            try:
+                _begin_project_attempt(state)
+            except ValueError as exc:
+                ui.notify(str(exc), color="warning")
+                return
             record_answers(ws, stage, answers)
             runs = [stage] + downstream_stages(stage)
-            if state["project_id"]:  # same project, no new quota slot
-                _store().update_project_status(state["project_id"], "running")
             state.update(running=True, done=False, ok=None,
                          awaiting_input=False, questions=[])
             view.update(fab_done=False, account_refreshed=False,
@@ -5051,9 +8321,9 @@ def index(prompt: str = "", project: str = ""):
             question_box.clear()
             continue_btn.set_visibility(False)
             design_btn.disable()
-            status.text = f"Got it. Continuing from {stage} with your answer..."
             threading.Thread(target=_run_design, args=(state, runs),
-                             kwargs={"answers": answers}, daemon=True).start()
+                             kwargs={"answers": answers, "mode": "continue"},
+                             daemon=True).start()
 
         def _continue():
             """Run the stages still missing from the current (reopened) design."""
@@ -5065,15 +8335,19 @@ def index(prompt: str = "", project: str = ""):
             if not rem:
                 ui.notify("Nothing left to run for this design.", color="info")
                 return
-            if state["project_id"]:  # same project, no new quota slot
-                _store().update_project_status(state["project_id"], "running")
+            try:
+                _begin_project_attempt(state)
+            except ValueError as exc:
+                ui.notify(str(exc), color="warning")
+                return
             state.update(running=True, done=False, ok=None)
             view.update(fab_done=False, account_refreshed=False, viewed_marked=False,
                         support_prompted=False)
             continue_btn.set_visibility(False)
             design_btn.disable()
             status.text = "Continuing: " + " -> ".join(rem) + " ..."
-            threading.Thread(target=_run_design, args=(state, rem), daemon=True).start()
+            threading.Thread(target=_run_design, args=(state, rem),
+                             kwargs={"mode": "continue"}, daemon=True).start()
 
         continue_btn.on_click(_continue)
 
@@ -5092,6 +8366,11 @@ def index(prompt: str = "", project: str = ""):
                 state = live
                 _reset_view()
                 tabs.reset()
+                # Replaying the attempt's stream must not drag the tab selection
+                # around; the authoritative stage is selected once the backlog is
+                # drained (see render()).
+                tabs.begin_replay()
+                view["replay_pending"] = True
                 # Restore the durable stage statuses first: a live run resumed
                 # after a reopen only streams events for the stages it re-runs,
                 # so the replay below cannot repaint the earlier, already-
@@ -5102,53 +8381,75 @@ def index(prompt: str = "", project: str = ""):
                     _derived_statuses(live_ws, live_sj, p.status,
                                       bool(state.get("zip"))),
                     live_sj.get("stage_status"))
+                _render_earlier_attempts(_activity.group_attempts(
+                    state.get("_earlier_events") or []))
                 continue_btn.set_visibility(False)
                 new_btn.set_visibility(False)  # "New design" lives in the header now
                 if state.get("running"):
                     design_btn.disable()
-                    what = p.project_stem or (p.brief or "design")[:60]
-                    status.text = (f'Designing "{what}" -- live progress is in '
-                                   "the tabs below.")
                 elif state.get("awaiting_input"):
                     view["account_refreshed"] = True
-                    status.text = "Reopened. This design is waiting for your answer below."
+                pres = _workspace_presentation()
+                view["presentation"] = pres
+                if pres is not None:
+                    _paint_summary(pres)
+                    _paint_failure_card(pres)
                 # Notify BEFORE refresh_account_ui: rebuilding the projects list
                 # deletes the clicked Open button's slot, and ui.notify resolves
                 # the client through that slot -- notifying after the rebuild
                 # raises "parent element ... has been deleted" (seen live).
                 if notify:
-                    ui.notify(f"Attached to {p.project_stem or 'your running design'}.",
+                    ui.notify(f"Attached to {_project_display_name(p, state.get('stem'))}.",
                               color="positive")
                 refresh_account_ui()
                 return
             # Build-in-place: the durable project dir IS the workspace -- reads AND any
             # later writes (continue/edit/rebuild) happen here, no scratch, no copytree.
-            # (A listed project always has dir_path.)
-            read_root = Path(p.dir_path) if p.dir_path else None
-            ws_str = str(p.dir_path) if p.dir_path else None
-            project_dir = (_persisted_generated_dir(p.dir_path, p.project_stem)
-                           if p.dir_path else None)
+            # A row whose dir_path was never recorded (an attempt lost before it
+            # persisted) still gets its owned directory back when that directory
+            # exists, so its journaled history is not thrown away on reopen.
+            root = _project_root_for(p, p.id)
+            read_root = root
+            ws_str = str(root) if root is not None else None
+            project_dir = (_persisted_generated_dir(root, p.project_stem)
+                           if root is not None else None)
             sj = read_state(read_root) if read_root else {}
             zip_ok = bool(p.zip_path and Path(p.zip_path).is_file())
-            completed = p.status == "ok"
+            completed = p.status in ("ok", "review_required")
             state = _fresh_run_state()
-            state.update(done=completed, ok=(True if completed else None),
+            state.update(done=completed, ok=(True if p.status == "ok" else None),
                          failed=(p.status == "failed"),
+                         auto_default_questions=p.auto_default_questions,
                          spend=p.cost_usd, zip=(p.zip_path if zip_ok else None),
                          ws=ws_str, stem=p.project_stem,
                          user_id=user.id, project_id=p.id, brief=p.brief or "",
+                         attempt_generation=p.attempt_generation,
                          board_code=p.board_code,
-                         status=("awaiting_input" if p.status == "awaiting_input" else None),
+                         status=(p.status if p.status in ("awaiting_input", "review_required") else None),
                          awaiting_input=(p.status == "awaiting_input"),
                          questions=[q for q in (sj.get("open_questions") or [])
                                     if not q.get("answer")])
             # Reopen the build timeline + LLM reasoning: events.jsonl is persisted at
-            # finalize but was never read back, so the timeline rendered blank. The
-            # render loop replays these into the tabs (display-only: tabs.push paints).
-            state["events"] = _load_events(p.dir_path)
+            # finalize but was never read back, so the timeline rendered blank. Each
+            # attempt is replayed in order into the tabs (display-only: tabs.push
+            # paints), with the current attempt in the live cursor and the earlier
+            # ones in a collapsed list.
+            attempts = _load_attempts(read_root)
+            current = _activity.current_attempt(attempts)
+            state["events"] = list(current.get("events") or []) if current else []
+            terminal = next((e for e in reversed(state["events"])
+                             if e.get("kind") == "run_finished"), {})
+            if current:
+                state["run_id"] = current.get("run_id")
+            if terminal.get("status") == "failed":
+                state["support_report_id"] = terminal.get("support_report_id")
+            state["_earlier_events"] = [
+                event for group in attempts[:-1] for event in group.get("events") or []]
             _reset_view()
             view["account_refreshed"] = True
             tabs.reset()
+            tabs.begin_replay()
+            view["replay_pending"] = True
             new_btn.set_visibility(False)  # "New design" lives in the header now
             # project_dir resolved above (durable or rehydrated workspace); restored
             # artifacts -> schematic / PCB render, even if the run FAILED.
@@ -5161,38 +8462,31 @@ def index(prompt: str = "", project: str = ""):
             # without this every reopened project showed all-pending tabs.
             tabs.set_statuses(_derived_statuses(read_root, sj, p.status, zip_ok),
                               sj.get("stage_status"))
-            if state["failed"] and state["pcb_ready"]:
+            # The current attempt's activity (folded from its own events) drives the
+            # summary; the durable stage state still shows what a continuation
+            # completed earlier.
+            state["activity"] = _reduce_attempt_activity(state["events"])
+            failure = (state["activity"] or {}).get("failure") or {}
+            if (state["failed"] and state["pcb_ready"]
+                    and not _activity.is_usb_diagnostic(failure.get("diagnostic"))):
                 _mark_fab_invalid()
-            rem = remaining_stages(sj)
-            continue_btn.set_visibility(bool(rem) and not state["awaiting_input"])
-            if state["awaiting_input"]:
-                status.text = "Reopened. This design is waiting for your answer below."
-            elif rem:
-                status.text = ("Reopened. Remaining: " + " -> ".join(rem)
-                               + ". Click Continue design when ready.")
-            elif state["failed"]:
-                # All LLM stages done but the build (place/route) failed or was
-                # killed -- there is no routed/fab board. Do NOT call this
-                # "Design complete": that mislabels a timed-out build and offers
-                # a download of an unrouted board (KC-NZXXEE).
-                status.text = ("Reopened. The PCB place/route did not finish "
-                               "(it failed or timed out), so there is no routed "
-                               "board to download. The schematic stages are "
-                               "complete -- use Rebuild board (Place/Route tab) "
-                               "to retry.")
-            elif not zip_ok:
-                status.text = ("Reopened. Routing finished but no fab package "
-                               "was produced (not fab-ready). Rebuild, or adjust "
-                               "the layout yourself in the Place/Route tab.")
-            else:
-                status.text = ("Reopened. Design complete: download below, or "
-                               "adjust the board layout in the Place/Route tab.")
-            if p.status in ("ok", "failed"):
+            _render_earlier_attempts(attempts[:-1])
+            # No composer "Continue design": the summary (and the failure card)
+            # own that action now, so the same button is not offered twice with
+            # two different guards.
+            continue_btn.set_visibility(False)
+            if p.status in ("ok", "review_required", "failed"):
                 view["viewed_marked"] = True
                 _store().mark_viewed(p.id)
+            pres = _workspace_presentation()
+            view["presentation"] = pres
+            if pres is not None:
+                _paint_summary(pres)
+                _paint_failure_card(pres)
             # Notify BEFORE refresh_account_ui (see the attach branch above).
             if notify:
-                ui.notify(f"Opened {p.project_stem or 'project'}.", color="positive")
+                ui.notify(f"Opened {_project_display_name(p, state.get('stem'))}.",
+                          color="positive")
             refresh_account_ui()
 
         def refresh_account_ui():
@@ -5232,14 +8526,32 @@ def index(prompt: str = "", project: str = ""):
                     design_btn.enable()
                 quota_label.style("color:#94a3b8")
 
+        def _replace_project_url(project_id: int | None) -> None:
+            """Keep reload/share recovery attached to the design being viewed."""
+            ui.run_javascript(
+                "(() => {const url = new URL(window.location.href);"
+                "url.searchParams.delete('project');"
+                "url.searchParams.delete('prompt');"
+                f"const projectId = {json.dumps(project_id)};"
+                "if (projectId !== null) "
+                "url.searchParams.set('project', String(projectId));"
+                "history.replaceState(history.state, '', "
+                "url.pathname + url.search + url.hash);})();"
+            )
+
         def start_fresh():
             """Detach from the open design and reset to a blank composer. A
             still-running design keeps its worker and its _LIVE_RUNS entry, so
             this is how a second design gets started in parallel."""
             nonlocal state
             state = _fresh_run_state()
+            _replace_project_url(None)
+            auto_default_chk.value = True
+            brief.value = ""
             _reset_view()
             tabs.reset()
+            summary_card.set_visibility(False)
+            failure_card.set_visibility(False)
             status.text = ""
             spend.text = ""
             board_label.set_visibility(False)
@@ -5273,17 +8585,31 @@ def index(prompt: str = "", project: str = ""):
                 ui.notify(f"You've used your {q['limit']} design(s) this {period}. "
                           "See Pricing to upgrade.", color="warning")
                 return
-            pid = _store().create_project(u.id, brief.value)
+            auto_default_questions = bool(auto_default_chk.value)
+            try:
+                pid = _store().create_project(u.id, brief.value,
+                                             auto_default_questions=auto_default_questions)
+            except ProductionDraining as exc:
+                ui.notify(str(exc), color="warning")
+                return
+            if pid is None:
+                ui.notify("Unable to start a design. Verify your email and check your "
+                          "remaining quota before trying again.", color="warning")
+                refresh_account_ui()
+                return
             proj = _store().get_project(pid)
             state = _fresh_run_state()
             state.update(running=True, user_id=u.id, project_id=pid,
+                         attempt_generation=proj.attempt_generation if proj else 0,
+                         auto_default_questions=auto_default_questions,
                          board_code=(proj.board_code if proj else None))
+            _replace_project_url(pid)
             _reset_view()
             continue_btn.set_visibility(False)
             new_btn.set_visibility(False)  # "New design" lives in the header now
             tabs.reset()
-            status.text = ("Designing... (intent -> functional_spec -> architecture -> bom -> "
-                           "wiring -> synthesize -> place/route -> fab)")
+            summary_card.set_visibility(False)
+            failure_card.set_visibility(False)
             design_btn.disable()
             design_btn.classes(remove="kc-pulse")
             # Collapse the compose chrome -- only the user's prompt stays at the top.
@@ -5293,19 +8619,16 @@ def index(prompt: str = "", project: str = ""):
         design_btn.on_click(start)
 
         def surprise():
-            """Load the next vetted self-eval brief and launch it. The corpus
-            (kicraft.tuning.benchmark) is walked in order via a persistent global
-            counter, so repeated clicks stream the whole set one at a time — a
-            continuous feed of known-good designs. `start` enforces the usual
+            """Compose a fresh random brief and launch it. The seed comes from a
+            persistent counter (never the same number twice), so every click is a
+            new request and any single brief is reproducible from its seed via
+            ``kicraft.server.examples.generate_brief``. `start` enforces the usual
             quota / verification gates."""
             if state["running"]:
                 return
-            briefs = _selfeval_briefs()
-            if not briefs:
-                ui.notify("No self-eval briefs are configured.", color="warning")
-                return
-            idx = _store().next_cycle_index("surprise_me_idx", len(briefs))
-            brief.value = briefs[idx]
+            seed = _store().next_cycle_index("surprise_me_seed", BRIEF_SEED_MODULO)
+            brief.value = generate_brief(seed)
+            print(f"[surprise] seed={seed} brief={brief.value!r}", flush=True)
             start()
 
         surprise_btn.on_click(surprise)
@@ -5391,7 +8714,13 @@ def index(prompt: str = "", project: str = ""):
             if not ml.is_file():
                 ui.notify("Save the layout first.", color="warning")
                 return
-            state.update(running=True, done=False, ok=None, status=None)
+            try:
+                _begin_project_attempt(state)
+            except ValueError as exc:
+                ui.notify(str(exc), color="warning")
+                return
+            state.update(running=True, done=False, ok=None, status=None, zip=None)
+            _reset_fab_view()
             status.text = ("Routing your manual layout (KiCad Routing Tools, may take "
                            "minutes) -- live progress is in the Place/Route tab.")
             design_btn.disable()
@@ -5443,19 +8772,47 @@ def index(prompt: str = "", project: str = ""):
                 ui.notify("A run is already in progress.", color="warning")
                 return
             _ensure_workspace(state)  # rehydrate the durable project before the build enqueue
-            if not state.get("ws") or not state.get("project_dir"):
+            ws_dir = state.get("ws")
+            if not ws_dir:
+                ui.notify("No open design.", color="warning")
                 return
-            state.update(running=True, done=False, ok=None, status=None)
+            target = _build_target(state, Path(ws_dir))
+            if target is None:
+                ui.notify("This design has no committed schematic to build yet. "
+                          "Finish the design stages first (Continue design).",
+                          color="warning")
+                return
+            if not state.get("project_dir"):
+                state["stem"] = target.name
+                state["project_dir"] = str(target)
+                state["token"] = _register_project_dir(target)
+            try:
+                _begin_project_attempt(state)
+            except ValueError as exc:
+                ui.notify(str(exc), color="warning")
+                return
+            state.update(running=True, done=False, ok=None, status=None, zip=None)
+            _reset_fab_view()
             status.text = message
             design_btn.disable()
             _close_layout_editor()
+            target = Path(ws_dir) / "generated" / f"attempt-{state['attempt_generation']}" / target.name
+            state.update(project_dir=str(target), stem=target.name, pcb_ready=False,
+                         token=_register_project_dir(target))
             threading.Thread(target=_rerun_build_worker,
                              args=(state, "build"), daemon=True).start()
 
         def _start_rebuild():
+            if (_workspace_presentation() or {}).get("block_blind_retry"):
+                ui.notify("This failure cannot be retried on the current design.", color="warning")
+                return
             _start_replace_build(
                 "Rebuilding (synthesize + place + route + fab, may take "
                 "minutes) -- live progress is in the tabs.")
+
+        def _reset_fab_view():
+            view.update(fab_done=False, fab_invalid=False, fab_delivery=None)
+            tabs.view_slot("fab").clear()
 
         def _mark_fab_invalid():
             """Fail loudly in the FAB tab: red icon + banner. The board on
@@ -5501,12 +8858,14 @@ def index(prompt: str = "", project: str = ""):
                 rules_btn = ui.button("Placement rules", icon="rule",
                                       on_click=_open_rules_panel) \
                     .props("dense outline no-caps")
-                ui.button("Rebuild board", icon="restart_alt",
-                          on_click=_start_rebuild).props("dense outline no-caps") \
+                rebuild = ui.button("Rebuild board", icon="restart_alt",
+                                    on_click=_start_rebuild).props("dense outline no-caps") \
                     .tooltip("Re-run the deterministic build on the current "
                              "design: synthesize, place, route, verify, "
                              "export. No AI step. Picks up pipeline fixes "
                              "deployed since the last build.")
+                view["rebuild_board_button"] = rebuild
+                rebuild.set_visibility(not (view.get("presentation") or {}).get("block_blind_retry"))
                 if gated:
                     btn.disable()
                     btn.tooltip("Manual layout editing (drag blocks, board "
@@ -5533,6 +8892,456 @@ def index(prompt: str = "", project: str = ""):
                         ui.label(chip).classes("text-xs ml-auto") \
                             .style("color:#94a3b8")
 
+        def _workspace_signals() -> dict:
+            ws = Path(state["ws"]) if state.get("ws") else None
+            return _project_signals(ws) if ws is not None else dict(_EMPTY_SIGNALS)
+
+        def _workspace_presentation() -> dict | None:
+            """The shared presentation for the OPEN design, or None when nothing is
+            open (the blank composer keeps no summary)."""
+            pid = state.get("project_id")
+            if not pid:
+                return None
+            p = _store().get_project(pid)
+            if p is None:
+                return None
+            live = _LIVE_RUNS.get(pid)
+            if live is None:
+                live = state  # this page owns the run (or rehydrated its history)
+            act = dict(live.get("activity") or {})
+            observed = view.get("observed_job_stage")
+            if observed and not state.get("running"):
+                # A build this page only OBSERVES: its log is the truth about
+                # which sub-phase is running, not a guess about the last one.
+                act["stage"] = observed
+            return _project_presentation(
+                p, live=live, job=_newest_project_job(pid, state.get("user_id")),
+                activity=act or None, signals=_workspace_signals())
+
+        def _render_earlier_attempts(groups) -> None:
+            """The collapsed list of attempts before the current one.
+
+            History stays inspectable (outcome + age + event count) without ever
+            being replayed into the live panels, where it could overwrite the
+            current attempt's status.
+            """
+            earlier_box.clear()
+            earlier_exp.set_visibility(bool(groups))
+            if not groups:
+                return
+            earlier_exp.text = f"Earlier attempts ({len(groups)})"
+            with earlier_box:
+                for group in groups:
+                    events = group.get("events") or []
+                    act = _reduce_attempt_activity(events) or {}
+                    headline = act.get("last_activity") or (
+                        "No saved activity is available for this run.")
+                    when = _relative_age(group.get("started_at") or None)
+                    with ui.row().classes("w-full items-center gap-2 flex-wrap"):
+                        ui.label(_activity.stage_label(act.get("stage")) or
+                                 (group.get("run_id") or "earlier history")) \
+                            .classes("text-xs font-mono shrink-0") \
+                            .style("color:#94a3b8")
+                        ui.label(str(headline)).classes("text-xs min-w-0") \
+                            .style("color:#64748b")
+                        ui.space()
+                        if when:
+                            ui.label(when).classes("text-xs shrink-0") \
+                                .style("color:#64748b")
+                        ui.label(f"{len(events)} events").classes("text-xs shrink-0") \
+                            .style("color:#475569")
+
+        def _view_stage(stage: str) -> None:
+            """Jump to a stage's tab (the issues list's 'View stage')."""
+            tabs.select(stage)
+
+        def _render_presentation_actions(pres: dict) -> None:
+            """The single affordance a presentation calls for, reusing the existing
+            handlers (and their guards) -- never a second execution path."""
+            action = pres.get("action")
+            if action == "answer":
+                def _focus_questions():
+                    inputs = view.get("question_inputs") or []
+                    if inputs:
+                        inputs[0].run_method("focus")
+                    question_box.run_method(
+                        "scrollIntoView", {"behavior": "smooth", "block": "center"})
+
+                ui.button("Answer questions", icon="help", on_click=_focus_questions) \
+                    .props("dense no-caps color=primary")
+            elif action == "continue":
+                # "Retry stage" only when the failure metadata says it is retryable.
+                label = "Retry stage" if state.get("retryable") else "Continue design"
+                ui.button(label, icon="play_arrow", on_click=lambda: _continue()) \
+                    .props("dense no-caps color=primary")
+            elif action == "rebuild":
+                ui.button("Rebuild board", icon="restart_alt",
+                          on_click=lambda: _start_rebuild()) \
+                    .props("dense outline no-caps")
+            elif action == "download":
+                if pres.get("zip_path"):
+                    assurance = pres.get("assurance") or {}
+                    btn = ui.button("Download KiCad project (.zip)", icon="download",
+                                    on_click=lambda pid=state["project_id"], gen=pres["attempt_generation"],
+                                    z=pres["zip_path"]: _download_current_fab(pid, gen, z)) \
+                        .props("dense no-caps color=positive")
+                    btn.tooltip(
+                        "Download the package whose export was independently verified."
+                        if assurance.get("level") == "verified" else
+                        "Generated KiCad package. Independent fulfilment verification is not "
+                        "recorded for this export — review before fabrication.")
+            elif action == "download_review" and pres.get("review_zip"):
+                ui.button("Download editable draft source (.zip)", icon="download",
+                          on_click=lambda pid=state["project_id"], gen=pres["attempt_generation"]:
+                          _download_review_project(pid, gen)) \
+                    .props("dense outline no-caps") \
+                    .tooltip("Editable source only; not approved for fabrication.")
+            elif action == "new_from_brief":
+                brief_text = state.get("brief") or ""
+                if brief_text:
+                    ui.button("Start a new design from this brief", icon="replay",
+                              on_click=lambda t=brief_text: ui.navigate.to(
+                                  f"/?prompt={quote(t)}")) \
+                        .props("dense outline no-caps")
+            elif action == "support":
+                ui.button("Contact support", icon="support_agent",
+                          on_click=lambda: open_support_dialog()) \
+                    .props("dense outline no-caps")
+            # A stopped run can always be asked about, whatever the cause: the
+            # report carries the same bounded diagnostics shown on screen.
+            if action in ("continue", "rebuild", "new_from_brief"):
+                ui.button("Contact support", icon="support_agent",
+                          on_click=lambda: open_support_dialog()) \
+                    .props("flat dense no-caps")
+
+        def _failure_card_shows(pres: dict) -> bool:
+            """Whether the inline failure card is this page's failure block.
+
+            The card states the cause, what survived on disk and the board id, so it owns
+            a stopped run's affordances: the summary card above it must not repeat the
+            same button. One failed run used to render two VISIBLE "Continue design"
+            nodes -- the summary's and the card's -- which reads as two different actions
+            on one failure.
+            """
+            return pres["status"] in ("failed", "interrupted") and bool(
+                state.get("project_id"))
+
+        def _paint_summary(pres: dict) -> None:
+            """Refresh the clock, then repaint execution facts only when changed."""
+            act = state.get("activity") or {}
+            # Time passes even when execution facts do not. Keep the live clock
+            # and last-event age fresh without inferring an execution outcome.
+            elapsed = ""
+            if act.get("started_at"):
+                elapsed = f"elapsed {_fmt_duration(_attempt_elapsed_s(act))}"
+            age = _relative_age(pres["last_event_at"])
+            clock = "  ·  ".join(
+                part for part in (elapsed, f"updated {age}" if age else "") if part)
+            if summary_age.text != clock:
+                summary_age.text = clock
+            planned = set(act.get("planned_units") or ())
+            units = (f"{len(set(act.get('completed_units') or ()) & planned)}/"
+                     f"{len(planned)} units") if planned else ""
+            detail = view.get("place_route_detail") or {}
+            assurance = pres.get("assurance") or {}
+            if pres["status"] == "failed":
+                assurance = _workspace_assurance(assurance, pres["stage"], pres["issues"])
+            sig = (pres["title"], pres["status"], pres["stage"], pres["headline"],
+                   pres["detail"], pres["last_event_at"], pres["action"],
+                   pres["download_ready"], pres["zip_path"], pres["review_zip"],
+                   pres["attempt_generation"], state.get("brief"),
+                   state.get("retryable"), json.dumps(pres["issues"], sort_keys=True),
+                   units, detail.get("percent"), detail.get("phase"),
+                   state.get("journal_failed"), state.get("board_code"),
+                   json.dumps(assurance, sort_keys=True))
+            if sig == view.get("summary_sig"):
+                return
+            previous_sig = view.get("summary_sig")
+            view["summary_sig"] = sig
+            icon, color, text = _status_badge(pres["status"])
+            summary_badge_icon.name = icon
+            summary_badge_icon.style(f"color:{color}")
+            summary_badge.text = text
+            summary_badge.style(f"color:{color}")
+            summary_title.text = pres["title"]
+            code = state.get("board_code")
+            summary_code.text = code or ""
+            summary_code.set_visibility(bool(code))
+            has_stage_issues = any(i.get("stage") == pres["stage"] for i in pres["issues"]) if pres["stage"] else False
+            compact = (f"Design stopped at {_activity.stage_label(pres['stage'])}"
+                       if pres["status"] == "failed" and pres["stage"] else
+                       "Design stopped" if pres["status"] == "failed" else pres["headline"])
+            summary_headline.text = compact
+            repeats = (pres["status"] == "failed" or has_stage_issues
+                       or not pres["detail"] or pres["detail"] == pres["headline"])
+            summary_detail.text = "" if repeats else pres["detail"]
+            summary_detail.set_visibility(not repeats)
+            # The page's status line is the same shared headline, so no surface
+            # can claim something the artifacts do not support.
+            status.text = compact
+            stage = _activity.stage_label(pres["stage"])
+            summary_stage.text = f"Stage: {stage}" if stage else ""
+            summary_stage.set_visibility(bool(stage))
+            activity_bits = []
+            if detail and pres["stage"] == "place_route":
+                phase = detail.get("phase") or "Layout"
+                percent = detail.get("percent")
+                activity_bits.append(phase if percent is None else f"{phase} {int(percent)}%")
+            if units:
+                activity_bits.append(units)
+            if state.get("journal_failed"):
+                activity_bits.append("Activity history could not be saved")
+            summary_activity.text = "  ·  ".join(activity_bits)
+            summary_activity.style(
+                "color:#eab308" if state.get("journal_failed") else "color:#94a3b8")
+
+            owner = _failure_card_shows(pres)
+            # Assurance: the honest label + one-line summary always visible, the
+            # recorded evidence/assumptions/limitations/actions folded away. A
+            # download or a green status must never be read as more than this.
+            a_sig = (assurance.get("level"), assurance.get("label"), assurance.get("summary"),
+                     assurance.get("stale_preview"), tuple(assurance.get("capability") or ()),
+                     tuple(assurance.get("limitations") or ()),
+                     tuple(assurance.get("evidence") or ()),
+                     tuple(assurance.get("assumptions") or ()),
+                     tuple(assurance.get("auto_actions") or ()),
+                     tuple((d.get("wanted"), d.get("got"), d.get("required"), d.get("consent"))
+                           for d in (assurance.get("deviations") or [])))
+            if a_sig != assurance_sig[0]:
+                assurance_sig[0] = a_sig
+                label = str(assurance.get("label") or "")
+                summary = str(assurance.get("summary") or "")
+                summary_assurance.text = (f"{label} — {summary}" if label and summary
+                                          else label or summary)
+                summary_assurance.style(
+                    f"color:{assurance.get('color') or '#94a3b8'}")
+                summary_assurance.set_visibility(bool(label or summary))
+                has_details = bool(
+                    assurance.get("evidence") or assurance.get("assumptions")
+                    or assurance.get("limitations") or assurance.get("auto_actions")
+                    or assurance.get("deviations") or assurance.get("capability")
+                    or assurance.get("stale_preview"))
+                assurance_exp.set_visibility(has_details)
+                assurance_box.clear()
+                if has_details:
+                    with assurance_box:
+                        _render_section({"type": "assurance", "assurance": assurance},
+                                        "#94a3b8")
+            actions_sig = (pres["action"], pres["download_ready"], pres["zip_path"],
+                           pres["review_zip"], pres["attempt_generation"],
+                           assurance.get("level"), bool(state.get("retryable")),
+                           state.get("brief"), owner)
+            if actions_sig != summary_actions_sig[0]:
+                summary_actions_sig[0] = actions_sig
+                summary_actions.clear()
+                # The inline failure card owns a stopped run's affordances; the summary
+                # keeps the status line (and its actions for every other state).
+                if not owner:
+                    with summary_actions:
+                        _render_presentation_actions(pres)
+
+            issues = pres["issues"]
+            issues_sig = tuple((i.get("stage"), i.get("severity")) for i in issues)
+            if issues_sig != issues_box_sig[0]:
+                issues_box_sig[0] = issues_sig
+                issues_box.clear()
+                issues_box.set_visibility(bool(issues))
+                if issues:
+                    with issues_box:
+                        ui.label(_issue_summary(issues)).classes("text-xs font-bold")
+                        for stage_key in _activity.stage_order():
+                            stage_issues = [i for i in issues if i.get("stage") == stage_key]
+                            if stage_issues:
+                                ui.button(f"{_activity.stage_label(stage_key)} · {_issue_summary(stage_issues)}",
+                                          on_click=lambda s=stage_key: _view_stage(s)) \
+                                    .props("flat dense no-caps")
+            summary_live.text = f"{pres['title']}: {compact}"
+            # Announce a terminal failure or an outstanding question ONCE, in the
+            # same words the visible card uses -- never a raw internal dump, and
+            # never a stale sentence from the previous attempt (a cleared alert
+            # lets the next failure announce itself).
+            alert = ""
+            if pres["status"] == "failed":
+                alert = compact
+            elif pres["status"] == "awaiting_input":
+                alert = "The design needs your answer to continue."
+            if not alert:
+                view["announced_alert"] = None
+                if summary_alert.text:
+                    summary_alert.text = ""  # a live run must not leave a stale cause on screen
+            elif view.get("announced_alert") != alert:
+                view["announced_alert"] = alert
+                summary_alert.text = alert
+            summary_brief.text = state.get("brief") or ""
+
+        def _paint_stage_issues(pres: dict) -> None:
+            """Keep each explanation in its own stage inspector."""
+            by_stage: dict[str, list[dict]] = {}
+            for issue in pres["issues"]:
+                stage = issue.get("stage")
+                if stage:
+                    by_stage.setdefault(stage, []).append(issue)
+            for stage in _activity.stage_order():
+                tabs.set_issues(stage, by_stage.get(stage, []))
+
+        def _paint_failure_card(pres: dict) -> None:
+            """The inline failure/interruption card: cause, what survived, and the
+            actions that are actually possible -- no modal, no false claims."""
+            show = _failure_card_shows(pres)
+            if not show:
+                if view.get("failure_shown"):
+                    view["failure_shown"] = False
+                    failure_box.clear()
+                    failure_card.set_visibility(False)
+                return
+            stage_issues = [i for i in pres["issues"] if pres["stage"] and i.get("stage") == pres["stage"]]
+            unassigned = [i for i in pres["issues"] if not i.get("stage")]
+            sig = (pres["headline"], pres["detail"], pres["stage"], pres["action"],
+                   pres["title"], bool(state.get("support_report_id")),
+                   bool(view.get("pcb_ready_seen")), json.dumps(pres["issues"], sort_keys=True))
+            if view.get("failure_sig") == sig:
+                return
+            view["failure_sig"] = sig
+            view["failure_shown"] = True
+            failure_card.set_visibility(True)
+            signals = _workspace_signals()
+            failure_box.clear()
+            with failure_box:
+                with ui.row().classes("w-full items-center gap-2"):
+                    ui.icon("cancel").style("color:#fecaca;font-size:1.2rem")
+                    stage = _activity.stage_label(pres["stage"])
+                    headline = (f"Design stopped at {stage}" if stage_issues and stage
+                                else pres["headline"])
+                    ui.label(headline).classes("text-sm font-medium") \
+                        .style("color:#fecaca")
+                if not stage_issues and pres["detail"] and pres["detail"] != pres["headline"]:
+                    ui.label(pres["detail"]).classes("text-xs whitespace-pre-wrap") \
+                        .style("color:#fca5a5")
+                for issue in unassigned:
+                    if issue.get("message") not in (pres["headline"], pres["detail"]):
+                        ui.label(str(issue["message"])).classes("text-xs whitespace-pre-wrap")
+                if stage_issues:
+                    ui.button(f"View {stage} issues", on_click=lambda: _view_stage(pres["stage"])) \
+                        .props("flat dense no-caps")
+                # What actually survived on disk -- never a claimed artifact that
+                # is not there.
+                kept = []
+                earlier = pres.get("stopped_before_emission")
+                if signals["sheets"]:
+                    kept.append("an earlier schematic" if earlier else "the schematic")
+                if signals["pcb"]:
+                    kept.append("an earlier board" if earlier else "the board (for inspection)")
+                if signals["zip_ok"]:
+                    kept.append("an older fab package (not current)")
+                ui.label(
+                    ("Still on disk: " + ", ".join(kept) + ".") if kept
+                    else "No artifacts were produced for this run.") \
+                    .classes("text-xs").style("color:#fca5a5")
+                if state.get("board_code"):
+                    ui.label(f"Board ID: {state['board_code']}") \
+                        .classes("text-xs font-mono").style("color:#fecaca")
+                if state.get("support_report_id"):
+                    ui.label("Details recorded for support.") \
+                        .classes("text-xs").style("color:#fca5a5")
+                with ui.row().classes("items-center gap-2 flex-wrap"):
+                    _render_presentation_actions(pres)
+
+        def _recorded_log_offset(job_id) -> int | None:
+            """The build-log byte offset this job's own build_start recorded.
+
+            Without it (a legacy attempt) the observer starts at the end of the
+            file and labels the pane "Earlier build log" rather than attributing
+            a previous build's lines to the current attempt."""
+            for event in list(state.get("events") or []) + list(
+                    state.get("_earlier_events") or []):
+                if not isinstance(event, dict) or event.get("kind") != "build_start":
+                    continue
+                if event.get("job_id") != job_id:
+                    continue
+                offset = event.get("log_offset")
+                if isinstance(offset, int):
+                    return offset
+            return None
+
+        def _observe_foreign_job() -> None:
+            """Read-only tail of a build this page does not drive.
+
+            A build outlives the web process through the host queue (and can be
+            driven by the standalone worker), so a page opened after a restart
+            must still be able to WATCH it. The job's log lines are pushed into
+            the stage tabs as display events only -- never journaled, persisted,
+            or re-emitted as durable activity -- and nothing here enqueues a job,
+            registers a live run, or writes project state."""
+            pid = state.get("project_id")
+            if not pid or state.get("running") or _LIVE_RUNS.get(pid) is not None:
+                return
+            job = _newest_project_job(pid, state.get("user_id"))
+            if job is None or job.status != "running" or not job.log_path:
+                return
+            log = Path(job.log_path)
+            if view.get("observed_job") != job.id:
+                view["observed_job"] = job.id
+                offset = _recorded_log_offset(job.id)
+                view["observed_job_legacy"] = offset is None
+                if offset is None:
+                    # This job never recorded where its log began (a legacy attempt
+                    # or a page opened after the build started). Tail the last part
+                    # of the file and SAY it may include earlier output, rather
+                    # than skipping the current build's first lines or silently
+                    # attributing an older build's log to this attempt.
+                    try:
+                        size = log.stat().st_size
+                    except OSError:
+                        size = 0
+                    offset = max(0, size - _OBSERVED_LOG_TAIL_BYTES)
+                view["observed_job_offset"] = offset
+                view["observed_job_remainder"] = ""
+                view["observed_job_stage"] = None
+                view["observed_job_line"] = ""
+                if view["observed_job_legacy"]:
+                    tabs.push({"kind": "build_log",
+                               "text": "[earlier build log] this build did not "
+                                       "record where it started; output above may "
+                                       "come from before this page attached\n"})
+
+            def _display(ev: dict) -> None:
+                view["build_lines"].append(ev.get("text", ""))
+                sub = _build_substage(ev.get("text", ""))
+                if sub:
+                    view["observed_job_stage"] = sub
+                view["observed_job_line"] = ev.get("text", "").strip()
+                tabs.push(ev)
+
+            try:
+                offset, remainder = _drain_build_log(
+                    log, view.get("observed_job_offset") or 0,
+                    view.get("observed_job_remainder") or "", _display)
+            except OSError:
+                # A missing/rotated log resets this page's byte cursor only --
+                # never the execution state, which is the job row's business.
+                view["observed_job_offset"] = 0
+                view["observed_job_remainder"] = ""
+                return
+            view["observed_job_offset"] = offset
+            view["observed_job_remainder"] = remainder
+
+        def _paint_observed_build(pres: dict) -> None:
+            """Show a build THIS page does not drive on its stage tabs: the queued
+            hourglass while it waits for a host slot, then the sub-stage its log
+            actually reached. Display only -- no driver, no enqueue, no writes."""
+            pid = state.get("project_id")
+            if not pid or state.get("running") or _LIVE_RUNS.get(pid) is not None:
+                return
+            job = _newest_project_job(pid, state.get("user_id"))
+            if job is None:
+                return
+            if job.status == "queued":
+                tabs.mark_queued(pres.get("queue_note") or "")
+            elif job.status == "running":
+                stage = view.get("observed_job_stage")
+                if stage:
+                    tabs.mark_building(stage, view.get("observed_job_line") or "")
+
         def _live_sig():
             # Includes the running flag so a run parking on a question (it stays
             # registered) still refreshes the list's status label. list() first:
@@ -5548,18 +9357,92 @@ def index(prompt: str = "", project: str = ""):
             # is the "still watching" signal that suppresses walk-away emails.
             notify.mark_active(state.get("user_id"))
             evs = state["events"]
+            # A continuation replaces the attempt's event list. Each attached page
+            # has its own cursor, so reset it when that list changes rather than
+            # skipping the new attempt until it grows beyond the old cursor.
+            if view.get("event_list") is not evs:
+                view["event_list"] = evs
+                view["rendered"] = 0
+                view["build_lines"] = []
             changed = False
             while view["rendered"] < len(evs):
                 e = evs[view["rendered"]]
-                if e.get("kind") == "build_log":
-                    view["build_lines"].append(e.get("text", ""))
-                tabs.push(e)
                 view["rendered"] += 1
+                if e.get("kind") == "build_log":
+                    text = e.get("text", "")
+                    # Native stdout is kept for support. The same check has
+                    # one owner-facing entry, in the Synthesize issue panel.
+                    if text.lstrip().startswith("[USB routing contract] "):
+                        continue
+                    view["build_lines"].append(text)
+                tabs.push(e)
                 changed = True
             if changed:
                 tabs.flush()
             if is_admin(user) and state["spend"] is not None:
-                spend.text = f"Spent this design: ${state['spend']:.4f}"
+                spend.text = f"Ledger-recorded cost this design: ${state['spend']:.4f}"
+
+            # ---- workspace summary + failure card ---------------------------
+            # The in-memory stream is ticked at 0.2 s, but the disk + queue
+            # observers (which cost file stats and a database query) run at 1 s,
+            # and the summary text is only rewritten when a fact actually changed.
+            now = time.monotonic()
+            if now - view.get("observed_at", 0.0) >= 1.0:
+                view["observed_at"] = now
+                pres = _workspace_presentation()
+                view["presentation"] = pres
+                rebuild = view.get("rebuild_board_button")
+                if rebuild is not None and not rebuild.is_deleted:
+                    rebuild.set_visibility(not (pres or {}).get("block_blind_retry"))
+                if (delivery := view.get("fab_delivery")) is not None:
+                    delivery.set_visibility(bool(pres and pres["download_ready"]
+                                                 and pres["attempt_generation"] == state["attempt_generation"]))
+                summary_card.set_visibility(pres is not None)
+                if pres is not None:
+                    _paint_summary(pres)
+                    _paint_stage_issues(pres)
+                    _paint_failure_card(pres)
+                    tabs.set_live(pres["status"] in (
+                        "running", "retrying", "queued", "finalizing", "starting",
+                        "awaiting_input"))
+                    # A durable parked run keeps its question's stage marked even
+                    # though that stage's artifact already committed.
+                    if pres["status"] == "awaiting_input":
+                        tabs.mark_parked(pres["stage"])
+                    # A build running outside this page (the standalone worker, or
+                    # another process after a restart) is watched READ-ONLY.
+                    _observe_foreign_job()
+                    _paint_observed_build(pres)
+                elif view.get("failure_shown"):
+                    view["failure_shown"] = False
+                    failure_box.clear()
+                    failure_card.set_visibility(False)
+
+            # ---- replay finished: make the ONE authoritative selection ------
+            # Replay is rendering history, not a state transition: once the loaded
+            # backlog is drained, apply the current derived statuses and pick the
+            # stage that needs attention exactly once. Afterwards a manual tab
+            # choice is respected (the follow control brings you back).
+            if view.get("replay_pending") and view["rendered"] >= len(evs):
+                view["replay_pending"] = False
+                pres = view.get("presentation")
+                # Replay is rendering HISTORY: re-apply the authoritative
+                # artifact-derived statuses so an old stage_start from a lost
+                # attempt cannot leave a stage looking like it is still running.
+                # A genuinely live attempt keeps the status the stream set.
+                if pres and pres["status"] not in (
+                        "running", "retrying", "queued", "finalizing", "starting",
+                        "awaiting_input"):
+                    sj_now = (_read_state_json(Path(state["ws"]))
+                              if state.get("ws") else {})
+                    tabs.set_statuses(pres.get("derived") or {},
+                                      sj_now.get("stage_status"))
+                tabs.end_replay(
+                    _select_stage(pres, pres.get("derived") or {}) if pres else None)
+            else:
+                # Re-assert a selection the browser's initial tab value may have
+                # echoed over (see StageTabs.settle).
+                tabs.settle()
 
             # Board ID chip: tracks the open design (state rebinding included).
             code = state.get("board_code")
@@ -5605,7 +9488,7 @@ def index(prompt: str = "", project: str = ""):
                         # slot was nulled by an edit (it used to stay stale).
                         # set_inspector keeps an in-progress live draft on screen.
                         for stg in ("intent", "functional_spec", "architecture",
-                                    "bom", "wiring", "place_route"):
+                                    "bom", "wiring", "place_route", "electrical_review"):
                             inspector_dir = (
                                 Path(state["project_dir"])
                                 if state.get("project_dir") else None
@@ -5643,6 +9526,20 @@ def index(prompt: str = "", project: str = ""):
                     state["token"] = _register_project_dir(pd)
 
             project_dir = Path(state["project_dir"]) if state["project_dir"] else None
+            current_dir = str(project_dir) if project_dir is not None else None
+            if view.get("project_dir_seen") != current_dir:
+                previous_history = view.get("history_panel")
+                if previous_history is not None:
+                    previous_history.dispose()
+                view["history_panel"] = None
+                tabs.history_slot("place_route").clear()
+                view["project_dir_seen"] = current_dir
+                view.update(sch_view=None, pcb_view=None, pcb_mtime=None,
+                            pcb_overlay_url=None, run_mtime=None,
+                            leaf_progress_sig=None)
+                if not view.get("layout_editor"):
+                    tabs.view_slot("synthesize").clear()
+                    tabs.view_slot("place_route").clear()
 
             # Schematic appears in the Synthesize tab once synth writes the sheets.
             if project_dir is not None and view["sch_view"] is None:
@@ -5650,7 +9547,8 @@ def index(prompt: str = "", project: str = ""):
                 if srcs:
                     sj = _read_state_json(read_root) if read_root else {}
                     tabs.set_inspector("synthesize", _inspector_spec(
-                        "synthesize", sj, {}, project_dir, view["build_lines"]))
+                        "synthesize", sj, {}, project_dir, view["build_lines"],
+                        workspace=read_root))
                     slot = tabs.view_slot("synthesize")
                     slot.clear()  # an edit-rerun renders again; never stack views
                     with slot:
@@ -5660,6 +9558,14 @@ def index(prompt: str = "", project: str = ""):
             # Place/route: live progress bar (inspector) + KiCanvas board views
             # (view_slot) during the build, replaced by the final PCB when done.
             if project_dir is not None:
+                if view.get("history_panel") is None and state.get("token"):
+                    from .layout_history import LayoutHistoryPanel
+                    with tabs.history_slot("place_route"):
+                        view["history_panel"] = LayoutHistoryPanel(
+                            project_dir, state["token"], generation=state.get("attempt_generation"),
+                        )
+                if view.get("history_panel") is not None:
+                    view["history_panel"].refresh()
                 rmt = _mtime(project_dir / ".experiments" / "run_status.json")
                 if rmt and rmt != view["run_mtime"]:
                     view["run_mtime"] = rmt
@@ -5671,6 +9577,10 @@ def index(prompt: str = "", project: str = ""):
                         rs["_live_leaf_source"] = urls["leaf"]
                         rs["_live_parent_source"] = urls["parent"]
                         rs["_leaf_progress"] = _leaf_layout_progress(project_dir, state["token"])
+                    # The MEASURED layout progress, for the summary's activity line
+                    # (never a fabricated overall percentage).
+                    view["place_route_detail"] = _build_place_route_progress(
+                        rs, rs.get("_leaf_progress") or [])
                     tabs.set_inspector("place_route", _inspector_spec(
                         "place_route", {}, rs, project_dir, view["build_lines"]))
                     if (not state["pcb_ready"] and state["token"]
@@ -5730,6 +9640,7 @@ def index(prompt: str = "", project: str = ""):
                 if (not view.get("rescue_offered")
                         and not view.get("layout_editor")
                         and not state["running"]
+                        and not (view.get("presentation") or {}).get("stopped_before_emission")
                         and (state.get("ok") is False or state.get("failed"))
                         and state["token"]
                         and leaf_artifacts_exist(project_dir)):
@@ -5761,11 +9672,6 @@ def index(prompt: str = "", project: str = ""):
                     except Exception:
                         pass
                 if state["ok"]:
-                    status.text = (
-                        "Done (with a caution). Your KiCad project is ready."
-                        if view.get("fab_caution")
-                        else "Done. Your KiCad project is ready."
-                    )
                     if not view["fab_done"]:
                         view["fab_done"] = True
                         sj = _read_state_json(read_root) if read_root else {}
@@ -5777,13 +9683,27 @@ def index(prompt: str = "", project: str = ""):
                             (sj.get("artifacts") or {}).get("build_warnings") or []
                         )
                         view["fab_caution"] = bool(build_warnings)
-                        if build_warnings:
-                            status.text = "Done (with a caution). Your KiCad project is ready."
+                        fab_pres = _workspace_presentation() or {}
+                        fab_assurance = fab_pres.get("assurance") or {}
                         for stg in ("synthesize", "place_route", "electrical_review", "fab"):  # finalize build logs
                             tabs.set_inspector(stg, _inspector_spec(
-                                stg, sj, rs, project_dir, view["build_lines"]))
+                                stg, sj, rs, project_dir, view["build_lines"],
+                                assurance=fab_assurance if stg == "fab" else None,
+                                workspace=read_root))
                         if state["zip"]:
-                            with tabs.view_slot("fab"):
+                            with tabs.view_slot("fab"), ui.column().classes("w-full") as delivery:
+                                if fab_pres.get("download_ready"):
+                                    view["fab_delivery"] = delivery
+                                # The honest export label: what this package is and is
+                                # not, directly above the download that used to imply
+                                # fabrication readiness on its own.
+                                if fab_assurance:
+                                    ui.label(str(fab_assurance.get("label") or "")).classes(
+                                        "text-sm font-semibold").style(
+                                            f"color:{fab_assurance.get('color') or '#94a3b8'}")
+                                    ui.label(str(fab_assurance.get("summary") or "")).classes(
+                                        "text-xs w-full max-w-3xl"
+                                    ).style("color:#94a3b8;white-space:normal")
                                 if build_warnings:
                                     with ui.element("div").classes(
                                         "w-full max-w-3xl q-mb-sm q-pa-sm rounded-borders"
@@ -5795,9 +9715,11 @@ def index(prompt: str = "", project: str = ""):
                                             ui.label(w).classes("text-xs").style(
                                                 "color:#fde68a"
                                             )
-                                # Assembled-board 3D render from the fab stage
-                                # (best-effort artifact: absent when kicad-cli
-                                # render failed; the package is still complete).
+                                # Model bodies are best-effort; report actual STEP
+                                # reference coverage rather than implying a full assembly.
+                                ui.label(_step_model_summary(sj.get("artifacts") or {})).classes(
+                                    "text-xs w-full max-w-3xl q-mb-sm"
+                                ).style("color:#94a3b8")
                                 png = (project_dir / "fab" / "board_3d.png"
                                        if project_dir else None)
                                 if png is not None and png.is_file() and state["token"]:
@@ -5805,21 +9727,30 @@ def index(prompt: str = "", project: str = ""):
                                         f"/project/{state['token']}/render/fab/"
                                         f"board_3d.png?v={int(png.stat().st_mtime)}"
                                     ).classes("w-full max-w-3xl rounded-borders q-mb-sm")
-                                ui.button("Download KiCad project (.zip)", icon="download",
-                                          on_click=lambda: ui.download(state["zip"])) \
-                                    .props("color=positive")
+                                if fab_pres.get("download_ready"):
+                                    ui.button("Download KiCad project (.zip)", icon="download",
+                                              on_click=lambda pid=state["project_id"],
+                                              gen=fab_pres["attempt_generation"], z=fab_pres["zip_path"]:
+                                              _download_current_fab(pid, gen, z)) \
+                                        .props("color=positive")
+                                else:
+                                    # state["zip"] exists but is not the CURRENT
+                                    # design's export (a stale preview): offering it
+                                    # would present a superseded board as this design.
+                                    ui.label(
+                                        "This package is not offered for download: it is not "
+                                        "the current design's export. "
+                                        + str(fab_assurance.get("summary") or "")
+                                    ).classes("text-xs w-full max-w-3xl") \
+                                        .style("color:#eab308;white-space:normal")
                 elif state["ok"] is False:
-                    status.text = ("Build failed. The synthesized schematic is shown in "
-                                   "the Synthesize tab (red) for review."
-                                   + (f" Board ID: {code}." if code else ""))
+                    # The failure is reported by the shared presentation: an inline
+                    # card with the cause, what survived, and the actions that are
+                    # actually possible. The failure itself is auto-filed for
+                    # support by the worker; opening a modal over the page is not
+                    # how a user finds out, so nothing is opened automatically.
                     if state.get("pcb_ready"):
                         _mark_fab_invalid()
-                    # Surface the support dialog ONCE per failed run on this page
-                    # (the failure itself is already auto-filed by the worker);
-                    # closing it without sending stays closed.
-                    if not view.get("support_prompted"):
-                        view["support_prompted"] = True
-                        open_support_dialog(auto=True)
 
         refresh_account_ui()
         view["live_sig"] = _live_sig()
@@ -5829,11 +9760,6 @@ def index(prompt: str = "", project: str = ""):
         # a question) first, else the newest finished design they haven't seen.
         # Arriving with a prefilled brief (?prompt= / a sample picked before
         # signup) means "start a new one", so that keeps the composer.
-        requested = None
-        if project.strip().isdigit():
-            rp = _store().get_project(int(project.strip()))
-            if rp is not None and rp.user_id == user.id:  # own projects only
-                requested = rp
         if requested is not None:
             open_project(requested, notify=False)
         elif not prefill:
@@ -5958,9 +9884,24 @@ if "_ADMIN_ROUTES_REGISTERED" in globals():  # set below => this is a reload
 _ADMIN_ROUTES_REGISTERED = True
 
 
+async def _healthz() -> PlainTextResponse:
+    from .service_control import HEALTH_BODY
+
+    return PlainTextResponse(HEALTH_BODY, headers={"Cache-Control": "no-store"})
+
+
 def main() -> None:
+    from .service_control import HEALTH_PATH, unmanaged_launch
+
+    if unmanaged_launch("web"):
+        print("KiCraft web is owned by the persistent systemd user unit", flush=True)
+        return
     Settings.from_env()  # fail fast if OPENROUTER_API_KEY is missing; also loads .env
     store = _store()
+    if sys.platform == "linux":
+        from .deployment_idle import DeploymentActivity
+
+        DeploymentActivity(store.path).register_service("web")
     if not (_signup_code() or store.signup_open()
             or any(c["enabled"] for c in store.list_invite_codes())):
         print("WARNING: public signup is off and no invite code exists; no one can "
@@ -5977,8 +9918,9 @@ def main() -> None:
     except Exception:  # pragma: no cover - diagnostics only
         print("WARNING: host-metrics sampler failed to start; "
               "/admin usage charts will be empty until restart.")
+    app.get(HEALTH_PATH, include_in_schema=False)(_healthz)
     ui.run(
-        host=os.environ.get("KICRAFT_WEB_HOST", "0.0.0.0"),
+        host=os.environ.get("KICRAFT_WEB_HOST", "127.0.0.1"),
         port=int(os.environ.get("KICRAFT_WEB_PORT", "8080")),
         title="KiCraft",
         # Shared with the capability tokens; never falls open to a public

@@ -7,21 +7,22 @@ ArtifactPaths type set by the synthesis stage.
 Validation rules mirror the hard requirements from
 `docs/kicraft_schematic_prompt.md` so invalid state cannot reach synthesis.
 """
+
 from __future__ import annotations
 
 import re
 from datetime import datetime
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, field_validator, model_validator
 
 
 REF_RE = re.compile(r"^[A-Z]+[0-9]+[A-Z0-9_-]*$")
-FOOTPRINT_RE = re.compile(r"^[A-Za-z0-9_.+-]+:[A-Za-z0-9_.+-]+$")
+FOOTPRINT_RE = re.compile(r"^[A-Za-z0-9_.+-]+:[A-Za-z0-9_.,+-]+$")
 SYMBOL_RE = re.compile(r"^[A-Za-z0-9_.+-]+:[A-Za-z0-9_.+-]+$")
-SHEET_NAME_RE = re.compile(r"^[A-Z][A-Z0-9 ]*[A-Z0-9]$")
-SHEET_STEM_RE = re.compile(r"^[A-Z][A-Z0-9_]*$")
+SHEET_NAME_RE = re.compile(r"^[A-Z0-9](?:[A-Z0-9 ]*[A-Z0-9])?$")
+SHEET_STEM_RE = re.compile(r"^[A-Z0-9][A-Z0-9_]*$")
 # `'` allows prime-notation pin numbers (e.g. a transformer's 1'/2', or LCSC
 # symbols that label mirrored pads 1'/2'); the net-coverage check still enforces
 # that the pin actually exists on the symbol, so widening this can't mask a typo.
@@ -48,18 +49,18 @@ GND_NET_PATTERNS = [
 
 
 PinDirection = Literal["input", "output", "bidirectional", "passive"]
-BlockCategory = Literal["sense", "process", "drive", "power", "interface"]
+BlockCategory = Literal["sense", "process", "drive", "power", "interface", "mechanical"]
 # How a 2-pin passive relates to the IC it serves — drives schematic placement
 # (which side of the anchor it sits on, which way it's rotated, and what its far
 # pin ties to). See PlacementHint and synthesis/placement.py.
 PlacementRole = Literal[
     "decoupling",  # local bypass cap: rail pin <-> gnd pin, hugs a power pin
-    "bulk",        # large reservoir cap: rail <-> gnd, like decoupling
-    "pullup",      # resistor: signal pin <-> a positive rail
-    "pulldown",    # resistor: signal pin <-> ground
-    "series",      # in-line R/L/ferrite in a signal/power path
-    "feedback",    # divider / compensation around the IC
-    "other",       # cluster near the anchor, no special orientation
+    "bulk",  # large reservoir cap: rail <-> gnd, like decoupling
+    "pullup",  # resistor: signal pin <-> a positive rail
+    "pulldown",  # resistor: signal pin <-> ground
+    "series",  # in-line R/L/ferrite in a signal/power path
+    "feedback",  # divider / compensation around the IC
+    "other",  # cluster near the anchor, no special orientation
 ]
 SignalType = Literal["power", "ground", "digital", "analog", "clock", "bus", "rf", "other"]
 EdgeZone = Literal["left", "right", "top", "bottom"]
@@ -139,7 +140,7 @@ class FormFactor(BaseModel):
     for a novel shape), mirroring the placement-rules leniency -- it degrades to
     a warning when the shapes module cannot resolve it at synthesis."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     shape: str = "rect"
     corner_radius_mm: float | None = None  # rounded_rect
@@ -169,14 +170,30 @@ class FormFactor(BaseModel):
 
 class IntentSlot(BaseModel):
     goal: str
-    constraints: list[str] = Field(default_factory=list)
-    named_parts: list[str] = Field(default_factory=list)
+    constraints: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Every explicit package, quantity, voltage, frequency, interface, "
+            "inclusion, exclusion, and mechanical requirement stated by the user. "
+            "Do not leave empty when the brief contains any such requirement."
+        ),
+    )
+    named_parts: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Every exact MPN, IC, module, connector, battery, or named component "
+            "family stated by the user. Do not leave empty when one is named."
+        ),
+    )
     inferred_expertise: Literal["beginner", "intermediate", "expert"] = "intermediate"
     assumptions: list[str] = Field(default_factory=list)
     # Requested non-rectangular board shape, when the brief asks for one. Set by
     # the intent stage (LLM + a deterministic extractor at stage-commit). None /
     # shape "rect" means a conventional rectangular board.
     form_factor: FormFactor | None = None
+    # Typed requirements captured from the original brief. Constraints/named
+    # parts remain explanatory; they are not a substitute for these facts.
+    obligations: "list[RequirementObligation]" = Field(default_factory=list)
 
 
 # ---------- Stage 2: Functional spec ----------
@@ -191,6 +208,8 @@ class FunctionalBlock(BaseModel):
     # block into ``count`` sheets sharing a ``replication_group`` so the layout
     # solves ONE and reuses its placement+routing for the rest.
     count: int = 1
+    # The original obligations this functional block is responsible for.
+    obligation_ids: list[str] = Field(default_factory=list)
 
     @field_validator("count")
     @classmethod
@@ -211,6 +230,9 @@ class FunctionalSpec(BaseModel):
     blocks: list[FunctionalBlock]
     connections: list[BlockConnection] = Field(default_factory=list)
     assumptions: list[str] = Field(default_factory=list)
+    # The committed typed facts, written here by the compiler from the intent slot: blocks name
+    # `obligation_ids` and never copy a row. Ownership is verified at the architecture stage.
+    obligations: "list[RequirementObligation]" = Field(default_factory=list)
 
     @model_validator(mode="after")
     def _block_names_unique(self):
@@ -227,6 +249,20 @@ class FunctionalSpec(BaseModel):
                 raise ValueError(f"connection from unknown block {c.from_block!r}")
             if c.to_block not in names:
                 raise ValueError(f"connection to unknown block {c.to_block!r}")
+        return self
+
+    @model_validator(mode="after")
+    def _connections_unique(self):
+        seen: set[tuple[str, str, SignalType]] = set()
+        for connection in self.connections:
+            key = (connection.from_block, connection.to_block, connection.signal_type)
+            if key in seen:
+                raise ValueError(
+                    "duplicate functional connection "
+                    f"{connection.from_block!r} -> {connection.to_block!r} "
+                    f"({connection.signal_type})"
+                )
+            seen.add(key)
         return self
 
 
@@ -257,7 +293,7 @@ class Sheet(BaseModel):
     def _name_shape(cls, v: str) -> str:
         if not SHEET_NAME_RE.match(v):
             raise ValueError(
-                f"Sheet.name {v!r} must be uppercase with optional spaces (e.g. 'USB INPUT')"
+                f"Sheet.name {v!r} must contain only uppercase letters, digits, and optional spaces (e.g. 'USB INPUT' or '5V BUCK')"
             )
         return v
 
@@ -266,7 +302,7 @@ class Sheet(BaseModel):
     def _stem_shape(cls, v: str) -> str:
         if not SHEET_STEM_RE.match(v):
             raise ValueError(
-                f"Sheet.stem {v!r} must be uppercase with underscores (e.g. 'USB_INPUT')"
+                f"Sheet.stem {v!r} must contain only uppercase letters, digits, and underscores (e.g. 'USB_INPUT' or '5V_BUCK')"
             )
         return v
 
@@ -274,18 +310,12 @@ class Sheet(BaseModel):
     def _library_fields_paired(self):
         if (self.from_library is None) != (self.library_instance is None):
             raise ValueError(
-                "Sheet.from_library and Sheet.library_instance must both "
-                "be set or both be None"
+                "Sheet.from_library and Sheet.library_instance must both be set or both be None"
             )
         if self.library_instance is not None and self.library_instance < 1:
-            raise ValueError(
-                f"Sheet.library_instance must be >= 1, got {self.library_instance}"
-            )
+            raise ValueError(f"Sheet.library_instance must be >= 1, got {self.library_instance}")
         if self.from_library is not None and "@" not in self.from_library:
-            raise ValueError(
-                f"Sheet.from_library {self.from_library!r} must be "
-                f"'<name>@<version>'"
-            )
+            raise ValueError(f"Sheet.from_library {self.from_library!r} must be '<name>@<version>'")
         return self
 
     @model_validator(mode="after")
@@ -297,8 +327,7 @@ class Sheet(BaseModel):
             )
         if self.replication_instance is not None and self.replication_instance < 1:
             raise ValueError(
-                f"Sheet.replication_instance must be >= 1, got "
-                f"{self.replication_instance}"
+                f"Sheet.replication_instance must be >= 1, got {self.replication_instance}"
             )
         if self.replication_group is not None and self.from_library is not None:
             raise ValueError(
@@ -328,7 +357,689 @@ class InterSheetNet(BaseModel):
         return self
 
 
+JsonScalar = str | int | FiniteFloat | bool | None
+
+CircuitRole = Literal[
+    "mcu_core",
+    "power_input",
+    "regulator",
+    "programming",
+    "bus_interface",
+    "sensor",
+    "driver",
+    "analog_block",
+    "user_io",
+    "connector",
+]
+
+
+InterfacePortDirection = Literal["input", "output", "bidirectional", "passive", "power"]
+
+
+class DeclaredInterfacePort(BaseModel):
+    """A model-declared physical port preserved for later pin and domain checks."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    key: str = Field(pattern=r"^[a-z][a-z0-9_]*$")
+    direction: InterfacePortDirection
+    function: str = Field(min_length=1)
+    # These two name a NET THIS PIN IS TIED TO — the pin that IS the part's supply
+    # input or its reference/ground pin (or a strap pin held at that net). They are a
+    # claim about this exact port, never inferred from a port name, and the compiler
+    # verifies the binding exists. A SIGNAL port carries neither: leaving
+    # `reference_domain` on a signal port ties the pin to the reference, and the
+    # signal's own binding then conflicts.
+    supply_rail: str | None = Field(
+        default=None,
+        description=(
+            "Only on a port that IS this part's supply input for that rail (a 'vdd' "
+            "pin, or a strap pin held at the rail). Leave null on signal ports."
+        ),
+    )
+    reference_domain: str | None = Field(
+        default=None,
+        description=(
+            "Only on a port that IS this part's reference/ground pin tied to that "
+            "zero-volt domain (a 'gnd' pin, or a strap pin held low). Do NOT set it "
+            "on signal ports to mean 'this signal is ground-referenced' — leave signal "
+            "ports null."
+        ),
+    )
+
+    # Pin selector as published by the claimed part's symbol/datasheet. It is
+    # intentionally separate from the logical key so BOM/wiring can verify a
+    # declared interface against the actual component pin inventory.
+    pin: str | None = Field(default=None, pattern=PIN_NUMBER_RE.pattern)
+
+
+class DeclaredInterfaceClaim(BaseModel):
+    """Canonical persisted interface for hardware without a curated recipe."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    ports: list[DeclaredInterfacePort] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _port_keys_unique(self):
+        keys = [port.key for port in self.ports]
+        if len(keys) != len(set(keys)):
+            raise ValueError("DeclaredInterfaceClaim port keys must be unique")
+        return self
+
+
+class PhysicalObligation(BaseModel):
+    """A requested physical component class retained from the original intent."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["physical"]
+    original_obligation_id: str = Field(pattern=r"^[a-z][a-z0-9_-]{0,63}$")
+    component_class: str = Field(
+        min_length=1,
+        description="Canonical lowercase kebab-case hardware class, for example "
+        "bnc-connector, trim-potentiometer, pin-header, screw-terminal, "
+        "audio-jack-3-5mm, or microcontroller. Use a physical class, not a component label.",
+    )
+
+    @field_validator("component_class", mode="before")
+    @classmethod
+    def _canonical_class(cls, value: object) -> object:
+        return value.strip().casefold().replace("_", "-") if isinstance(value, str) else value
+
+
+class ExternalInterfaceObligation(BaseModel):
+    """A board-side interface to an external load, not an onboard component."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["external_interface"]
+    original_obligation_id: str = Field(pattern=r"^[a-z][a-z0-9_-]{0,63}$")
+    protocol: str = Field(
+        min_length=1,
+        description="External load interface protocol, e.g. hub75 or ws2812. "
+        "Use addressable-led-string-unspecified when the LED string protocol is unspecified, "
+        "or passive-speaker-power-output for a passive speaker driven by this board.",
+    )
+
+    @field_validator("protocol", mode="before")
+    @classmethod
+    def _canonical_protocol(cls, value: object) -> object:
+        if not isinstance(value, str):
+            return value
+        protocol = value.strip().casefold().replace("_", "-")
+        # The generic load category names no signaling technology. Keep it
+        # unspecified; choosing a reviewed default belongs to architecture.
+        return (
+            "addressable-led-string-unspecified"
+            if protocol == "addressable-led-string" else protocol
+        )
+
+
+class ExternalAnalogSourceObligation(BaseModel):
+    """Original external signal conditions, not the board's power-input rating."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["external_analog_source"]
+    original_obligation_id: str = Field(pattern=r"^[a-z][a-z0-9_-]{0,63}$")
+    minimum_v: float | None = Field(default=None, allow_inf_nan=False)
+    maximum_v: float | None = Field(default=None, allow_inf_nan=False)
+    may_drive_unpowered: bool | None = None
+    source_impedance_ohm: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    minimum_sample_rate_hz: float | None = Field(default=None, gt=0, allow_inf_nan=False)
+    maximum_error_v: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+
+    @model_validator(mode="after")
+    def _ordered_range(self):
+        if self.minimum_v is not None and self.maximum_v is not None and self.minimum_v > self.maximum_v:
+            raise ValueError("external analog source voltage bounds must be ordered")
+        return self
+
+
+class QuantityObligation(BaseModel):
+    """A required number of independently present implementation items."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["quantity"]
+    original_obligation_id: str = Field(pattern=r"^[a-z][a-z0-9_-]{0,63}$")
+    subject: str = Field(min_length=1)
+    minimum: int = Field(ge=1)
+
+    @field_validator("subject", mode="before")
+    @classmethod
+    def _canonical_subject(cls, value: object) -> object:
+        return value.strip().casefold().replace("_", "-") if isinstance(value, str) else value
+
+
+class AdjustabilityObligation(BaseModel):
+    """A user-adjustable electrical behavior the implementation must retain."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["adjustability"]
+    original_obligation_id: str = Field(pattern=r"^[a-z][a-z0-9_-]{0,63}$")
+    parameter: str = Field(min_length=1)
+    mechanism: str = Field(min_length=1)
+
+
+class ConversionObligation(BaseModel):
+    """A required input-to-output conversion behavior."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["conversion"]
+    original_obligation_id: str = Field(pattern=r"^[a-z][a-z0-9_-]{0,63}$")
+    input_kind: str = Field(min_length=1)
+    output_kind: str = Field(min_length=1)
+    behavior: str = Field(min_length=1)
+
+
+class QuantitativeObligation(BaseModel):
+    """A numerical limit with its unit and comparison direction."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["quantitative"]
+    original_obligation_id: str = Field(pattern=r"^[a-z][a-z0-9_-]{0,63}$")
+    quantity: str = Field(min_length=1)
+    relation: Literal["equal", "minimum", "maximum", "range"]
+    value: float | None = Field(default=None, allow_inf_nan=False)
+    minimum: float | None = Field(default=None, allow_inf_nan=False)
+    maximum: float | None = Field(default=None, allow_inf_nan=False)
+    unit: str = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _shape(self):
+        if self.relation == "range":
+            if (
+                self.value is not None
+                or self.minimum is None
+                or self.maximum is None
+                or self.minimum > self.maximum
+            ):
+                raise ValueError("range quantitative obligation needs ordered minimum and maximum")
+        elif self.value is None or self.minimum is not None or self.maximum is not None:
+            raise ValueError("scalar quantitative obligation needs value only")
+        return self
+
+
+class FabricationObligation(BaseModel):
+    """A board fabrication feature the design must carry, never a component demand.
+
+    A printed copper area, a thermal-via field or an edge treatment is a property of the
+    board itself: the PCB-side checks own it and no BOM line can satisfy it, so it is not
+    an implementation claim a requirement owns.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["fabrication"]
+    original_obligation_id: str = Field(pattern=r"^[a-z][a-z0-9_-]{0,63}$")
+    feature: str = Field(
+        min_length=1,
+        description="Canonical lowercase kebab-case fabrication feature, for example "
+        "copper-area, thermal-via-field, castellated-edge, or edge-plating. Use a board "
+        "feature, not a component class.",
+    )
+    minimum: int | None = Field(default=None, ge=1)
+    unit: str | None = Field(
+        default=None,
+        min_length=1,
+        description="Unit the stated minimum is counted in (mm2, vias, A); a unit without a "
+        "minimum states no limit.",
+    )
+
+    @field_validator("feature", mode="before")
+    @classmethod
+    def _canonical_feature(cls, value: object) -> object:
+        return value.strip().casefold().replace("_", "-") if isinstance(value, str) else value
+
+    @model_validator(mode="after")
+    def _limit_needs_a_minimum(self):
+        if self.unit is not None and self.minimum is None:
+            raise ValueError("fabrication obligation unit needs a minimum")
+        return self
+
+
+class NegativeObligation(BaseModel):
+    """A physical class the design must NOT contain, never a component demand.
+
+    An absence is a constraint on the whole board, not a part: no BOM line implements it,
+    so it is not an implementation claim a requirement owns.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["negative"]
+    original_obligation_id: str = Field(pattern=r"^[a-z][a-z0-9_-]{0,63}$")
+    absent_class: str = Field(
+        min_length=1,
+        description="the canonical physical class that must NOT appear, for example "
+        "microcontroller or bnc-connector.",
+    )
+
+    @field_validator("absent_class", mode="before")
+    @classmethod
+    def _canonical_absent_class(cls, value: object) -> object:
+        return value.strip().casefold().replace("_", "-") if isinstance(value, str) else value
+
+
+# Obligation kinds that can state a board-level fact instead of naming the requirement that
+# implements it. `quantitative` is exempt only when its subject and unit prove it is board-level
+# geometry: an outline dimension in a geometric unit, or the board's own build stack-up in
+# `layers`/`plies`. Electrical and component limits still require an implementing requirement (see
+# `obligation_requires_requirement_owner`). A `quantity` counts a class across the design, a
+# `fabrication` feature is a printed-board property the PCB side owns rather than any part, and a
+# `negative` forbids a class.
+# `Architecture._obligations_are_owned_verbatim`,
+# `ArchitectureIntent._obligations_are_owned_once` and
+# `stage_contracts.validate_obligation_retention` all read this one set.
+OWNERSHIP_EXEMPT_OBLIGATION_KINDS: frozenset[str] = frozenset(
+    {"quantity", "quantitative", "fabrication", "negative"}
+)
+
+_BOARD_SUBJECT_TERMS = frozenset({"board", "pcb"})
+_BOARD_DIMENSION_TERMS = frozenset(
+    {
+        "width",
+        "height",
+        "length",
+        "diameter",
+        "radius",
+        "perimeter",
+        "area",
+        "thickness",
+        # A board's own extent said in the brief's words: "keep it under 100 x 100 mm" reaches the
+        # intent as "board maximum dimension" (live cohort 2026-09-26, seed 54) or "board
+        # dimensions" (live cohort 2026-09-30), and a writer may say "board size" or "board
+        # outline". All are outline geometry, not a part limit -- the board/PCB subject guard
+        # above still has to hold, so "connector dimension" never qualifies.
+        "dimension",
+        "dimensions",
+        "size",
+        "outline",
+    }
+)
+_BOARD_DIMENSION_UNITS = frozenset(
+    {"mm", "cm", "m", "in", "inch", "inches", "mil", "mm2", "cm2", "in2"}
+)
+# The board's own build stack-up ("PCB copper layers", unit `layers`): a property of the printed
+# board, so no requirement can implement it. The build unit is what separates it from a part
+# count that merely mentions copper.
+_BOARD_STACKUP_TERMS = frozenset({"layer", "layers", "stackup", "stack", "ply", "plies", "copper"})
+_BOARD_STACKUP_UNITS = frozenset({"layer", "layers", "ply", "plies"})
+
+
+def _obligation_field(obligation: object, field: str) -> object:
+    return (
+        obligation.get(field) if isinstance(obligation, dict) else getattr(obligation, field, None)
+    )
+
+
+def is_board_level_quantitative_obligation(obligation: object) -> bool:
+    """Whether a quantitative row is a board-level measurement, not a part limit.
+
+    Two board-level shapes are admissible, each on its own evidence:
+
+    - an explicit board/PCB subject with an outline dimension in a geometric unit (board width in
+      mm);
+    - an explicit board/PCB subject with a build stack-up term in a build unit ("PCB copper
+      layers" in `layers`), or the unqualified stack-up name "copper layers" in that unit.
+
+    Everything else still requires all three pieces of semantic evidence to be attached to its
+    realizing requirement: a current, voltage, frequency, contact pitch, or component value must
+    remain on the requirement whose realization proves it.
+    """
+    if _obligation_field(obligation, "kind") != "quantitative":
+        return False
+    quantity_terms = set(
+        re.findall(r"[a-z0-9]+", str(_obligation_field(obligation, "quantity") or "").casefold())
+    )
+    unit_text = str(_obligation_field(obligation, "unit") or "").casefold().strip()
+    unit_text = re.sub(r"\s+per\s+(?:side|axis|dimension)$", "", unit_text)
+    unit = re.sub(r"\s+", "", unit_text)
+    if not (_BOARD_SUBJECT_TERMS & quantity_terms):
+        return unit in _BOARD_STACKUP_UNITS and quantity_terms in (
+            {"copper", "layer"}, {"copper", "layers"},
+        )
+    if unit in _BOARD_DIMENSION_UNITS and _BOARD_DIMENSION_TERMS & quantity_terms:
+        return True
+    return unit in _BOARD_STACKUP_UNITS and bool(_BOARD_STACKUP_TERMS & quantity_terms)
+
+
+def board_measurement_block(block: object, obligations: object) -> bool:
+    """Require every block obligation to resolve uniquely to a board measurement."""
+    ids = _obligation_field(block, "obligation_ids")
+    if not isinstance(ids, (list, tuple)) or not ids:
+        return False
+    if any(not isinstance(identifier, str) or not identifier.strip() for identifier in ids):
+        return False
+    if len(ids) != len(set(ids)):
+        return False
+    rows = list(obligations or ())
+    for identifier in ids:
+        matches = [
+            row for row in rows
+            if _obligation_field(row, "original_obligation_id") == identifier
+        ]
+        if len(matches) != 1 or not is_board_level_quantitative_obligation(matches[0]):
+            return False
+        terms = set(re.findall(
+            r"[a-z0-9]+",
+            str(_obligation_field(matches[0], "quantity") or "").casefold(),
+        ))
+        if terms & {"component", "components", "connector", "connectors", "header",
+                    "headers", "pad", "pads", "hole", "holes", "mounting", "field"}:
+            return False
+    return True
+
+
+def is_board_stackup_obligation(obligation: object) -> bool:
+    """Distinguish a board's copper stack from its geometric measurements."""
+    unit = str(_obligation_field(obligation, "unit") or "").casefold().strip()
+    return unit in _BOARD_STACKUP_UNITS and is_board_level_quantitative_obligation(obligation)
+
+
+#: Copper layers a printed stack-up can carry. A board is built from an even number of copper
+#: layers; KiCad's own board editor accepts 2..32.
+MIN_BOARD_COPPER_LAYERS = 2
+MAX_BOARD_COPPER_LAYERS = 32
+
+
+def board_copper_layers(obligations: object) -> int | None:
+    """Read a stated copper stack; refuse invalid or contradictory counts.
+
+    ``None`` means no stack-up was requested, never an unusable stated count.
+    Geometric dimensions cannot supply a copper-layer count.
+    """
+    requested = None
+    for obligation in obligations or ():
+        if not is_board_stackup_obligation(obligation):
+            continue
+        value = _obligation_field(obligation, "value")
+        try:
+            count = float(value)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"invalid stated copper-layer count: {value!r}") from exc
+        if (
+            not count.is_integer()
+            or not MIN_BOARD_COPPER_LAYERS <= count <= MAX_BOARD_COPPER_LAYERS
+            or count % 2
+        ):
+            raise ValueError(
+                f"the design asks for {value!r} copper layers; supported counts are even "
+                f"integers from {MIN_BOARD_COPPER_LAYERS} to {MAX_BOARD_COPPER_LAYERS}"
+            )
+        if requested is not None and requested != int(count):
+            raise ValueError(f"contradictory copper-layer counts: {requested} and {int(count)}")
+        requested = int(count)
+    return requested
+
+
+def obligation_requires_requirement_owner(obligation: object) -> bool:
+    """Whether an obligation must be attached to a realizable architecture requirement."""
+    kind = str(_obligation_field(obligation, "kind") or "")
+    if kind not in OWNERSHIP_EXEMPT_OBLIGATION_KINDS:
+        return True
+    return kind == "quantitative" and not is_board_level_quantitative_obligation(obligation)
+
+
+RequirementObligation = Annotated[
+    PhysicalObligation
+    | ExternalInterfaceObligation
+    | ExternalAnalogSourceObligation
+    | QuantityObligation
+    | AdjustabilityObligation
+    | ConversionObligation
+    | QuantitativeObligation
+    | FabricationObligation
+    | NegativeObligation,
+    Field(discriminator="kind"),
+]
+
+
+class CircuitRequirement(BaseModel):
+    """Bounded implementation requirement emitted by architecture.
+
+    Requirements describe what a circuit must provide. Exact component pins and
+    support networks remain owned by recipes, lowerers, and pin allocators.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: str = Field(pattern=r"^[a-z][a-z0-9_-]{0,63}$")
+    sheet: str
+    role: CircuitRole
+    family: str = Field(pattern=r"^[a-z0-9][a-z0-9_-]*$")
+    exact_part: str | None = None
+    # Absent from IntentRequirement: only the compiler generates these rows.
+    compiler_origin: Literal["edge_connector", "qwiic_pullups"] | None = None
+    parameters: dict[str, JsonScalar] = Field(default_factory=dict)
+    # Canonical fixed-connector role when this generic header is the explicitly
+    # owned host stacking interface of an approved standard form factor.
+    standard_stacking_role: str | None = None
+    ports: dict[str, str] = Field(
+        default_factory=dict,
+        description=(
+            "Logical port key to actual net NAME binding, e.g. {'usb_dp': 'D_P', "
+            "'gnd': 'GND'}, not port directions or electrical types. Every declared "
+            "inter-sheet net endpoint must have its exact net name bound as a value "
+            "by a requirement on that sheet, including model-owned requirements."
+        ),
+    )
+    interfaces: list[str] = Field(default_factory=list)
+    # A complete pin-level claim for uncurated hardware. This is canonical
+    # architecture data, rather than an advisory architecture-level id list.
+    declared_interface: DeclaredInterfaceClaim | None = None
+    # The committed acceptance obligations this requirement implements, resolved by the compiler
+    # from the intent's own rows (the draft names `obligation_ids`, never a copy). Validators
+    # consume these facts rather than trying to recover them from prose.
+    obligations: list[RequirementObligation] = Field(default_factory=list)
+    # Exact committed FunctionalSpec block names, never inferred from sheet prose.
+    # Empty remains valid for standalone primitive contracts; stage coverage
+    # requires explicit membership for a complete architecture.
+    functional_blocks: list[str] = Field(default_factory=list)
+
+    @field_validator("functional_blocks")
+    @classmethod
+    def _functional_blocks_unique(cls, names: list[str]) -> list[str]:
+        if any(not name.strip() for name in names):
+            raise ValueError("CircuitRequirement.functional_blocks names must be nonempty")
+        if len(names) != len(set(names)):
+            raise ValueError("CircuitRequirement.functional_blocks names must be unique")
+        return names
+
+    @field_validator("obligations")
+    @classmethod
+    def _obligations_have_unique_source_ids(
+        cls, obligations: list[RequirementObligation]
+    ) -> list[RequirementObligation]:
+        keys = [(obligation.kind, obligation.original_obligation_id) for obligation in obligations]
+        if len(keys) != len(set(keys)):
+            raise ValueError("CircuitRequirement obligation kind/source pairs must be unique")
+        return obligations
+
+
+class RecipePinAllocation(BaseModel):
+    """One deterministic application-net to exact component-pin assignment."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    net: str
+    pin: str
+    capability: str
+
+
+class RecipeResolutionRecord(BaseModel):
+    """Durable, provider-free explanation of architecture recipe resolution."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    requirement_id: str
+    recipe: str
+    exact_part: str
+    assumptions: list[str] = Field(default_factory=list)
+
+
+class PinOwnership(BaseModel):
+    """One pin excluded from model wiring by a deterministic owner."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    ref: str
+    pin: str
+    net: str | None = None
+    owner: Literal["recipe", "allocator", "lowerer"]
+    owner_id: str
+    requirement_id: str | None = None
+
+
+class RecipeOwnershipManifest(BaseModel):
+    """Complete ordinary-state ownership emitted by one recipe expansion."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    recipe: str
+    instance: str
+    requirement_ids: list[str] = Field(default_factory=list)
+    refs: list[str]
+    pins: list[PinOwnership] = Field(default_factory=list)
+    internal_nets: list[str] = Field(default_factory=list)
+    port_bindings: dict[str, str] = Field(default_factory=dict)
+    pin_allocations: list[RecipePinAllocation] = Field(default_factory=list)
+    placement_constraints: list[dict[str, object]] = Field(default_factory=list)
+    assertions: list[str] = Field(default_factory=list)
+
+
+class RecipeSelection(BaseModel):
+    """Explicit versioned circuit recipe selected by architecture."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    recipe: str = Field(pattern=r"^[a-z0-9][a-z0-9_-]*@[1-9][0-9]*$")
+    instance: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
+    sheets: dict[str, str]
+    parameters: dict[str, JsonScalar] = Field(default_factory=dict)
+    port_bindings: dict[str, str] = Field(default_factory=dict)
+    requirement_ids: list[str] = Field(default_factory=list)
+    pin_allocations: list[RecipePinAllocation] = Field(default_factory=list)
+
+
+class ArchitectureAdvisory(BaseModel):
+    """A property the derivation could not *prove* about an otherwise buildable design.
+
+    The RECORD half of the BLOCK-vs-RECORD bar: recorded on the artifact and counted in the
+    scorecard, never a refusal. Not part of the provider slot schema (the architecture stage
+    answers `ArchitectureIntent`).
+    """
+
+    code: str
+    message: str = ""
+    evidence: list[str] = Field(default_factory=list)
+
+
+# Conservative DS12991 Tables 54–55 conditions for the reviewed G030 packages.
+STM32G030_ADC_SOURCE_MAX_OHM = 1000.0
+STM32G030_ADC_CLOCK_MIN_HZ = 140_000.0
+STM32G030_ADC_CLOCK_MAX_HZ = 16_000_000.0
+STM32G030_ADC_SAMPLE_CYCLES = 160.5
+STM32G030_ADC_BOOST_THRESHOLD_V = 2.4
+
+
+class ExternalADCContract(BaseModel):
+    """Reviewed direct ADC input bound to a board connector port and supply domains."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    connector_requirement: str
+    connector_port: str
+    net: str
+    mcu_instance: str
+    mcu_pin: str
+    mcu_part: str
+    reference_net: str
+    supply_net: str
+    datasheet: str
+    source_obligation_ids: list[str] = Field(default_factory=list)
+    unpowered_source_high_impedance: Literal[True] = True
+    sampling_settling_per_datasheet: Literal[True] = True
+    source_impedance_max_ohm: float = STM32G030_ADC_SOURCE_MAX_OHM
+    adc_clock_min_hz: float = STM32G030_ADC_CLOCK_MIN_HZ
+    adc_clock_max_hz: float = STM32G030_ADC_CLOCK_MAX_HZ
+    sample_cycles: float = STM32G030_ADC_SAMPLE_CYCLES
+    resolution_bits: int = 12
+    boost_threshold_v: float = STM32G030_ADC_BOOST_THRESHOLD_V
+    rate_or_accuracy_promised: Literal[False] = False
+
+
+class PowerOutputHeaderContract(BaseModel):
+    """Compiler-proven source and reference for one two-contact 5 V output."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    header_requirement: str
+    source_requirement: str
+    source_port: str
+    source_return_port: str
+    rail: str
+    ground: str
+
+
+class I2CBusContract(BaseModel):
+    """Sized per-line bias and device domain for one reviewed shared Qwiic bus."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
+
+    sda: str
+    scl: str
+    supply_net: str
+    reference_net: str
+    controller_requirement: str
+    connector_requirements: list[str] = Field(min_length=1)
+    bias_owners: list[str]
+    pullup_policy: Literal["board", "external"]
+    speed_hz: int = Field(gt=0)
+    capacitance_pf: float = Field(gt=0)
+    rail_max_v: float = Field(gt=0)
+    resistance_min_ohm: float | None = Field(default=None, gt=0)
+    resistance_max_ohm: float | None = Field(default=None, gt=0)
+
+
+class BenchPowerContract(BaseModel):
+    """Restricted source conditions and unmeasured 3.3 V delivery allocation."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
+
+    input_requirement: str
+    converter_requirement: str
+    mcu_requirement: str
+    accessory_requirements: list[str] = Field(min_length=2, max_length=2)
+    input_net: str
+    supply_net: str
+    reference_net: str
+    nominal_v: float = Field(gt=0)
+    steady_min_v: float = Field(gt=0)
+    steady_max_v: float = Field(gt=0)
+    peak_v: float = Field(gt=0)
+    connection_mode: Literal["power_off"]
+    source_current_limit_a: float = Field(gt=0)
+    ambient_min_c: float
+    ambient_max_c: float
+    mcu_reserve_a: float = Field(gt=0)
+    overhead_reserve_a: float = Field(gt=0)
+    accessory_total_a: float = Field(gt=0)
+    accessory_max_each_a: float = Field(gt=0)
+    added_capacitance_uf: float = Field(gt=0)
+    rail_limit_a: float = Field(gt=0)
+    output_min_v: float = Field(gt=0)
+    output_max_v: float = Field(gt=0)
+
+
 class Architecture(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)
+
     topologies: dict[str, str] = Field(default_factory=dict)
     rail_voltages: dict[str, float] = Field(default_factory=dict)
     comms_protocols: list[str] = Field(default_factory=list)
@@ -337,6 +1048,39 @@ class Architecture(BaseModel):
     power_nets: list[str]
     inter_sheet_nets: list[InterSheetNet]
     assumptions: list[str] = Field(default_factory=list)
+    # RECORD-class findings (design-yield-recovery plan §4): properties that could not be
+    # proven, carried so the artifact and the scorecard say what a board shipped with.
+    advisories: list[ArchitectureAdvisory] = Field(default_factory=list)
+    # Approved standard whose fixed connector map is owned by requirements.
+    standard_form_factor: str | None = None
+    recipe_selections: list[RecipeSelection] = Field(default_factory=list)
+    external_adc_contracts: list[ExternalADCContract] = Field(default_factory=list)
+    power_output_header_contracts: list[PowerOutputHeaderContract] = Field(default_factory=list)
+    i2c_bus_contracts: list[I2CBusContract] = Field(default_factory=list)
+    bench_power_contract: BenchPowerContract | None = None
+    requirements: list[CircuitRequirement] = Field(default_factory=list)
+    # Canonical original facts survive recipe resolution and all later stage normalization. The
+    # compiler writes them from the committed intent/spec set; each owner-requiring row was named
+    # by the requirement that implements it.
+    obligations: list[RequirementObligation] = Field(default_factory=list)
+    recipe_resolution: list[RecipeResolutionRecord] = Field(default_factory=list)
+    unresolved_requirement_ids: list[str] = Field(default_factory=list)
+    protected_identities: list[str] = Field(default_factory=list)
+    # Requirements whose interface the model declared because no curated recipe covers the part
+    # (`docs/plans/architecture-constructive-slot-2026-09-14.md` §4.2). Compiler-derived, never a
+    # provider claim: it marks a recorded claim, so review and BOM can flag it instead of assuming
+    # the pin functions were verified.
+    declared_interfaces: list[str] = Field(default_factory=list)
+
+    @field_validator("recipe_selections")
+    @classmethod
+    def _migrate_saved_recipe_versions(cls, selections: list[RecipeSelection]) -> list[RecipeSelection]:
+        if not selections:
+            return selections
+        from kicraft.design.recipes import migrate_recipe_selections
+
+        return migrate_recipe_selections(selections)
+
 
     @model_validator(mode="after")
     def _sheets_unique(self):
@@ -346,6 +1090,105 @@ class Architecture(BaseModel):
             raise ValueError("Architecture.sheets must have unique names")
         if len(stems) != len(set(stems)):
             raise ValueError("Architecture.sheets must have unique stems")
+        return self
+
+    @model_validator(mode="after")
+    def _recipe_instances_unique_and_mapped(self):
+        instances = [selection.instance for selection in self.recipe_selections]
+        if len(instances) != len(set(instances)):
+            raise ValueError("Architecture.recipe_selections instances must be unique")
+        sheet_names = {sheet.name for sheet in self.sheets}
+        for selection in self.recipe_selections:
+            unknown = set(selection.sheets.values()) - sheet_names
+            if unknown:
+                raise ValueError(
+                    f"recipe {selection.instance!r} maps unknown sheets: {sorted(unknown)}"
+                )
+        return self
+
+    @model_validator(mode="after")
+    def _requirements_unique_and_mapped(self):
+        ids = [requirement.id for requirement in self.requirements]
+        if len(ids) != len(set(ids)):
+            raise ValueError("Architecture.requirements ids must be unique")
+        sheet_names = {sheet.name for sheet in self.sheets}
+        unknown = {
+            requirement.sheet
+            for requirement in self.requirements
+            if requirement.sheet not in sheet_names
+        }
+        if unknown:
+            raise ValueError(f"Architecture.requirements map unknown sheets: {sorted(unknown)}")
+        requirement_ids = set(ids)
+        selected = {
+            requirement_id
+            for selection in self.recipe_selections
+            for requirement_id in selection.requirement_ids
+        }
+        unknown_selected = selected - requirement_ids
+        if unknown_selected:
+            raise ValueError(
+                f"recipe selections reference unknown requirements: {sorted(unknown_selected)}"
+            )
+        unknown_unresolved = set(self.unresolved_requirement_ids) - requirement_ids
+        if unknown_unresolved:
+            raise ValueError(
+                f"unresolved requirement ids are unknown: {sorted(unknown_unresolved)}"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _obligations_are_owned_verbatim(self):
+        expected = {(row.kind, row.original_obligation_id): row for row in self.obligations}
+        if len(expected) != len(self.obligations):
+            raise ValueError("Architecture obligations have duplicate kind/source pairs")
+        owned_rows = [row for requirement in self.requirements for row in requirement.obligations]
+        owned = {(row.kind, row.original_obligation_id) for row in owned_rows}
+        # Board-wide counts, fabrication/negative facts, and evidence-backed board-outline
+        # measurements may stay at the top level. Every electrical or physical limit still needs
+        # a requirement that can realize it.
+        unowned = sorted(
+            key
+            for key in set(expected) - owned
+            if obligation_requires_requirement_owner(expected[key])
+        )
+        if unowned:
+            raise ValueError(
+                "Architecture obligations must be owned by a requirement: "
+                f"listed_at_top_level_only={unowned} — attach each obligation to the requirement "
+                "that implements it"
+            )
+        # The top-level list is the union of the requirements' own rows: a row only a requirement
+        # carries is added here, a row several requirements carry is normalised from the design's own
+        # row, and nothing is refused for a bookkeeping difference.
+        invented = sorted(owned - set(expected))
+        if invented:
+            self.obligations = [
+                *self.obligations,
+                *(
+                    row
+                    for row in owned_rows
+                    if (row.kind, row.original_obligation_id) in set(invented)
+                ),
+            ]
+            expected = {(row.kind, row.original_obligation_id): row for row in self.obligations}
+        for requirement in self.requirements:
+            requirement.obligations = [
+                expected.get((row.kind, row.original_obligation_id), row)
+                for row in requirement.obligations
+            ]
+        for row in self.obligations:
+            if row.kind == "external_analog_source" and not any(
+                requirement.role == "connector"
+                and any(owned_row.kind == row.kind
+                        and owned_row.original_obligation_id == row.original_obligation_id
+                        for owned_row in requirement.obligations)
+                for requirement in self.requirements
+            ):
+                raise ValueError(
+                    "External analog source obligations must be owned by the physical signal "
+                    f"connector: {row.original_obligation_id}"
+                )
         return self
 
     @model_validator(mode="after")
@@ -363,6 +1206,17 @@ class Architecture(BaseModel):
 # ---------- Stage 4: BOM ----------
 
 
+class BOMAccessory(BaseModel):
+    """A procured, non-placeable accessory fitted to each owning PCB part."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    mpn: str = Field(min_length=1)
+    lcsc: str = Field(min_length=1)
+    quantity: int = Field(default=1, gt=0)
+    datasheet: str | None = None
+
+
 class BomPart(BaseModel):
     """One placeable component."""
 
@@ -376,6 +1230,10 @@ class BomPart(BaseModel):
     mpn: str | None = None
     datasheet: str | None = None
     sourcing_note: str | None = None
+    # Canonical catalog selection, validated against part identity at sourcing commit.
+    lcsc: str | None = None
+    # Quantity is per owning part; accessories are procured, not placed on the PCB.
+    accessories: tuple[BOMAccessory, ...] = ()
     # Which copper side the part mounts on. "back" places it on B.Cu (the
     # footprint is flipped at stamp time); None/"front" is the default F.Cu.
     # Set "back" for back-mounted parts (e.g. a "header on the back side").
@@ -389,6 +1247,37 @@ class BomPart(BaseModel):
     # that is still unconsumed from a pre-existing part of the same value:
     # only the former may suppress a repeat add of the same ask.
     reconcile_added: bool = False
+    # Deterministic circuit-recipe provenance. Model-facing BOM groups cannot
+    # author these fields.
+    recipe_id: str | None = None
+    recipe_instance: str | None = None
+    recipe_role: str | None = None
+    # Canonical ownership source. Model-facing BOM groups cannot author these.
+    resolution_source: Literal["recipe", "lowerer", "llm", "reuse"] | None = None
+    resolution_id: str | None = None
+    lowering_requirement_id: str | None = None
+    lowering_role: str | None = None
+    lowering_index: int | None = Field(default=None, ge=0)
+    # False means a routed/validated board-fabricated feature omitted from
+    # assembly BOM and position exports.
+    assembly: bool = True
+
+    @model_validator(mode="before")
+    @classmethod
+    def _read_legacy_lcsc_pin(cls, value):
+        if isinstance(value, dict) and "lcsc" not in value:
+            from kicraft.design.synthesis.fab_export import extract_lcsc_pin
+            pin = extract_lcsc_pin(value.get("sourcing_note") or "")
+            if pin:
+                value = {**value, "lcsc": pin}
+        return value
+
+    @field_validator("lcsc")
+    @classmethod
+    def _lcsc_shape(cls, value: str | None) -> str | None:
+        if value is not None and not re.fullmatch(r"C[1-9]\d*", value):
+            raise ValueError("LCSC selection must be a canonical C-number")
+        return value
 
     @field_validator("ref")
     @classmethod
@@ -440,10 +1329,42 @@ class PinEndpoint(BaseModel):
     @classmethod
     def _pin_pattern(cls, v: str) -> str:
         if not PIN_NUMBER_RE.match(v):
-            raise ValueError(
-                f"PinEndpoint.pin {v!r} must match {PIN_NUMBER_RE.pattern}"
-            )
+            raise ValueError(f"PinEndpoint.pin {v!r} must match {PIN_NUMBER_RE.pattern}")
         return v
+
+
+class USBPairSegment(BaseModel):
+    """One conductor pair between reviewed component terminals."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: str
+    positive_net: str
+    negative_net: str
+    positive_from: list[PinEndpoint] = Field(min_length=1)
+    positive_to: list[PinEndpoint] = Field(min_length=1)
+    negative_from: list[PinEndpoint] = Field(min_length=1)
+    negative_to: list[PinEndpoint] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _distinct_conductors(self):
+        if not self.id or not self.positive_net or not self.negative_net or self.positive_net == self.negative_net:
+            raise ValueError("USB pair requires an id and distinct conductor nets")
+        return self
+
+
+class USBRoutingContract(BaseModel):
+    """Ordered USB path; component continuity is established by its producer."""
+
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    id: str
+    segments: list[USBPairSegment] = Field(min_length=1)
+    reference_net: str
+    impedance_ohm: float = Field(default=90, gt=0)
+    impedance_tolerance: float = Field(default=0.1, gt=0, lt=1)
+    max_skew_mm: float = Field(default=0.5, ge=0)
+    max_layer_transitions: int = Field(default=2, ge=0)
 
 
 class NetConnection(BaseModel):
@@ -492,7 +1413,7 @@ class ArraySpec(BaseModel):
       (0 = +x axis, clockwise-positive like KiCad).
     """
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     refs: list[str]
     pattern: Literal["grid", "ring"] = "grid"
@@ -532,13 +1453,9 @@ class ArraySpec(BaseModel):
                     "evenly spaced on a circle); remove them"
                 )
             if len(self.refs) < 3:
-                raise ValueError(
-                    f"ArraySpec pattern='ring' needs >= 3 refs, got {len(self.refs)}"
-                )
+                raise ValueError(f"ArraySpec pattern='ring' needs >= 3 refs, got {len(self.refs)}")
             if self.radius_mm is not None and self.radius_mm <= 0:
-                raise ValueError(
-                    f"ArraySpec radius_mm must be > 0, got {self.radius_mm}"
-                )
+                raise ValueError(f"ArraySpec radius_mm must be > 0, got {self.radius_mm}")
         else:
             if self.rows is None or self.cols is None:
                 raise ValueError("ArraySpec pattern='grid' requires rows and cols")
@@ -548,9 +1465,7 @@ class ArraySpec(BaseModel):
                     f"{self.rows * self.cols}) != len(refs) ({len(self.refs)})"
                 )
             if self.radius_mm is not None:
-                raise ValueError(
-                    "ArraySpec radius_mm applies only to pattern='ring'"
-                )
+                raise ValueError("ArraySpec radius_mm applies only to pattern='ring'")
         if len(self.refs) != len(set(self.refs)):
             dupes = sorted({r for r in self.refs if self.refs.count(r) > 1})
             raise ValueError(f"ArraySpec has duplicate refs: {dupes}")
@@ -607,8 +1522,20 @@ class Substitution(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     wanted: str  # the part the spec/user named (MPN or description)
-    got: str     # the part the BOM ships instead
+    got: str  # the part the BOM ships instead
     reason: str = ""
+
+
+class EdgeInterface(BaseModel):
+    """Ordered fabrication interface constrained to one board edge."""
+
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    name: str
+    refs: list[str] = Field(min_length=1)
+    side: Literal["top", "bottom", "left", "right"]
+    pitch_mm: float = Field(gt=0)
+    behavior: Literal["castellated"]
 
 
 class BOM(BaseModel):
@@ -624,6 +1551,9 @@ class BOM(BaseModel):
     substitutions: list[Substitution] = Field(default_factory=list)
     connections: list[NetConnection] = Field(default_factory=list)
     no_connect_pins: list[PinEndpoint] = Field(default_factory=list)
+    edge_interfaces: list[EdgeInterface] = Field(default_factory=list)
+    recipe_ownership: list[RecipeOwnershipManifest] = Field(default_factory=list)
+    lowerer_ownership: list[PinOwnership] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def _refs_unique(self):
@@ -662,18 +1592,77 @@ class BOM(BaseModel):
                 if ref not in ref_set:
                     raise ValueError(f"arrays ref {ref!r} not in BOM parts")
                 if ref in seen_array_refs:
-                    raise ValueError(
-                        f"arrays ref {ref!r} appears in more than one array"
-                    )
+                    raise ValueError(f"arrays ref {ref!r} appears in more than one array")
                 seen_array_refs.add(ref)
         for hint in self.placement_hints:
             if hint.ref not in ref_set:
                 raise ValueError(f"placement_hints ref {hint.ref!r} not in BOM parts")
             if hint.anchor_ref is not None and hint.anchor_ref not in ref_set:
                 raise ValueError(
-                    f"placement_hints[{hint.ref!r}].anchor_ref "
-                    f"{hint.anchor_ref!r} not in BOM parts"
+                    f"placement_hints[{hint.ref!r}].anchor_ref {hint.anchor_ref!r} not in BOM parts"
                 )
+        for interface in self.edge_interfaces:
+            unknown = set(interface.refs) - ref_set
+            if unknown:
+                raise ValueError(
+                    f"edge interface {interface.name!r} references unknown refs: {sorted(unknown)}"
+                )
+        return self
+
+    @model_validator(mode="after")
+    def _recipe_ownership_is_disjoint_and_known(self):
+        parts_by_ref = {part.ref: part for part in self.parts}
+        ref_set = set(parts_by_ref)
+        owned_refs: set[str] = set()
+        owned_pins: set[tuple[str, str]] = set()
+        internal_nets: set[str] = set()
+        for manifest in self.recipe_ownership:
+            unknown_refs = set(manifest.refs) - ref_set
+            if unknown_refs:
+                raise ValueError(
+                    f"recipe ownership references unknown refs: {sorted(unknown_refs)}"
+                )
+            overlap_refs = owned_refs & set(manifest.refs)
+            if overlap_refs:
+                raise ValueError(f"recipe ownership overlaps refs: {sorted(overlap_refs)}")
+            owned_refs.update(manifest.refs)
+            overlap_nets = internal_nets & set(manifest.internal_nets)
+            if overlap_nets:
+                raise ValueError(f"recipe ownership internal nets collide: {sorted(overlap_nets)}")
+            internal_nets.update(manifest.internal_nets)
+            for ownership in manifest.pins:
+                key = (ownership.ref, ownership.pin)
+                if ownership.ref not in ref_set:
+                    raise ValueError(
+                        f"recipe ownership pin references unknown ref {ownership.ref!r}"
+                    )
+                if key in owned_pins:
+                    raise ValueError(
+                        f"recipe ownership pin overlaps: {ownership.ref}.{ownership.pin}"
+                    )
+                owned_pins.add(key)
+        for ownership in self.lowerer_ownership:
+            key = (ownership.ref, ownership.pin)
+            if ownership.owner != "lowerer":
+                raise ValueError("lowerer ownership must name a lowerer owner")
+            if ownership.ref not in ref_set:
+                raise ValueError(f"lowerer ownership pin references unknown ref {ownership.ref!r}")
+            part = parts_by_ref[ownership.ref]
+            if (
+                part.resolution_source != "lowerer"
+                or not part.resolution_id
+                or ownership.owner_id != part.resolution_id
+                or not ownership.requirement_id
+                or ownership.requirement_id != part.lowering_requirement_id
+                or not part.lowering_role
+            ):
+                raise ValueError(
+                    f"lowerer ownership does not match BOM provenance: "
+                    f"{ownership.ref}.{ownership.pin}"
+                )
+            if key in owned_pins:
+                raise ValueError(f"deterministic ownership pin overlaps: {ownership.ref}.{ownership.pin}")
+            owned_pins.add(key)
         return self
 
     @model_validator(mode="after")
@@ -687,9 +1676,7 @@ class BOM(BaseModel):
                     )
         for ep in self.no_connect_pins:
             if ep.ref not in ref_set:
-                raise ValueError(
-                    f"no_connect_pins references unknown ref {ep.ref!r}"
-                )
+                raise ValueError(f"no_connect_pins references unknown ref {ep.ref!r}")
         return self
 
     @model_validator(mode="after")
@@ -698,8 +1685,7 @@ class BOM(BaseModel):
         unknown = {c.sheet for c in self.connections} - part_sheets
         if unknown:
             raise ValueError(
-                f"NetConnection.sheet values not represented in BOM.parts: "
-                f"{sorted(unknown)}"
+                f"NetConnection.sheet values not represented in BOM.parts: {sorted(unknown)}"
             )
         return self
 
@@ -713,9 +1699,19 @@ PLACEMENT_ANCHOR_VALUES: dict[str, list[str]] = {
     "edge": ["left", "right", "top", "bottom"],
     "corner": ["top-left", "top-right", "bottom-left", "bottom-right"],
     "zone": [
-        "center", "top", "bottom", "left", "right",
-        "center-top", "center-bottom", "center-left", "center-right",
-        "top-left", "top-right", "bottom-left", "bottom-right",
+        "center",
+        "top",
+        "bottom",
+        "left",
+        "right",
+        "center-top",
+        "center-bottom",
+        "center-left",
+        "center-right",
+        "top-left",
+        "top-right",
+        "bottom-left",
+        "bottom-right",
     ],
 }
 
@@ -726,7 +1722,7 @@ class PlacementBoard(BaseModel):
     autoplacer.json as board_width_mm/board_height_mm with the size
     search disabled, so the solver fits the user's chosen board."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     width_mm: float | None = None
     height_mm: float | None = None
@@ -782,13 +1778,9 @@ class PlacementSection(BaseModel):
                 try:
                     rot = float(spec["rotation"])
                 except (TypeError, ValueError) as exc:
-                    raise ValueError(
-                        f"component_zones[{ref!r}].rotation must be a number"
-                    ) from exc
+                    raise ValueError(f"component_zones[{ref!r}].rotation must be a number") from exc
                 if not 0.0 <= rot <= 360.0:
-                    raise ValueError(
-                        f"component_zones[{ref!r}].rotation must be in 0..360"
-                    )
+                    raise ValueError(f"component_zones[{ref!r}].rotation must be in 0..360")
         return self
 
 
@@ -816,9 +1808,7 @@ class SilkPinText(BaseModel):
     @classmethod
     def _pin_pattern(cls, v: str) -> str:
         if not PIN_NUMBER_RE.match(v):
-            raise ValueError(
-                f"SilkPinText.pin {v!r} must match {PIN_NUMBER_RE.pattern}"
-            )
+            raise ValueError(f"SilkPinText.pin {v!r} must match {PIN_NUMBER_RE.pattern}")
         return v
 
 
@@ -835,6 +1825,7 @@ class SilkLabel(BaseModel):
     anchor: SilkAnchor | None = None
     priority: int = Field(default=2, ge=1, le=3)  # 1 must-have .. 3 nice
     pins: list[SilkPinText] = Field(default_factory=list)
+    required: bool = False
 
 
 class SilkPlan(BaseModel):
@@ -863,6 +1854,7 @@ class SilkPlan(BaseModel):
 class ReviewFinding(BaseModel):
     """A single electrical-review finding, persisted so the GUI inspector can
     render it richly (severity badge, area, issue, suggestion) even on reopen."""
+
     severity: Literal["blocker", "warning", "note"]
     area: str = ""
     issue: str
@@ -871,6 +1863,7 @@ class ReviewFinding(BaseModel):
 
 class PcbViolation(BaseModel):
     """One bounded, coordinate-bearing PCB failure fact from a DRC report."""
+
     type: str
     x_mm: float | None = None
     y_mm: float | None = None
@@ -882,6 +1875,7 @@ class PcbViolation(BaseModel):
 
 class PcbError(BaseModel):
     """Durable explanation for one terminal place/route or verify failure."""
+
     stage: Literal["place_route", "verify"]
     code: str
     title: str
@@ -905,12 +1899,15 @@ class ArtifactPaths(BaseModel):
     custom_footprint_dir: Path | None = None
     routed_pcb: Path | None = None  # set by `build`: promoted fully-routed board
     fab_zip: Path | None = None  # set by `build`: zipped Gerber/drill/CPL/BOM package
-    step_file: Path | None = None  # set by `build`: STEP export of the assembled board
+    review_zip: Path | None = None  # editable draft sources, never fabrication output
+    step_file: Path | None = None  # STEP export; body-reference coverage may be partial
     board_3d_png: Path | None = None  # set by `build`: rendered 3D view of the board
-    status: str = "ok"  # "ok" if all §9 checks passed, else "failed"
-    # Non-blocking fab-readiness warnings (e.g. a minor, fraction-of-a-mm
-    # courtyard clip). The board IS fab-exported + 3D-rendered; these surface as
-    # a yellow caution in the UI rather than a red failure.
+    layout_history_manifest: Path | None = None
+    # None = unmeasured/uninterpretable; [] = every expected assembly ref occurs.
+    # Occurrence presence alone does not qualify model geometry or placement.
+    step_model_missing_refs: list[str] | None = None
+    status: str = "ok"  # "ok", "review_required", or "failed"
+    # Non-blocking physical or manufacturing-qualification warnings.
     build_warnings: list[str] = Field(default_factory=list)
     # Electrical-review findings persisted for the GUI inspector (structured,
     # with suggestions, vs the build_log lines which are bare text).
@@ -922,7 +1919,131 @@ class ArtifactPaths(BaseModel):
     silk_placed: list[str] = Field(default_factory=list)
     silk_dropped: list[str] = Field(default_factory=list)
 
+
 # ---------- Conversation state ----------
+
+
+class USBContext(BaseModel):
+    """Stable circuit and contact coordinates for a USB contract finding."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    instance: str
+    peer_instance: str | None = None
+    positive_net: str | None = None
+    negative_net: str | None = None
+    segment: str | None = None
+    endpoints: list[PinEndpoint] | None = None
+
+
+class StageDiagnostic(BaseModel):
+    """Versioned, redacted deterministic finding for one committed stage.
+
+    Additive readability, like ``StageStatus``: a field a historical writer did
+    not record reads as ``None``/empty instead of making the whole state
+    unloadable. ``_commit_rejection_diagnostics`` wrote ``gate_codes`` without a
+    ``detector_version``, so *every* state saved after a deterministic commit
+    gate refused a candidate (a block-sheet mapping failure, a wiring gate)
+    failed ``ConversationState.model_validate`` -- which is exactly the state
+    ``stage_driver replay`` exists to iterate on.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    code: str = Field(pattern=r"^[a-z][a-z0-9_]{2,127}$")
+    # None = the writer that produced this row did not record one. Every consumer already reads
+    # a row as "severe" only when it names `repair_required`/`fab_gate`, so an unrecorded severity
+    # ranks as not-severe rather than making the whole state unloadable (119 saved states carried
+    # rows from the architecture gate, which recorded no severity at all).
+    severity: Literal["advisory", "repair_required", "fab_gate"] | None = None
+    message: str
+    evidence: list[str] = Field(default_factory=list)
+    # None = the writer that produced this row did not record a detector version.
+    detector_version: int | None = Field(default=None, ge=1)
+    attempt: int | None = Field(default=None, ge=1)
+    # The stable gate ids (``§9.9``, ``9.15``, ...) a commit rejection names, so the durable
+    # status names every reason a candidate was refused and not just the first error line.
+    gate_codes: list[str] = Field(default_factory=list)
+    # A work-unit refusal is scoped to ONE unit of a multi-unit stage (bom/wiring), so the
+    # row carries which unit and that unit's per-check offender lists. Both are optional:
+    # a stage-scoped row (the commit-rejection and semantic findings) records neither.
+    unit_id: str | None = None
+    defects: dict[str, list[str]] | None = None
+    # The scope a design-contract refusal names: which requirement, on which sheet, from which
+    # resolved recipe. The architecture gate records all three and its rows are stored here, so
+    # the durable status carries them; before this they were `extra_forbidden` and the states
+    # holding them could not be loaded back (runs 905/907/913, and two self-eval campaigns).
+    requirement_id: str | None = None
+    sheet: str | None = None
+    recipe: str | None = None
+    usb_context: USBContext | None = None
+    # The per-obligation candidate requirements the obligation-retention refusal names, written
+    # into the diagnostic by `validate_obligation_retention` for `physical` rows. Same defect
+    # class as the fields above: the writer stored it and `extra="forbid"` made every state saved
+    # after that refusal unloadable — the live stack-up refusals KC-CTBW6M (44/917) and KC-9FPA59
+    # (1/919) could not be replayed at all. Read as empty, never a load refusal.
+    candidate_requirement_ids: dict[str, list[str]] | None = None
+    # The individual findings an aggregate row wraps -- an outer ``multiple_intent_contracts``
+    # over the contract refusals it collected. Typed and recursive: `_derive_intent_payload` used
+    # to put the same rows in `evidence` as bare dicts with no `severity`, which made *every* state
+    # saved after an architecture refusal naming two or more defects fail
+    # `ConversationState.model_validate` (live runs KC-HPD3YF and KC-P4E2PH) -- the one state
+    # `stage_driver replay` exists to iterate on.
+    findings: list[StageDiagnostic] = Field(default_factory=list)
+
+    @field_validator("evidence", mode="before")
+    @classmethod
+    def _read_legacy_evidence_rows(cls, value):
+        """Read a nested row written into ``evidence`` by an earlier writer.
+
+        Historical states carry the findings as dicts there (the shape `findings` now types), and
+        the reader keeps them as one readable line rather than refusing the whole state. Losing a
+        nested row's structure is a report detail; refusing to load the state loses the run.
+        """
+        return [
+            (
+                item
+                if isinstance(item, str)
+                else " — ".join(
+                    str(part)
+                    for part in (
+                        ": ".join(str(v) for v in (item.get("code"), item.get("message")) if v)
+                        if isinstance(item, dict)
+                        else item,
+                    )
+                )
+            )
+            for item in (value or [])
+        ]
+
+
+class BuildRecoveryEvent(BaseModel):
+    """One owner-directed response to deterministic build evidence.
+
+    Stored under ``stage_status["build_recovery"]`` so restart/reopen sees the
+    same bounded history that selected the next action.  Diagnostics remain the
+    canonical carrier for concrete constraint evidence and ownership IDs.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    action: Literal[
+        "repair_wiring",
+        "backtrack_bom",
+        "backtrack_architecture",
+        "try_reviewed_alternative",
+        "rebuild",
+        "none",
+    ]
+    reason: str
+    outcome: Literal["applied", "blocked", "exhausted"]
+    failure_fingerprint: str = Field(pattern=r"^[0-9a-f]{64}$")
+    choice_fingerprint: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    requirement_ids: list[str] = Field(default_factory=list)
+    evidence: list[str] = Field(default_factory=list)
+    diagnostics: list[StageDiagnostic] = Field(default_factory=list)
+    stage: str | None = None
+    owner_stage: str | None = None
 
 
 class StageStatus(BaseModel):
@@ -932,18 +2053,67 @@ class StageStatus(BaseModel):
     restore pipeline progress without replaying the ephemeral event stream."""
 
     ok: bool
+    # Outcome dimensions are additive so old state remains readable. ``None``
+    # means the historical writer did not observe the dimension.
+    provider_ok: bool | None = None
+    schema_ok: bool | None = None
+    semantic_clean: bool | None = None
+    repair_required: bool = False
+    fab_safe: bool | None = None
+    repair_attempted: bool = False
+    repair_adopted: bool = False
+    diagnostics: list[StageDiagnostic] = Field(default_factory=list)
     cost_usd: float | None = None
+    stage_drive_id: str | None = None
+    drafts: int | None = Field(default=None, ge=0)
+    repair_attempts: int | None = Field(default=None, ge=0)
+    audit_calls: int | None = Field(default=None, ge=0)
+    reconciliation_calls: int | None = Field(default=None, ge=0)
+    first_draft_accepted: bool | None = None
+    execution_source: Literal[
+        "provider", "deterministic", "mixed", "reused", "manual", "not_started"
+    ] | None = None
+    reader_contract_clean: bool | None = None
+    uncertain_exposure_usd: float | None = Field(default=None, ge=0)
+    # Only historical/admission records populate this legacy field.
     attempts: int | None = None
     finished_at: str | None = None  # UTC ISO timestamp
     wall_s: float | None = None
     cpu_s: float | None = None
     rounds: int | None = None  # BOM tool-loop rounds (None for single-shot stages)
     tool_calls: int | None = None  # total BOM tool calls (None for non-BOM stages)
+    # Build feedback is not a sixth design stage.  It shares the established
+    # durable status map so a resumed run cannot reset its repair/choice budget.
+    recovery_run_id: str | None = None
+    recovery_attempts: int | None = Field(default=None, ge=0)
+    recovery_max_attempts: int | None = Field(default=None, ge=0)
+    recovery_choice_fingerprints: list[str] = Field(default_factory=list)
+    recovery_events: list[BuildRecoveryEvent] = Field(default_factory=list)
     # Terminal failure classification for a failed stage: one of
     # collection_limit / reasoning_loop / truncated_json / invalid_json /
-    # commit_rejected / provider_error / transport_error. None for a committed
-    # project written before the field existed. Derived, never free-form.
+    # invalid_schema / contract_rejected / commit_rejected / provider_error /
+    # transport_error. None for a committed project written before the field
+    # existed. Derived, never free-form. invalid_schema is unusable provider
+    # output; contract_rejected is a schema-clean candidate that a semantic or
+    # recipe contract refused (its `diagnostic` names the contract).
     failure_kind: str | None = None
+
+
+class ReviewCoverage(BaseModel):
+    """Evidence actually delivered to an electrical reviewer."""
+
+    source_fingerprint: str
+    expected_refs: list[str] = Field(default_factory=list)
+    included_refs: list[str] = Field(default_factory=list)
+    expected_nets: list[str] = Field(default_factory=list)
+    included_nets: list[str] = Field(default_factory=list)
+    omitted_mandatory: list[str] = Field(default_factory=list)
+    complete: bool
+
+
+class ReviewEvidence(BaseModel):
+    digest: str
+    coverage: ReviewCoverage
 
 
 class ConversationState(BaseModel):
@@ -954,6 +2124,9 @@ class ConversationState(BaseModel):
     functional_spec: FunctionalSpec | None = None
     architecture: Architecture | None = None
     bom: BOM | None = None
+    # Compiler-owned connections can exist before the wiring stage commits.
+    # None identifies saved projects predating this explicit completion marker.
+    wiring_complete: bool | None = None
     # User placement rules (deterministic; not a design stage). Edited
     # by the web rules panel via `stage-commit placement`; consumed by
     # write_autoplacer_json with the highest merge precedence.
@@ -966,6 +2139,7 @@ class ConversationState(BaseModel):
     # artifacts is still None. The GUI electrical-review inspector reads this
     # first, falling back to artifacts.review_findings for legacy projects.
     review_findings: list[ReviewFinding] = Field(default_factory=list)
+    review_coverage: ReviewCoverage | None = None
     # Silkscreen content plan, authored post-wiring in the web process (same
     # lifecycle as review_findings). The build tail places it; None => the
     # deterministic legend only.
@@ -977,3 +2151,10 @@ class ConversationState(BaseModel):
         """Stages overwrite their own slot — questions are slot-scoped too."""
         kept = [q for q in self.open_questions if q.stage != stage]
         self.open_questions = kept + list(new)
+
+
+# These upstream classes refer to the architecture obligation union declared
+# later in this module. Resolve the forward annotations once the complete
+# canonical vocabulary is available.
+IntentSlot.model_rebuild()
+FunctionalSpec.model_rebuild()

@@ -11,10 +11,46 @@ from pathlib import Path
 import pytest
 
 from kicraft.cli.autoexperiment import (
+    HierarchyRound,
+    _accepted_leaf_artifacts,
+    _all_leaf_artifacts,
+    _leaf_progress_counts,
+    _planned_leaf_paths,
+    _write_live_status,
+    _write_round_detail,
     _extract_parent_board_dimensions,
     _read_composer_quality_score,
+    _routed_pareto_choice,
     _score_round,
 )
+
+
+def test_routed_selection_reconsiders_earlier_tradeoffs():
+    def candidate(number, score, area, vias, length):
+        return {
+            "round": HierarchyRound(number, 0, "hierarchical", score, False, 0),
+            "metrics": {
+                "board_area_mm2": area, "via_count": vias,
+                "copper_length_mm": length,
+            },
+        }
+
+    candidates = [
+        candidate(1, 90, 100, 10, 100),
+        candidate(2, 80, 90, 20, 100),
+        candidate(3, 70, 99, 9, 99),
+    ]
+    winner, receipt = _routed_pareto_choice(candidates)
+    assert winner["round"].round_num == 2
+    assert receipt[0]["dominated_by"] == [3]
+    assert receipt[1]["reason"] == "non_dominated"
+
+    # Missing routed measurements cannot turn a candidate into a zero-cost
+    # dominator or justify rejecting it from the comparison.
+    candidates.append(candidate(4, 95, None, 0, 0))
+    winner, receipt = _routed_pareto_choice(candidates)
+    assert winner["round"].round_num == 4
+    assert receipt[3]["reason"] == "incomparable_missing_measurement"
 
 
 def _write_parent_pipeline(
@@ -34,6 +70,93 @@ def _write_parent_pipeline(
     path = tmp_path / "parent_pipeline.json"
     path.write_text(json.dumps(payload))
     return path
+
+@pytest.mark.parametrize("failed_artifact", [False, True])
+def test_planned_leaf_progress_includes_missing_or_failed_instance(
+    tmp_path: Path, failed_artifact: bool
+):
+    root = tmp_path / "root.kicad_sch"
+    sheets = "".join(
+        f' (sheet (uuid "{i}") (property "Sheetname" "Leaf{i}")'
+        ' (property "Sheetfile" "child.kicad_sch"))'
+        for i in range(5)
+    )
+    root.write_text(f'(kicad_sch (uuid "root"){sheets})')
+    (tmp_path / "child.kicad_sch").write_text('(kicad_sch (uuid "child"))')
+    paths = _planned_leaf_paths(root)
+    assert paths == {f"/{i}" for i in range(5)}
+
+    artifacts = tmp_path / ".experiments" / "subcircuits"
+    for i in range(5 if failed_artifact else 4):
+        directory = artifacts / f"leaf{i}"
+        directory.mkdir(parents=True)
+        directory.joinpath("metadata.json").write_text("{}")
+        directory.joinpath("solved_layout.json").write_text(json.dumps({
+            "sheet_name": f"Leaf{i}",
+            "instance_path": f"/{i}",
+            "validation": {"leaf_acceptance_result": {"accepted": i < 4}},
+        }))
+    all_leafs = _all_leaf_artifacts(tmp_path)
+    accepted = _accepted_leaf_artifacts(tmp_path)
+    total, count = _leaf_progress_counts(paths, accepted)
+    assert (total, count) == (5, 4)
+
+    score, _, _, tier = _score_round(
+        leaf_accepted=count, leaf_total=total, parent_routed=False,
+        parent_output_json=tmp_path / "missing.json",
+    )
+    assert tier == "partial_leaves"
+    assert score == pytest.approx(12.0)
+    status = tmp_path / "status.json"
+    _write_live_status(
+        status, tmp_path / "status.txt", phase="complete", rounds_total=1,
+        round_num=1, best_score=0, kept_count=0, latest_score=score,
+        latest_marker=None, start_ts=0, current_stage="done",
+        leaf_total=total, leaf_accepted=count, parent_routed=False,
+    )
+    assert json.loads(status.read_text())["hierarchy"]["leaf_total"] == 5
+    assert json.loads(status.read_text())["hierarchy"]["leaf_accepted"] == 4
+
+    result = HierarchyRound(
+        round_num=1, seed=1, mode="hierarchical", score=score, kept=False,
+        duration_s=0, leaf_total=total, leaf_accepted=count, tier=tier,
+    )
+    _write_round_detail(
+        tmp_path, result, accepted_leafs=accepted, all_leafs=all_leafs,
+        solve_exit_code=6, parent_route_exit_code=None, solve_stdout="",
+        solve_stderr="failed leaf", parent_route_stdout="", parent_route_stderr="",
+    )
+    detail = json.loads((tmp_path / "round_0001.json").read_text())
+    assert detail["hierarchy"]["leaf_total"] == 5
+    assert detail["hierarchy"]["leaf_accepted"] == 4
+    assert len(detail["all_leaf_artifacts"]) == (5 if failed_artifact else 4)
+    assert len(detail["accepted_leaf_artifacts"]) == 4
+
+
+def test_planned_leaf_progress_scopes_selected_parent_descendants(tmp_path: Path):
+    root = tmp_path / "root.kicad_sch"
+    root.write_text(
+        '(kicad_sch (uuid "root")'
+        ' (sheet (uuid "a") (property "Sheetname" "A")'
+        ' (property "Sheetfile" "branch.kicad_sch"))'
+        ' (sheet (uuid "b") (property "Sheetname" "B")'
+        ' (property "Sheetfile" "branch.kicad_sch")))'
+    )
+    (tmp_path / "branch.kicad_sch").write_text(
+        '(kicad_sch (uuid "branch")'
+        ' (sheet (uuid "one") (property "Sheetname" "One")'
+        ' (property "Sheetfile" "leaf.kicad_sch"))'
+        ' (sheet (uuid "two") (property "Sheetname" "Two")'
+        ' (property "Sheetfile" "leaf.kicad_sch")))'
+    )
+    (tmp_path / "leaf.kicad_sch").write_text('(kicad_sch (uuid "leaf"))')
+    selected = _planned_leaf_paths(root, "a")
+    assert selected == {"/a/one", "/a/two"}
+    assert _planned_leaf_paths(root, "/") == {
+        "/a/one", "/a/two", "/b/one", "/b/two",
+    }
+    accepted = [{"instance_path": "/a/one"}, {"instance_path": "/b/one"}]
+    assert _leaf_progress_counts(selected, accepted) == (2, 1)
 
 
 class TestReadComposerQualityScore:
@@ -405,3 +528,112 @@ class TestPromotedButRejectedParent:
             parent_output_json=pipeline,
         )
         assert tier == "functional"
+
+
+class TestParentComposedReporting:
+    """The round record must not alias ``parent_composed`` to ``parent_routed``.
+
+    Reading routing success back as composition is what made the 2026-10-01
+    handoff conclude "no leaf was accepted, no parent was composed" for two
+    briefs whose parents were composed and routed on disk.
+    """
+
+    def test_missing_snapshot_is_not_composed(self, tmp_path: Path):
+        from kicraft.cli.autoexperiment import _parent_was_composed
+
+        assert _parent_was_composed(tmp_path / "absent.json") is False
+
+    def test_empty_composition_is_not_composed(self, tmp_path: Path):
+        from kicraft.cli.autoexperiment import _parent_was_composed
+
+        path = tmp_path / "parent_pipeline.json"
+        path.write_text(json.dumps({"state": {"entry_count": 0}, "composition": {}}))
+        assert _parent_was_composed(path) is False
+
+    def test_composed_but_unrouted_is_composed(self, tmp_path: Path):
+        from kicraft.cli.autoexperiment import _parent_was_composed
+
+        path = tmp_path / "parent_pipeline.json"
+        path.write_text(
+            json.dumps(
+                {
+                    "state": {"entry_count": 6, "routed_validation": {"accepted": False}},
+                    "composition": {"summary": "BOARD [/] children=6 components=73"},
+                }
+            )
+        )
+        assert _parent_was_composed(path) is True
+
+
+def _leaf_validation(*, unconnected: int, nets: list[str], accepted: bool = True) -> dict:
+    """A validation block shaped like a real ``solved_layout.json`` (routing verdict)."""
+    return {
+        "accepted": accepted,
+        "anchor_summary": {"all_required_present": True, "missing_required": []},
+        "board_exists": True,
+        "board_path": "leaf_routed.kicad_pcb",
+        "copper_outside_outline": {"ok": True, "outside_tracks": 0, "outside_vias": 0},
+        "drc": {
+            "unconnected": unconnected,
+            "unconnected_nets": list(nets),
+            "shorts": 0,
+            "clearance": 0,
+            "items_not_allowed": 0,
+            "ran": True,
+            "returncode": 0,
+            "violations": 0,
+        },
+        "interface_port_names": ["MOTOR_IN1"],
+        "malformed_board_geometry": False,
+        "obviously_illegal_routed_geometry": False,
+        "pre_route_validation": {},
+        "python_exception": False,
+        "rejection_reasons": [],
+        "render_diagnostics": {},
+        "round_board_pre_route": "",
+        "round_board_routed": "",
+        "unconnected_repair": {},
+        "track_summary": {},
+    }
+
+
+class TestLeafGateVerdict:
+    """A pinned snapshot must never read raw routing validation as the gate.
+
+    New round snapshots persist their gate verdict with the board; retained
+    snapshots lacking it are re-derived here under strict defaults. Project
+    1125's RP2040 CONTROL leaf once read accepted while its own DRC said
+    "Found 13 unconnected pads".
+    """
+
+    def test_unconnected_round_snapshot_is_rejected(self):
+        from kicraft.cli.autoexperiment import _leaf_gate_accepted
+
+        validation = _leaf_validation(
+            unconnected=13, nets=["QSPI_SD0", "gpio7"], accepted=True
+        )
+        assert validation["accepted"] is True  # routing verdict says fine
+        assert _leaf_gate_accepted(validation, {}) is False
+
+    def test_clean_round_snapshot_is_accepted(self):
+        from kicraft.cli.autoexperiment import _leaf_gate_accepted
+
+        assert _leaf_gate_accepted(_leaf_validation(unconnected=0, nets=[]), {}) is True
+
+    def test_persisted_gate_verdict_is_authoritative(self):
+        from kicraft.cli.autoexperiment import _leaf_gate_accepted
+
+        rejected = _leaf_validation(unconnected=0, nets=[])
+        rejected["leaf_acceptance_result"] = {"accepted": False}
+        assert _leaf_gate_accepted(rejected) is False
+
+        accepted = _leaf_validation(unconnected=0, nets=[])
+        accepted["accepted"] = False
+        accepted["leaf_acceptance_result"] = {"accepted": True}
+        assert _leaf_gate_accepted(accepted) is True
+
+    def test_missing_config_hash_keeps_the_strict_unconnected_gate(self):
+        from kicraft.cli.autoexperiment import _leaf_acceptance_config_for
+
+        config = _leaf_acceptance_config_for({})
+        assert config.max_unconnected == 0

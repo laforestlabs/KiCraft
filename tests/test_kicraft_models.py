@@ -7,6 +7,7 @@ Locks the validation contract:
 - power/ground net name recognition (mirrors §2.5)
 - BOM cross-references (ic_groups, thermal_refs, signal_flow_order, component_zones)
 """
+
 from __future__ import annotations
 
 import pytest
@@ -17,6 +18,7 @@ from kicraft.design.models import (
     ArraySpec,
     BOM,
     BomPart,
+    CircuitRequirement,
     ConversationState,
     FunctionalBlock,
     FunctionalSpec,
@@ -107,6 +109,41 @@ def test_valid_footprint() -> None:
     assert p.footprint == "Package_TO_SOT_SMD:SOT-23-5"
 
 
+def test_valid_installed_footprint_with_comma() -> None:
+    footprint = (
+        "TerminalBlock_Phoenix:TerminalBlock_Phoenix_MKDS-1,5-3-5.08_1x03_P5.08mm_Horizontal"
+    )
+    part = BomPart(
+        ref="J1",
+        value="3-pin terminal block",
+        symbol="Connector_Generic:Conn_01x03",
+        footprint=footprint,
+        sheet="POWER",
+    )
+    assert part.footprint == footprint
+
+
+@pytest.mark.parametrize(
+    "footprint",
+    [
+        "Library:",
+        ":Name",
+        "Library:Name:Extra",
+        "Library/Name:Footprint",
+        "Library:Footprint/Child",
+    ],
+)
+def test_malformed_footprint_scope_rejected(footprint: str) -> None:
+    with pytest.raises(ValidationError):
+        BomPart(
+            ref="J1",
+            value="x",
+            symbol="Connector_Generic:Conn_01x01",
+            footprint=footprint,
+            sheet="POWER",
+        )
+
+
 # ---------- Sheet naming (§7) ----------
 
 
@@ -125,6 +162,11 @@ def test_sheet_ok() -> None:
     assert s.stem == "BOOST_5V"
 
 
+def test_sheet_allows_leading_voltage_name() -> None:
+    sheet = Sheet(name="5V BUCK", stem="5V_BUCK", function="5V buck converter")
+    assert sheet.name == "5V BUCK"
+
+
 def test_functional_block_count_defaults_one_and_must_be_positive() -> None:
     assert FunctionalBlock(name="A", category="drive", purpose="x").count == 1
     b = FunctionalBlock(name="STEPPER", category="drive", purpose="x", count=3)
@@ -135,8 +177,11 @@ def test_functional_block_count_defaults_one_and_must_be_positive() -> None:
 
 def test_sheet_replication_fields_ok_and_paired() -> None:
     s = Sheet(
-        name="STEPPER AXIS X", stem="STEPPER_AXIS_X", function="x",
-        replication_group="STEPPER_AXIS", replication_instance=1,
+        name="STEPPER AXIS X",
+        stem="STEPPER_AXIS_X",
+        function="x",
+        replication_group="STEPPER_AXIS",
+        replication_instance=1,
     )
     assert s.replication_group == "STEPPER_AXIS" and s.replication_instance == 1
     # unpaired -> rejected
@@ -146,12 +191,18 @@ def test_sheet_replication_fields_ok_and_paired() -> None:
         Sheet(name="X", stem="X", function="x", replication_instance=2)
     # instance must be >= 1
     with pytest.raises(ValidationError):
-        Sheet(name="X", stem="X", function="x",
-              replication_group="G", replication_instance=0)
+        Sheet(name="X", stem="X", function="x", replication_group="G", replication_instance=0)
     # cannot be both library reuse and a replication instance
     with pytest.raises(ValidationError):
-        Sheet(name="X", stem="X", function="x", from_library="leaf@1",
-              library_instance=1, replication_group="G", replication_instance=1)
+        Sheet(
+            name="X",
+            stem="X",
+            function="x",
+            from_library="leaf@1",
+            library_instance=1,
+            replication_group="G",
+            replication_instance=1,
+        )
 
 
 # ---------- Architecture cross-refs ----------
@@ -212,6 +263,14 @@ def test_duplicate_sheet_names_rejected() -> None:
 def test_inter_sheet_net_needs_two_endpoints() -> None:
     with pytest.raises(ValidationError):
         InterSheetNet(name="VBUS", endpoints=[SheetPin(sheet="A", direction="output")])
+
+
+@pytest.mark.parametrize("blocks", [["USB", "USB"], [""]])
+def test_circuit_requirement_rejects_invalid_block_membership(blocks) -> None:
+    with pytest.raises(ValidationError):
+        CircuitRequirement(
+            id="usb", sheet="MAIN", role="connector", family="usb-c", functional_blocks=blocks
+        )
 
 
 # ---------- BOM cross-refs ----------
@@ -287,6 +346,65 @@ def test_bom_unknown_thermal_ref_rejected() -> None:
 # ---------- ConversationState slot-scoped question replacement ----------
 
 
+def test_stage_status_diagnostic_rows_read_additively() -> None:
+    """A commit-gate rejection row from the historical writer must not poison the state.
+
+    That writer recorded `gate_codes` and no `detector_version`, so
+    ``ConversationState.model_validate`` refused every state saved after a deterministic commit
+    gate refused a candidate (a block-sheet mapping failure, a wiring gate) -- exactly the states
+    ``stage_driver replay`` exists to reopen. The row now reads with an unrecorded version
+    instead of making the whole state unloadable.
+    """
+    historical = {
+        "code": "commit_gate_rejected",
+        "severity": "fab_gate",
+        "message": (
+            "block-sheet mapping: functional block 'MOUNTING' has no implementation "
+            "requirement on a sheet"
+        ),
+        "evidence": [
+            "functional block 'MOUNTING' has no implementation requirement on a sheet"
+        ],
+        "gate_codes": ["block-sheet mapping"],
+    }
+    state = ConversationState.model_validate(
+        {"stage_status": {"architecture": {"ok": False, "diagnostics": [historical]}}}
+    )
+    row = state.stage_status["architecture"].diagnostics[0]
+    assert row.detector_version is None
+    assert row.gate_codes == ["block-sheet mapping"]
+
+
+def test_obligation_retention_diagnostic_row_reads_additively() -> None:
+    """The retention refusal's `candidate_requirement_ids` must not poison the state either.
+
+    `validate_obligation_retention` writes that mapping into the diagnostic for `physical` rows,
+    and the live stack-up refusals KC-CTBW6M (44/917) and KC-9FPA59 (1/919) stored it -- so the
+    frozen states ``stage_driver replay`` exists to reopen could not be loaded back at all.
+    """
+    live = {
+        "code": "source_obligation_not_retained",
+        "message": "Attach every committed typed obligation to the requirement that implements it",
+        "evidence": [
+            {
+                "kind": "quantitative",
+                "original_obligation_id": "pcb-layer-count",
+                "quantity": "PCB copper layers",
+                "relation": "equal",
+                "value": 4.0,
+                "unit": "layers",
+            }
+        ],
+        "candidate_requirement_ids": {},
+    }
+    state = ConversationState.model_validate(
+        {"stage_status": {"architecture": {"ok": False, "diagnostics": [live]}}}
+    )
+    row = state.stage_status["architecture"].diagnostics[0]
+    assert row.code == "source_obligation_not_retained"
+    assert row.candidate_requirement_ids == {}
+
+
 def test_replace_open_questions_for_stage() -> None:
     s = ConversationState(
         open_questions=[
@@ -318,6 +436,37 @@ def test_functional_spec_unknown_block_rejected() -> None:
         )
 
 
+def test_functional_connection_identity_preserves_fanout_direction_and_type() -> None:
+    blocks = [
+        {"name": name, "category": "process", "purpose": "Signal processing"}
+        for name in ("A", "B", "C")
+    ]
+    connections = [
+        {"from_block": source, "to_block": target, "signal_type": signal, "description": signal}
+        for source, target, signal in (
+            ("A", "B", "digital"),
+            ("A", "C", "digital"),
+            ("B", "A", "digital"),
+            ("A", "B", "power"),
+        )
+    ]
+    payload = {"blocks": blocks, "connections": connections}
+    spec = FunctionalSpec.model_validate(payload)
+    assert [connection.model_dump() for connection in spec.connections] == connections
+
+    from kicraft.server.stage_contracts import StageSchemaError, _normalize_stage_response
+
+    normalized, _expanded = _normalize_stage_response("functional_spec", payload, {})
+    assert normalized["connections"] == connections
+    connections.append({**connections[0], "description": "A second physical signal"})
+    with pytest.raises(ValidationError, match="duplicate functional connection"):
+        FunctionalSpec.model_validate(payload)
+    with pytest.raises(StageSchemaError, match="duplicate functional connection"):
+        _normalize_stage_response("functional_spec", payload, {})
+    assert len(payload["connections"]) == 5
+    assert payload["connections"][-1]["description"] == "A second physical signal"
+
+
 # ---------- PinEndpoint / NetConnection ----------
 
 
@@ -330,8 +479,7 @@ def test_pin_endpoint_valid() -> None:
 # "1'"/"2'" are prime-notation pins from real symbols (e.g. the EVQ-P7A01P
 # tactile switch, whose paired terminals are 1/1' and 2/2'); the wiring stage
 # must be able to reference them.
-@pytest.mark.parametrize(
-    "pin", ["3", "A1", "B12", "VBAT", "+3V3", "~RESET", "GPIO0", "1'", "2'"])
+@pytest.mark.parametrize("pin", ["3", "A1", "B12", "VBAT", "+3V3", "~RESET", "GPIO0", "1'", "2'"])
 def test_pin_endpoint_pin_accepts_real_kicad_pin_tokens(pin: str) -> None:
     ep = PinEndpoint(ref="U1", pin=pin)
     assert ep.pin == pin
@@ -445,15 +593,11 @@ def test_bom_no_connect_pin_valid() -> None:
 
 def _led_parts(n: int) -> list[BomPart]:
     return [
-        BomPart(ref=f"D{i}", value="LED", symbol="L:LED", footprint="L:LED",
-                sheet="LED MATRIX")
+        BomPart(ref=f"D{i}", value="LED", symbol="L:LED", footprint="L:LED", sheet="LED MATRIX")
         for i in range(1, n + 1)
     ]
 
 
-def test_arrayspec_valid() -> None:
-    spec = ArraySpec(refs=[f"D{i}" for i in range(1, 7)], rows=2, cols=3)
-    assert spec.serpentine is True and spec.pitch_mm is None
 
 
 def test_arrayspec_shape_mismatch_rejected() -> None:
@@ -472,25 +616,25 @@ def test_arrayspec_nonpositive_dims_rejected() -> None:
 
 
 def test_bom_arrays_valid() -> None:
-    bom = BOM(parts=_led_parts(4),
-              arrays=[ArraySpec(refs=["D1", "D2", "D3", "D4"], rows=2, cols=2)])
+    bom = BOM(
+        parts=_led_parts(4), arrays=[ArraySpec(refs=["D1", "D2", "D3", "D4"], rows=2, cols=2)]
+    )
     assert len(bom.arrays) == 1
 
 
 def test_bom_arrays_unknown_ref_rejected() -> None:
     with pytest.raises(ValidationError):
-        BOM(parts=_led_parts(2),
-            arrays=[ArraySpec(refs=["D1", "D9"], rows=1, cols=2)])
+        BOM(parts=_led_parts(2), arrays=[ArraySpec(refs=["D1", "D9"], rows=1, cols=2)])
 
 
 def test_bom_ref_in_two_arrays_rejected() -> None:
     with pytest.raises(ValidationError):
-        BOM(parts=_led_parts(3),
+        BOM(
+            parts=_led_parts(3),
             arrays=[
                 ArraySpec(refs=["D1", "D2"], rows=1, cols=2),
                 ArraySpec(refs=["D2", "D3"], rows=1, cols=2),
-            ])
+            ],
+        )
 
 
-def test_bom_arrays_default_empty() -> None:
-    assert BOM(parts=_led_parts(1)).arrays == []

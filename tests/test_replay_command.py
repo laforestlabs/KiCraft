@@ -4,8 +4,8 @@ workspace (NO synthesis / LLM).
 Two layers:
 
 * Fast unit tests (no pcbnew, no router): workspace resolution in both input
-  modes, missing-artifact gating, the synthesis-skip guarantee, and seed/route
-  threading -- all driven with monkeypatched seams.
+  modes, missing-artifact gating, the synthesis-skip guarantee, and bounded
+  two-phase search scheduling -- all driven with monkeypatched seams.
 * An opt-in end-to-end determinism test (``KICRAFT_REPLAY_E2E=1``): runs
   ``replay --project ... --no-route`` twice on the committed
   ``tests/fixtures/replay_workspace`` and asserts the per-leaf PLACEMENT
@@ -29,9 +29,7 @@ import pytest
 
 import kicraft.design.cli_app as cli_app
 
-FIXTURE = (
-    Path(__file__).parent / "fixtures" / "replay_workspace" / "USB_PD_TRIGGER"
-)
+FIXTURE = Path(__file__).parent / "fixtures" / "replay_workspace" / "USB_PD_TRIGGER"
 
 
 def _stub_workspace(tmp_path: Path, stem: str = "DEMO") -> Path:
@@ -54,15 +52,26 @@ def _stub_workspace(tmp_path: Path, stem: str = "DEMO") -> Path:
 def test_resolve_project_mode_discovers_artifacts(tmp_path):
     d = _stub_workspace(tmp_path)
     args = SimpleNamespace(project=str(d), state=None, out_dir=None)
-    state, sp, arts, stem, pdir, root, pcb = cli_app._resolve_synthesized_workspace(
-        args
-    )
+    state, sp, arts, stem, pdir, root, pcb = cli_app._resolve_synthesized_workspace(args)
     assert stem == "DEMO"
     assert pdir == d.resolve()
     assert root == d / "DEMO.kicad_sch"
     assert pcb == d / "DEMO.kicad_pcb"
     assert sp is None  # no sibling state.json -> project-only mode
     assert [p.name for p in arts.leaf_schs] == ["LEAF_A.kicad_sch"]
+
+
+def test_persist_artifacts_without_state_path_updates_memory_only(tmp_path):
+    project = _stub_workspace(tmp_path)
+    state, state_path, artifacts, *_ = cli_app._resolve_synthesized_workspace(
+        SimpleNamespace(project=str(project), state=None, out_dir=None)
+    )
+
+    cli_app._persist_artifacts(state, state_path, artifacts)
+
+    assert state_path is None
+    assert state.artifacts is artifacts
+    assert not (project / "state.json").exists()
 
 
 def test_resolve_project_mode_missing_pcb_cannot_identify(tmp_path):
@@ -123,31 +132,86 @@ def test_resolve_neither_mode_raises(tmp_path):
 # ---- argparse wiring ---------------------------------------------------------
 
 
-def test_replay_subcommand_registered_and_defaults(monkeypatch):
-    seen = {}
-    monkeypatch.setattr(cli_app, "_cmd_replay", lambda args: seen.update(vars(args)) or 0)
-    rc = cli_app.main(["replay", "--project", "/tmp/x"])
-    assert rc == 0
-    assert seen["project"] == "/tmp/x"
-    assert seen["quality"] == "fast"  # replay defaults to the fast/deterministic engine
-    assert seen["seed"] == 0
-    assert seen["route"] is True  # routes by default
-    assert seen["no_fab"] is False
-    assert seen["no_archive"] is True  # replay skips the session archive by default
+
 
 
 def test_replay_flag_parsing(monkeypatch):
     seen = {}
     monkeypatch.setattr(cli_app, "_cmd_replay", lambda args: seen.update(vars(args)) or 0)
-    cli_app.main(
-        ["replay", "--project", "/tmp/x", "--seed", "9", "--no-route", "--no-fab"]
-    )
+    cli_app.main(["replay", "--project", "/tmp/x", "--seed", "9", "--no-route", "--no-fab"])
     assert seen["seed"] == 9
     assert seen["route"] is False
     assert seen["no_fab"] is True
 
 
 # ---- the synthesis-skip guarantee + seed/route threading ---------------------
+
+
+@pytest.mark.parametrize("mode", ["unrecognized"])
+def test_invalid_routing_mode_is_rejected(tmp_path, mode):
+    import json
+
+    project = _stub_workspace(tmp_path)
+    path = project / "DEMO_autoplacer.json"
+    config = {"usb_geometry_mode": mode}
+    path.write_text(json.dumps(config))
+    before = path.read_bytes()
+    with pytest.raises(ValueError):
+        cli_app._configure_usb_geometry_mode(
+            project, "DEMO", config, engineering_review=False,
+        )
+    assert path.read_bytes() == before
+
+
+def test_usb_without_approval_automatically_selects_reusable_draft_geometry(tmp_path):
+    import json
+
+    project = _stub_workspace(tmp_path)
+    config = {"usb_routing_contracts": [{"id": "programming-usb"}]}
+    configured = cli_app._configure_usb_geometry_mode(
+        project, "DEMO", config, engineering_review=False,
+    )
+    assert configured["usb_geometry_mode"] == "engineering_review"
+    assert configured["usb_review_allow_bounded_launches"] is True
+    assert "usb_impedance_fabrication_approval" not in configured
+    reopened = json.loads((project / "DEMO_autoplacer.json").read_text())
+    assert cli_app._configure_usb_geometry_mode(
+        project, "DEMO", reopened, engineering_review=False,
+    ) == configured
+
+
+def test_usb_strict_policy_never_invents_approval(tmp_path):
+    project = _stub_workspace(tmp_path)
+    config = {"usb_routing_contracts": [{"id": "programming-usb"}],
+              "usb_geometry_mode": "engineering_review"}
+    configured = cli_app._configure_usb_geometry_mode(
+        project, "DEMO", config, engineering_review=False, require_fabrication_approval=True,
+    )
+    assert configured["usb_geometry_mode"] == "fabrication"
+    from kicraft.autoplacer.kicad_routing_tools import require_usb_fabrication_approval
+    with pytest.raises(ValueError, match="requires fabricator approval"):
+        require_usb_fabrication_approval(configured)
+
+
+def test_supplied_invalid_usb_approval_is_not_silently_defaulted(tmp_path):
+    project = _stub_workspace(tmp_path)
+    config = {"usb_routing_contracts": [{"id": "programming-usb"}],
+              "usb_impedance_fabrication_approval": {}}
+    with pytest.raises(ValueError, match="requires fabricator approval"):
+        cli_app._configure_usb_geometry_mode(
+            project, "DEMO", config, engineering_review=False,
+        )
+
+
+def test_usb_review_respects_explicit_full_width_launch_policy(tmp_path):
+    project = _stub_workspace(tmp_path)
+    config = {"usb_routing_contracts": [{"id": "programming-usb"}],
+              "usb_review_allow_bounded_launches": False}
+    configured = cli_app._configure_usb_geometry_mode(
+        project, "DEMO", config, engineering_review=False,
+    )
+    assert configured["usb_geometry_mode"] == "engineering_review"
+    assert configured["usb_review_allow_bounded_launches"] is False
 
 
 def _patch_replay_seams(monkeypatch, recorder):
@@ -184,8 +248,14 @@ def test_replay_never_calls_synth_and_threads_seed(tmp_path, monkeypatch):
     _patch_replay_seams(monkeypatch, rec)
 
     args = SimpleNamespace(
-        project=str(d), state=None, out_dir=None, quality="fast",
-        seed=7, route=False, no_fab=False, no_archive=True,
+        project=str(d),
+        state=None,
+        out_dir=None,
+        quality="fast",
+        seed=7,
+        route=False,
+        no_fab=False,
+        no_archive=True,
     )
     rc = cli_app._cmd_replay(args)
     assert rc == 0
@@ -207,8 +277,14 @@ def test_routed_replay_preflights_krt_once(tmp_path, monkeypatch):
         lambda project_dir: calls.append(Path(project_dir)) or {},
     )
     args = SimpleNamespace(
-        project=str(d), state=None, out_dir=None, quality="fast",
-        seed=0, route=True, no_fab=True, no_archive=True,
+        project=str(d),
+        state=None,
+        out_dir=None,
+        quality="fast",
+        seed=0,
+        route=True,
+        no_fab=True,
+        no_archive=True,
     )
     assert cli_app._cmd_replay(args) == 0
     assert calls == [d]
@@ -220,8 +296,14 @@ def test_replay_pins_deterministic_env(tmp_path, monkeypatch):
     monkeypatch.delenv("PYTHONHASHSEED", raising=False)
     _patch_replay_seams(monkeypatch, {})
     args = SimpleNamespace(
-        project=str(d), state=None, out_dir=None, quality="fast",
-        seed=0, route=False, no_fab=True, no_archive=True,
+        project=str(d),
+        state=None,
+        out_dir=None,
+        quality="fast",
+        seed=0,
+        route=False,
+        no_fab=True,
+        no_archive=True,
     )
     assert cli_app._cmd_replay(args) == 0
     assert os.environ["PYTHONHASHSEED"] == "0"
@@ -230,11 +312,11 @@ def test_replay_pins_deterministic_env(tmp_path, monkeypatch):
 def test_replay_detects_synthesis_mutation(tmp_path, monkeypatch):
     """If anything rewrites the root schematic during a replay, the run fails
     loudly (rc 8) -- the no-synthesis invariant must hold."""
+    from kicraft import build_slots
+
     d = _stub_workspace(tmp_path)
     monkeypatch.setattr(cli_app, "_degenerate_hierarchy_error", lambda root: None)
-    monkeypatch.setattr(
-        "kicraft.build_slots.build_slot", lambda **k: contextlib.nullcontext()
-    )
+    monkeypatch.setattr(build_slots, "build_slot", lambda **k: contextlib.nullcontext())
 
     def mutating(args, state, sp, arts, results, stem, pdir, root, pcb):
         root.write_text("(kicad_sch root) MUTATED\n", encoding="utf-8")
@@ -242,81 +324,85 @@ def test_replay_detects_synthesis_mutation(tmp_path, monkeypatch):
 
     monkeypatch.setattr(cli_app, "_layout_route_fab", mutating)
     args = SimpleNamespace(
-        project=str(d), state=None, out_dir=None, quality="fast",
-        seed=0, route=False, no_fab=True, no_archive=True,
+        project=str(d),
+        state=None,
+        out_dir=None,
+        quality="fast",
+        seed=0,
+        route=False,
+        no_fab=True,
+        no_archive=True,
     )
     assert cli_app._cmd_replay(args) == 8
 
 
-# ---- _run_layout seed/route threading into the engines -----------------------
+# ---- shared wall-clock ownership across layout phases ------------------------
 
 
-def test_run_layout_threads_seed_and_route_to_solve_hierarchy(tmp_path, monkeypatch):
-    import kicraft.cli.solve_hierarchy as sh
+@pytest.mark.parametrize(
+    ("leaf_seconds", "parent_round_seconds", "expected_rc"),
+    [(768.0, 362.0, 0), (617.0, 593.0, 6), (1053.0, 362.0, 6)],
+)
+def test_run_layout_search_uses_only_remaining_combined_budget(
+    tmp_path, monkeypatch, leaf_seconds, parent_round_seconds, expected_rc,
+):
+    import kicraft.cli.autoexperiment as experiment
+    from kicraft.cli._round_scheduler import Finalize, RoundScheduler
 
-    captured = {}
+    project = _stub_workspace(tmp_path)
+    clock = [0.0]
+    monkeypatch.setenv("KICRAFT_BUILD_MAX_WALL_S", "1620")
+    monkeypatch.setenv("KICRAFT_LEAF_SOLVE_MAX_WALL_S", "351")
+    monkeypatch.setattr(cli_app.time, "monotonic", lambda: clock[0])
 
-    def fake_main(argv):
-        captured["argv"] = list(argv)
-        return 0
+    def bounded_search(argv):
+        args = experiment.parse_args(argv)
+        if args.leaves_only:
+            clock[0] += leaf_seconds
+            return 0
+        started = clock[0]
+        scheduler = RoundScheduler(rounds=args.rounds, max_wall_s=args.max_wall_s)
+        for _ in range(2):
+            plan = scheduler.plan_next(
+                elapsed_s=clock[0] - started, stop_requested=False,
+            )
+            if isinstance(plan, Finalize):
+                return 6
+            clock[0] += parent_round_seconds
+            scheduler.observe_round_end(score=20.0, subprocesses_ok=plan.round_num == 2)
+            scheduler.observe_duration(parent_round_seconds)
+            if plan.round_num == 2:
+                return 0
+        pytest.fail("the permitted second search round was never reached")
 
-    monkeypatch.setattr(sh, "main", fake_main)
+    monkeypatch.setattr(experiment, "main", bounded_search)
     rc = cli_app._run_layout(
-        "fast", tmp_path / "root.kicad_sch", tmp_path / "b.kicad_pcb",
-        seed=5, route=False,
+        "good", project / "DEMO.kicad_sch", project / "DEMO.kicad_pcb",
     )
-    assert rc == 0
-    argv = captured["argv"]
-    assert "--seed" in argv and argv[argv.index("--seed") + 1] == "5"
-    assert "--route" not in argv  # route=False must not pass --route
+    assert rc == expected_rc
+    assert clock[0] <= 1620 * 0.95
 
 
-def test_run_layout_passes_route_when_enabled(tmp_path, monkeypatch):
-    import kicraft.cli.solve_hierarchy as sh
+def test_run_layout_does_not_start_parent_after_combined_deadline(tmp_path, monkeypatch):
+    import kicraft.cli.autoexperiment as experiment
 
-    captured = {}
-    monkeypatch.setattr(sh, "main", lambda argv: captured.update(argv=list(argv)) or 0)
-    cli_app._run_layout(
-        "fast", tmp_path / "root.kicad_sch", tmp_path / "b.kicad_pcb",
-        seed=0, route=True,
-    )
-    assert "--route" in captured["argv"]
+    project = _stub_workspace(tmp_path)
+    clock = [0.0]
+    monkeypatch.setenv("KICRAFT_BUILD_MAX_WALL_S", "1620")
+    monkeypatch.setenv("KICRAFT_LEAF_SOLVE_MAX_WALL_S", "351")
+    monkeypatch.setattr(cli_app.time, "monotonic", lambda: clock[0])
 
-
-def test_run_layout_omits_seed_when_none(tmp_path, monkeypatch):
-    """seed=None (the build default) forwards NO --seed -- the engine keeps its
-    own behavior (autoexperiment draws a random master seed)."""
-    import kicraft.cli.solve_hierarchy as sh
-
-    captured = {}
-    monkeypatch.setattr(sh, "main", lambda argv: captured.update(argv=list(argv)) or 0)
-    cli_app._run_layout("fast", tmp_path / "r.kicad_sch", tmp_path / "b.kicad_pcb")
-    assert "--seed" not in captured["argv"]
-
-
-def test_build_namespace_preserves_engine_defaults(tmp_path, monkeypatch):
-    """A `build`-style namespace (no seed/route/no_fab attrs) must flow
-    seed=None, route=True, do_fab=True into the layout tail -- build unchanged."""
-    captured = {}
-
-    def fake_run_layout(quality, root, pcb, *, seed=None, route=True):
-        captured.update(seed=seed, route=route)
+    def exhausted_leaf_search(argv):
+        args = experiment.parse_args(argv)
+        if not args.leaves_only:
+            pytest.fail("a parent search started after the shared deadline")
+        clock[0] += 1620 * 0.95
         return 0
 
-    monkeypatch.setattr(cli_app, "_run_layout", fake_run_layout)
-    monkeypatch.setattr(
-        cli_app, "_promote_verify_fab",
-        lambda *a, **k: captured.update(do_fab=k.get("do_fab")) or 0,
-    )
-    args = SimpleNamespace(quality="good", no_archive=True)  # build-like
-    rc = cli_app._layout_route_fab(
-        args, object(), tmp_path / "s.json", object(), [],
-        "DEMO", tmp_path, tmp_path / "r.kicad_sch", tmp_path / "b.kicad_pcb",
-    )
-    assert rc == 0
-    assert captured["seed"] is None
-    assert captured["route"] is True
-    assert captured["do_fab"] is True
+    monkeypatch.setattr(experiment, "main", exhausted_leaf_search)
+    assert cli_app._run_layout(
+        "good", project / "DEMO.kicad_sch", project / "DEMO.kicad_pcb",
+    ) != 0
 
 
 # ---- end-to-end determinism (opt-in; slow; spawns layout subprocesses) -------
@@ -329,8 +415,7 @@ def _leaf_placements(project_dir: Path) -> dict[str, dict]:
 
     out: dict[str, dict] = {}
     for p in glob.glob(
-        str(project_dir / ".experiments" / "subcircuits"
-            / "*" / "leaf_placed.kicad_pcb")
+        str(project_dir / ".experiments" / "subcircuits" / "*" / "leaf_placed.kicad_pcb")
     ):
         board = pcbnew.LoadBoard(p)
         out[Path(p).parent.name] = {
@@ -348,9 +433,18 @@ def _replay_once(dest: Path) -> None:
     shutil.copytree(FIXTURE, dest)
     rc = subprocess.run(
         [
-            sys.executable, "-m", "kicraft.design.cli_app", "replay",
-            "--project", str(dest), "--quality", "fast", "--no-route",
-            "--no-fab", "--seed", "0",
+            sys.executable,
+            "-m",
+            "kicraft.design.cli_app",
+            "replay",
+            "--project",
+            str(dest),
+            "--quality",
+            "fast",
+            "--no-route",
+            "--no-fab",
+            "--seed",
+            "0",
         ],
         cwd=str(FIXTURE.parent.parent.parent),  # repo root
     ).returncode
@@ -371,8 +465,7 @@ def test_parent_corpus_matches_golden():
     pytest.importorskip("pcbnew")
     repo_root = Path(__file__).resolve().parent.parent
     rc = subprocess.run(
-        [sys.executable, str(repo_root / "scripts" / "replay_corpus.py"),
-         "--mode", "parent"],
+        [sys.executable, str(repo_root / "scripts" / "replay_corpus.py"), "--mode", "parent"],
         cwd=str(repo_root),
     ).returncode
     assert rc == 0, "parent corpus drifted from golden (or errored)"

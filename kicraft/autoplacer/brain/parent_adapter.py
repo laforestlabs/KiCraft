@@ -47,6 +47,7 @@ from .types import (
     Component,
     Layer,
     Net,
+    Pad,
     Point,
     SubCircuitDefinition,
 )
@@ -106,6 +107,8 @@ def artifact_to_component(
     block in the parent placer. ``block_blocker_set`` is populated, so
     pairs of blocks are checked for sparse-keepout compatibility before
     the solver decides whether to push them apart.
+    Independent pad copies retain the real port geometry for routing-distance
+    and crossing costs; solver moves never modify the immutable child layout.
 
     The body bbox tracks the artifact's *content* extent (not the leaf
     board outline) so the solver doesn't reserve empty space around each
@@ -158,15 +161,27 @@ def artifact_to_component(
             init_width = rg.width_mm
             init_height = rg.height_mm
 
-    return Component(
+    component = Component(
         ref=ref,
         value=artifact.sheet_name,
         pos=Point(body_center.x, body_center.y),
-        rotation=float(rotation),
+        rotation=0.0,
         layer=Layer.FRONT,
-        width_mm=float(init_width),
-        height_mm=float(init_height),
-        pads=[],
+        width_mm=float(width),
+        height_mm=float(height),
+        pads=[
+            Pad(
+                ref=ref,
+                pad_id=f"{leaf_ref}:{pad.pad_id}",
+                pos=Point(pad.pos.x, pad.pos.y),
+                net=pad.net,
+                layer=pad.layer,
+                size_mm=(Point(pad.size_mm.x, pad.size_mm.y)
+                         if pad.size_mm is not None else None),
+            )
+            for leaf_ref, child in artifact.layout.components.items()
+            for pad in child.pads
+        ],
         kind="subcircuit",
         body_center=Point(body_center.x, body_center.y),
         block_blocker_set=blocker_set,
@@ -174,6 +189,9 @@ def artifact_to_component(
         block_side=side,
         block_rotation_geometry=rotation_geometry,
     )
+    geometry.rotate_component_in_place(component, float(rotation))
+    component.width_mm, component.height_mm = float(init_width), float(init_height)
+    return component
 
 
 def infer_interconnect_nets_pre_placement(
@@ -184,10 +202,9 @@ def infer_interconnect_nets_pre_placement(
     """Infer parent-level nets keyed off synthetic block refs.
 
     Wraps ``infer_interconnect_nets_local`` to translate
-    ``(leaf_ref, pad_id)`` pad refs into ``(synthetic_block_ref, pad_id)``
-    form. The unified solver uses these to compute attractive forces
-    between blocks; routing is handled later by the parent stamp+route
-    pipeline using the original leaf refs.
+    ``(leaf_ref, pad_id)`` into synthetic block refs with leaf-qualified pad
+    identities. The unified solver uses both block connectivity and real pad
+    positions; later stamping and routing still use the original leaf refs.
     """
     layouts_by_path = {a.instance_path: a.layout for a in artifacts}
     raw = infer_interconnect_nets_local(parent_def, layouts_by_path)
@@ -206,7 +223,7 @@ def infer_interconnect_nets_pre_placement(
         seen: set[tuple[str, str]] = set()
         for leaf_ref, pad_id in net.pad_refs:
             block_ref = leaf_to_block.get(leaf_ref, leaf_ref)
-            entry = (block_ref, pad_id)
+            entry = (block_ref, f"{leaf_ref}:{pad_id}") if leaf_ref in leaf_to_block else (leaf_ref, pad_id)
             if entry in seen:
                 continue
             seen.add(entry)
@@ -223,6 +240,37 @@ def infer_interconnect_nets_pre_placement(
     return rewritten
 
 
+def usb_affinity_groups(
+    artifacts: list[LoadedSubcircuitArtifact],
+    synthetic_refs_by_index: dict[int, str],
+    contracts: list[dict],
+) -> dict[str, list[str]]:
+    """Carry exact USB terminal affinity across rigid child boundaries."""
+    from kicraft.design.models import USBRoutingContract
+
+    leaf_to_block = {
+        ref: synthetic_refs_by_index[index]
+        for index, artifact in enumerate(artifacts)
+        if index in synthetic_refs_by_index
+        for ref in artifact.layout.components
+    }
+    groups: dict[str, set[str]] = {}
+    for raw in contracts:
+        contract = USBRoutingContract.model_validate(raw)
+        blocks = sorted({
+            leaf_to_block.get(endpoint.ref, endpoint.ref)
+            for segment in contract.segments
+            for terminals in (
+                segment.positive_from, segment.positive_to,
+                segment.negative_from, segment.negative_to,
+            )
+            for endpoint in terminals
+        })
+        if len(blocks) > 1:
+            groups.setdefault(blocks[0], set()).update(blocks[1:])
+    return {owner: sorted(members) for owner, members in groups.items()}
+
+
 def attachment_constraints_to_zones(
     derived: DerivedAttachmentConstraints,
     synthetic_refs_by_index: dict[int, str],
@@ -233,17 +281,14 @@ def attachment_constraints_to_zones(
     Returns ``(zones, allowed_rotations)`` where:
 
       - ``zones[block_ref]`` carries a single ``edge``/``corner``/``zone``
-        key (from the constraint), plus ``anchor_offset_mm`` (a ``Point``
-        in local, unrotated frame: ``local_anchor - body_center``) and
-        ``rotation`` (the chosen base rotation for this block).
+        key plus the local zero-rotation anchor offset, per-rotation
+        world-oriented anchor offsets, and the chosen base rotation.
+        Per-rotation offsets select the constrained board-facing side after
+        rotation; rotating a single zero-degree extremity is not equivalent.
 
       - ``allowed_rotations[block_ref]`` is the list of rotation
         candidates the solver may try via ``_optimize_rotations`` and
         the SA rotation move.
-
-    ``anchor_offset_mm`` is computed in the *unrotated* local frame so
-    the solver can rotate it per ``comp.rotation`` at placement time --
-    this matches ``_world_artifact_origin``'s convention.
     """
     zones: dict[str, dict[str, Any]] = {}
     allowed_rots: dict[str, list[float]] = {}
@@ -289,10 +334,31 @@ def attachment_constraints_to_zones(
             local_anchor.x - body_center.x,
             local_anchor.y - body_center.y,
         )
+        # A board-edge extremity is selected *after* rotation. Rotating the
+        # extremity selected at zero degrees chooses a different face for an
+        # asymmetric connector (e.g. the long end of a vertical pin header).
+        rotated_center = {
+            rotation: geometry.rotate_vector(body_center, rotation)
+            for rotation in spec.models
+        }
+        anchor_offsets_by_rotation = {}
+        for rotation, model in spec.models.items():
+            entry = next(
+                (entry for entry in model.constraint_entries if entry.constraint is primary),
+                None,
+            )
+            if entry is not None:
+                center = rotated_center[rotation]
+                anchor_offsets_by_rotation[rotation % 360.0] = Point(
+                    entry.local_anchor_offset.x - center.x,
+                    entry.local_anchor_offset.y - center.y,
+                )
 
         zone_entry: dict[str, Any] = {
             "anchor_offset_mm": anchor_offset,
             "rotation": float(chosen_rotation),
+            "anchor_offsets_by_rotation": anchor_offsets_by_rotation,
+            "edge_anchor_delta_mm": primary.outward_overhang_mm - primary.inward_keep_in_mm,
         }
         zone_entry[primary.target] = primary.value
         zones[block_ref] = zone_entry

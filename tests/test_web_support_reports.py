@@ -14,6 +14,8 @@ import sys
 import pytest
 from nicegui.testing.user_simulation import user_simulation
 
+from account_fixtures import seed_project
+
 from kicraft.server.accounts import AccountStore
 from kicraft.server.config import LEGAL_VERSION
 import kicraft.server.web as web
@@ -37,7 +39,8 @@ def swapped_store(store):
 
 def _failed_state(store):
     user = store.create_user("fail@example.com", "hunter2hunter2")
-    pid = store.create_project(user.id, "a board that will not build")
+    store.consume_verification_token(store.create_verification_token(user.id))
+    pid = seed_project(store, user.id, "a board that will not build")
     p = store.get_project(pid)
     state = web._fresh_run_state()
     state.update(user_id=user.id, project_id=pid, board_code=p.board_code,
@@ -108,15 +111,17 @@ async def harness(tmp_path):
         sim_web._STORE = sim_store
         real_fetch = sim_web._safe_fetch  # no live pricing from test threads
         sim_web._safe_fetch = lambda key: sim_web._FETCH_ERROR
-        # Never let a dialog submit spawn a REAL headless `claude` run: this
-        # exact path launched one phantom investigation (real Anthropic
-        # spend, 30-min watchdog) per suite run from 2026-07-12 to
-        # 2026-07-20. enqueue_investigation also refuses under pytest now;
+        # Never let a dialog submit spawn a REAL headless agent run: this exact
+        # path launched one phantom investigation (external provider spend,
+        # 30-min watchdog) per suite run from 2026-07-12 to 2026-07-20.
+        # enqueue_investigation also refuses under pytest now;
         # this records the calls for assertions instead.
         real_auto = sim_web._auto_investigate_if_enabled
         auto_calls: list[int] = []
         sim_web._auto_investigate_if_enabled = auto_calls.append
         acct = sim_store.create_user(EMAIL, PASSWORD)
+        acct = sim_store.consume_verification_token(
+            sim_store.create_verification_token(acct.id))
         sim_store.record_consent(acct.id, LEGAL_VERSION)
         try:
             yield u, sim_web, sim_store, acct
@@ -156,17 +161,22 @@ async def test_support_button_files_user_report(harness):
 
 
 @pytest.mark.anyio
-async def test_failed_run_auto_opens_dialog_and_attaches_feedback(harness):
+async def test_failed_run_shows_inline_cause_and_no_modal(harness):
+    """A failure is reported IN the page: the cause, what survived, and the
+    actions that are possible. Nothing opens a modal over the user, and no
+    artifact is claimed that is not on disk."""
     u, sim_web, sim_store, acct = harness
-    from nicegui import ui
 
-    pid = sim_store.create_project(acct.id, "doomed board")
+    pid = seed_project(sim_store, acct.id, "doomed board")
     p = sim_store.get_project(pid)
-    # The terminal state a failed worker leaves behind, error report included
-    # (in production _run_design files it via _file_failure_report).
     live = sim_web._fresh_run_state()
-    live.update(done=True, ok=False, user_id=acct.id, project_id=pid,
-                brief="doomed board", board_code=p.board_code)
+    live.update(done=True, ok=False, running=False, user_id=acct.id, project_id=pid,
+                brief="doomed board", board_code=p.board_code,
+                activity={"stage": "intent", "phase_status": "failed",
+                          "failure": {"kind": "provider_error", "stage": "intent",
+                                      "retryable": False, "retry_action": None,
+                                      "message": "Intent failed"},
+                          "last_activity": "Intent failed", "issues": []})
     sim_web._file_failure_report(live)
     rid = live["support_report_id"]
     assert rid is not None
@@ -174,8 +184,32 @@ async def test_failed_run_auto_opens_dialog_and_attaches_feedback(harness):
 
     await _login(u)
     await u.open(f"/?project={pid}")  # attach to the failed live run
-    await u.should_see("Something went wrong")        # dialog auto-opened once
-    await u.should_see(f"Board ID: {p.board_code}")   # the workspace chip
+    await u.should_see("Intent failed")                # the cause, inline
+    await u.should_not_see("Something went wrong")     # no automatic modal
+    await u.should_see("No artifacts were produced for this run.")
+    await u.should_see(f"Board ID: {p.board_code}")
+    await u.should_see("Details recorded for support.")
+    await u.should_see("Contact support")              # the explicit affordance
+
+
+@pytest.mark.anyio
+async def test_explicit_contact_attaches_feedback_to_the_one_report(harness):
+    u, sim_web, sim_store, acct = harness
+    from nicegui import ui
+
+    pid = seed_project(sim_store, acct.id, "doomed board")
+    p = sim_store.get_project(pid)
+    live = sim_web._fresh_run_state()
+    live.update(done=True, ok=False, running=False, user_id=acct.id, project_id=pid,
+                brief="doomed board", board_code=p.board_code)
+    sim_web._file_failure_report(live)
+    rid = live["support_report_id"]
+    sim_web._LIVE_RUNS[pid] = live
+
+    await _login(u)
+    await u.open(f"/?project={pid}")
+    u.find("Contact support", kind=ui.button).click()
+    await u.should_see("Contact support")
     u.find("Anything you'd like to add?").type("I only changed the LED color")
     u.find("Send report", kind=ui.button).click()
     await u.should_see(f"Your reference is {p.board_code}")
@@ -185,6 +219,39 @@ async def test_failed_run_auto_opens_dialog_and_attaches_feedback(harness):
     assert reports[0].id == rid
     assert reports[0].kind == "error_auto"
     assert reports[0].message == "I only changed the LED color"
+
+
+def test_reopened_failed_report_says_failed_with_stage_and_cause(swapped_store, tmp_path):
+    """A reopened failed project carries ok=None; the diagnostics must say
+    'failed' (never 'running') and name the stage and cause."""
+    state, _p = _failed_state(swapped_store)
+    state["events"] = []
+    state["failed"] = True
+    state["ok"] = None
+    state["running"] = False
+    state["activity"] = {
+        "stage": "place_route", "phase_status": "failed",
+        "failure": {"kind": "route_unroutable", "stage": "place_route",
+                    "message": "Build stopped during Place/Route"},
+        "issues": [], "last_activity": "Build stopped during Place/Route",
+    }
+    d = web._collect_support_diagnostics(state)
+    assert d["run_status"] == "failed"
+    assert d["stage"] == "place_route"
+    assert d["failure"]["kind"] == "route_unroutable"
+    assert d["failure"]["message"] == "Build stopped during Place/Route"
+
+
+def test_unrecorded_failure_report_claims_nothing(store, monkeypatch):
+    """If filing the failure report fails, no surface may claim one exists."""
+    state, _p = _failed_state(store)
+    old = web._STORE
+    web._STORE = _ExplodingStore()
+    try:
+        web._file_failure_report(state)
+    finally:
+        web._STORE = old
+    assert state.get("support_report_id") is None
 
 
 # ---- admin support page: investigations + highlighting ----------------------
@@ -215,10 +282,7 @@ def test_is_user_reported_highlight_rule():
     assert _is_user_reported(_mk_report("error_auto", None)) is False
 
 
-def test_auto_investigate_setting_defaults_on(store):
-    assert store.get_setting("support.auto_investigate", "1") == "1"
-    store.set_setting("support.auto_investigate", "0")
-    assert store.get_setting("support.auto_investigate", "1") == "0"
+
 
 
 def test_investigation_lifecycle(store):
@@ -288,6 +352,9 @@ def test_run_omp_reports_missing_binary(store, monkeypatch):
     inv = store.create_investigation(report_id=rid, board_code="KC-JKL567")
     rc, out = ir._run_omp(store, inv, "KC-JKL567")
     assert rc is None and "omp" in out.lower()
+
+
+
 
 
 def test_auto_investigate_respects_toggle(swapped_store, monkeypatch):

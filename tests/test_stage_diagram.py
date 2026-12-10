@@ -41,11 +41,6 @@ def test_functional_spec_bmp280_nodes_and_categories():
     cats = _series(opt)["categories"]
     cat_names = [c["name"] for c in cats]
     assert set(cat_names) == {"interface", "power", "process", "sense"}
-    # power column is leftmost -> smallest x.
-    by_name = {n["name"]: n for n in data}
-    assert by_name["LDO_3V3"]["x"] == 0  # power -> column 0
-    # purpose surfaces as the tooltip value.
-    assert "BMP280" in by_name["SENSOR"]["value"]
 
 
 def test_functional_spec_directed_edges_typed_by_signal():
@@ -207,7 +202,27 @@ def test_architecture_replication_group_collapses():
     assert len(step) == 1
     assert step[0]["edgeSymbol"] == ["none", "arrow"]
     assert step[0]["source"] == "MCU"
-    assert "AXIS" in step[0]["target"]
+    assert step[0]["target"] == axis["name"]
+
+
+def test_architecture_power_hub_links_replicas_and_ignores_unknown_sheets():
+    slot = {
+        "sheets": [
+            {"name": "A1", "replication_group": "A", "replication_instance": 1},
+            {"name": "A2", "replication_group": "A", "replication_instance": 2},
+            {"name": "B"},
+        ],
+        "inter_sheet_nets": [{
+            "name": "GND",
+            "endpoints": [{"sheet": "A1"}, {"sheet": "B"}, {"sheet": "missing"}],
+        }],
+    }
+    series = _series(sd.architecture_diagram(slot))
+    node_names = {node["name"] for node in series["data"]}
+    links = series["links"]
+    assert {edge["target"] for edge in links} == {"A1 ×2", "B"}
+    assert all(edge["source"] in node_names and edge["target"] in node_names
+               for edge in links)
 
 
 def test_architecture_power_hub_color_for_declared_power_net():

@@ -29,6 +29,22 @@ child CPU, tool rounds, and tool calls durably per stage, not just LLM cost.
   The `cpu/wall` ratio line is the key signal: BOM is latency-bound (~4%),
   place/route is CPU-bound (~100%).
 
+**Current measurement contract (KC-HQSEJW):** Join modern stage outcomes and
+per-POST trace rows on `stage_drive_id`. The `drafts` field counts logical
+drafts actually dispatched; `repair_attempts` is the corrective subset.
+Audits and reconciliation have their own counts. Transport retries and tool
+rounds are separate POSTs, not separate design drafts. `cost_usd` is settled
+spend for that drive; `uncertain_exposure_usd` is reported separately and is not
+a charge. The spend table and its guard still own enforcement.
+
+On state restore and in reliability reports, `provider_ok`,
+`first_draft_accepted`, and `reader_contract_clean` are distinct nullable
+observations. Report each yield as observed successes over applicable
+observations, not all runs. Deterministic, reused and manual successes can have
+zero provider use. A parked drive may have resource use without a terminal
+outcome. Historical `attempts` stays readable as a legacy field, never as
+reconstructed draft yield.
+
 ### Phase B: BOM LLM-cost fixes
 
 Targeted repeated part-resolution churn seen in `~/.kicraft/part_queries.jsonl`
@@ -42,7 +58,12 @@ never cached).
 - **Persistent MPN->LCSC cache** (`kicraft/parts_library/mpn_cache.py` + the
   `lookup-lcsc-id` CLI): a part resolved once on a machine resolves instantly,
   offline, on every later run. Stored as `~/.kicraft/mpn_cache.json` (override
-  `$KICRAFT_MPN_CACHE`).
+  `$KICRAFT_MPN_CACHE`). Unreadable, invalid-encoding, malformed JSON and
+  non-object cache files are treated as empty rather than blocking resolution.
+- **Evidence-bearing offline research:** catalog searches used to establish
+  query provenance require literal matches for every original query word in
+  the full catalog fields; prefix-widened suggestions are not proof of a
+  part's function. Ordinary exploratory searches retain their wider behavior.
 
 **Scope of Phase B (important, was overstated):** both the cap and the cache
 key on the *exact normalized spelling*. They eliminate **exact-repeat** churn

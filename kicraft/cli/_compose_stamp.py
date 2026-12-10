@@ -2,6 +2,7 @@
 
 Split out of ``compose_subcircuits.py`` (Lever 2.5); re-exported there.
 """
+
 from __future__ import annotations
 
 import shutil
@@ -48,6 +49,10 @@ def _stamp_parent_board(
     from kicraft.autoplacer.brain.subcircuit_artifacts import slugify_subcircuit_id
     from kicraft.autoplacer.brain.types import Layer
     from kicraft.autoplacer.routing_board import run_pcbnew_script_file
+    from kicraft.autoplacer.brain.subcircuit_artifacts import (
+        serialize_components, serialize_traces, serialize_vias,
+    )
+    from kicraft.pcb_layers import preserve_usb_review_stamp
 
     composition = state.composition
     if composition is None:
@@ -90,6 +95,7 @@ def _stamp_parent_board(
                 "width": trace.width_mm,
                 "layer": "F.Cu" if trace.layer == Layer.FRONT else "B.Cu",
                 "net_name": trace.net or "",
+                "escape_ownership": trace.escape_ownership,
             }
         )
 
@@ -102,28 +108,33 @@ def _stamp_parent_board(
                 "size": via.size_mm,
                 "drill": via.drill_mm,
                 "net_name": via.net or "",
+                "escape_ownership": via.escape_ownership,
             }
         )
 
     silkscreen_json = []
     for elem in board_state.silkscreen or []:
         if elem.kind == "poly":
-            silkscreen_json.append({
-                "kind": "poly",
-                "layer": elem.layer,
-                "points": [{"x": p.x, "y": p.y} for p in elem.points],
-                "stroke_width": elem.stroke_width,
-            })
+            silkscreen_json.append(
+                {
+                    "kind": "poly",
+                    "layer": elem.layer,
+                    "points": [{"x": p.x, "y": p.y} for p in elem.points],
+                    "stroke_width": elem.stroke_width,
+                }
+            )
         elif elem.kind == "text":
-            silkscreen_json.append({
-                "kind": "text",
-                "layer": elem.layer,
-                "text": elem.text,
-                "pos": {"x": elem.pos.x, "y": elem.pos.y},
-                "font_height": elem.font_height,
-                "font_width": elem.font_width,
-                "font_thickness": elem.font_thickness,
-            })
+            silkscreen_json.append(
+                {
+                    "kind": "text",
+                    "layer": elem.layer,
+                    "text": elem.text,
+                    "pos": {"x": elem.pos.x, "y": elem.pos.y},
+                    "font_height": elem.font_height,
+                    "font_width": elem.font_width,
+                    "font_thickness": elem.font_thickness,
+                }
+            )
 
     # Grow the parent outline to enclose all placed geometry BEFORE deriving
     # Edge.Cuts and validating. The constraint-aware outline can snap smaller
@@ -159,6 +170,30 @@ def _stamp_parent_board(
             f"would have been {_shape_fit.get('fitted_size_mm')} mm)",
             file=sys.stderr,
         )
+    # Leaf composition is rigid, but fabrication primitives are parent-board
+    # features: their final pad centers must be re-applied to the final Edge.Cuts
+    # before DRC and parent routing. The castellated leaf has no internal copper,
+    # so moving these terminals here cannot tear a child route.
+    if not state.manual_outline or state.manual_outline.get("shape", "rect") == "rect":
+        from kicraft.autoplacer.brain.leaf_routing import (
+            _place_fabricated_edge_interfaces,
+        )
+
+        state.fabricated_edge_refs = frozenset(
+            str(ref)
+            for interface in cfg.get("edge_interfaces", []) or []
+            for ref in interface.get("refs", []) or []
+        )
+        cfg["ignorable_footprint_refs"] = sorted(
+            set(cfg.get("ignorable_footprint_refs", []) or []) | set(state.fabricated_edge_refs)
+        )
+        _place_fabricated_edge_interfaces(board_state, cfg)
+        by_ref = {row["ref"]: row for row in components_json}
+        for ref, component in board_state.components.items():
+            row = by_ref.get(ref)
+            if row is not None:
+                row["x"] = component.pos.x
+                row["y"] = component.pos.y
 
     # Compute the board outline from the composition
     outline = board_state.board_outline
@@ -174,10 +209,7 @@ def _stamp_parent_board(
         # polyline instead of a 4-segment rectangle. Generated from the
         # board_state outline AABB (not the spec's own min/max) so the
         # stamped shape always brackets exactly the validated outline.
-        if (
-            state.manual_outline is not None
-            and state.manual_outline.get("shape", "rect") != "rect"
-        ):
+        if state.manual_outline is not None and state.manual_outline.get("shape", "rect") != "rect":
             from kicraft.layout_editor.outline import OutlineSpec as _OutlineSpec
 
             _spec = _OutlineSpec.from_dict(
@@ -231,6 +263,7 @@ def _stamp_parent_board(
     # sheet and looks lopsided in the schematic / board editor.
     _PAGE_W_MM = float(cfg.get("parent_page_width_mm", 297.0))
     _PAGE_H_MM = float(cfg.get("parent_page_height_mm", 210.0))
+    _dx = _dy = 0.0
     if outline_data:
         _board_w = outline_data["br_x"] - outline_data["tl_x"]
         _board_h = outline_data["br_y"] - outline_data["tl_y"]
@@ -272,6 +305,26 @@ def _stamp_parent_board(
                 _pt[0] += _dx
                 _pt[1] += _dy
 
+    qualified = {entry.instance_path: entry.qualified_reuse for entry in state.entries if entry.qualified_reuse}
+    state.qualified_geometry = [
+        {
+            "instance_path": child.instance_path,
+            "entry": qualified[child.instance_path]["entry"],
+            "identity": qualified[child.instance_path]["identity"],
+            "content_hash": qualified[child.instance_path]["content_hash"],
+            "internal_nets": qualified[child.instance_path]["internal_nets"],
+            "page_offset": [_dx, _dy],
+            "layout": {
+                "components": serialize_components(child.transformed.transformed_components),
+                "traces": serialize_traces(child.transformed.transformed_traces),
+                "vias": serialize_vias(child.transformed.transformed_vias),
+            },
+        }
+        for child in composition.composed_children if child.instance_path in qualified
+    ]
+    if len(state.qualified_geometry) != len(qualified):
+        raise RuntimeError("qualified block missing from the composed geometry")
+
     payload = {
         "pcb_path": str(output_pcb),
         "output_path": str(output_pcb),
@@ -289,7 +342,8 @@ def _stamp_parent_board(
         with os.fdopen(tmp_fd, "w") as f:
             _json.dump(payload, f)
 
-        run_pcbnew_script_file(_PARENT_STAMP_SCRIPT_PATH, tmp_path)
+        with preserve_usb_review_stamp(pcb_path, output_pcb, cfg):
+            run_pcbnew_script_file(_PARENT_STAMP_SCRIPT_PATH, tmp_path)
     finally:
         try:
             os.unlink(tmp_path)
@@ -303,18 +357,21 @@ def _stamp_parent_board(
         if not src_pro.is_file():
             src_pro = next(iter(sorted(project_dir.glob("*.kicad_pro"))), None)
         sibling_pro = output_pcb.with_suffix(".kicad_pro")
-        if (
-            src_pro
-            and src_pro.is_file()
-            and src_pro.resolve() != sibling_pro.resolve()
-        ):
+        if src_pro and src_pro.is_file() and src_pro.resolve() != sibling_pro.resolve():
             shutil.copy2(str(src_pro), str(sibling_pro))
     except OSError:
         pass
 
+    if state.qualified_geometry:
+        from kicraft.leaf_library.qualification import check_composed_geometry
+
+        preservation = check_composed_geometry(output_pcb, state.qualified_geometry)
+        state.geometry_validation["qualified_block_preservation"] = preservation
+        if not preservation["accepted"]:
+            raise RuntimeError(f"parent stamp invalidated qualified block geometry: {preservation['instances']}")
+
     print(f"Parent board stamped to {output_pcb} (subprocess)")
     return output_pcb
-
 
 
 # ---------------------------------------------------------------------------
@@ -323,6 +380,4 @@ def _stamp_parent_board(
 # so import-time errors fire when the file is parsed and so linters / IDEs
 # see the pcbnew API calls.
 # ---------------------------------------------------------------------------
-_PARENT_STAMP_SCRIPT_PATH = str(
-    Path(__file__).parent / "_parent_stamp_subprocess.py"
-)
+_PARENT_STAMP_SCRIPT_PATH = str(Path(__file__).parent / "_parent_stamp_subprocess.py")

@@ -7,15 +7,110 @@ experiment management for KiCad projects via the pcbnew Python API.
 
 KiCraft is a multi-layer pipeline. Top-down:
 
-1. **KiCraft** (Claude Code skill + Python helpers) -- turns a natural-
+1. **KiCraft** (portable Agent Skills + Python helpers) -- turns a natural-
    language project description into the hierarchical KiCad 9 file set
-   (root + leaf `.kicad_sch`, `.kicad_pro`, `_autoplacer.json`). The LLM-
-   driven stages (intent / functional_spec / architecture / bom) run as a
-   Claude Code skill at `.claude/skills/kicraft/`, so a Claude Code
-   subscription pays for inference and no API key is required. The
-   deterministic synthesis step is a Python CLI (`kicraft
-   synthesize`). See [KiCraft](#kicraft-chat--kicad-files) below.
+   (root + leaf `.kicad_sch`, `.kicad_pro`, `_autoplacer.json`). The five
+   LLM-authored stages live in standards-compliant skills under
+   `.agents/skills/`; deterministic validation, synthesis, placement, routing,
+   and fab export are Python CLIs. See [KiCraft](#kicraft-chat--kicad-files).
 2. **placement + routing + scoring** (Python, this repo) -- everything below.
+
+## Web clarification policy
+
+The board composer places **Auto default questions?** below the brief, checked
+by default. Uncheck it to answer design ambiguities yourself. The choice belongs
+to the project: reopening, answering, recovery re-drives, and cloning retain it;
+**New design** resets it to checked.
+
+Interactive questions offer ordered choices with the first labeled
+**Recommended default**, plus a freeform answer field. Recommendations are not
+preselected: every blocking question needs an answer before continuing. Older
+saved questions without recorded choices remain answerable as freeform text.
+Automatic handling does not waive electrical gates or invent missing physical
+requirements; unresolved internal BOM repair fails rather than asking the user
+to choose a fabricated recommendation.
+
+Stage tabs reflect streamed native/current stage events while the run is active:
+amber for active or parked, green for complete, red for failure, and yellow for
+warning. Icons and accessible status names distinguish states independently of
+color, including on mobile.
+
+### Project links and account access
+
+For signed-in users, `/?project=<id>` opens the owner's workspace. Administrators
+following another owner's link go to `/admin/projects/view?project=<id>`, the
+existing read-only inspector. Other accounts use `/p/<id>`, whose visibility gate
+shows public results or a neutral unavailable page. Invalid or unresolved explicit
+project links never silently open an unrelated default design or blank composer.
+Opening a link does not change ownership or visibility, or create a clone;
+editing another owner's design requires an explicit clone into your workspace.
+
+### What the page claims: assurance and export labels
+
+Every project carries one derived **assurance** reading, shown next to its status
+and above any download. It is derived from that project's own persisted evidence
+(committed stages, stage outcomes and diagnostics, review findings, the build
+gate and synthesis-check summaries, and any independent verification recorded for
+the run) — it is not a separate status database, so reopening a project derives
+the same answer.
+Completion headlines and badges describe generation, not independent product
+acceptance; the assurance reading separately exposes recorded gaps and verification.
+
+- **Software-verified complete export** — a *current*, artifact-hash-bound
+  independent verification (an acceptance audit or filled acceptance evidence)
+  matches this exact export. Hardware qualification is still the user's to get.
+- **Generated package · independently unverified** — a clean,
+  fabrication-gate-passing export with nothing recorded to review. Downloadable,
+  but *not* independently verified as fulfilling the original brief. Parts
+  coverage, a committed review stage, or the presence of a downloadable package
+  never make an export "verified".
+- **Generated with recorded gaps · review required** — the same export plus
+  recorded limitations (compiler advisories, model-declared pin claims for
+  unreviewed parts, unresolved requirements, review blockers, fabrication
+  cautions, unapproved changes to a required part).
+- **Recorded capability limitation** — an explicit reviewed-library or recipe
+  resource diagnostic stopped a requirement. A compiler contract, malformed
+  candidate or procurement rejection alone is an **Incomplete or failed preview**,
+  not evidence that the user's requirement is unsupported. A failed search is
+  not proof the circuit is impossible.
+- **Incomplete or failed preview** / **Stale preview** — the build failed or
+  exhausted its recovery, or the board on disk belongs to an earlier accepted
+  design (an upstream edit invalidated it). The artifacts stay viewable as
+  history; the page does not offer them as this design's export.
+- **Waiting for your answer** — the run is parked on an unanswered blocking
+  question.
+
+Part changes are reported honestly. A substitution the BOM ledger records for a
+part the **user required** is a change, not consent: unless a recorded answer
+from the user approves it, the export is labelled review-required and the change
+is listed as having no recorded approval. An automatic default recorded on a
+cosmetic question, and a model-selected part's automatic alternative, are listed
+as actions KiCraft took — never as the user's approval.
+
+STEP exports additionally report their actual assembly-reference coverage.
+Missing component bodies and unknown coverage are explicit; a model occurrence
+does not qualify geometry, clearance or the rendered image. See
+[`docs/ARTIFACTS.md`](docs/ARTIFACTS.md) for the package receipt and coverage contract.
+
+### Account admission and billing safety
+
+Design creation reserves verification, rolling tier quota and visibility in one
+SQLite transaction; a separate quota pre-check does not authorize an insert.
+Invite redemption and single-use account tokens are likewise atomic. Login
+attempts are limited per account and trusted ASGI peer, not caller-supplied
+forwarding headers.
+
+Stripe customer and Checkout creation use durable idempotency keys and
+single-owner admission. Pre-cutover open sessions/subscriptions are reconciled
+before creating another chargeable session; mismatched or uncertain state is
+refused. Account deletion settles open Checkout and confirms subscription
+cancellation before removing local billing linkage. Unresolved requests older
+than the safe idempotency window require reconciliation, not a new key.
+
+Build jobs and project updates carry attempt generations. A prior failed worker
+cannot finalize or reap a newer attempt. Cloning preserves only the selected
+generation and rebases its own artifact paths; a saved design without generated
+artifacts can still be cloned, without advertising an old package.
 
 ## Installation
 
@@ -25,8 +120,9 @@ KiCraft is a multi-layer pipeline. Top-down:
 # with `--system-site-packages` so `pcbnew` is visible (see pipx note below).
 pip install -e .
 
-# With KiCraft helpers (pydantic + kicad-skip + easyeda2kicad; the LLM
-# stages run in the Claude Code skill, not in this package — no API key needed)
+# With KiCraft design helpers (Pydantic, kicad-skip, and easyeda2kicad).
+# The ordinary skill uses the active agent's configured LLM; KiCraft itself
+# needs provider credentials only for the provider-backed debug/server path.
 pip install -e ".[design]"
 
 # With all optional dependencies
@@ -35,13 +131,13 @@ pip install -e ".[scoring,experiment,design,tuning,server,loadtest,dev]"
 
 ### End-user install (pipx)
 
-`kicraft synthesize` imports KiCad's bundled `pcbnew`, and
+`kicraft build` imports KiCad's bundled `pcbnew`, and
 `add-part --from-lcsc` imports `easyeda2kicad`. An isolated pipx venv sees
-neither by default, so install with `--system-site-packages` (exposes the
-system `pcbnew`) **and** the `[kicraft]` extra (pulls in `easyeda2kicad`):
+neither by default, so install with `--system-site-packages` and the
+`[design]` extra:
 
 ```bash
-pipx install --system-site-packages "kicraft[kicraft]"
+pipx install --system-site-packages "kicraft[design]"
 ```
 
 Already installed without them? Symptoms are `add-part --from-lcsc` printing
@@ -50,84 +146,127 @@ Already installed without them? Symptoms are `add-part --from-lcsc` printing
 
 ```bash
 pipx reinstall --system-site-packages kicraft
-pipx inject kicraft easyeda2kicad   # only if the [kicraft] extra was omitted
+pipx inject kicraft easyeda2kicad   # only if the [design] extra was omitted
 ```
 
 ## KiCraft (chat -> KiCad files)
 
-A multi-turn chat that takes a project description in plain English and
-emits the hierarchical KiCad 9 file set that the placement / routing
-half of KiCraft ingests. No prior schematic required, and no API key —
-the conversation runs inside Claude Code on the user's subscription.
+A multi-turn agent workflow that takes a project description in plain English
+and emits the hierarchical KiCad 9 file set consumed by placement and routing.
+No prior schematic is required.
 
 ### Architecture
 
-- The four LLM stages (intent / functional_spec / architecture / bom)
-  and the per-turn orchestrator are a Claude Code skill at
-  `.claude/skills/kicraft/`. Claude reads/writes a `.kicraft/state.json`
-  file matching the `ConversationState` Pydantic schema.
-- The deterministic synthesis step (state.json → file set + SS9.1-SS9.6
-  checks) is the `kicraft` CLI.
+- The five design stages (`intent`, `functional_spec`, `architecture`, `bom`,
+  and `wiring`) use the `ConversationState` Pydantic schema in
+  `.kicraft/state.json`.
+  Completion uses the shared `stage_done` rule, not merely nonempty connections:
+  a BOM can already contain compiler-owned support wiring. A successful BOM commit
+  sets `wiring_complete: false`; successful wiring acceptance sets it to `true`.
+  Legacy states without the marker retain status/ownership-aware recovery.
+- Portable Agent Skills live under `.agents/skills/`. The ordinary `kicraft`
+  skill uses whichever LLM the active agent runtime provides.
+- `.omp/config.yml` points OMP at that generic directory as a custom skill
+  source, so the repository skills override stale user-level copies with the
+  same names.
+- The optional `kicraft-debug` skill calls the production provider-backed stage
+  runtime. It runs in two modes: interactive, which pauses before each durable commit for
+  explicit review, and loop, which drives every stage to a committed board unattended,
+  defaults anything the design can absorb (recording and analysing each default), and stops
+  only on a failure it cannot repair. Both modes keep the same audit trail under
+  `.kicraft/debug/`.
+- The deterministic synthesis/build step is the `kicraft` CLI.
 
 ### Run it
 
-From inside this repo (or any project that has copied the skill into its
-own `.claude/skills/kicraft/`):
+Open this repository in any Agent Skills-compatible coding agent and ask it to
+use the `kicraft` skill:
 
-```bash
-claude                 # start a Claude Code session
-/kicraft           # invokes the skill (or just say "I want to design a PCB")
+```text
+Use the kicraft skill to design a USB-C powered 3.3 V status LED board.
+```
+
+For production-provider stage inspection:
+
+```text
+Use the kicraft-debug skill to walk through each KiCraft LLM stage.
 ```
 
 Describe your project ("USB-C powered 3.3V regulator with status LED,
-JLCPCB target, under $5 BOM"). Claude steps through the stages, writes
-`.kicraft/state.json` as it goes, and validates after every slot update
-via `kicraft validate`. When all four slots are filled, ask
-it to synthesize and it will run:
+JLCPCB target, under $5 BOM"). The ordinary flow steps through all five
+stages and commits each slot. The debug flow uses the production provider
+and retains its prompt, raw response, tool trace, candidate, and diagnostics
+under `.kicraft/debug/`. Interactive runs keep `.kicraft/state.json` unchanged
+until explicit acceptance; loop runs commit each stage as soon as its own checks
+pass, and write an end-of-run summary plus a machine-readable last line so a
+wrapper can iterate. After wiring is committed, ask the ordinary skill to
+run the deterministic build.
 
 ```bash
-kicraft synthesize .kicraft/state.json ./generated
+kicraft build .kicraft/state.json ./generated --quality good
 ```
 
-### Using the skill in your own project
+### Placement and routing history
 
-Copy the skill directory into your project's `.claude/`:
+`build`, `replay`, and `manual-route` record effective placement moves, routed
+copper changes, rejected board-changing attempts, restorations, and selection.
+The Place/Route tab offers **Watch layout history** and a self-contained HTML
+download on successful and failed builds. The file runs offline in a modern
+browser with `DecompressionStream`; no video encoder or per-frame server work
+is used. Manual routing starts from the saved layout, not earlier drag gestures.
+
+Each invocation has its own capture directory under `layout-history/`; the
+atomic `layout-history.json` pointer identifies the current capture and attempt.
+The finalized `timelapse.html` and `manifest.json` bind the selected board hash.
+Placement-model proxies are labelled separately from native pad/copper geometry.
+History completeness is independent of fabrication approval. Interrupted captures
+show usable complete gzip members and explicit gaps; the buffered tail can be
+lost. Recording failures never change the build exit code.
+
+Set `KICRAFT_LAYOUT_HISTORY=0` to disable capture. The pinned routing-tools bundle
+must advertise trace stream schema 1. To check a finalized capture and compare
+its selected final scene with a fresh native board extraction:
 
 ```bash
-cp -r /path/to/KiCraft/.claude/skills/kicraft your-project/.claude/skills/
-cp /path/to/KiCraft/.claude/commands/kicraft.md your-project/.claude/commands/
+python -m kicraft.layout_history_export --project generated/MYPROJ --check
 ```
 
-Then `pip install -e /path/to/KiCraft[kicraft]` so the
-`kicraft` CLI is on PATH. The skill activates the next time
-you run `claude` inside your project.
+### Using the skills in another project
 
-### Permission model
+Copy the standards-compliant skill directories into the target project's
+`.agents/skills/` discovery root:
 
-KiCraft now runs each stage in a sub-agent that uses only two bundled CLI
-commands — `stage-prep` (read-only collector) and `stage-commit` (atomic
-validate + merge + archive). With those pre-allowed in `~/.claude/settings.json`,
-the user only sees interview-style questions, not a stream of permission prompts
-for every tool call. Recommended allowlist entries:
-
-```jsonc
-"permissions": {
-  "allow": [
-    "Bash(kicraft stage-prep *)",
-    "Bash(kicraft stage-commit *)",
-    "Bash(kicraft synthesize *)",
-    "Bash(kicraft validate *)",
-    "Bash(kicraft archive *)",
-    "Bash(kicraft list-leaves)",
-    "Bash(kicraft lookup-symbol *)",
-    "Write(/tmp/kicraft_*.json)",
-    "Write(/tmp/claude/kicraft_*.json)"
-  ]
-}
+```bash
+mkdir -p your-project/.agents/skills
+cp -r /path/to/KiCraft/.agents/skills/kicraft your-project/.agents/skills/
+cp -r /path/to/KiCraft/.agents/skills/kicraft-debug your-project/.agents/skills/
 ```
 
-Install once via `/update-config` or edit the file directly; the patterns are
-narrow (kicraft CLI only).
+OMP users should also copy the small discovery bridge:
+
+```bash
+mkdir -p your-project/.omp
+cp /path/to/KiCraft/.omp/config.yml your-project/.omp/
+```
+
+Clients that use a different Agent Skills discovery root can copy the same
+skill directories there unchanged; each skill is self-contained around its
+`SKILL.md`.
+
+Install the ordinary design CLI with
+`pip install -e "/path/to/KiCraft[design]"`. It uses the active agent's LLM
+configuration and does not require a KiCraft provider key. The provider-backed
+`kicraft-debug` skill additionally requires
+`pip install -e "/path/to/KiCraft[server,design]"` and the OpenRouter
+configuration used by the production web stage driver.
+
+### Agent capabilities
+
+The skills use generic capabilities rather than vendor-specific permission
+syntax. Grant the active agent only the capabilities listed in each
+`SKILL.md`: read project/skill files, write `/tmp/kicraft_*`, and run the named
+`kicraft` commands. No slash commands, vendor-specific delegation API, or
+vendor-specific settings file is required.
 
 ### CLI reference
 
@@ -139,10 +278,20 @@ kicraft stage-prep <stage> [STATE]
 
 kicraft stage-commit <stage> --slot-file F.json \
   [--questions-file Q.json] [--history-message M] [--project-stem S] \
-  [STATE] [--no-archive] [--archive-root DIR]
+  [--invalidate-downstream] [STATE] [--no-archive] [--archive-root DIR]
 # Atomic: validate the proposed slot, merge into state.json, append history,
 # archive. Returns {"ok": true, ...} or {"ok": false, "errors": [...]} so the
-# sub-agent can self-correct on validation failures.
+# active agent can correct a rejected candidate.
+
+kicraft-stage-debug debug-draft --workspace PATH --stage STAGE \
+  --brief-file BRIEF [--instruction-file GUIDANCE] [--answers-file ANSWERS]
+# Runs the production provider and atomically saves a pending review artifact
+# without committing or stamping state.json.
+
+kicraft-stage-debug debug-commit --workspace PATH --stage STAGE \
+  --history-message-file MESSAGE
+# Stale-hash checks state.json, commits the exact accepted slot through
+# stage-commit, invalidates downstream stages, and finalizes the debug trace.
 
 kicraft validate .kicraft/state.json
 # prints {ok, project_stem, slots_filled, open_questions, blocking_questions}
@@ -174,6 +323,17 @@ MYPROJ/
   MYPROJ.kicad_pcb                    # empty pcbnew stub
 ```
 
+Managed web builds isolate each attempt under
+`generated/attempt-<generation>/<STEM>/`; requeued work retains that attempt's
+directory. `state.artifacts.project_dir` identifies the recorded output, but
+previews and downloads must also belong to the current attempt. Older outputs
+remain evidence, not current delivery.
+
+Synthesis records hashes of the generated files it owns. An explicit CLI output
+directory containing untracked or user-modified outputs is refused rather than
+silently adopted or overwritten. Completed partial outputs are recorded so a
+failed attempt can recover without claiming unrelated files.
+
 Everything past that is the existing layout/routing pipeline:
 
 ```bash
@@ -192,9 +352,18 @@ the failing check rather than shipping a broken file set.
 
 ### Notes
 
-- Custom footprints (`<PROJECT>.pretty/`) are out of scope for v1 --
-  if the BOM references a footprint not in the stock KiCad libraries,
-  the skill surfaces a blocking question instead.
+- Resolved curated bundles can provide project-local symbols, footprints and
+  models. An unresolved or unqualified part remains blocking; a matching name
+  or stock count alone does not establish electrical or physical suitability.
+- `analog-conditioner@1` counts active measurements, not amplifier sections:
+  `channel_count` supports `1`, `2`, `4`, and `8` (default `2`). For one 5 V
+  low-side current measurement, wire `connector.pin1` to
+  `sense.load_return_in_1` and `sense.analog_out_1` to `mcu.adc_0`. If
+  `vminus=GND`, set the connector's `ties` to `{"pin2":"GND"}` instead of
+  declaring a separate return signal.
+- A generic header with numbered `pinN` contacts keeps its header geometry.
+  Numbered rail and tie contacts count toward its width even when they have no
+  named signal; for example, a ground tie on `pin6` still requires pad 6.
 - State persists as `.kicraft/state.json` in the project directory —
   gitignore it (or commit it; it's plain JSON and reviewable).
 
@@ -249,7 +418,7 @@ changes, `1.0.0` for breaking ones).
 
 When the skill enters the architecture stage it runs
 `kicraft list-leaves` and reads the result so the model can
-see the curated catalog. Claude picks any matches by setting
+see the curated catalog. The active agent picks matches by setting
 `Sheet.from_library = "<name>@<version>"` and `Sheet.library_instance = N`.
 `kicraft validate` then verifies the leaf's hierarchical-
 label interface matches the sheet's endpoints exactly. Synthesis then:
@@ -506,9 +675,8 @@ from the command line.
 - `kicraft list-leaves` — Print the "Available leaves" markdown
   block the architecture stage shows to the model.
 - `kicraft synthesize STATE.json OUT_DIR [--smoke]` — Emit the
-  KiCad file set from a complete state. The LLM-driven chat itself runs in
-  the Claude Code skill at `.claude/skills/kicraft/`. See
-  [KiCraft](#kicraft-chat--kicad-files).
+  KiCad file set from a complete state. The portable `kicraft` Agent Skill
+  under `.agents/skills/kicraft/` owns the LLM-authored design stages.
 
 ### Core Pipeline
 - `solve-subcircuits` — Hierarchical subcircuit placement and routing
@@ -530,7 +698,7 @@ from the command line.
 - `plot-results` — Plot experiment or scoring dashboards (auto-detects format)
 - `diff-rounds` — Diff between experiment rounds
 - `generate-report` — Generate scoring report
-- `token-report`: Token usage + estimated cost for a KiCraft design session, parsed from its Claude Code transcript
+- `token-report`: Token usage + estimated cost from supported agent transcript JSONL files
 
 ### Board Manipulation
 - `move-component` — Move a component to absolute position
@@ -548,18 +716,367 @@ from the command line.
 - `inspect-subcircuits` — Inspect subcircuit hierarchy
 - `inspect-solved-subcircuits` — Inspect solved subcircuit artifacts
 
+## PD-powered display and speaker constructions
+
+Native-USB ESP32-S3 boards retain a physical programming path and the exact
+selected memory variant. A separate programming socket has a host-only 5 V VBUS
+domain; it is not tied to the negotiated PD rail or the board's 5 V output.
+The MCU owns its USB series pair when the socket's pair is disabled.
+
+`hub75-sn74hct245-interface@2` buffers all thirteen HUB75 control channels and
+defaults its outputs off through an MCU-controlled open-collector enable.
+Panel OE is pulled high while disabled; MCU-facing channels have pulldowns.
+Configure RGB, address, clock, latch and OE before asserting enable. The
+compiler selects a reset-compatible GPIO, not an unqualified reset pull-up.
+The panel's LED supply is external by default, separate from interface power.
+
+For an unspecified addressable-string header, the reviewed construction uses
+WS2812-compatible buffered data and a three-pin header, not a screw terminal.
+The maximum supported external-string allocation defaults to 0.25 A. Explicit
+user loads are retained. Concurrent rail budgeting also includes these
+conservative planning reserves, which are not measured consumption:
+
+| Circuit | Supply | Reserve |
+| --- | --- | --- |
+| Passive-speaker amplifier | 5 V | 0.6 A |
+| HUB75 control interface, excluding panel LEDs | 5 V | 0.1 A |
+| External-string buffer, excluding the string | 5 V | 0.02 A |
+| Fixed 9 V CH224K feed and sense | Raw VBUS | 0.01 A |
+| Selectable CH224K feed and sense | Raw VBUS | 0.025 A |
+| Controlled TPS26631 path and dividers | Path input | 0.003 A |
+
+Downstream switching converters use an 80% planning efficiency; linear converters
+reserve output current plus a 5% allowance. Behind a controlled series path,
+bounded consumer allocations replace full rated converter output only when every
+consumer is covered. Unknown loads and downstream series-path consumers retain
+the full converter rating until their complete loads are accounted for. Source and
+path allocations must both retain positive headroom, including a 5% input-voltage
+allowance; a regulator's capacity is not an external load budget.
+The 80% figure is an input-power planning allowance, not a guaranteed conversion
+efficiency or a thermal qualification. Estimate device losses separately against
+the actual copper, ambient temperature and manufacturer thermal reference.
+
+The PD input uses `tps26631-pd-inrush-power-path@1` to keep downstream bulk and
+regulators off the initial 5 V VBUS. Its reviewed 8–22 V operating circuit provides
+hardware UVLO, controlled cold-start slew and PGOOD-controlled AP6320x enables.
+The 9 kΩ limit setting supports a conservative 1.8 A continuous path allocation;
+fault pulses can exceed that allocation. Raw USB capacitance must remain below
+10 µF including tolerances, and downstream input-equivalent capacitance is limited
+to 250 µF. No external blocking FET is fitted: never backfeed the protected rail.
+These are calculated circuit constraints, not measured startup or thermal results.
+
+PD assumptions state a numerical source contract, pre-negotiation availability
+and fallback limits. A 5 V buck does not promise regulated 5 V from a 5 V fallback
+input. Nominal and selectable/transient voltages propagate through a controlled
+series path only when its complete actual support and pin graph are proven.
+
+`pam8302a-pwm-speaker@1` provides filtered PWM audio and a bridge-driven header
+for a default 8 ohm speaker rated at least 2 W. Neither speaker contact is ground.
+The 2 W figure is the speaker's rating, not delivered audio power. Follow the
+construction's PWM, lead-length, load and thermal constraints; CAD checks are
+not powered-hardware measurements.
+Module supply bypasses and the PAM8302A's local/bulk supply capacitors carry
+canonical owned-pin placement contracts: supply terminals stay within 3 mm of
+the actual supply pad. Capacitor grounds and the construction's actual ground
+reference must share native filled copper or locally bonded vias within 3 mm;
+a nearby same-net via is insufficient. This accommodates real package and RF
+edge geometry without placing capacitors inside an IC footprint. These are
+engineering locality bounds, not powered stability, audio or RF qualification.
+
+An absent entry in the JLC assembly snapshot does not prove a library part is
+fabricated. A fallback must match both its exact LCSC code and ordering code
+against the live distributor. Assembly stock remains unverified, never copied
+from retail inventory; unavailable or mismatched identity evidence still fails.
+Known non-passive stockouts retain the existing explicit warning/substitution
+policy. Assembled chip resistor/capacitor procurement remains strict.
+The audit uses the same explicit procurement-code parser as BOM export; a C-number
+embedded in a symbol or footprint name is not a selected part. Unpinned library
+parts are checked against their owning manifest instead.
+
+## ESP32 ROM-UART constructions
+
+`esp32-s3-mini-1u-n4r2-uart-minimal@1` and
+`esp32-c3-mini-1-h4x-uart-minimal@1` are production-eligible after independent
+physical and fabrication audits of their four-layer 18 V sensor and two-layer
+24 V relay references, respectively. Otherwise unconstrained matching module
+requirements prefer these constructions; exact selected silicon is preserved.
+Explicit recipe selections and native USB requirements retain their programming
+contract rather than silently switching interfaces.
+
+Both constructions expose a six-pin 3.3 V ROM-UART header with EN and BOOT
+recovery; neither supplies native USB. The S3 1U module requires an external
+antenna for radio use. Reference qualification does not establish RF performance,
+firmware execution, an arbitrary supply/thermal domain, or fabrication readiness
+of a different generated board; those require their own evidence. UART uses
+compatible 3.3 V logic without competing power sources. Reference relay contact
+ratings establish neither whole-board current ratings nor mains isolation.
+
+For supported typed intents, the staged runtime can construct the functional
+description and architecture without asking a model to rediscover the circuit:
+24 V ESP32-C3 relay products with two to four outputs, or ESP32-S3 temperature
+acquisition with one to four independent user buttons and a 6 V ≤ input < 30 V
+DC supply. These are conservative planning domains, not whole-board operating
+ratings. Existing schemas, source qualification, electrical/physical checks,
+review and commit gates still apply. Unsupported facts retain the authored
+path; incompatible already-committed descriptions are not rewritten.
+
+Typed module, input-rail and copper-layer facts keep their original obligation
+IDs. Copper-layer counts describe the board stack; contradictory counts are
+refused. A generic named MCU can be owned by an explicitly selected reviewed
+member instead of the default recipe. This does not make pinned variants
+interchangeable or qualify an unavailable part.
+
+The resulting compiler-owned BOM includes the actual support connections.
+Accepting it preserves those verified ownership claims while clearing stale
+authored wiring; final wiring acceptance still checks the complete graph.
+Recovery BOOT/RESET controls do not replace requested user buttons. A generated
+board still needs its own routing, manufacturing exports and independent audit.
+
+Generic `STM32G0`/`STM32G030` requests use the reviewed
+`stm32g030k6t6-minimal@3` LQFP-32 construction (C529331). Exact
+`STM32G030F6P6` requests use `stm32g030f6p6-minimal@2` TSSOP-20 rather than
+being relabelled K6. Both constructions own supply and NRST bypass placement:
+each capacitor terminal must be within 3 mm of its corresponding MCU pad.
+The reset limit is a conservative engineering bound implementing ST's
+close-placement guidance, not a numerical manufacturer specification. The K6
+symbol's no-connect contacts 19/21 remain unused. Earlier F6/K6 recipe versions
+require real architecture/BOM regeneration; saved selections are not silently
+relabelled. These are construction constraints, not independent acceptance
+of a newly generated board.
+
+Direct external ADC inputs on the reviewed STM32G030 F6/K6 constructions carry
+source-owned connector/net/pin and supply/reference bindings into architecture
+assumptions and the native root schematic. Signals must remain between VSSA and
+the actual VREF+/VDD rail; they are not 5 V tolerant and must not be driven while
+the MCU rail is unpowered or invalid. The conservative operating setup is total
+Thevenin source impedance ≤1 kΩ, 12-bit conversion, actual ADC clock 0.14–16 MHz,
+160.5 sampling cycles, and BOOSTEN selected at the 2.4 V VDDA threshold, with
+DS12991 startup and calibration conditions. ADC-configuration firmware is not
+provided; no sampling rate or accuracy is promised. Typed original signal-range,
+power-off, impedance and performance obligations survive stage normalization;
+incompatible obligations are refused, not replaced by the default. Absolute
+source limits above 2 V are conservatively refused against the MCU operating
+minimum, not because the regulated rail normally falls to 2 V. Original-prose
+extraction is not guaranteed; independent original-requirements audit remains
+necessary.
+
+External-input contracts also require exclusive signal ownership. An onboard
+sensor or other active output cannot share an externally driven ADC input net;
+both architecture resolution and the composed wired graph check this.
+An explicitly scoped onboard-sensor monitor output is different from an external
+sensor input. Previously committed external-input contracts cannot be dropped
+or relabelled as monitors to make a contradictory circuit pass.
+
+An exact reviewed ordering code in a requirement's family field selects its
+existing native construction and canonical family, rather than a model-owned
+approximation of the internals. This does not recognize unreviewed prefixes,
+override an exact user part, or bypass the construction's electrical envelope.
+
+Product inventory qualification binds the selected catalog order to the
+reviewed BOM/board symbol-and-footprint contract as well as its stock receipt.
+Matching pin numbers alone do not prove that an ordered package lands.
+Manufacturer-qualified records also retain their reviewed supplier order:
+identical printed MPNs do not merge different manufacturers or land patterns.
+Intentionally generic, null-MPN chip parts retain only the finite reviewed
+standard-case exception, with an exact catalog package match; an explicit
+unknown MPN cannot use that exception. Missing proof stays unverified.
+This does not replace the independent audit of actual pad geometry and exports.
+Recognized assembled chip-passive requests must resolve to an exact compatible
+catalog package with verified sourcing, or report an actionable failure.
+Zero-ohm values include `0Ω`, not numeric substrings in unrelated MPNs; an
+unreachable or disabled retail check is unverified, not a successful selection.
+An explicit catalog resistance (`22Ω`, for example) takes precedence over an
+incidental `22R` substring in a manufacturer's order code; unequal physical
+values remain incompatible regardless of the MPN text.
+Header lowering owns generic SPI/I2C carriers. A misleading analog-header family
+is normalized only for a committed generic-header physical class with an explicit
+identity contact map; true analog-output classes keep their existing part-stage
+owner. Exact carriers transfer only when their geometry is proven independently
+of the unspecified-default list.
+Reviewed three-, four- and six-contact BOOMELE/Ckmtw stock-pattern carriers and the
+six-contact Amphenol C178289 carrier retain their exact declared pin maps.
+Explicit gender, rows and contact counts are not silently changed, and a longer
+strip is not a qualified cut-down substitute. Land-pattern qualification is
+nominal dimensional evidence, not production-lot or fab-tolerance metrology.
+Curated BOM normalization preserves an already selected equivalent order-code
+spelling, so its reconstructed lowerer provenance and actual pin graph agree.
+Sourcing annotations do not authorize changing the compiler-owned construction.
+Native footprint readers scope their owning KiCad plugin and detach one native
+copy before releasing its library cache. KiCad regenerates root and descendant
+UUIDs; board insertion transfers ownership. Malformed files are rejected through
+the native loader, not the unsafe direct-import error boundary.
+The exact Samsung CL10A105KA8NNNC / C5673 record covers its nominal 1 µF,
+25 V X5R 0603 pair; those ratings do not guarantee effective capacitance under bias.
+Reopened run durations stop at the attempt's terminal timestamp, and a retained
+uncommitted stage draft is not presented as an active writer after it stops.
+Live elapsed time and last-event age refresh even when no new execution event
+arrives; a quiet period never changes a run's status. Concept diagrams retain
+their deterministic coordinates on finite hidden axes, avoiding singular graph
+view transforms during tab transitions without stretching component symbols.
+Each provider response attempt owns its own uncommitted draft, including transport
+retries, successive tool-loop completions, and mixed reasoning/content deltas.
+Earlier response history remains available in Technical details → Model transcript,
+not mislabeled as reasoning-only text. Retained failed-candidate log lines do not
+turn an active
+automatic recovery or a successfully exported board into a current failure.
+Current issue counts link to the affected stage, where concrete diagnostic leaves
+and their evidence appear under Needs attention. Recovered retries remain in the
+technical history rather than becoming outstanding warnings; historical guard
+aborts without recorded detail do not imply a particular exceeded collection.
+
+An `external_interface` obligation describes the board-side connection to a
+named external protocol/load, not an onboard copy of that load. It requires a
+reviewed construction and every required physical port binding. An external
+strip connector cannot satisfy an onboard addressable-LED requirement.
+Physical enable-jumper hardware and its control behavior remain separate
+obligations. A fitted shunt is a qualified procured accessory, not merely an
+assembly note; its separate procurement CSV ships in the fabrication package.
+
+Exact linear-regulator dissipation limits reject clearly excessive calculated
+loss. Passing that absolute-limit check is not board thermal qualification.
+The DRV8833 land no longer contains unspecified in-pad plated thermal holes;
+ordinary-process assembly does not imply a guaranteed motor stall/current rating.
+DRV8833 `@6` grounds AISEN/BISEN directly when current regulation is not requested;
+it does not claim winding-current regulation or infer a winding limit from the
+shared supply rating. Its externally low-biased control ports require MCU
+reset-pull compatibility. Documented C3 pin facts qualify automatic allocations;
+incompatible explicit GPIO choices and unknown required reset facts are refused.
+Only explicitly MCU-bound control nets acquire those constraints; sheet
+membership never invents a physical MCU connection. Unregistered MCU cores
+cannot bypass a bound reset-control obligation through model-owned fallback.
+This is a DC reset-bias contract, not a power-ramp or firmware guarantee.
+Its motor-rail bulk capacitor is 100 µF/25 V, not a 6.3 V part below the
+reviewed TVS clamp envelope. The `k7803m-3v3-reverse-blocked@1` composition
+adds a qualified LTC4412/AO3401A reverse-blocking path and local controller
+bypass. Its protected motor output must remain separate from the MCU supply.
+The reviewed input is 6 V to below 30 V and the aggregate output limit is
+0.5 A. Finite controller turn-off is not a zero-reverse-charge guarantee,
+and neither the TVS nor the converter qualifies arbitrary motor regeneration.
+Its protected VM rail also owns an exact 22 µF/16 V X7R ceramic
+(EMK316BB7226ML-T), rather than counting the converter's upstream output
+capacitor or the separate aluminum bulk as the local ceramic bypass.
+VM ceramic, 100 nF, VINT and VCP capacitors have exact-pin constraints
+within 3 mm; the charge-pump capacitor returns to VM, not GND.
+This establishes the nominal bypass construction, not a guaranteed biased
+capacitance or transient-performance result. Saved driver versions 1–5 require
+architecture regeneration, not a relabel of the old BOM or wiring.
+Board-wide counts already witnessed by distinct physical requirement owners
+remain at board scope even when those owners share a sheet; they are not
+multiplied into every local connector bank.
+
+`tlv62569-3v3@3` is a 0.5 A composition, not the IC's nominal 2 A rating.
+It uses the exact Cjiang FXL0630-2R2-M/C167218 2.2 µH land pattern,
+one stocked Samsung CL21A106KAYNNNE/C15850 10 µF/25 V X5R 0805 input
+capacitor pin-owned within 3 mm of VIN/GND, and two 10 µF/25 V output
+capacitors. The smaller input package makes the declared native pin locality
+physically attainable without relaxing clearance. Nominal capacitance and
+typical inductor current figures are not guaranteed effective capacitance
+or a board-level 2 A qualification.
+`ah49entr-g1-analog-hall@1` owns the AH49ENTR-G1 VCC/OUT/GND pins
+1/2/3, its manufacturer land pattern and a local 100 nF bypass. STM32G030K6
+`@2` uses a qualified six-contact SWD header; the older pin declaration
+is not an alternative electrical implementation. Both STM32G030 F6/K6
+constructions enforce the 100 nF local and 4.7 µF bulk capacitors against
+their MCU's actual supply/ground pad centers, each within 3 mm. A local
+100 nF capacitor does not discharge the bulk capacitor's separate obligation.
+
+The `me6211-3v3@2`, `mcp1700-3v3@2` and `ams1117-3v3@2` constructions
+compile both input and output capacitors into exact-pin owned-bypass constraints
+within 3 mm. Locality does not establish capacitor ratings, effective biased
+capacitance, ESR or regulator stability. Those remain selected-part obligations;
+in particular, AMS1117's generic nominal capacitors are not blanket qualified.
+
+Owned-bypass pin proof uses the canonical expanded recipe, including
+instance-scoped internal nets, not just public port bindings. Saved ownership
+labels or wiring alone cannot establish that proof.
+
+An explicit all-connectors-on-one-edge requirement includes access-only
+connectors such as SWD. Generated constraints preserve those owners and
+the final native-board gate rejects missing, demoted or unmeasured owners;
+ordinary placement hints cannot waive the original requirement.
+Reviewed connector mating datums live in `kicraft.parts_library.footprint_opening`.
+The reviewed XFCN PM254V-11 2/4/8-contact headers mate along Z; their edge
+positions still require measurement, but an in-plane wire mouth is inapplicable.
+An unknown or horizontal connector does not gain that exemption.
+Enable-jumper ownership follows the committed functional block, not merely
+the nearest reviewed header. Fitted-on/removed-off control uses actual
+sourced rail voltage, an external bias and a qualified header/shunt pair.
+Owned bypass groups reserve constrained geometry first and search compact
+allowed owner orientations before locking soft poses. Pad locality,
+courtyard clearance, keepouts and final-board margins remain hard constraints.
+An owned-group capacity failure is recorded as a rejected, unrouted placement
+round and reaches the existing bounded larger-canvas ladder. Placement-only
+mode cannot accept it; malformed ownership, missing pads and mismatched nets
+remain hard errors. No canvas-fill, round-count, time, clearance or final-board
+requirement is relaxed.
+Unexpected synthesis exceptions retain their concrete type and cause in a
+native-failure report rather than fabricating an ERC result. The original
+exception is re-raised and fresh-output invalidation is unchanged.
+
+A lone edge header keeps its long axis parallel to the edge instead of
+unnecessarily bisecting the leaf. Perpendicular bank packing applies when
+at least two eligible single-row headers share that edge; explicit rotations
+and measured connector mouths still take precedence.
+Parent-outline repair includes full trace widths and via copper diameters,
+including connector-defined edges; manual and standard outlines remain
+authoritative rather than silently growing to fit.
+Leaf progress uses planned hierarchy instances, including missing or failed
+leaves during parent-only composition, rather than counting only saved successes.
+
+Native document viewers own isolated same-origin frame lifetimes so refresh,
+document switching and tab reparenting do not reconnect a vendor element
+with an existing shadow root. Route progress distinguishes completed work
+from search-budget usage; silkscreen counts complete logical labels rather
+than individual rendered pieces. None of these UI states certifies a product.
+
+## Saved recipe and spend safety
+
+Saved selections migrate explicitly to the current recipe contract:
+`rp2040-minimal@1/@2` → `@3`, TPS54331 `@1` → `@2`, and the changed C3
+native-USB minimal recipes `@1` → `@2`. The already-qualified H4X UART recipe
+remains `@1`. DRV8833 `@1/@2/@3/@4`, TLV62569 `@1/@2` and STM32G031K6
+`@1` instead require architecture regeneration against their current
+electrical and physical contracts. BOM-only relabeling cannot preserve a
+previously unsafe GPIO allocation, supply envelope or connector identity.
+DRV8833's fault pull-up uses an explicit MCU logic supply, never the motor rail.
+Ambiguous legacy parameters are refused rather than guessed.
+Derived BOMs carrying obsolete ownership must be regenerated upstream.
+Changing their recipe labels is not a migration of the electrical graph.
+Saved ME6211, MCP1700 and AMS1117 `@1` graphs likewise require architecture
+regeneration against their `@2` input/output support contracts, not BOM relabeling.
+HUB75 `@1` requires architecture regeneration for its new enable GPIO, including
+ownership-only saved states. Fixed CH224K `@1` resolves to the corrected `@2`
+construction; the old derived BOM must still be regenerated, never relabelled.
+
+Provider admission reserves conservative full-request exposure before dispatch.
+Verified receipt cost is billed spend; failed, cancelled or missing-cost responses
+retain uncertain exposure rather than being reported as free. Existing project,
+daily and lifetime limits include outstanding reservations and uncertainty.
+Project finalization reads the inclusive project-attributed priced ledger total
+after post-design electrical-review and silkscreen calls. A failed ledger read
+retains the known estimate without leaving the project permanently running;
+uncertain provider exposure is still separate from priced spend.
+Stage progress, successful synthesis and green checks do not establish a complete
+fabrication-ready product.
+
+
 ## Package Structure
 
 ```
+.omp/config.yml          # OMP bridge to the generic skill directory
+.agents/skills/           # Portable Agent Skills (SKILL.md standard)
+├── kicraft/              # Five-stage design interview + build handoff
+├── kicraft-debug/        # Provider-backed stage review before commit
+├── kicraft-investigate/  # Artifact-driven failure investigation
+├── self-eval/            # Curated end-to-end regression batch
+└── verify/               # Deterministic place/route replay verification
 kicraft/
-├── kicraft/               # Chat -> KiCad file set
-│   ├── models.py        # Pydantic state slots (intent / functional_spec / architecture / bom)
-│   ├── library.py       # Leaf-library helpers (list / validate picks)
-│   ├── synthesize.py    # Deterministic state -> file set step
-│   ├── synthesis/       # .kicad_sch / .kicad_pro / autoplacer.json emitters + §9 checks
-│   └── cli_app.py       # `kicraft` validate / list-leaves / synthesize
-│   # The LLM-driven stages and per-turn orchestrator live in the
-│   # Claude Code skill at .claude/skills/kicraft/ (not in this package).
+├── design/               # State schema, deterministic stage CLI, synthesis
+│   ├── models.py         # Pydantic state slots
+│   ├── library.py        # Leaf-library helpers
+│   ├── synthesize.py     # Deterministic state -> file set step
+│   ├── synthesis/        # KiCad emitters and deterministic checks
+│   └── cli_app.py        # `kicraft` stage/build commands
 ├── autoplacer/          # Placement and routing engine
 │   ├── config.py        # Default config + project config loader
 │   ├── kicad_routing_tools.py  # pinned KRT adapter and copper custody

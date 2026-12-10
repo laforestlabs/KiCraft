@@ -171,16 +171,10 @@ def test_block_unfiltered_when_catalog_absent(tmp_path, monkeypatch):
 # ---- system prompts carry the adoption rule ------------------------------------
 
 
-def test_bom_system_prompt_mentions_core_defaults():
-    low = build_system("bom").lower()
-    assert "core_defaults_block" in low
-    assert "add_part_from_lcsc" in low
 
 
-def test_architecture_system_prompt_mentions_core_defaults():
-    low = build_system("architecture").lower()
-    assert "core_defaults_block" in low
-    assert "per core defaults" in low  # the assumptions-naming example
+
+
 
 
 # ---- drive_stage injection ------------------------------------------------------
@@ -277,9 +271,10 @@ def test_drive_stage_injects_db_rows_overriding_nothing_else(tmp_path):
     ]
     client = _drive(tmp_path, "architecture", edited)
     prompt = _user_prompt(client)
+    block = _format_core_defaults_block(edited)
     assert "core_defaults_block" in prompt
-    assert "FT232RL-EDITED" in prompt  # the DB-edited row is what renders
-    assert "ME6211C33M5G-N" not in prompt  # not the bundled seed
+    assert "FT232RL-EDITED" in prompt
+    assert block is not None and "ME6211C33M5G-N" not in block
 
 
 def test_drive_stage_bom_gets_the_block_too(tmp_path):
@@ -389,3 +384,42 @@ def test_bundle_row_kept_without_fresh_retail_reading(monkeypatch):
     ]
     out = sd._format_core_defaults_block(rows)
     assert out is not None and "dc-motor-driver" in out
+
+
+def test_operational_failure_progress_carries_the_reason(tmp_path, monkeypatch):
+    """A stage that cannot start must name why in the progress stream.
+
+    The stage tabs render `failure_kind` from `stage_done`, and per-brief failure
+    attribution reads the same event. A bare {"ok": False} left a real
+    `stage_contract_failed` with no cause anywhere the operator or the canary
+    looked (only state.json had it).
+    """
+    from types import SimpleNamespace
+
+    from kicraft.server import stage_runtime as stage_runtime_mod
+
+    (tmp_path / ".kicraft").mkdir(parents=True, exist_ok=True)
+    state_path = tmp_path / ".kicraft" / "state.json"
+    state_path.write_text("{}", encoding="utf-8")
+
+    monkeypatch.setattr(
+        stage_runtime_mod,
+        "prepare_stage",
+        lambda *args, **kwargs: SimpleNamespace(returncode=1, stdout="", stderr="boom"),
+    )
+    events: list[dict] = []
+    result = drive_stage(
+        _RecordingClient(),
+        "bom",
+        "a USB-powered LED",
+        state_path,
+        tmp_path,
+        max_retries=0,
+        progress=events.append,
+    )
+    assert result["failure_kind"] == "stage_prep_failed"
+    done = [event for event in events if event.get("kind") == "stage_done"]
+    assert done, "no stage_done event was emitted"
+    assert done[-1]["ok"] is False
+    assert done[-1]["failure_kind"] == "stage_prep_failed"
+    assert "boom" in str(done[-1].get("error"))

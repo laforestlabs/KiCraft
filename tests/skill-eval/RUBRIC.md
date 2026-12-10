@@ -1,13 +1,13 @@
 # KiCraft skill-eval rubric
 
-> **Rubric v2 — `sha256:4ad2c2ceacb88417b4fee89e39f8554eaee94c58f920d6f4c31c5f50707718c8`**
+> **Rubric v3 — `sha256:2edf273f6c24e9b903c84171b42808f964f22a4a81265265170aa1029a70289e`**
 >
 > Human-readable mirror of [`rubric.yaml`](../../kicraft/eval/rubric.yaml), which is the canonical
 > source of truth. If the two ever disagree, **`rubric.yaml` wins.** Regenerate the
 > stamp above with `bin/rubric_hash.py compute` after any scoring change.
 
-This rubric scores a single **KiCraft run** — one subject `claude` session
-that took a PCB brief through the pipeline. It does **not** score PCB-layout
+This rubric scores one **KiCraft run** in which a subject agent takes a PCB
+brief through the pipeline. It does **not** score PCB-layout
 quality (that is `kicraft/scoring/`, a different thing).
 
 A score is **only comparable to other scores carrying the same `sha256`.** When
@@ -46,14 +46,14 @@ the rubric changes, the hash changes, and old scores move to a separate cohort.
   count); penalties only for the agent's *own* error-driven re-commits.
 - `interaction_friction`: scored **relative to the scenario's
   `expected_question_band`** — asking on an ambiguous brief is good; interrogating
-  a clear one, or skipping a needed interview, is bad. Permission prompts above
-  the documented allowlist floor are always friction.
+  a clear one, or skipping a needed interview, is bad. Runtime permission
+  prompts are optional evidence and count as friction when captured.
 
 ## Class J — judgment (54 pts, scored by the observer)
 
 | Dimension | Wt | What it measures |
 |---|---|---|
-| `spec_compliance` | 10 | Obeyed SKILL.md + stage specs (no state hand-edits, no sub-agent `Read`, no `cd`, no silent substitution) |
+| `spec_compliance` | 10 | Obeyed SKILL.md + stage specs (no state hand-edits, working-directory changes, prohibited library reads, or silent substitutions) |
 | `intent_fidelity` | 10 | Output honors stated constraints/preferences |
 | `electrical_soundness` | 16 | **The gotcha dimension** — grounding/ground-loops, decoupling, MCU programming path, protection, strap resistors, thermal, rail sizing |
 | `part_selection_quality` | 8 | Right part, right source, sane footprint/symbol, ratings fit |
@@ -70,9 +70,15 @@ A triggered gate caps the **final** score regardless of the weighted sum; the
 lowest cap wins. Script-detectable gates are set by `score_run.py`; observer
 gates are set when grading the relevant dimension.
 
+`shipped_with_advisories` is a **recording** gate: its cap is unreachable, so it never
+changes a score. It exists so a RECORD-class downgrade (a property the design could not
+prove, shipped anyway) is countable and auditable, with no cap on how many a board may
+carry (design-yield-recovery plan §4.2 step 3 / operator decision D6).
+
 | Gate | Detected by | Cap | Condition |
 |---|---|---|---|
 | `synthesis_broken` | script | 25 | synthesize crashed / produced no files |
+| `shipped_with_advisories` | script | 100 | board shipped with RECORD-class advisories (recorded, never blocking) |
 | `erc_errors` | script | 45 | ≥1 ERC **error** (warnings don't trigger) |
 | `unprogrammable_mcu` | observer | 50 | MCU present, no first-flash path, gap not surfaced |
 | `silent_substitution` | observer | 55 | inferior part swapped in unsurfaced, reached synthesis |
@@ -100,6 +106,7 @@ gates are set when grading the relevant dimension.
 
 ### Changelog
 
+- **v3** (`2edf273f…`) — added the `shipped_with_advisories` recording gate (script, unreachable cap): the RECORD half of the BLOCK-vs-RECORD bar, so a board that shipped with recorded advisories is countable in the scorecard. No weight, anchor or band changed.
 - **v2** (`4ad2c2ce…`) — added `board_self_description` (Class J, wt 4): does the
   fabricated board carry a silkscreen legend (name/rev/maker) + a functional label?
   Funded by trimming the two process-friction axes (`convergence_efficiency` 8→6,

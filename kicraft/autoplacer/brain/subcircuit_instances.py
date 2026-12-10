@@ -32,6 +32,7 @@ from typing import Any
 
 from . import geometry
 from .types import (
+    AntennaEdgeIntent,
     Component,
     InterfaceAnchor,
     InterfacePort,
@@ -328,8 +329,10 @@ def _layout_from_artifact_payload(
     solved_silkscreen = _parse_silkscreen(canonical)
     ports = _interface_ports_from_payload(canonical.get("ports", []))
     interface_anchors = _parse_interface_anchors(canonical)
+    antenna_edge_intents = _parse_antenna_edge_intents(canonical)
     bbox = _parse_bbox(canonical, solved_components)
     score = _parse_score(canonical.get("score"))
+    replicated_from = _replicated_from_from_payload(subcircuit_id, canonical, metadata)
 
     artifact_paths = dict(metadata.get("artifact_paths", {}))
 
@@ -344,8 +347,39 @@ def _layout_from_artifact_payload(
         interface_anchors=interface_anchors,
         score=score,
         artifact_paths=artifact_paths,
+        antenna_edge_intents=antenna_edge_intents,
+        replicated_from=replicated_from,
         frozen=True,
     )
+
+
+def _replicated_from_from_payload(
+    subcircuit_id,
+    canonical: dict[str, Any],
+    metadata: dict[str, Any],
+) -> str | None:
+    """Recover a replica's donor instance path from the artifact payloads.
+
+    The canonical solved-layout payload is authoritative (``remap_solved_layout``
+    writes ``replicated_from`` there); the artifact metadata carries the same
+    field for readers of metadata alone. When both are present they MUST agree --
+    a silent pick would let a replica claim two different donors and break the
+    parent orientation coupling that keys on this value.
+    """
+    canonical_value = canonical.get("replicated_from")
+    metadata_value = metadata.get("replicated_from")
+    if (
+        canonical_value
+        and metadata_value
+        and str(canonical_value) != str(metadata_value)
+    ):
+        raise ValueError(
+            "replica_metadata_conflict:"
+            f"{subcircuit_id.instance_path}"
+            f"(canonical={canonical_value!r} metadata={metadata_value!r})"
+        )
+    value = canonical_value or metadata_value
+    return str(value) if value else None
 
 
 def _subcircuit_id_from_metadata(metadata: dict[str, Any]):
@@ -443,7 +477,56 @@ def _normalize_to_canonical(
         "interface_anchors": normalized_anchors,
         "bounding_box": bbox,
         "score": score,
+        "antenna_edge_intents": [],
     }
+
+def _parse_antenna_edge_intents(payload: dict[str, Any]) -> list[AntennaEdgeIntent]:
+    sides = {"left", "right", "top", "bottom"}
+    rows = payload.get("antenna_edge_intents", [])
+    if rows is None:
+        return []
+    if not isinstance(rows, list):
+        raise ValueError("antenna_edge_intents must be a list")
+    intents: list[AntennaEdgeIntent] = []
+    for row in rows:
+        if not isinstance(row, dict):
+            raise ValueError("antenna edge intent must be an object")
+        direction = str(row.get("local_direction", ""))
+        edge = str(row.get("target_edge", ""))
+        if direction not in sides or edge not in sides:
+            raise ValueError(
+                f"invalid antenna edge intent direction/edge: {direction}/{edge}"
+            )
+        midpoint = row.get("local_anchor_midpoint")
+        if not isinstance(midpoint, dict):
+            raise ValueError("antenna edge intent missing local_anchor_midpoint")
+        polygon = row.get("local_polygon", [])
+        if not isinstance(polygon, list):
+            raise ValueError("antenna edge intent local_polygon must be a list")
+        intents.append(
+            AntennaEdgeIntent(
+                owner_ref=str(row.get("owner_ref", "")),
+                source=str(row.get("source", "")),
+                source_id=str(row.get("source_id", "")),
+                local_direction=direction,
+                local_anchor_mm=float(row.get("local_anchor_mm", 0.0)),
+                local_anchor_midpoint=Point(
+                    float(midpoint.get("x", 0.0)),
+                    float(midpoint.get("y", 0.0)),
+                ),
+                local_polygon=tuple(
+                    Point(float(point["x"]), float(point["y"]))
+                    for point in polygon
+                    if isinstance(point, dict) and "x" in point and "y" in point
+                ),
+                target_edge=edge,
+                inset_mm=float(row.get("inset_mm", 0.0)),
+                explicit_edge=bool(row.get("explicit_edge", False)),
+                explicit_rotation=bool(row.get("explicit_rotation", False)),
+            )
+        )
+    return intents
+
 
 
 def _interface_ports_from_payload(ports: Any) -> list[InterfacePort]:
@@ -506,6 +589,7 @@ def _parse_traces(canonical: dict[str, Any]) -> list[TraceSegment]:
                     layer=_layer_from_value(item.get("layer")),
                     net=str(item.get("net", "")),
                     width_mm=float(item.get("width_mm", 0.127)),
+                    escape_ownership=item.get("escape_ownership"),
                 )
             )
         except Exception:
@@ -529,6 +613,7 @@ def _parse_vias(canonical: dict[str, Any]) -> list[Via]:
                     net=str(item.get("net", "")),
                     drill_mm=float(item.get("drill_mm", 0.3)),
                     size_mm=float(item.get("size_mm", 0.6)),
+                    escape_ownership=item.get("escape_ownership"),
                 )
             )
         except Exception:
@@ -656,6 +741,11 @@ def _component_from_dict(payload: dict[str, Any]) -> Component:
             float(payload["opening_direction"])
             if payload.get("opening_direction") is not None
             else None
+        ),
+        mating_axis=(
+            str(payload.get("mating_axis"))
+            if payload.get("mating_axis") in {"board_normal", "in_plane", "unknown"}
+            else "unknown"
         ),
     )
 

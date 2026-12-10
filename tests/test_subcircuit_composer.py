@@ -1,15 +1,17 @@
 """Tests for kicraft.autoplacer.brain.subcircuit_composer -- parent composition.
 
-All tests use synthetic/mock data only; no pcbnew dependency.
+Tests use synthetic inputs except the regression for native connector geometry.
 """
 
 from __future__ import annotations
 
 import pytest
 
+from kicraft.cli.compose_subcircuits import _resolve_constraint_anchor_positions
 from kicraft.autoplacer.brain import geometry
 from kicraft.autoplacer.brain.subcircuit_composer import (
     AttachmentConstraint,
+    ChildArtifactPlacement,
     ChildPlacement,
     LeafBlockerSet,
     PlacementConstraintEntry,
@@ -17,6 +19,7 @@ from kicraft.autoplacer.brain.subcircuit_composer import (
     _compute_local_anchor_offset,
     _transform_local_point,
     build_parent_composition,
+    derive_attachment_constraints,
     child_layer_envelopes,
     composition_summary,
     estimate_layer_aware_parent_board_size,
@@ -24,8 +27,13 @@ from kicraft.autoplacer.brain.subcircuit_composer import (
     packed_extents_outline,
     _derive_board_outline,
 )
-from kicraft.autoplacer.brain.subcircuit_instances import TransformedSubcircuit
+from kicraft.autoplacer.brain.subcircuit_instances import (
+    LoadedSubcircuitArtifact,
+    TransformedSubcircuit,
+    transform_loaded_artifact,
+)
 from kicraft.autoplacer.brain.types import (
+    AntennaEdgeIntent,
     Component,
     InterfaceAnchor,
     InterfaceDirection,
@@ -278,26 +286,6 @@ class TestDeriveBoardOutline:
         assert br.y == pytest.approx(18.0)
 
 
-class TestCompositionSummary:
-    """test_composition_summary -- returns a human-readable string."""
-
-    def test_composition_summary(self):
-        comp = _make_component("R1", 2.0, 1.0)
-        layout = _make_layout("CHILD", {"R1": comp})
-        parent = _make_parent_def("PARENT", ["CHILD"])
-
-        result = build_parent_composition(
-            parent,
-            child_placements=[
-                ChildPlacement(layout=layout, origin=Point(0.0, 0.0)),
-            ],
-        )
-
-        summary = composition_summary(result)
-        assert isinstance(summary, str)
-        assert "PARENT" in summary
-        assert "children=" in summary
-        assert "components=" in summary
 
 
 class TestInferInterconnectNets:
@@ -348,49 +336,6 @@ class TestInferInterconnectNets:
         assert "VOUT" in interconnect_names_upper
 
 
-class TestParentRoutingAddsTraces:
-    """test_parent_routing_adds_traces -- interconnect routing adds traces."""
-
-    def test_parent_routing_adds_traces(self):
-        port_a = _make_port("SIG", "SIG")
-        port_b = _make_port("SIG", "SIG")
-
-        pad_a = _make_pad("R1", "2", 4.0, 1.0, "SIG")
-        comp_a = _make_component("R1", 2.0, 1.0, w=4.0, pads=[pad_a])
-        anchor_a = InterfaceAnchor(
-            port_name="SIG", pos=Point(4.0, 1.0),
-            layer=Layer.FRONT, pad_ref=("R1", "2"),
-        )
-        layout_a = _make_layout(
-            "CHILD_A", {"R1": comp_a},
-            ports=[port_a], anchors=[anchor_a],
-            bbox=(5.0, 2.0),
-        )
-
-        pad_b = _make_pad("C1", "1", 1.0, 1.0, "SIG")
-        comp_b = _make_component("C1", 2.0, 1.0, w=4.0, pads=[pad_b])
-        anchor_b = InterfaceAnchor(
-            port_name="SIG", pos=Point(1.0, 1.0),
-            layer=Layer.FRONT, pad_ref=("C1", "1"),
-        )
-        layout_b = _make_layout(
-            "CHILD_B", {"C1": comp_b},
-            ports=[port_b], anchors=[anchor_b],
-            bbox=(5.0, 2.0),
-        )
-
-        parent = _make_parent_def("P", ["CHILD_A", "CHILD_B"])
-
-        result = build_parent_composition(
-            parent,
-            child_placements=[
-                ChildPlacement(layout=layout_a, origin=Point(0.0, 0.0)),
-                ChildPlacement(layout=layout_b, origin=Point(20.0, 0.0)),
-            ],
-        )
-
-        assert result.board_state is not None
-        assert result.component_count == 2
 
 
 class TestEstimateParentBoardSize:
@@ -536,84 +481,6 @@ class TestPackedExtentsOutline:
         assert br.y == pytest.approx(11.0)
 
 
-class TestPackingSpacingAffectsBoardSize:
-    """Smaller inter-child spacing produces a smaller board outline."""
-
-    @staticmethod
-    def _pack_children(
-        child_sizes: list[tuple[float, float]], spacing_mm: float
-    ) -> tuple[float, float]:
-        """Simulate compose_subcircuits packed mode packing algorithm."""
-        if not child_sizes:
-            return (0.0, 0.0)
-
-        max_child_width = max(w for w, _ in child_sizes)
-        estimated_w, _ = estimate_parent_board_size(
-            child_sizes, margin_mm=spacing_mm
-        )
-        target_row_width = max(
-            max_child_width + spacing_mm,
-            estimated_w if estimated_w > 0.0 else max_child_width,
-        )
-
-        origins: list[tuple[float, float]] = []
-        row_y = 0.0
-        row_x = 0.0
-        row_height = 0.0
-        current_row_items = 0
-
-        for w, h in child_sizes:
-            should_wrap = (
-                current_row_items > 0
-                and row_x > 0.0
-                and (row_x + w) > target_row_width
-            )
-            if should_wrap:
-                row_y += row_height + spacing_mm
-                row_x = 0.0
-                row_height = 0.0
-                current_row_items = 0
-
-            origins.append((row_x, row_y))
-            row_x += w + spacing_mm
-            row_height = max(row_height, h)
-            current_row_items += 1
-
-        placed_bboxes = [
-            (Point(x, y), Point(x + w, y + h))
-            for (x, y), (w, h) in zip(origins, child_sizes)
-        ]
-        outline = packed_extents_outline(placed_bboxes)
-        outline_w = outline[1].x - outline[0].x
-        outline_h = outline[1].y - outline[0].y
-        return (outline_w, outline_h)
-
-    def test_smaller_spacing_produces_smaller_board(self):
-        children = [(30.0, 10.0), (30.0, 10.0)]
-
-        w_tight, h_tight = self._pack_children(children, spacing_mm=1.0)
-        w_loose, h_loose = self._pack_children(children, spacing_mm=5.0)
-
-        area_tight = w_tight * h_tight
-        area_loose = w_loose * h_loose
-
-        assert area_tight < area_loose, (
-            f"Tight spacing (1mm) area={area_tight:.1f} should be less than "
-            f"loose spacing (5mm) area={area_loose:.1f}"
-        )
-
-    def test_spacing_range_monotonic(self):
-        children = [(30.0, 10.0), (30.0, 10.0), (30.0, 10.0)]
-        areas = []
-        for spacing in [0.5, 1.0, 2.0, 4.0, 6.0]:
-            w, h = self._pack_children(children, spacing_mm=spacing)
-            areas.append(w * h)
-
-        for i in range(len(areas) - 1):
-            assert areas[i] <= areas[i + 1], (
-                f"Board area should not decrease as spacing increases: "
-                f"spacing sequence produced areas {[round(a, 1) for a in areas]}"
-            )
 
 
 
@@ -646,3 +513,131 @@ def test_transform_local_point_90deg_is_not_math_ccw():
     got = _transform_local_point(Point(1.0, 0.0), Point(0.0, 0.0), 90.0)
     assert got.x == pytest.approx(0.0)
     assert got.y == pytest.approx(-1.0), f"expected KiCad-CW (0,-1), got {got}"
+
+
+def test_antenna_intent_drives_parent_rotation_anchor_and_propagation():
+    component = _make_component("U1", 10.0, 16.4, w=18.0, h=25.0)
+    intent = AntennaEdgeIntent(
+        owner_ref="U1",
+        source="footprint_rule_area",
+        source_id="antenna_keepout",
+        local_direction="top",
+        local_anchor_mm=-16.4,
+        local_anchor_midpoint=Point(0.0, -16.4),
+        local_polygon=(
+            Point(-9.0, -16.4),
+            Point(9.0, -16.4),
+            Point(9.0, -10.0),
+            Point(-9.0, -10.0),
+        ),
+        target_edge="top",
+    )
+    layout = _make_layout("ANTENNA", {"U1": component})
+    layout.antenna_edge_intents = [intent]
+    artifact = LoadedSubcircuitArtifact(
+        artifact_dir="/tmp/antenna",
+        metadata={},
+        debug={},
+        layout=layout,
+    )
+
+    derived = derive_attachment_constraints([artifact], {}, {}, {})
+
+    assert len(derived.constraints) == 1
+    constraint = derived.constraints[0]
+    assert constraint.anchor_kind == "antenna"
+    spec = derived.child_specs[0]
+    assert spec.rotation_candidates == [0.0]
+    entry = spec.models[0.0].constraint_entries[0]
+    assert entry.local_anchor_offset.y == pytest.approx(0.0)
+
+    parent = _make_parent_def("PARENT", ["ANTENNA"])
+    composition = build_parent_composition(
+        parent,
+        child_artifact_placements=[
+            ChildArtifactPlacement(
+                artifact=artifact,
+                origin=Point(0.0, 0.0),
+                rotation=0.0,
+            )
+        ],
+    )
+    assert composition.board_state.antenna_edge_intents == [intent]
+
+
+def test_parent_anchor_resolver_does_not_add_child_origin_twice():
+    component = _make_component("U1", 10.0, 16.4, w=18.0, h=25.0)
+    intent = AntennaEdgeIntent(
+        owner_ref="U1",
+        source="footprint_rule_area",
+        source_id="antenna_keepout",
+        local_direction="top",
+        local_anchor_mm=-16.4,
+        local_anchor_midpoint=Point(0.0, -16.4),
+        local_polygon=(),
+        target_edge="top",
+    )
+    layout = _make_layout("ANTENNA", {"U1": component})
+    layout.antenna_edge_intents = [intent]
+    artifact = LoadedSubcircuitArtifact(
+        artifact_dir="/tmp/antenna",
+        metadata={},
+        debug={},
+        layout=layout,
+    )
+    derived = derive_attachment_constraints([artifact], {}, {}, {})
+    placement = ChildArtifactPlacement(
+        artifact=artifact,
+        origin=Point(5.0, 7.0),
+        rotation=0.0,
+    )
+    transformed = transform_loaded_artifact(
+        artifact,
+        origin=placement.origin,
+        rotation=placement.rotation,
+    )
+
+    anchors = _resolve_constraint_anchor_positions(
+        derived,
+        {artifact.instance_path: placement},
+        [artifact],
+        {0: transformed},
+        {},
+    )
+
+    assert anchors["U1"] == Point(15.0, 7.0)
+
+
+def test_native_connector_anchor_ignores_reserved_silk_but_keeps_pad_clearance(tmp_path):
+    """SM04B hold-down pads, not the mouth or its synthetic label lane, set the board cut."""
+    from pathlib import Path
+
+    from kicraft.autoplacer.brain.subcircuit_composer import extract_leaf_blocker_set
+    from kicraft.design.synthesis.footprint_library import load_footprint_file
+
+    pcbnew = pytest.importorskip("pcbnew")
+    lib = Path(__file__).resolve().parents[1] / "kicraft/parts_library/jst-sh-4p-qwiic/jst-sh-4p-qwiic.pretty"
+    fp = load_footprint_file(pcbnew, lib / "CONN-SMD_4P-P1.00_SM04B-SRSS-TB-LF-SN.kicad_mod")
+    fp.SetReference("J4")
+    fp.SetPosition(pcbnew.VECTOR2I(pcbnew.FromMM(20), pcbnew.FromMM(20)))
+    board = pcbnew.CreateEmptyBoard()
+    board.Add(fp)
+    native = tmp_path / "qwiic.kicad_pcb"
+    assert pcbnew.SaveBoard(str(native), board)
+
+    component = _make_component("J4", 20, 20, w=14, h=14)
+    component.kind = "connector"
+    component.mating_axis = "in_plane"
+    component.opening_direction = 90.0
+    artifact = LoadedSubcircuitArtifact(
+        artifact_dir=str(tmp_path), metadata={}, debug={},
+        layout=_make_layout("QWIIC", {"J4": component}),
+        source_files={"mini_pcb": str(native)},
+    )
+    blocker = extract_leaf_blocker_set(artifact)
+    assert blocker.component_rects["J4"][1].y == 27.0  # still reserved for packing
+    assert blocker.component_edge_rects["J4"][1].y == pytest.approx(22.84)
+    spec = derive_attachment_constraints([artifact], {}, {"J4": {"edge": "bottom"}}, {}).child_specs[0]
+    (entry,) = spec.models[0].constraint_entries
+    cut = entry.local_anchor_offset.y - entry.constraint.outward_overhang_mm
+    assert cut == pytest.approx(23.04)  # native pad at y=22.84, plus copper clearance

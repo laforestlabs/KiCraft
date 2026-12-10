@@ -84,6 +84,10 @@ def _patch_validate(monkeypatch, *, accepted, drc=None, reasons=None):
     monkeypatch.setattr(
         "kicraft.autoplacer.routing_board.validate_routed_board", _fake
     )
+    monkeypatch.setattr(
+        cli_app, "_verify_dangling_copper",
+        lambda _pcb, evidence=None: {"ok": True, "complete": True, "accepted": True},
+    )
 
 def test_verify_gate_strand_is_warning_not_fail(monkeypatch, tmp_path):
     # A stranded connector on an electrically-clean board is a WARNING
@@ -105,6 +109,22 @@ def test_verify_gate_strand_plus_shorts_still_fails(monkeypatch, tmp_path):
     assert gate["ok"] is False
     assert gate["fab_acceptable"] is False
     assert STRAND[0] in gate["reasons"]
+
+
+
+def test_verify_gate_illegal_routed_geometry_is_not_fab_acceptable(monkeypatch, tmp_path):
+    # Clearance/copper-edge violations may leave shorts and ratsnest counts at
+    # zero, but the routed-board safety verdict must still block fab export.
+    _patch_validate(
+        monkeypatch,
+        accepted=False,
+        reasons=["illegal_routed_geometry"],
+    )
+    monkeypatch.setattr(cli_app, "_connector_stranded_refs", lambda _pcb: [])
+    gate = cli_app._verify_routed_board(tmp_path / "board.kicad_pcb")
+    assert gate["ok"] is False
+    assert gate["fab_acceptable"] is False
+
 
 
 def test_verify_gate_passes_clean_board(monkeypatch, tmp_path):
@@ -137,6 +157,23 @@ def test_verify_gate_fails_on_courtyard_overlap(monkeypatch, tmp_path):
     assert gate["ok"] is False
     assert "courtyards_overlap" in gate["reasons"]
     assert gate["courtyard"] == 2
+
+
+def test_verify_gate_rejects_unmeasured_or_empty_courtyard(monkeypatch, tmp_path):
+    _patch_validate(
+        monkeypatch, accepted=True,
+        drc={"shorts": 0, "unconnected": 0, "courtyard": 1},
+    )
+    monkeypatch.setattr(cli_app, "_connector_stranded_refs", lambda _pcb: [])
+    for measured in (None, []):
+        monkeypatch.setattr(
+            "kicraft.autoplacer.courtyard_overlap.measure_courtyard_overlaps",
+            lambda _p, result=measured: result,
+        )
+        gate = cli_app._verify_routed_board(tmp_path / "board.kicad_pcb")
+        assert gate["fab_acceptable"] is False
+        assert gate["courtyard_minor_only"] is False
+        assert "courtyard_unmeasured" in gate["reasons"]
 
 
 def test_verify_gate_minor_courtyard_is_warning_not_fail(monkeypatch, tmp_path):

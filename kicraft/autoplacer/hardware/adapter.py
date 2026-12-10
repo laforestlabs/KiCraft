@@ -15,7 +15,10 @@ from pathlib import Path
 import pcbnew
 
 from kicraft.autoplacer.brain.types import BoardState, Component, Layer, Net, Pad, Point, TraceSegment, Via
-from kicraft.autoplacer.hardware.keepout_extract import extract_keepout_rects
+from kicraft.autoplacer.hardware.keepout_extract import (
+    extract_antenna_edge_intents,
+    extract_keepout_rects,
+)
 
 # Generic power net names used as fallback when config doesn't specify power_nets.
 # Project-specific power nets should be listed in the project's autoplacer config.
@@ -108,7 +111,8 @@ def _atomic_save_board(
     time and cause phantom clearance violations.
     """
     import shutil
-    board.Save(output_path)
+    if board.Save(output_path) is False:
+        raise RuntimeError(f"pcbnew failed to save board: {output_path}")
     if source_pro_path and os.path.exists(source_pro_path):
         sibling_pro = os.path.splitext(output_path)[0] + ".kicad_pro"
         if os.path.abspath(source_pro_path) != os.path.abspath(sibling_pro):
@@ -139,6 +143,10 @@ def _pcbnew_subprocess_env() -> dict:
     Python processes.  This adds common KiCad locations to PYTHONPATH.
     """
     env = os.environ.copy()
+    from kicraft.layout_history import HistoryDescriptor
+    descriptor = HistoryDescriptor.from_env()
+    if descriptor is not None:
+        env = descriptor.child_env(env)
 
     candidates = []
     ver = f"{sys.version_info.major}.{sys.version_info.minor}"
@@ -259,21 +267,63 @@ def _enum_to_layer(layer: Layer) -> int:
     return pcbnew.B_Cu if layer == Layer.BACK else pcbnew.F_Cu
 
 
+def _footprint_item_name(fp) -> str:
+    """Bare footprint name ("TerminalBlock_Phoenix_MKDS-1,5-2_...") from the
+    loaded FPID. Never reads the ref or the user Value: orientation must come
+    from the physical footprint, not from text a model can rewrite."""
+    try:
+        return str(fp.GetFPID().GetLibItemName())
+    except Exception:  # noqa: BLE001 -- API shape varies across KiCad
+        return ""
+
+
 def detect_opening_direction(fp) -> float | None:
     """Detect which direction the connector opening faces, in LOCAL coords.
 
-    Detects the board-space opening direction by comparing pad bbox to body
-    bbox (courtyard + fab graphics) — all in board-space coords straight from
-    pcbnew, no rotation math.  Then converts to local with one addition:
-    local_angle = (board_angle + rotation) % 360.
+    Sources, in priority order:
 
-    Returns 0/90/180/270 in local coords, or None.
+    1. An explicit ``PCB Edge``/``Board Edge`` Dwgs.User marker -- the
+       footprint author's declaration, authoritative when present.
+    2. The reviewed stock-footprint table (``kicraft.parts_library.
+       footprint_opening``) for a known horizontal screw terminal. Boards
+       synthesized before the loader stamped that marker, and boards whose
+       footprint was copied in already-loaded, carry none; the datum is
+       physical family metadata, so measuring it here is not a fallback guess.
+    3. Body (courtyard + fab) overhang / pad-cluster asymmetry, for every
+       other connector type: a USB/edge connector's shell overhangs its pins
+       toward the mating mouth.
+
+    A known horizontal terminal with NO datum (an unreviewed variant) stops at
+    None: its rear-body asymmetry is not evidence of its mouth, and a tuned
+    threshold that flips this geometry is a coin flip on the next one.
+
+    Board-space measurements come straight from pcbnew; the single conversion
+    to local coords is ``local = (board + rotation) % 360``. Returns
+    0/90/180/270 in local coords, or None.
     """
+    from kicraft.parts_library.footprint_opening import (
+        explicit_edge_marker_direction,
+        is_horizontal_terminal,
+        reviewed_connector_opening,
+    )
+
     # --- Board-space pad bbox ---
     pad_xs = [pcbnew.ToMM(p.GetPosition().x) for p in fp.Pads()]
     pad_ys = [pcbnew.ToMM(p.GetPosition().y) for p in fp.Pads()]
     if not pad_xs:
         return None
+
+    # (1) Explicit "PCB Edge" / "Board Edge" marker on Dwgs.User.
+    marker_local = explicit_edge_marker_direction(pcbnew, fp)
+    if marker_local is not None:
+        return marker_local
+
+    footprint_name = _footprint_item_name(fp)
+
+    # (2) Reviewed stock-terminal family datum.
+    reviewed = reviewed_connector_opening(footprint_name)
+    if reviewed is not None:
+        return reviewed[0]
 
     # --- Board-space body bbox from courtyard + fab ---
     body_xs, body_ys = [], []
@@ -295,61 +345,43 @@ def detect_opening_direction(fp) -> float | None:
     pad_cx = (min(pad_xs) + max(pad_xs)) / 2
     pad_cy = (min(pad_ys) + max(pad_ys)) / 2
 
-    opening_board = None
+    # (3) A horizontal screw terminal whose datum is unreviewed has no
+    # measurable mouth here -- stop instead of guessing from its body.
+    if is_horizontal_terminal(footprint_name):
+        return None
 
-    # (1) Explicit "PCB Edge" / "Board Edge" marker on Dwgs.User -- the
-    # footprint author telling us exactly where the board edge belongs.
-    # Authoritative when present (most vendor USB footprints carry it).
-    for item in fp.GraphicalItems():
-        if item.GetLayer() != pcbnew.Dwgs_User:
-            continue
-        try:
-            text = item.GetText()
-        except Exception:
-            continue
-        if not text or "edge" not in text.lower():
-            continue
-        tp = item.GetPosition()
-        off_x = pcbnew.ToMM(tp.x) - pad_cx
-        off_y = pcbnew.ToMM(tp.y) - pad_cy
-        if abs(off_x) > abs(off_y):
-            opening_board = 0 if off_x > 0 else 180
-        else:
-            opening_board = 90 if off_y > 0 else 270
-        break
-
-    # (2) Body (courtyard + fab) extends asymmetrically past the pad cluster:
+    # (4) Body (courtyard + fab) extends asymmetrically past the pad cluster:
     # a USB/edge connector's shell overhangs its pins toward the mating mouth.
-    if opening_board is None:
-        extensions = {
-            0: max(body_xs) - max(pad_xs),  # +X (right)
-            180: min(pad_xs) - min(body_xs),  # -X (left)
-            90: max(body_ys) - max(pad_ys),  # +Y (down)
-            270: min(pad_ys) - min(body_ys),  # -Y (up)
-        }
-        ranked = sorted(extensions.items(), key=lambda kv: kv[1], reverse=True)
-        best_dir, best_ext = ranked[0]
-        _, second_ext = ranked[1]
-        if best_ext >= 1.0 and (best_ext - second_ext) >= 0.5:
-            opening_board = best_dir
-        else:
-            # Axis-pair fallback: a wide-shell connector (USB-A class) has
-            # large SYMMETRIC lateral skirts that tie the global runner-up
-            # and mask a decisive fore/aft mouth overhang (KC-3WN46Z: 2.41
-            # vs 1.70 fore/aft lost to 1.95 laterals by 0.04mm). The mouth
-            # question is fore-vs-aft, so compare each direction against its
-            # 180-degree opposite; fire only when exactly one axis is
-            # decisive, keeping genuinely ambiguous bodies undetected.
-            asym = {d: extensions[d] - extensions[(d + 180) % 360]
-                    for d in (0, 90, 180, 270)}
-            x_dir = 0 if asym[0] >= asym[180] else 180
-            y_dir = 90 if asym[90] >= asym[270] else 270
-            x_decisive = asym[x_dir] >= 0.5 and extensions[x_dir] >= 1.0
-            y_decisive = asym[y_dir] >= 0.5 and extensions[y_dir] >= 1.0
-            if x_decisive != y_decisive:
-                opening_board = x_dir if x_decisive else y_dir
+    extensions = {
+        0: max(body_xs) - max(pad_xs),  # +X (right)
+        180: min(pad_xs) - min(body_xs),  # -X (left)
+        90: max(body_ys) - max(pad_ys),  # +Y (down)
+        270: min(pad_ys) - min(body_ys),  # -Y (up)
+    }
+    ranked = sorted(extensions.items(), key=lambda kv: kv[1], reverse=True)
+    best_dir, best_ext = ranked[0]
+    _, second_ext = ranked[1]
+    opening_board = None
+    if best_ext >= 1.0 and (best_ext - second_ext) >= 0.5:
+        opening_board = best_dir
+    else:
+        # Axis-pair fallback: a wide-shell connector (USB-A class) has
+        # large SYMMETRIC lateral skirts that tie the global runner-up
+        # and mask a decisive fore/aft mouth overhang (KC-3WN46Z: 2.41
+        # vs 1.70 fore/aft lost to 1.95 laterals by 0.04mm). The mouth
+        # question is fore-vs-aft, so compare each direction against its
+        # 180-degree opposite; fire only when exactly one axis is
+        # decisive, keeping genuinely ambiguous bodies undetected.
+        asym = {d: extensions[d] - extensions[(d + 180) % 360]
+                for d in (0, 90, 180, 270)}
+        x_dir = 0 if asym[0] >= asym[180] else 180
+        y_dir = 90 if asym[90] >= asym[270] else 270
+        x_decisive = asym[x_dir] >= 0.5 and extensions[x_dir] >= 1.0
+        y_decisive = asym[y_dir] >= 0.5 and extensions[y_dir] >= 1.0
+        if x_decisive != y_decisive:
+            opening_board = x_dir if x_decisive else y_dir
 
-    # (3) Pad cluster sits off-center inside the body: the pins/tail crowd one
+    # (5) Pad cluster sits off-center inside the body: the pins/tail crowd one
     # end and the mouth is the far side. Catches connectors whose courtyard is
     # near-symmetric but whose pads are clearly biased toward the back.
     if opening_board is None:
@@ -369,6 +401,26 @@ def detect_opening_direction(fp) -> float | None:
     # Convert board-space → local with one addition (no trig)
     rotation = fp.GetOrientationDegrees() % 360
     return (opening_board + rotation) % 360
+
+
+def connector_mating_evidence(fp) -> tuple[str, float | None]:
+    """Return the footprint's mating axis and any verified in-plane mouth.
+
+    Vertical headers are classified from their reviewed mechanical naming
+    contract before any 2D body-asymmetry heuristic runs. Every other footprint
+    needs an actual opening datum; `None` is deliberately ``unknown``, never
+    implicit evidence that it mates from above.
+    """
+    from kicraft.parts_library.footprint_opening import is_board_normal_header
+
+    if is_board_normal_header(_footprint_item_name(fp)):
+        return "board_normal", None
+    opening_direction = detect_opening_direction(fp)
+    return (
+        ("in_plane", opening_direction)
+        if opening_direction is not None
+        else ("unknown", None)
+    )
 
 
 
@@ -415,6 +467,17 @@ class KiCadAdapter:
         # --- Components + Pads ---
         components: dict[str, Component] = {}
         net_pads: dict[str, list[tuple[str, str]]] = {}  # net_name -> [(ref, pad_id)]
+        # A castellated edge interface has no in-board package body: its real
+        # physical extent is the plated pad.  Its F.Fab nominal-pitch graphic
+        # is not a courtyard and must not create a false same-column overlap.
+        castellated_datum_refs = {
+            str(ref)
+            for interface in self.cfg.get("edge_interfaces", []) or []
+            if isinstance(interface, dict)
+            and interface.get("exact_edge_datum", False)
+            and str(interface.get("behavior", "")) == "castellated"
+            for ref in interface.get("refs", []) or []
+        }
 
         for fp in board.Footprints():
             ref = fp.GetReferenceAsString()
@@ -485,17 +548,19 @@ class KiCadAdapter:
                 if _layer_override.get(ref) == "back"
                 else _layer_to_enum(fp.GetLayer())
             )
-            # Mouth detection runs for connectors AND for anything the BOM
-            # zoned to an edge: the facings fab gate checks every edge-zoned
-            # ref prefix-blind, so an edge-zoned slide switch (SW1, kind
-            # "misc") whose opening stayed None here was oriented by the
-            # aspect-ratio fallback -- a coin flip the gate then honestly
-            # rejected (self-eval 2026-07-20 run_05 usb-pd-trigger).
+            # Mating evidence runs for connectors and for anything explicitly
+            # zoned to an edge. The same field is serialized into leaf artifacts
+            # for compose's pre-route gate.
             _zone_edge = (
                 (self.cfg.get("component_zones") or {}).get(ref) or {}
             ).get("edge")
-            _wants_mouth = kind == "connector" or _zone_edge in (
+            _wants_mating_evidence = kind == "connector" or _zone_edge in (
                 "left", "right", "top", "bottom"
+            )
+            mating_axis, opening_direction = (
+                connector_mating_evidence(fp)
+                if _wants_mating_evidence
+                else ("unknown", None)
             )
             comp = Component(
                 ref=ref,
@@ -510,9 +575,8 @@ class KiCadAdapter:
                 kind=kind,
                 is_through_hole=has_pth,
                 body_center=body_ctr,
-                opening_direction=(
-                    detect_opening_direction(fp) if _wants_mouth else None
-                ),
+                opening_direction=opening_direction,
+                mating_axis=mating_axis,
             )
 
             for pad in fp.Pads():
@@ -550,7 +614,64 @@ class KiCadAdapter:
                 )
                 comp.pads.append(p)
                 net_pads.setdefault(net_name, []).append((ref, pad.GetNumber()))
+            if ref in castellated_datum_refs and comp.pads:
+                pad_tl, pad_br = comp.pads[0].bbox()
+                for pad in comp.pads[1:]:
+                    tl, br = pad.bbox()
+                    pad_tl = Point(min(pad_tl.x, tl.x), min(pad_tl.y, tl.y))
+                    pad_br = Point(max(pad_br.x, br.x), max(pad_br.y, br.y))
+                comp.width_mm = pad_br.x - pad_tl.x
+                comp.height_mm = pad_br.y - pad_tl.y
+                comp.body_center = Point(
+                    (pad_tl.x + pad_br.x) / 2.0,
+                    (pad_tl.y + pad_br.y) / 2.0,
+                )
+            reservation = (self.cfg.get("silk_label_reservations") or {}).get(ref)
+            if reservation:
+                # Keep one measured title lane and narrow pad-adjacent strips.
+                # The lane union follows the component through serialization
+                # and rigid parent transforms; pad copper is unchanged.
+                from ._silk_legend_subprocess import _make_text
 
+                title = _make_text(board, reservation["text"], 1.0,
+                                   pcbnew.F_SilkS, False).GetBoundingBox()
+                pins = [_make_text(board, text, 0.8, pcbnew.F_SilkS, False).GetBoundingBox()
+                        for text in reservation["pin_texts"]]
+                # The first placer candidate uses 0.4 mm gap and 0.25 mm
+                # clearance. Later candidates remain best-effort and are
+                # checked by the post-route physical receipt.
+                pin_x = max((pcbnew.ToMM(box.GetWidth()) for box in pins), default=0.0)
+                pin_y = max((pcbnew.ToMM(box.GetHeight()) for box in pins), default=0.0)
+                pin_x = pin_x + 0.65 if pins else 0.0
+                pin_y = pin_y + 0.65 if pins else 0.0
+                title_width = pcbnew.ToMM(title.GetWidth())
+                title_height = pcbnew.ToMM(title.GetHeight())
+                lo, hi = comp.physical_bbox()
+                cx = (lo.x + hi.x) / 2
+                half_width = max((hi.x - lo.x) / 2 + pin_x, title_width / 2)
+                left, right = cx - half_width, cx + half_width
+                top = lo.y - pin_y - title_height - 0.65
+                bottom = hi.y + pin_y
+                local_pins = {
+                    pair[0]
+                    for spec in self.cfg.get("local_bypasses", [])
+                    if spec["owner_ref"] == ref
+                    for pair in spec.get("pin_pairs", [])
+                }
+                protected = [pad.pos for pad in comp.pads if pad.pad_id in local_pins]
+                if protected and (
+                    max(p.x for p in protected) - min(p.x for p in protected)
+                    >= max(p.y for p in protected) - min(p.y for p in protected)
+                ):
+                    # Keep measured title space beside a coupled signal row,
+                    # rather than obstructing its required close approach.
+                    cy = (lo.y + hi.y) / 2
+                    left, right = lo.x - pin_x, hi.x + pin_x + 0.65 + title_width
+                    top = min(lo.y - pin_y, cy - title_height / 2)
+                    bottom = max(hi.y + pin_y, cy + title_height / 2)
+                comp.width_mm = right - left
+                comp.height_mm = bottom - top
+                comp.body_center = Point((left + right) / 2, (top + bottom) / 2)
             components[ref] = comp
 
         # --- Nets ---
@@ -599,6 +720,9 @@ class KiCadAdapter:
                     )
                 )
 
+        antenna_extraction = extract_antenna_edge_intents(board, self.cfg, components)
+        for diagnostic in antenna_extraction.diagnostics:
+            print(f"  {diagnostic}")
         return BoardState(
             components=components,
             nets=nets,
@@ -606,6 +730,7 @@ class KiCadAdapter:
             vias=vias,
             board_outline=(tl, br),
             keepout_rects=extract_keepout_rects(board, self.cfg),
+            antenna_edge_intents=list(antenna_extraction.intents),
         )
 
     def apply_placement(
@@ -761,6 +886,7 @@ class KiCadAdapter:
             except Exception:
                 return 0
 
+        escape_owners = {}
         for trace in state.traces:
             seg = pcbnew.PCB_TRACK(board)
             seg.SetStart(
@@ -781,6 +907,8 @@ class KiCadAdapter:
             if net_code > 0:
                 seg.SetNetCode(net_code)
             board.Add(seg)
+            if trace.escape_ownership:
+                escape_owners[seg.m_Uuid.AsString()] = (trace.net, trace.escape_ownership)
 
         for via in state.vias:
             track_via = pcbnew.PCB_VIA(board)
@@ -799,11 +927,17 @@ class KiCadAdapter:
             if net_code > 0:
                 track_via.SetNetCode(net_code)
             board.Add(track_via)
+            if via.escape_ownership:
+                escape_owners[track_via.m_Uuid.AsString()] = (via.net, via.escape_ownership)
 
         board.BuildConnectivity()
         out = output_path or self.pcb_path
         source_pro = os.path.splitext(self.pcb_path)[0] + ".kicad_pro"
         _atomic_save_board(board, out, source_pro_path=source_pro)
+        if escape_owners:
+            from kicraft.autoplacer.hardware.escape_receipt import write_escape_receipt
+
+            write_escape_receipt(out, board, escape_owners)
         print(f"Subcircuit board stamped to {out}")
 
     # ------ subprocess-safe stamping (default) ------
@@ -824,23 +958,19 @@ class KiCadAdapter:
         subprocess so that accumulated SWIG C++ objects from repeated calls
         cannot cause memory corruption or segfaults in the parent process.
         """
+        from kicraft.pcb_layers import preserve_usb_review_stamp
+
         if output_path:
             Path(output_path).parent.mkdir(parents=True, exist_ok=True)
-        if self.use_subprocess:
-            return self.stamp_subcircuit_board_subprocess(
+        stamp = self.stamp_subcircuit_board_subprocess if self.use_subprocess else self._stamp_subcircuit_board_inprocess
+        with preserve_usb_review_stamp(self.pcb_path, output_path or self.pcb_path, self.cfg):
+            return stamp(
                 state,
                 output_path,
                 clear_existing_tracks=clear_existing_tracks,
                 clear_existing_zones=clear_existing_zones,
                 remove_unmapped_footprints=remove_unmapped_footprints,
             )
-        return self._stamp_subcircuit_board_inprocess(
-            state,
-            output_path,
-            clear_existing_tracks=clear_existing_tracks,
-            clear_existing_zones=clear_existing_zones,
-            remove_unmapped_footprints=remove_unmapped_footprints,
-        )
 
     def stamp_subcircuit_board_subprocess(
         self,
@@ -884,6 +1014,7 @@ class KiCadAdapter:
                 "width": trace.width_mm,
                 "layer": "F.Cu" if trace.layer == Layer.FRONT else "B.Cu",
                 "net_name": trace.net or "",
+                "escape_ownership": trace.escape_ownership,
             })
 
         vias_json = []
@@ -894,6 +1025,7 @@ class KiCadAdapter:
                 "size": via.size_mm,
                 "drill": via.drill_mm,
                 "net_name": via.net or "",
+                "escape_ownership": via.escape_ownership,
             })
 
         silkscreen_json = []
@@ -1135,6 +1267,7 @@ class KiCadAdapter:
                 break
 
         if existing_zone:
+            zone = existing_zone
             # Update outline to match current board size
             outline = existing_zone.Outline()
             outline.RemoveAllContours()
@@ -1153,7 +1286,6 @@ class KiCadAdapter:
             zone.SetDoNotAllowVias(False)
             zone.SetDoNotAllowPads(False)
             zone.SetDoNotAllowCopperPour(False)
-            zone.SetLocalClearance(pcbnew.FromMM(self.cfg.get("zone_clearance_mm", 0.3)))
             zone.SetMinThickness(pcbnew.FromMM(self.cfg.get("zone_min_thickness_mm", 0.25)))
             zone.SetPadConnection(pcbnew.ZONE_CONNECTION_THERMAL)
             zone.SetThermalReliefGap(pcbnew.FromMM(self.cfg.get("zone_thermal_gap_mm", 0.5)))
@@ -1166,6 +1298,10 @@ class KiCadAdapter:
             outline.Append(x2, y2)
             outline.Append(x1, y2)
             board.Add(zone)
+
+        from kicraft.autoplacer.brain.gnd_pour import _gnd_zone_clearance_mm
+
+        zone.SetLocalClearance(pcbnew.FromMM(_gnd_zone_clearance_mm(self.cfg)))
 
         # Fill all zones
         filler = pcbnew.ZONE_FILLER(board)

@@ -22,6 +22,14 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
+
+# A TH part whose body (courtyard + pad copper) is at least this deep in BOTH
+# axes has a directional body: an unmeasurable opening on one is a real
+# measurement gap, not a mouthless strip. Calibrated between a bare 2.54 mm
+# pin-header strip (3.63 mm) and a 2P screw terminal (7.89 mm). Shared with
+# compose's pre-routing orientation gate so the two cannot drift.
+MIN_DIRECTIONAL_DEPTH_MM = 4.0
+
 _SIDES = ("left", "right", "top", "bottom")
 
 # Ref-designator classes that get zoned to an edge for USER ACCESS, not for an
@@ -49,6 +57,17 @@ _PROG_DEBUG_HEADER_RE = re.compile(
     re.I,
 )
 
+# Edge-zoned parts whose zone is an access/field-of-view hint rather than an
+# off-board mating mouth: a trim pot the user turns (RES-ADJ/Potentiometer
+# footprints, value "3296W-...") and a photo device that must see light (value
+# "Phototransistor"/"Photodiode"). Identity, not geometry: the body-overhang
+# heuristic cannot tell a SOT-23 phototransistor from a connector, which is how
+# Q2 on board 892 was aimed 180 deg into the board.
+_ACCESS_ONLY_PART_RE = re.compile(
+    r"res[-_ ]?adj|potentiometer|trimmer|phototransistor|photodiode|photo[-_ ]?transistor",
+    re.IGNORECASE,
+)
+
 
 def _access_only_ref(ref: str) -> bool:
     """True for refs whose edge zone is an accessibility hint, not a mating
@@ -71,12 +90,29 @@ def _prog_debug_header(fp) -> bool:
     return False
 
 
+def _access_only_footprint(fp) -> bool:
+    """True when the footprint is an access / field-of-view part rather than a
+    connector: a trim pot the user turns, a photo device that must see light
+    (see ``_ACCESS_ONLY_PART_RE``). Read from the same board-available Value
+    and library name as ``_prog_debug_header``, and never raises on a
+    getter-less object."""
+    for getter in ("GetValue", "GetFPIDAsString"):
+        try:
+            text = getattr(fp, getter)()
+        except Exception:
+            continue
+        if text and _ACCESS_ONLY_PART_RE.search(str(text)):
+            return True
+    return False
+
+
 def _access_only_connector(ref: str, fp) -> bool:
     """True for edge-zoned parts whose zone is an accessibility hint, not an
-    off-board mating contract: coin cells (by ref) and debug/programming
-    headers (by footprint Value/name). The flush/stranded and mouth-facing
-    gates are skipped for these -- placement still biases them edgeward."""
-    return _access_only_ref(ref) or _prog_debug_header(fp)
+    off-board mating contract: coin cells (by ref), debug/programming headers,
+    and access/field-of-view parts (by footprint identity). The flush/stranded
+    and mouth-facing gates are skipped for these -- placement still biases them
+    edgeward."""
+    return _access_only_ref(ref) or _prog_debug_header(fp) or _access_only_footprint(fp)
 
 
 @dataclass(frozen=True)
@@ -162,6 +198,7 @@ def connector_edge_gaps(
     *,
     inboard_tol_mm: float = 0.5,
     max_overhang_mm: float = 6.0,
+    include_access_only: bool = False,
 ) -> list[EdgeGap]:
     """Compute the outward mouth-to-edge gap for every edge-zoned component on
     ``board_path``. Returns one :class:`EdgeGap` per resolvable zoned ref."""
@@ -183,7 +220,7 @@ def connector_edge_gaps(
         fp = fps.get(ref)
         if fp is None:
             continue
-        if _access_only_connector(ref, fp):
+        if not include_access_only and _access_only_connector(ref, fp):
             continue
         marker = _edge_marker_point(fp, pcbnew)
         if marker is not None:
@@ -213,8 +250,8 @@ def stranded(gaps: list[EdgeGap]) -> list[EdgeGap]:
 class FacingVerdict:
     ref: str
     edge: str
-    status: str  # "ok" | "misoriented" | "unknown_mouth"
-    opening_board_deg: float | None  # board-space mouth angle; None = undetectable
+    status: str  # "ok" | "misoriented" | "unverified_directional"
+    opening_board_deg: float | None  # board-space mouth angle; None = unmeasured
     outward_deg: float  # board-space outward angle of the assigned edge
 
 
@@ -223,7 +260,7 @@ def connector_facings(
     component_zones: dict[str, Any] | None,
     *,
     tol_deg: float = 5.0,
-    min_directional_depth_mm: float = 4.0,
+    min_directional_depth_mm: float = MIN_DIRECTIONAL_DEPTH_MM,
 ) -> list[FacingVerdict]:
     """Does each edge-zoned connector's wire-entry mouth face OFF-board?
 
@@ -234,24 +271,26 @@ def connector_facings(
     (``detect_opening_direction`` expressed in board coords) against the zoned
     edge's outward normal:
 
-        ok            -> mouth points off-board (within ``tol_deg``)
-        misoriented   -> mouth detectable and NOT pointing off-board
-        unknown_mouth -> TH connector with a deep (directional) body but no
-                         detectable opening: nothing to verify against. Fix the
-                         footprint (add a "PCB Edge" Dwgs.User marker) -- these
-                         parts are exactly one silent inversion away from
-                         shipping misoriented.
+        ok                     -> a verified in-plane mouth points off-board
+        misoriented            -> a verified in-plane mouth points elsewhere
+        unverified_directional -> a part with connector evidence (a recognized
+                                  horizontal terminal row, or a through-hole
+                                  body deep enough to be directional) has no
+                                  trustworthy in-plane mouth datum, or the
+                                  zoned ref has no footprint at all. It is
+                                  blocking: orientation cannot be certified.
 
-    Shallow-bodied undetectable parts (bare pin-header strips, vertical
-    receptacles) are omitted: they have no meaningful mouth to verify. The
-    depth cut runs on ``_mouth_bbox`` (courtyard + pad copper), which measures
-    a bare 2.54mm strip at 3.63mm and a 2P screw terminal at 7.89mm -- the
-    default sits between them (a body-calibrated 3.0 read every vertical
-    strip as directional, spamming 17 unverifiable warnings per servo board).
+    A board-normal header is omitted only when its mechanical naming contract
+    explicitly declares vertical mating. Missing mouths, body size, or a
+    generic connector name are never evidence of board-normal mating. A
+    shallow, undetectable part (a bare pin-header strip, an edge-zoned switch)
+    keeps the historical no-verdict reading: nothing on it evidences an
+    off-board mating mouth to certify.
     """
     import pcbnew
 
-    from kicraft.autoplacer.hardware.adapter import detect_opening_direction
+    from kicraft.autoplacer.hardware.adapter import connector_mating_evidence
+    from kicraft.parts_library.footprint_opening import is_horizontal_terminal
 
     from .types import Layer, angles_close, edge_outward_angle, opening_board_angle
 
@@ -264,20 +303,40 @@ def connector_facings(
             continue
         fp = fps.get(ref)
         if fp is None:
+            out.append(
+                FacingVerdict(
+                    ref, edge, "unverified_directional", None,
+                    edge_outward_angle(Layer.FRONT, edge),
+                )
+            )
             continue
         if _access_only_connector(ref, fp):
             continue
         layer = Layer.BACK if fp.GetLayer() == pcbnew.B_Cu else Layer.FRONT
         outward = edge_outward_angle(layer, edge)
-        opening_local = detect_opening_direction(fp)
+        mating_axis, opening_local = connector_mating_evidence(fp)
+        if mating_axis == "board_normal":
+            continue
         if opening_local is None:
+            name = ""
+            try:
+                name = str(fp.GetFPID().GetLibItemName())
+            except Exception:  # noqa: BLE001 -- API shape varies across KiCad
+                name = ""
+            if is_horizontal_terminal(name):
+                out.append(
+                    FacingVerdict(ref, edge, "unverified_directional", None, outward)
+                )
+                continue
             has_hole = any(p.HasHole() for p in fp.Pads())
             bb = _mouth_bbox(fp, pcbnew)
-            depth = min(
-                pcbnew.ToMM(bb.GetWidth()), pcbnew.ToMM(bb.GetHeight())
-            )
+            depth = min(pcbnew.ToMM(bb.GetWidth()), pcbnew.ToMM(bb.GetHeight()))
             if has_hole and depth > min_directional_depth_mm:
-                out.append(FacingVerdict(ref, edge, "unknown_mouth", None, outward))
+                # Deep-bodied and unmeasurable: blocking, never a warning. A
+                # part like this is one silent inversion from shipping wrong.
+                out.append(
+                    FacingVerdict(ref, edge, "unverified_directional", None, outward)
+                )
             continue
         opening_board = opening_board_angle(
             opening_local, fp.GetOrientationDegrees()

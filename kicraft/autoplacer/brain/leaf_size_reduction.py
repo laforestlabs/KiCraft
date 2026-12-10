@@ -3,13 +3,25 @@ from __future__ import annotations
 import copy
 from pathlib import Path
 from typing import Any
+from kicraft.autoplacer.brain.edge_datum import (
+    edge_datum_outline_floors,
+    edge_datum_requirements,
+)
 
 from kicraft.autoplacer.brain.leaf_geometry import (
     build_reduced_leaf_extraction,
     leaf_size_reduction_candidates,
     tight_leaf_geometry_bounds,
 )
-from kicraft.autoplacer.brain.leaf_routing import route_local_subcircuit
+from kicraft.autoplacer.brain.leaf_acceptance import (
+    acceptance_config_from_dict,
+    evaluate_leaf_acceptance,
+)
+
+from kicraft.autoplacer.brain.leaf_routing import (
+    _place_fabricated_edge_interfaces,
+    route_local_subcircuit,
+)
 from kicraft.autoplacer.brain.placement_solver import PlacementSolver
 from kicraft.autoplacer.brain.subcircuit_extractor import ExtractedSubcircuitBoard
 from kicraft.autoplacer.brain.types import Point, SolveRoundResult
@@ -74,14 +86,10 @@ def local_solver_config(
     # repair pass becomes a no-op.
     parent_zones = base_cfg.get("component_zones", {}) or {}
     local_component_zones: dict[str, Any] = {
-        ref: dict(spec)
-        for ref, spec in parent_zones.items()
-        if isinstance(spec, dict)
+        ref: dict(spec) for ref, spec in parent_zones.items() if isinstance(spec, dict)
     }
     source_outline = (
-        extraction.envelope.source_board_outline
-        if extraction.envelope is not None
-        else None
+        extraction.envelope.source_board_outline if extraction.envelope is not None else None
     )
     source_board_tl = source_outline[0] if source_outline is not None else None
     source_board_br = source_outline[1] if source_outline is not None else None
@@ -162,9 +170,7 @@ def local_solver_config(
     # (that mismatch scattered the array to ~7% fill).
     cfg["placement_clearance_mm"] = max(
         0.5,
-        leaf_placement_clearance_mm(
-            base_cfg, extraction.local_state.components, board_area
-        ),
+        leaf_placement_clearance_mm(base_cfg, extraction.local_state.components, board_area),
     )
     cfg["edge_margin_mm"] = max(
         0.5,
@@ -191,6 +197,15 @@ def local_solver_config(
         if _compaction_explicit is None
         else bool(_compaction_explicit)
     )
+    # Fabricated edge arrays have an exact pitch and board-edge datum. Generic
+    # post-solve compaction moves members independently and can create shorts,
+    # so preserve the solver's final geometry for leaves that own such members.
+    if any(
+        str(ref) in extraction.local_state.components
+        for interface in cfg.get("edge_interfaces", []) or []
+        for ref in interface.get("refs", []) or []
+    ):
+        cfg["leaf_compaction_pass"] = False
     # NOTE (area-compaction Phase 2): the canvas-invariant scorer modes
     # (placement_score_net_scale="content", placement_compactness_curve=
     # "strict") are implemented but deliberately NOT defaulted here -- an
@@ -202,21 +217,15 @@ def local_solver_config(
     # values pass through untouched.
 
     cfg["signal_flow_order"] = list(base_cfg.get("leaf_signal_flow_order", []))
-    cfg["ic_groups"] = dict(
-        base_cfg.get("leaf_ic_groups", base_cfg.get("ic_groups", {}))
-    )
-    cfg["group_labels"] = dict(
-        base_cfg.get("leaf_group_labels", base_cfg.get("group_labels", {}))
-    )
+    cfg["ic_groups"] = dict(base_cfg.get("leaf_ic_groups", base_cfg.get("ic_groups", {})))
+    cfg["group_labels"] = dict(base_cfg.get("leaf_group_labels", base_cfg.get("group_labels", {})))
     cfg["orderedness"] = float(
         base_cfg.get(
             "leaf_orderedness",
             0.35 if passive_ratio >= 0.35 or passive_count >= 4 else 0.20,
         )
     )
-    cfg["randomize_group_layout"] = bool(
-        base_cfg.get("leaf_randomize_group_layout", True)
-    )
+    cfg["randomize_group_layout"] = bool(base_cfg.get("leaf_randomize_group_layout", True))
     cfg["scatter_mode"] = str(base_cfg.get("leaf_scatter_mode", "groups"))
     cfg["placement_score_every_n"] = 1
     cfg["unlock_all_footprints"] = False
@@ -228,9 +237,7 @@ def local_solver_config(
         2,
         int(base_cfg.get("legalize_during_force_passes", 2)),
     )
-    cfg["enable_swap_optimization"] = bool(
-        base_cfg.get("leaf_enable_swap_optimization", True)
-    )
+    cfg["enable_swap_optimization"] = bool(base_cfg.get("leaf_enable_swap_optimization", True))
     cfg["leaf_legality_repair_passes"] = max(
         24,
         int(base_cfg.get("leaf_legality_repair_passes", 24)),
@@ -245,12 +252,8 @@ def local_solver_config(
     # 6-20 mm away). The discrete grid (below) makes this the primary passive
     # objective. Plane nets (via-reachable) auto-derive in the scorer from
     # gnd_zone_net/power_plane_*.
-    cfg["pin_locality_dist_ref_mm"] = float(
-        base_cfg.get("pin_locality_dist_ref_mm", 2.0)
-    )
-    cfg["pin_locality_orient_weight"] = float(
-        base_cfg.get("pin_locality_orient_weight", 0.3)
-    )
+    cfg["pin_locality_dist_ref_mm"] = float(base_cfg.get("pin_locality_dist_ref_mm", 2.0))
+    cfg["pin_locality_orient_weight"] = float(base_cfg.get("pin_locality_orient_weight", 0.3))
     # Discrete anchor-relative grid + SA-as-assignment (connectivity-first) is now
     # the leaf placement path: passives are restricted to pin-adjacent slots
     # derived from the placed anchors' pads, so tidiness/legality/packing are
@@ -273,24 +276,18 @@ def local_solver_config(
     cfg["leaf_grid_max_rings"] = int(base_cfg.get("leaf_grid_max_rings", 6))
     cfg["leaf_grid_max_lateral"] = int(base_cfg.get("leaf_grid_max_lateral", 3))
     cfg["leaf_grid_max_slots"] = int(base_cfg.get("leaf_grid_max_slots", 400))
-    cfg["leaf_grid_orientation_policy"] = str(
-        base_cfg.get("leaf_grid_orientation_policy", "auto")
-    )
+    cfg["leaf_grid_orientation_policy"] = str(base_cfg.get("leaf_grid_orientation_policy", "auto"))
     # Slot pitch gap is a PAD/COURTYARD-legal gap, deliberately decoupled from
     # the leaf placement clearance (~2.84 mm): a courtyard AABB already carries
     # its clearance margin, so extent+0.5 mm slots are legal by construction,
     # while the clearance-derived pitch put the rings 6-12 mm off the package --
     # a grid that could not represent "decap 1-2 mm from its pins" at all
     # (dense-soc-leaf-unconnected-plan P0.1).
-    cfg["leaf_grid_pitch_gap_mm"] = float(
-        base_cfg.get("leaf_grid_pitch_gap_mm", 0.5)
-    )
+    cfg["leaf_grid_pitch_gap_mm"] = float(base_cfg.get("leaf_grid_pitch_gap_mm", 0.5))
     # Accept-if-better guard floor: how much shorter the median pad->pin hop must
     # be to count as materially better adjacency, and how much total score a
     # win on adjacency may give up (the buck-3a collapse was -22, well past 8).
-    cfg["leaf_grid_pin_floor_tol_mm"] = float(
-        base_cfg.get("leaf_grid_pin_floor_tol_mm", 0.5)
-    )
+    cfg["leaf_grid_pin_floor_tol_mm"] = float(base_cfg.get("leaf_grid_pin_floor_tol_mm", 0.5))
     cfg["leaf_grid_pin_floor_score_slack"] = float(
         base_cfg.get("leaf_grid_pin_floor_score_slack", 8.0)
     )
@@ -308,9 +305,7 @@ def local_solver_config(
         # every pin-adjacent decap read as an overlap: the escape loop scattered
         # the assignment (5.6 -> 14.4 mm median pad->pin) and the round was
         # rejected `illegal_unrepaired_leaf_placement`.
-        cfg["legality_clearance_mm"] = float(
-            base_cfg.get("leaf_legality_clearance_mm", 0.2)
-        )
+        cfg["legality_clearance_mm"] = float(base_cfg.get("leaf_legality_clearance_mm", 0.2))
     else:
         cfg["psw_pin_locality"] = float(base_cfg.get("leaf_psw_pin_locality", 0.0))
 
@@ -353,6 +348,8 @@ def attempt_leaf_size_reduction(
     extraction: ExtractedSubcircuitBoard,
     best_round: SolveRoundResult,
     cfg: dict[str, Any],
+    *,
+    history=None,
 ) -> tuple[ExtractedSubcircuitBoard, SolveRoundResult, dict[str, Any]]:
     original_tl, original_br = extraction.local_state.board_outline
     original_width = extraction.local_state.board_width
@@ -366,13 +363,37 @@ def attempt_leaf_size_reduction(
         float(cfg.get("leaf_size_reduction_margin_mm", 0.5)),
     )
 
+    edge_requirements = edge_datum_requirements(
+        best_round.components,
+        cfg,
+        edge_margin_mm=float(cfg.get("edge_margin_mm", 2.0)),
+    )
+    edge_refs = edge_requirements["refs"]
+    content_bounds = tight_leaf_geometry_bounds(
+        extraction,
+        best_round.components,
+        best_round.routing,
+        exclude_component_refs=edge_refs,
+        include_routing=not bool(edge_requirements["groups"]),
+        fallback_to_outline=not bool(edge_requirements["groups"]),
+    )
     geometry_bounds = tight_leaf_geometry_bounds(
         extraction,
         best_round.components,
         best_round.routing,
+        exclude_component_refs=edge_refs,
+        include_routing=not bool(edge_requirements["groups"]),
+        fallback_to_outline=not bool(edge_requirements["groups"]),
     )
     min_width = max(1.0, geometry_bounds["width_mm"] + 2.0 * outline_margin)
     min_height = max(1.0, geometry_bounds["height_mm"] + 2.0 * outline_margin)
+    if edge_requirements["groups"]:
+        min_width, min_height = edge_datum_outline_floors(
+            edge_requirements,
+            content_width_mm=geometry_bounds["width_mm"],
+            content_height_mm=geometry_bounds["height_mm"],
+            content_margin_mm=outline_margin,
+        )
 
     summary: dict[str, Any] = {
         "attempted": True,
@@ -398,6 +419,7 @@ def attempt_leaf_size_reduction(
         "tight_geometry_bounds": geometry_bounds,
         "outline_margin_mm": outline_margin,
         "pad_inset_margin_mm": pad_inset_margin,
+        "edge_datum_requirements": copy.deepcopy(edge_requirements["groups"]),
         "attempts": [],
         "outline_reduction_mm": {
             "width_mm": 0.0,
@@ -467,6 +489,19 @@ def attempt_leaf_size_reduction(
             min_width,
             min_height,
         )
+        if edge_requirements["groups"]:
+            fit_width = round(min_width, 4)
+            fit_height = round(min_height, 4)
+            if fit_width < current_width or fit_height < current_height:
+                candidates.insert(
+                    0,
+                    {
+                        "axis": "edge_datum_fit",
+                        "step_mm": max(current_width - fit_width, current_height - fit_height),
+                        "width_mm": fit_width,
+                        "height_mm": fit_height,
+                    },
+                )
         if not candidates:
             break
 
@@ -488,15 +523,32 @@ def attempt_leaf_size_reduction(
                 Point(0.0, 0.0),
                 Point(candidate_width, candidate_height),
             )
+            rebase_edge_content = (
+                candidate["axis"] == "edge_datum_fit" and bool(edge_requirements["groups"])
+            )
             candidate_extraction = build_reduced_leaf_extraction(
                 current_extraction,
                 current_round.components,
                 current_round.routing,
                 candidate_outline,
+                rebase_content_bounds=content_bounds if rebase_edge_content else None,
+                rebase_content_origin=(
+                    Point(
+                        outline_margin + edge_requirements["depths_mm"]["left"],
+                        outline_margin + edge_requirements["depths_mm"]["top"],
+                    )
+                    if rebase_edge_content
+                    else None
+                ),
             )
             candidate_cfg = local_solver_config(cfg, candidate_extraction)
             candidate_cfg["board_width_mm"] = candidate_width
             candidate_cfg["board_height_mm"] = candidate_height
+            if edge_requirements["groups"]:
+                _place_fabricated_edge_interfaces(
+                    candidate_extraction.local_state,
+                    candidate_cfg,
+                )
 
             legality_solver = PlacementSolver(
                 candidate_extraction.local_state, candidate_cfg, seed=0
@@ -505,6 +557,15 @@ def attempt_leaf_size_reduction(
                 candidate_extraction.local_state.components
             )
             total_attempts += 1
+            attempt_history = (history.child(
+                "placement", "leaf size reduction",
+                {"round_index": current_round.round_index, "attempt_index": total_attempts,
+                 "axis": candidate["axis"], "width_mm": candidate_width,
+                 "height_mm": candidate_height},
+            ) if history else None)
+            if attempt_history:
+                attempt_history.placement(candidate_extraction.local_state.components,
+                                          phase="reduction_candidate")
             attempt_record = {
                 "axis": candidate["axis"],
                 "step_mm": candidate["step_mm"],
@@ -520,86 +581,94 @@ def attempt_leaf_size_reduction(
                 "legality": copy.deepcopy(legality),
                 "accepted": False,
             }
+            actual_width = candidate_extraction.local_state.board_width
+            actual_height = candidate_extraction.local_state.board_height
+            if actual_width > candidate_width + 1e-6 or actual_height > candidate_height + 1e-6:
+                attempt_record["rejection_reason"] = "edge_datum_outline_floor_failed"
+                summary["attempts"].append(attempt_record)
+                if attempt_history:
+                    attempt_history.decision("reject", phase="reduction", reason="edge_datum_outline_floor_failed")
+                    attempt_history.end("rejected")
+                continue
 
             if legality.get("pad_outside_count", 0) or legality.get("overlap_count", 0):
                 attempt_record["rejection_reason"] = "placement_legality_failed"
                 summary["attempts"].append(attempt_record)
+                if attempt_history:
+                    attempt_history.decision("reject", phase="reduction", reason="placement_legality_failed")
+                    attempt_history.end("rejected")
                 continue
 
-            width_delta = current_width - candidate_width
-            height_delta = current_height - candidate_height
-            reroute_threshold = float(
-                cfg.get("leaf_size_reduction_reroute_threshold_mm", 1.5)
-            )
-            should_reroute = (
-                candidate["axis"] == "both"
-                or width_delta > reroute_threshold
-                or height_delta > reroute_threshold
-            )
-
-            rerouted: dict[str, Any] = {}
-            reroute_timing: dict[str, float] = {}
-
-            # Reuse the previous routing only when the delta is below the
-            # reroute threshold AND the previous routing was already
-            # accepted -- it's still legal in the slightly-shrunk box.
-            # Otherwise we MUST reroute: large deltas could leave traces
-            # outside the new outline, and an unaccepted prior routing
-            # has nothing to reuse. The previous code path missed the
-            # should_reroute=True case entirely (rerouted stayed {} and
-            # every large-delta attempt was silently rejected as
-            # "reroute_validation_failed"), which is why outlines never
-            # actually shrunk on disk -- only small deltas were ever
-            # accepted, via the reuse path that doesn't rewrite the PCB.
-            can_reuse = (
-                not should_reroute
-                and current_round.routing.get("validation", {}).get("accepted", False)
-            )
-            preserved_boards: dict[str, bytes] = {}
-            if can_reuse:
-                rerouted = copy.deepcopy(current_round.routing)
-                rerouted["validation"] = copy.deepcopy(
-                    current_round.routing.get("validation", {})
+            # Every accepted outline needs a board stamped and validated for
+            # that candidate. Reusing the old board would report a reduction
+            # without changing or checking its physical geometry.
+            preserved_boards = _preserve_round_boards(current_round.routing)
+            try:
+                rerouted, reroute_timing = route_local_subcircuit(
+                    candidate_extraction,
+                    candidate_extraction.local_state.components,
+                    candidate_cfg,
+                    generate_diagnostics=False,
+                    round_index=current_round.round_index,
+                    **({"history": attempt_history} if attempt_history else {}),
                 )
-                rerouted["render_diagnostics"] = {
-                    "skipped": True,
-                    "reason": "size_reduction_reused_previous_route",
-                }
-                rerouted["size_reduction_reused_route"] = True
-            else:
-                # The reroute overwrites the current winner's boards on disk
-                # (shared canonical + its round snapshot); preserve them so a
-                # rejected candidate can be rolled back byte-for-byte.
-                preserved_boards = _preserve_round_boards(current_round.routing)
-                try:
-                    rerouted, reroute_timing = route_local_subcircuit(
-                        candidate_extraction,
-                        candidate_extraction.local_state.components,
-                        candidate_cfg,
-                        generate_diagnostics=False,
-                        round_index=current_round.round_index,
-                    )
-                except Exception as exc:
-                    _restore_round_boards(preserved_boards)
-                    attempt_record["rejection_reason"] = f"reroute_exception:{exc}"
-                    summary["attempts"].append(attempt_record)
-                    continue
+            except Exception as exc:
+                _restore_round_boards(preserved_boards)
+                if attempt_history:
+                    from kicraft.layout_history import history_context
+                    from kicraft.autoplacer.hardware.history_geometry import capture_restored_external
+                    with history_context(attempt_history.child_descriptor()):
+                        for restored_path in preserved_boards:
+                            if restored_path.endswith(".kicad_pcb"):
+                                capture_restored_external(restored_path, phase="reduction_restore")
+                if attempt_history:
+                    attempt_history.decision("restore", phase="reduction", reason="reroute_exception")
+                    attempt_history.end("rejected")
+                attempt_record["rejection_reason"] = f"reroute_exception:{exc}"
+                summary["attempts"].append(attempt_record)
+                continue
 
+            validation = rerouted.get("validation", {}) or {}
+            leaf_acceptance = evaluate_leaf_acceptance(
+                validation=validation,
+                anchor_validation={},
+                config=acceptance_config_from_dict(candidate_cfg),
+            )
+            rerouted["_round_acceptance"] = {
+                "accepted": leaf_acceptance.accepted,
+                "rejection_reasons": list(leaf_acceptance.rejection_reasons),
+                "gate_results": dict(leaf_acceptance.gate_results),
+                "drc_summary": dict(leaf_acceptance.drc_summary),
+                "notes": list(leaf_acceptance.notes),
+            }
             attempt_record["routing"] = {
                 key: value for key, value in rerouted.items() if not key.startswith("_")
             }
             attempt_record["timing_breakdown"] = dict(reroute_timing)
-            validation = rerouted.get("validation", {}) or {}
             attempt_record["size_reduction_validation"] = copy.deepcopy(validation)
+            attempt_record["leaf_acceptance"] = copy.deepcopy(rerouted["_round_acceptance"])
 
-            if rerouted.get("failed", False) or not validation.get("accepted", False):
+            if (rerouted.get("failed", False) or not validation.get("accepted", False)
+                    or not leaf_acceptance.accepted):
                 _restore_round_boards(preserved_boards)
+                if attempt_history:
+                    from kicraft.layout_history import history_context
+                    from kicraft.autoplacer.hardware.history_geometry import capture_restored_external
+                    with history_context(attempt_history.child_descriptor()):
+                        for restored_path in preserved_boards:
+                            if restored_path.endswith(".kicad_pcb"):
+                                capture_restored_external(restored_path, phase="reduction_restore")
                 attempt_record["rejection_reason"] = (
                     validation.get("rejection_stage")
+                    or ",".join(leaf_acceptance.rejection_reasons)
                     or validation.get("rejection_message")
                     or rerouted.get("reason")
                     or "reroute_validation_failed"
                 )
+                if attempt_history:
+                    attempt_history.decision("reject", phase="reduction", reason=str(attempt_record["rejection_reason"]))
+                    attempt_history.decision("restore", phase="reduction", reason="rejected_candidate")
+                    attempt_history.end("rejected")
                 summary["attempts"].append(attempt_record)
                 continue
 
@@ -618,6 +687,9 @@ def attempt_leaf_size_reduction(
             current_extraction = candidate_extraction
             current_round = accepted_round
             attempt_record["accepted"] = True
+            if attempt_history:
+                attempt_history.decision("accept", phase="reduction")
+                attempt_history.end("accepted")
             summary["attempts"].append(attempt_record)
             summary["passes"] = int(summary["passes"]) + 1
             accepted_candidate = True
@@ -665,9 +737,7 @@ def attempt_leaf_size_reduction(
         "height_percent": 0.0
         if original_height <= 0.0
         else (height_reduction / original_height) * 100.0,
-        "area_percent": 0.0
-        if original_area <= 0.0
-        else (area_reduction / original_area) * 100.0,
+        "area_percent": 0.0 if original_area <= 0.0 else (area_reduction / original_area) * 100.0,
     }
     if summary.get("validation", {}).get("reason") not in {
         "attempt_limit_reached",

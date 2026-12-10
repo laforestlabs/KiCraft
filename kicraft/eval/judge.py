@@ -28,12 +28,14 @@ _SYSTEM = (
     "You are a meticulous, skeptical hardware design reviewer. You grade a COMPLETED "
     "KiCraft PCB design run against a fixed rubric, using ONLY the evidence in the run "
     "digest provided. ERC-clean is not the same as correct: judge the actual circuit. "
-    "Where the digest lacks evidence for a checklist item, treat it as NOT done rather "
-    "than assuming the best. Do NOT compute or assert a specific numeric value (a "
-    "voltage, current, resistance, reference voltage, or temperature) that is not given "
-    "verbatim in the digest -- if a judgment requires a number the digest does not "
-    "supply, say so in the evidence instead of estimating one. "
-    "Respond with a single JSON object and no other text."
+    "A checklist item is absent ONLY if its relevant evidence section is labeled "
+    "COMPLETE and shows it absent. An OMITTED or INCOMPLETE section makes that item "
+    "unverified, not absent; NEVER trigger an absence-based finding from omitted "
+    "evidence. Do NOT compute or assert a specific numeric value (a voltage, current, "
+    "resistance, reference voltage, or temperature) that is not given verbatim in the "
+    "digest -- if a judgment requires a number the digest does not supply, say so in "
+    "the evidence instead of estimating one. Respond with a single JSON object and no "
+    "other text."
 )
 
 
@@ -267,6 +269,7 @@ def grade_class_j(
     max_tokens: int = 24000,
     temperature: float = 0.0,
     max_attempts: int = 2,
+    meta_ctx: dict | None = None,
 ) -> dict:
     """Grade the five Class-J dimensions and detect observer gates with an LLM.
 
@@ -297,7 +300,12 @@ def grade_class_j(
             temperature=temperature,
             reasoning_guard=reasoning_guard,
             response_format=response_format,
-            meta_ctx={"phase": "eval_judge", "stage": "judge", "attempt": attempt},
+            meta_ctx={
+                **(meta_ctx or {}),
+                "phase": "eval_judge",
+                "stage": "judge",
+                "attempt": attempt,
+            },
         )
         last_text = res.get("text") or ""
         total_cost += float(res.get("cost_usd") or 0.0)

@@ -366,6 +366,70 @@ def test_attachment_constraints_to_zones_anchor_is_unrotated():
     assert math.isclose(offset_0.y, offset_90.y, abs_tol=1e-9)
 
 
+@pytest.mark.parametrize("rotation", [0.0, 90.0, 180.0, 270.0])
+def test_rotated_header_anchor_selects_board_facing_end(rotation):
+    from kicraft.autoplacer.brain.geometry import rotate_vector, zone_anchor_offset
+
+    header = _comp("J1", pos=Point(9.24, 21.6324), width=15.33,
+                   height=2.59, kind="connector")
+    header.body_center = Point(9.24, 21.6324)
+    header.mating_axis = "board_normal"
+    layout = _layout("MCU", width=35, height=30, components={"J1": header})
+    artifact = _artifact(layout)
+    derived = derive_attachment_constraints(
+        [artifact], parent_local_components={},
+        component_zones={"J1": "edge:bottom"}, cfg={}, rotation_step_deg=0,
+    )
+    zone = attachment_constraints_to_zones(derived, {0: "B"}, [artifact])[0]["B"]
+    model = derived.child_specs[0].models[rotation]
+    body = model.transformed.transformed_components["J1"]
+    # The component is also the entire synthetic block in this fixture.
+    center = rotate_vector(header.body_center, rotation)
+    offset = zone_anchor_offset(zone, rotation)
+    assert center.y + offset.y == pytest.approx(body.physical_bbox()[1].y)
+    assert center.x + offset.x == pytest.approx(body.body_center.x)
+
+
+def test_bank_alignment_preserves_rigid_leaf_bypass_locality():
+    from kicraft.autoplacer.brain.subcircuit_instances import transform_loaded_artifact
+    from kicraft.cli.compose_subcircuits import _ensure_edge_blocks_extremal
+
+    header = _comp("J1", pos=Point(9.24, 21.6324), width=15.33,
+                   height=2.59, kind="connector")
+    header.mating_axis = "board_normal"
+    regulator = _comp("U1", pos=Point(18, 12), kind="ic")
+    bypass = _comp("C1", pos=Point(19, 13), kind="passive")
+    artifact = _artifact(_layout("MCU", width=35, height=30, components={
+        "J1": header, "U1": regulator, "C1": bypass,
+    }))
+    derived = derive_attachment_constraints(
+        [artifact], parent_local_components={},
+        component_zones={"J1": "edge:bottom"}, cfg={}, rotation_step_deg=0,
+    )
+    zones, _ = attachment_constraints_to_zones(derived, {0: "B"}, [artifact])
+    block = artifact_to_component(artifact, ref="B", rotation=90)
+    other = _comp("OTHER", pos=Point(70, 80), kind="subcircuit")
+    zones["OTHER"] = {"edge": "bottom", "anchor_offset_mm": Point(0, 0)}
+    solved = {"B": block, "OTHER": other}
+
+    def placed():
+        placement = placements_from_solved_state(solved, [artifact], {0: "B"})[
+            artifact.instance_path
+        ]
+        return transform_loaded_artifact(artifact, placement.origin, placement.rotation)
+
+    before = placed()
+    old_y = block.pos.y
+    _ensure_edge_blocks_extremal(solved, zones)
+    after = placed()
+    assert block.pos.y > old_y
+    for ref in ("J1", "U1", "C1"):
+        assert after.transformed_components[ref].pos.y - before.transformed_components[ref].pos.y == pytest.approx(block.pos.y - old_y)
+    assert after.transformed_components["U1"].pos.dist(
+        after.transformed_components["C1"].pos
+    ) == pytest.approx(2 ** 0.5)
+
+
 # ---------------------------------------------------------------------------
 # infer_interconnect_nets_pre_placement: synthetic-ref rewriting
 
@@ -459,3 +523,48 @@ def test_pre_placement_nets_drops_singleton_after_rewrite():
         parent_def, [_artifact(layout)], {0: "BLOCK_0_USB"}
     )
     assert "GND" not in nets
+
+
+def test_parent_rotation_uses_rigid_physical_ports_without_mutating_children():
+    from kicraft.autoplacer.brain.graph import total_ratsnest_length
+    from kicraft.autoplacer.brain.placement_solver import PlacementSolver, _set_block_rotation
+    from kicraft.autoplacer.brain.types import BoardState
+
+    layouts = [
+        _layout(
+            "LEFT", width=20, height=20,
+            components={"U1": _comp("U1", pos=Point(0, 0), width=20, height=20,
+                                    pads=[_pad("U1", "1", -8, 0, "DATA")])},
+            ports=[_port("out", "DATA")],
+            anchors=[InterfaceAnchor(port_name="out", pos=Point(-8, 0), pad_ref=("U1", "1"))],
+        ),
+        _layout(
+            "RIGHT", width=20, height=20,
+            components={"U2": _comp("U2", pos=Point(40, 0), width=20, height=20,
+                                    pads=[_pad("U2", "1", 32, 0, "DATA")])},
+            ports=[_port("in", "DATA")],
+            anchors=[InterfaceAnchor(port_name="in", pos=Point(32, 0), pad_ref=("U2", "1"))],
+        ),
+    ]
+    artifacts = [_artifact(layout) for layout in layouts]
+    refs = {0: "LEFT", 1: "RIGHT"}
+    parent = SubCircuitDefinition(
+        id=_id("PARENT"), schematic_path="", component_refs=[], ports=[],
+        child_ids=[layout.subcircuit_id for layout in layouts], parent_id=None, is_leaf=False,
+    )
+    blocks = {refs[i]: artifact_to_component(artifact, ref=refs[i])
+              for i, artifact in enumerate(artifacts)}
+    state = BoardState(
+        components=blocks, nets=infer_interconnect_nets_pre_placement(parent, artifacts, refs),
+        traces=[], vias=[], silkscreen=[],
+        board_outline=(Point(-20, -20), Point(60, 20)),
+    )
+    assert total_ratsnest_length(state) == pytest.approx(40)
+    PlacementSolver(state)._optimize_block_rotation(blocks["LEFT"], [0, 180], state)
+    assert total_ratsnest_length(state) == pytest.approx(24)
+    assert blocks["LEFT"].rotation == 180
+    _set_block_rotation(blocks["LEFT"], 90)
+    port = blocks["LEFT"].pads[0]
+    assert (port.pos.x, port.pos.y) == pytest.approx((0, 8))
+    original = layouts[0].components["U1"].pads[0]
+    assert (original.pos.x, original.pos.y) == (-8, 0)

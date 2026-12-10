@@ -7,7 +7,8 @@
 // the full authed submit with scripts/loadtest_web_ws.py (Locust) instead.
 //
 //   k6 run scripts/loadtest_web.js -e BASE=http://127.0.0.1:8080
-//   k6 run -e BASE=https://kicraft.io -e VUS=20 -e DURATION=2m scripts/loadtest_web.js
+//   bash scripts/run-remote-loadtest.sh kicraft-web \
+//     k6 run -e BASE=https://kicraft.io -e VUS=20 -e DURATION=2m scripts/loadtest_web.js
 //   k6 run -e BASE=... -e TOKEN_URL="/project/<token>/A_USB_C.kicad_pcb" scripts/loadtest_web.js
 //
 // Mint TOKEN_URL out of band with scripts/mint_loadtest_token.py (no prod route).
@@ -16,6 +17,10 @@ import http from "k6/http";
 import { check, group, sleep } from "k6";
 
 const BASE = __ENV.BASE || "http://127.0.0.1:8080";
+if (/^https?:\/\/(?:www\.)?kicraft\.io(?::\d+)?(?:[/?#]|$)/i.test(BASE) &&
+    !/^[0-9a-f]{32}$/.test(__ENV.KICRAFT_REMOTE_LOADTEST_LEASE || "")) {
+  throw new Error("Run production load tests through scripts/run-remote-loadtest.sh");
+}
 const VUS = parseInt(__ENV.VUS || "10");
 const DURATION = __ENV.DURATION || "1m";
 const TOKEN_URL = __ENV.TOKEN_URL || ""; // e.g. /project/<token>/<file>

@@ -1,21 +1,24 @@
 #!/usr/bin/env python3
-"""Run triage for KiCraft investigations (the /kicraft-investigate engine).
+"""Artifact-reading engine for the portable kicraft-investigate Agent Skill.
 
 Reads the deterministic artifacts a run leaves behind and prints the failure
-picture the investigate skill used to assemble by hand. Four subcommands, each
+picture the investigate skill used to assemble by hand. Five subcommands, each
 accepting the same run locator (KC-XXXXXX board code, uid/pid, an explicit
 path incl. self-eval ``run_NN_*`` dirs, or nothing = the most recent run):
 
     locate  — resolve the run dir + its accounts.db row
+    stages  — the LLM design stages: what committed, what failed and why (the
+              class that dies BEFORE any board or ERC report exists)
     run     — unified per-run verdict: pipeline stages, ERC, leaves, parent,
               unconnected-net classification, repair records, KiCad Routing Tools
               failure fingerprints, promote provenance
-    scan    — cross-run failure-mode ranking (systematic vs per-design)
+    scan    — cross-run failure-mode ranking (systematic vs per-design), over
+              every run with a layout artifact AND every run with an event stream
     audits  — design-quality audits: part-library provenance, BOM realness +
               substitution ledger, LLM wheel-spin, intent adherence
 
 All subcommands take ``--json``. This module owns the artifact-reading logic
-that ``.claude/commands/kicraft-investigate.md`` narrates; the tests in
+that ``.agents/skills/kicraft-investigate/SKILL.md`` defines; the tests in
 ``tests/test_triage_cli.py`` pin it against artifact-schema drift (the old
 inline version rotted silently — e.g. testing ``routed_validation is not
 None`` on a field that is always a dict).
@@ -34,6 +37,8 @@ import re
 import sqlite3
 import sys
 from pathlib import Path
+
+from kicraft.cli.web_cost_report import STAGE_METRIC_FIELDS
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -56,9 +61,30 @@ PARENT_STATE_KEYS = (
 ROUTED_VALIDATION_KEYS = (
     "accepted", "rejection_reasons", "drc",
     # conditional (only when the wrapper ran) — see _compact_routed_validation
-    "power_first", "post_route_repairs", "signal_unconnected_repair",
+    "power_first", "post_route_repairs", "unconnected_repair",
     "illegal_geometry_repair",
 )
+
+# Canonical LLM stage order — the build cannot start until all five commit.
+_STAGES = ("intent", "functional_spec", "architecture", "bom", "wiring")
+
+# A retry event carrying one of these codes is a SEMANTIC/CONTRACT rejection,
+# not malformed provider output: the candidate was electrically plausible but
+# unrealizable against the recipe library or the stage contract. The runtime
+# still labels it ``failure_kind=invalid_schema`` (both paths raise
+# StageSchemaError), so the diagnostic code is the only trustworthy taxonomy.
+_CONTRACT_CODES = frozenset({
+    "unbound_required_port", "unknown_interface_port", "unsupported_supply_port",
+    "conflicting_port_binding", "multiple_intent_contracts",
+    "missing_recipe_requirement", "missing_interface_port", "missing_mcu_requirement",
+    "missing_mcu_application_contract", "multiple_recipe_contracts",
+    "unsupported_recipe_endpoint", "unsupported_protected_variant",
+    "recipe_output_port_collision", "recipe_signal_in_power_nets",
+    "unavailable_recipe_gpio", "unsatisfied_pin_capability",
+    "conflicting_programming_contract", "conflicting_recipe_parameter",
+    "unrealizable_power_requirement", "architecture_unowned_power_support",
+    "invalid_lowerer_parameters", "missing_typed_inter_sheet_contract",
+})
 
 
 # --------------------------------------------------------------------------
@@ -111,11 +137,56 @@ def _classify_subcircuit_debug(payload: dict) -> str:
     return "leaf"
 
 
+def iter_stage_events(run: Path):
+    """(stage, event) for every events.jsonl line attributable to an LLM stage.
+
+    Events that name their own stage (retry / stage_done / stage_diagnostic /
+    work_unit_* / budget_refused) are attributed exactly. The streaming kinds
+    that do not (reasoning_delta, answer_delta, tool, tool_result) fall back to
+    the enclosing stage_start window. Yields nothing for a missing/unreadable
+    events.jsonl — a triage must never crash on the artifact it is diagnosing.
+    """
+    ev = run / "events.jsonl"
+    if not ev.is_file():
+        return
+    window = None
+    for line in ev.read_text(encoding="utf-8", errors="replace").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        kind = e.get("kind")
+        if kind == "stage_start":
+            window = e.get("stage")
+        elif kind == "stage_done":
+            # stage_done closes its own window; yield it, then clear.
+            stage = e.get("stage") or window
+            window = None
+            if stage:
+                yield stage, e
+            continue
+        stage = e.get("stage") or window
+        if stage:
+            yield stage, e
+
+
 def iter_subcircuit_debugs(exp: Path):
+    from kicraft.autoplacer.brain import pins
+
     for dbg in sorted(exp.glob("subcircuits/*/debug.json")):
         payload = _jdict(dbg)
-        if payload:
-            yield dbg, _classify_subcircuit_debug(payload), payload
+        if not payload:
+            continue
+        pinned_round = pins.is_pinned(exp, dbg.parent.name)
+        if pinned_round is not None:
+            # Triage must not report a later solve invocation merely because
+            # an old pin predated diagnostic custody.  Resolve the selected
+            # round in memory; pin/compose persists this same reconciliation.
+            payload = pins.pinned_debug_payload(dbg.parent, pinned_round, payload)
+        yield dbg, _classify_subcircuit_debug(payload), payload
 
 
 def parent_rounds(exp: Path) -> list[tuple[Path, dict]]:
@@ -193,16 +264,20 @@ def resolve_run(arg: str | None) -> tuple[Path | None, str]:
             con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
             try:
                 row = con.execute(
-                    "SELECT dir_path FROM projects WHERE upper(board_code)=upper(?)",
+                    "SELECT dir_path, user_id, id FROM projects WHERE upper(board_code)=upper(?)",
                     (arg,)).fetchone()
             finally:
                 con.close()
         except sqlite3.Error as exc:
             return None, f"accounts.db query failed: {exc}"
-        if not row or not row[0]:
+        if row is None:
             return None, f"no project row with board_code {arg} in {db}"
-        run = Path(row[0])
-        return (run, "board_code") if run.is_dir() else (None, f"dir_path {run} missing on disk")
+        # Workers create the workspace before terminal project metadata persists
+        # dir_path. Recover that existing directory without creating anything.
+        run = Path(row[0]) if row[0] else projects / str(row[1]) / str(row[2])
+        if run.is_dir():
+            return run, "board_code"
+        return None, f"project {arg} exists but workspace {run} is missing on disk"
     if arg:
         p = Path(arg)
         if p.is_dir():
@@ -278,8 +353,595 @@ def collect_build_meta(run: Path) -> dict | None:
     return meta if isinstance(meta, dict) else None
 
 
+# --------------------------------------------------------------------------
+# stages — the LLM design stages (the failure class before any board exists)
+# --------------------------------------------------------------------------
+
+# Events worth keeping per stage. Streaming kinds (reasoning_delta/answer_delta/
+# tool/tool_result) are dropped: a 15k-line run must not be held in memory to
+# answer "why did a stage not commit".
+_STAGE_EVENT_KINDS = frozenset({
+    "stage_start", "stage_done", "retry", "stage_diagnostic", "question",
+    "serialization_recovery", "candidate_decoded", "work_unit_plan",
+    "work_unit_attempt", "work_unit_done", "budget_refused",
+    "stage_usage",
+})
+
+# failure_kind families: the taxonomy the runtime already assigns. Only
+# ``invalid_schema`` is unreliable — see _CONTRACT_CODES.
+_PROVIDER_KINDS = frozenset({
+    "provider_error", "provider_rate_limited", "provider_upstream_5xx",
+    "provider_auth", "provider_request_rejected", "provider_response_format_rejected",
+    "provider_capability_rejected", "provider_unknown", "transport_timeout",
+    "transport_connection", "transport_stream_interrupted",
+})
+_SERIALIZATION_KINDS = frozenset({
+    "invalid_json", "truncated_json", "reasoning_loop", "collection_limit",
+})
+
+_WS_RE = re.compile(r"\s+")
+_GATE_PREFIX_RE = re.compile(r"^(\d+\.\d+)\s+(.*)$")
+_GATE_ID_RE = re.compile(r"^\d+\.\d+$")
+_BARE_INT_RE = re.compile(r"\b\d+\b")
+
+# Rejections that carry no gate id: the runtime's signature falls back to the
+# error text. Alias the fixed ones so the cross-run bucket names the situation
+# instead of quoting a generic message as if it were a gate.
+_SIG_ALIAS = {
+    "provider response did not satisfy the required JSON schema":
+        "(no gate id: a semantic contract rejected a schema-clean candidate — read the diagnostics)",
+    "the reply was schema-valid but a deterministic design contract refused it "
+    "(see the diagnostic)":
+        "(no gate id: a semantic contract refused a schema-clean candidate)",
+    "The generated circuit failed a design check.":
+        "(no gate id: a semantic contract refused a schema-clean candidate)",
+    "collection_limit": "(no gate id: provider collection limit hit before a commit)",
+    "truncated JSON at the output token limit": "(no gate id: truncated answer, no gate ran)",
+    "reasoning loop detected — retrying with reasoning disabled":
+        "(no gate id: reasoning loop, no gate ran)",
+    "reasoning loop detected (wall_stall) — retrying with reasoning disabled":
+        "(no gate id: reasoning wall-stall, no gate ran)",
+}
+
+
+def norm_stage_error(text) -> str:
+    """Collapse one commit-rejection error to a stable cross-run key: the gate
+    code is preserved (it names the contract), per-instance refdes/counts are
+    folded so one failure family counts as one row."""
+    t = _WS_RE.sub(" ", str(text)).strip()
+    m = _GATE_PREFIX_RE.match(t)
+    code, rest = (m.group(1), m.group(2)) if m else ("", t)
+    return f"{code} {_BARE_INT_RE.sub('<n>', norm_reason(rest))}".strip()[:140]
+
+
+def _rejection_signature(event: dict):
+    """The runtime's own rejection identity for one retry event.
+
+    Delegates to stage_runtime._commit_rejection_signature so "the same
+    rejection again" means here exactly what next_attempt() means when it
+    stops the stage — a second implementation would drift from the gate the
+    stage actually died on. Falls back to the normalized error text if the
+    runtime helper is unavailable.
+    """
+    out = {"errors": event.get("errors") or [], "offenders": event.get("offenders") or []}
+    try:
+        from kicraft.server.stage_runtime import _commit_rejection_signature
+        return _commit_rejection_signature(out)
+    except Exception:
+        return (tuple(norm_stage_error(e) for e in out["errors"]), ())
+
+
+def _event_diagnostic_codes(event: dict) -> list[str]:
+    """Every detector code a ``retry``/``stage_diagnostic`` event carries,
+    outer first. A diagnostic's ``evidence`` can itself hold diagnosis codes
+    (an outer ``multiple_recipe_contracts`` wrapping
+    ``unsupported_protected_variant``) — those name the leaf cause. So can its
+    typed ``findings``, which is where an aggregate row carries them now."""
+    d = event.get("diagnostic") if event.get("kind") == "retry" else event
+    d = d or {}
+    codes = [d["code"]] if d.get("code") else []
+    for it in d.get("evidence") or []:
+        if isinstance(it, dict) and it.get("code"):
+            codes.append(it["code"])
+    for row in d.get("findings") or []:
+        if isinstance(row, dict) and row.get("code"):
+            codes.append(row["code"])
+    return codes
+
+
+def collect_stage_diagnostics(events: list[dict]) -> list[dict]:
+    """Detector diagnostics a stage raised, keyed by outer code.
+
+    A diagnostic arrives as a ``stage_diagnostic`` event or on a ``retry``
+    (``diagnostic``); codes carried in its ``evidence`` are kept as sub-codes
+    so the report names the leaf cause without repeating the outer row.
+    """
+    rows: dict[str, dict] = {}
+    for e in events:
+        kind = e.get("kind")
+        if kind == "stage_diagnostic":
+            severity, message = e.get("severity"), e.get("message")
+        elif kind == "retry":
+            d = e.get("diagnostic") or {}
+            severity, message = None, d.get("message")
+        else:
+            continue
+        codes = _event_diagnostic_codes(e)
+        if not codes:
+            continue
+        code, nested = codes[0], codes[1:]
+        row = rows.setdefault(code, {"code": code, "count": 0, "severity": None,
+                                     "message": "", "sub_codes": []})
+        row["count"] += 1
+        row["severity"] = severity or row["severity"]
+        if message and not row["message"]:
+            row["message"] = _WS_RE.sub(" ", str(message))[:280]
+        for c in nested:
+            if c not in row["sub_codes"]:
+                row["sub_codes"].append(c)
+    return list(rows.values())
+
+
+def _stage_attempt_budget(stage: str) -> int | None:
+    """The stage's provider-call budget **floor** (max_retries + 1).
+
+    NOT the effective ceiling on the schema/contract path: that path spends one
+    slot on a dedicated `serialization` recovery and one on the one-shot
+    `clean_slate` escape, and a rejected clean-slate ends the stage with a slot
+    still unspent (verified: an architecture stage makes 3 calls with a nominal
+    budget of 4). Read the attempt ladder for what actually happened.
+    """
+    try:
+        from kicraft.server.stage_runtime import _STAGE_MIN_RETRIES
+        return max(2, _STAGE_MIN_RETRIES.get(stage, 0)) + 1
+    except Exception:
+        return None
+
+
+def rejection_label(sig) -> str:
+    """Human label for a rejection identity: the gate ids when the runtime
+    found them, else the aliased/normalized error text."""
+    gates = sig[0] or ()
+    if not gates:
+        return "(no signature)"
+    if not any(_GATE_ID_RE.match(g) for g in gates):
+        return " + ".join(_SIG_ALIAS.get(g, norm_stage_error(g)) for g in gates)
+    return " + ".join(gates)
+
+
+def collect_stage_rejections(events: list[dict]) -> list[dict]:
+    """Group a stage's retry events by gate identity **and detector codes**.
+
+    The gate identity is the runtime's own rejection identity
+    (``_commit_rejection_signature``): the 9.x gate ids, or the normalized error
+    text when the rejection carries no gate id. The detector codes the event
+    carries join the group key, because a contract rejection repeats the same
+    schema-clean wrapper text on every rung while the *diagnostic* moves
+    (``declared_signal_port_tied`` on one attempt, ``unsupported_lowerer_contract``
+    on the next). Grouping on the wrapper alone hid exactly that movement: live
+    runs 904/905/907 printed "5 DISTINCT diagnostics under ONE signature", which
+    cannot tell convergence from ping-pong. Each row is now one attempt-level
+    situation, and its ``count`` is how often that situation repeated.
+    """
+    groups: dict[str, dict] = {}
+    order: list[str] = []
+    for e in events:
+        if e.get("kind") != "retry":
+            continue
+        gates = _rejection_signature(e)[0] or ("(no gate id)",)
+        # A code can repeat within one attempt (usb_dm and usb_dp are two
+        # `unbound_required_port` rows); the per-code counts live in the
+        # diagnostics section, so the signature keys on the code set.
+        codes = list(dict.fromkeys(_event_diagnostic_codes(e)))
+        key = " + ".join([*gates, *codes])
+        if key not in groups:
+            order.append(key)
+            groups[key] = {
+                "gate": key,
+                "label": " + ".join([rejection_label((gates, ())), *codes]),
+                "count": 0,
+                "offenders": [],
+                "codes": list(codes),
+                "example": norm_stage_error((e.get("errors") or [""])[0]),
+            }
+        g = groups[key]
+        g["count"] += 1
+        for o in (e.get("offenders") or []):
+            s = _WS_RE.sub(" ", str(o))[:220]
+            if s not in g["offenders"] and len(g["offenders"]) < 3:
+                g["offenders"].append(s)
+    return [groups[key] for key in order]
+
+
+def collect_stage_units(events: list[dict]) -> list[dict]:
+    """Work-unit attempts (bom/wiring run per-unit): outcome + exact error.
+
+    For a unit stage the stage-level `error` is a summary; the actionable
+    evidence is the failing unit's validation error
+    (`work unit bom-s001 invalid: missing-requirement-implementation=['db9_can']`),
+    which only the ``work_unit_attempt`` events carry.
+    """
+    units: dict[str, dict] = {}
+    order: list[str] = []
+    for e in events:
+        if e.get("kind") != "work_unit_attempt":
+            continue
+        uid = str(e.get("unit_id") or "?")
+        if uid not in units:
+            order.append(uid)
+            units[uid] = {"unit_id": uid, "sheet": e.get("unit_sheet"),
+                          "attempts": 0, "outcomes": {}, "errors": []}
+        u = units[uid]
+        u["attempts"] += 1
+        outcome = str(e.get("outcome") or "?")
+        u["outcomes"][outcome] = u["outcomes"].get(outcome, 0) + 1
+        err = e.get("schema_error") or e.get("failure_detail")
+        s = _WS_RE.sub(" ", str(err))[:300] if err else ""
+        if s and s not in u["errors"] and len(u["errors"]) < 3:
+            u["errors"].append(s)
+    for u in units.values():
+        u["ok"] = set(u["outcomes"]) <= {"candidate"}
+    return [units[k] for k in order]
+
+
+def norm_unit_error(text) -> str:
+    """Collapse a work-unit validation error to a stable cross-run key: the
+    unit id and the argued values are per-instance, the failing check is not.
+    Only the FIRST failing check is kept — the full text is per-run evidence."""
+    t = _WS_RE.sub(" ", str(text)).strip()
+    t = re.sub(r"\bwork unit \S+ invalid:", "work unit <id> invalid:", t)
+    if "=" in t:
+        t = t.split("=", 1)[0] + "=…"
+    return norm_reason(t)[:140]
+
+
+def _budget_note(row: dict) -> str | None:
+    """How to read attempts against the provider-call budget for THIS path.
+
+    Three different stop rules share one counter, so a bare
+    ``attempts == budget`` is not a diagnosis:
+
+    - a rejected **clean-slate** escape is terminal by policy, with a slot still
+      unspent (the schema/contract path),
+    - the **commit** path stops early on a repeated rejection signature,
+    - a **unit** stage stops in the per-unit repair loop, where the attempt
+      count is incidental.
+
+    Keyed on the failure KIND, not the family: a family is a diagnosis bucket and
+    a `commit_rejected` run diagnosed with a recipe code must still get the
+    commit path's reading.
+    """
+    if row.get("terminal_by_policy"):
+        return ("** terminal BY POLICY: the last attempt was the one-shot clean-slate "
+                "escape and it was rejected — on this path that ends the stage "
+                "unconditionally, with no signature comparison (unlike the commit path), "
+                f"leaving a slot of its {row.get('attempt_budget_floor')}-call budget "
+                "unspent. The stage needed more CORRECTION rounds than the ladder gives, "
+                "not more budget. Compare the diagnostics per rung to see whether it was "
+                "converging (fewer defects) or repeating the same one. **")
+    if not row.get("budget_spent"):
+        return None
+    head = (f"attempts ({row['attempts']}) == the provider-call budget "
+            f"({row['attempt_budget_floor']})")
+    kind = row.get("failure_kind")
+    if kind in _SERIALIZATION_KINDS or kind in ("invalid_schema", "contract_rejected"):
+        return (f"** {head} and this path has NO stall rule: the stage gave out on "
+                "BREADTH. Fix what the diagnostics name — more attempts only re-spend "
+                "the budget. **")
+    if kind == "commit_rejected":
+        return (f"** {head}: every attempt produced a DIFFERENT rejection (no repeated "
+                "signature), so it died on breadth with the gates still moving. **")
+    if row.get("units"):
+        return (f"** {head}, but a unit stage stops in the per-unit repair loop "
+                f"({row.get('rounds')} aggregate round(s)) — read the FAILING UNIT's "
+                "error, not the budget. **")
+    return f"** {head}. **"
+
+
+def _stage_family(failure_kind: str | None, codes: list[str]) -> str:
+    """Coarse classification of a terminal stage failure."""
+    if failure_kind in _PROVIDER_KINDS:
+        return "provider"
+    if failure_kind == "budget_refused":
+        return "budget"
+    if failure_kind == "stage_prep_failed":
+        return "stage-prep"
+    if failure_kind == "commit_process_failed":
+        return "commit-process"
+    if failure_kind in ("unit_repair_exhausted", "repeated_unit_defect",
+                        "unit_ownership_conflict"):
+        return "unit-repair"
+    if failure_kind in ("stage_contract_failed", "architecture_reconciliation_required"):
+        return "stage-contract"
+    # `contract_rejected` is the honest label; a pre-2026-09-14 run carries the
+    # same event under `invalid_schema`, and only the diagnostic code tells the
+    # two apart. Both are here so old and new artifacts classify identically.
+    if failure_kind == "contract_rejected" or (codes and set(codes) & _CONTRACT_CODES):
+        return "contract/recipe"
+    if failure_kind in _SERIALIZATION_KINDS:
+        return "serialization"
+    if failure_kind in ("invalid_schema", "invalid_json"):
+        return "schema-output"
+    if failure_kind == "commit_rejected":
+        return "gate-rejection"
+    return failure_kind or "unknown"
+
+
+def collect_stage_ladder(events: list[dict], attempts: int | None) -> dict:
+    """Reconstruct a stage's correction ladder.
+
+    A failed attempt is retried down a fixed ladder: a plain correction
+    (`normal`), then ONE dedicated tool-free `serialization` call, then ONE
+    `clean_slate` escape that re-emits the slot from the binding state. A
+    rejected clean-slate escape ends the stage **by policy** — the nominal
+    provider-call budget still has a slot left that is never spendable, so
+    neither "out of budget" nor "more attempts would fix it" is true.
+
+    Two signals, because the serialization rung does not emit a `retry`:
+    `retry.call_mode` (normal|clean_slate, from 2026-09-13) and the
+    `serialization_recovery` events. On older artifacts the rung names are
+    deduced from the call counts, and only when that deduction is sound — a
+    failed serialization is always followed by the one-shot clean-slate escape —
+    so the result reports `inferred: True` instead of inventing modes.
+    """
+    rungs: list[dict] = []
+    for e in events:
+        kind = e.get("kind")
+        if kind == "retry" and e.get("call_mode"):
+            rungs.append({"mode": str(e["call_mode"]), "failure_kind": e.get("failure_kind")})
+        elif kind == "serialization_recovery":
+            rungs.append({"mode": "serialization", "failure_kind": e.get("failure_kind")})
+    has_modes = any(e.get("kind") == "retry" and e.get("call_mode") for e in events)
+    inferred = False
+    if not has_modes:
+        retries = [e for e in events if e.get("kind") == "retry"]
+        serializations = [e for e in events if e.get("kind") == "serialization_recovery"]
+        if retries or serializations:
+            inferred = True
+            rungs = []
+            if retries:
+                # The first rung is a plain correction; the mode of any further
+                # `retry` is not recorded, so only the certain rungs are named.
+                rungs.append({"mode": "normal", "failure_kind": retries[0].get("failure_kind")})
+            rungs += [{"mode": "serialization", "failure_kind": e.get("failure_kind")}
+                      for e in serializations]
+            if serializations and attempts and attempts > len(rungs):
+                rungs.append({"mode": "clean_slate",
+                              "failure_kind": retries[-1].get("failure_kind") if retries else None})
+    return {
+        "rungs": rungs,
+        "serialization_calls": sum(
+            1 for e in events if e.get("kind") == "serialization_recovery"),
+        # The last attempt was the one-shot clean-slate escape and it failed.
+        "clean_slate_rejected": bool(rungs and rungs[-1]["mode"] == "clean_slate"),
+        "inferred": inferred,
+    }
+
+
+def _current_stage_trace(stat: dict, events: list[dict]) -> tuple[dict, list[dict]]:
+    """Use terminal state, or the last metered drive's parked outcome."""
+    final = next(
+        (e for e in reversed(events) if e.get("kind") in {"stage_done", "stage_usage"}), {}
+    )
+    drive_id = stat.get("stage_drive_id")
+    if final.get("stage_drive_id") and (
+        not drive_id or (
+            final["stage_drive_id"] != drive_id
+            and final.get("kind") == "stage_usage"
+            and stat.get("execution_source") != "manual"
+        )
+    ):
+        stat = final
+        drive_id = final["stage_drive_id"]
+    if drive_id:
+        events = [e for e in events if e.get("stage_drive_id") == drive_id]
+    return stat, events
+
+
+def _stage_usage_text(row: dict) -> str:
+    if row.get("drafts") is None:
+        return f"legacy attempts={row['attempts']}" if row.get("attempts") is not None else "usage unknown"
+    return (f"{row['execution_source']} drafts={row['drafts']} repairs={row['repair_attempts']} "
+            f"audits={row['audit_calls']} reconciliations={row['reconciliation_calls']}")
+
+
+def collect_stages(run: Path) -> dict:
+    """The LLM design stages: what committed, what failed, and why.
+
+    ``state.json:stage_status`` is authoritative for the FINAL per-stage status
+    (last attempt wins, so a stage that failed and was later re-run reads ok);
+    events.jsonl supplies the attempt-level detail. Older runs' ``stage_done``
+    events dropped ``failure_kind`` entirely — hence the state-first read.
+    """
+    st = _jdict(state_path(run))
+    status = st.get("stage_status")
+    status = status if isinstance(status, dict) else {}
+    per: dict[str, list[dict]] = {}
+    for stage, e in iter_stage_events(run):
+        if e.get("kind") in _STAGE_EVENT_KINDS:
+            per.setdefault(str(stage), []).append(e)
+
+    rows: list[dict] = []
+    interrupted: list[str] = []
+    for stage in list(_STAGES) + [s for s in per if s not in _STAGES]:
+        stat, events = _current_stage_trace(status.get(stage) or {}, per.get(stage) or [])
+        dones = [e for e in events if e.get("kind") == "stage_done"]
+        if any(e.get("kind") == "stage_start" for e in events) and not any(
+            e.get("kind") in {"stage_done", "stage_usage"} for e in events
+        ):
+            interrupted.append(stage)
+        if not events and not stat:
+            continue
+        ok = stat.get("ok")
+        if ok is None and dones:
+            ok = dones[-1].get("ok")
+        failure_kind = stat.get("failure_kind") or next(
+            (d.get("failure_kind") for d in reversed(dones) if d.get("failure_kind")), None)
+        error = stat.get("error") or next(
+            (d.get("error") for d in reversed(dones) if d.get("error")), None)
+        diagnostics = collect_stage_diagnostics(events)
+        rejections = collect_stage_rejections(events)
+        codes = [d["code"] for d in diagnostics] + [
+            c for d in diagnostics for c in d["sub_codes"]]
+        attempt_kinds = collections.Counter(
+            e["failure_kind"] for e in events
+            if e.get("kind") == "retry" and e.get("failure_kind"))
+        metered = stat.get("stage_drive_id") is not None
+        attempts = None if metered else stat.get("attempts") or (len(rejections) or None)
+        budget = None if metered else _stage_attempt_budget(stage)
+        ladder = collect_stage_ladder(events, attempts)
+        rows.append({
+            "stage": stage,
+            "ok": ok,
+            "attempts": attempts,
+            **{field: stat.get(field) for field in STAGE_METRIC_FIELDS},
+            # A floor, not the effective ceiling: the ladder below decides.
+            "attempt_budget_floor": budget,
+            "budget_spent": bool(attempts and budget and attempts >= budget),
+            "ladder": ladder,
+            "terminal_by_policy": bool(not metered and ok is False and ladder["clean_slate_rejected"]),
+            "rounds": stat.get("rounds"),
+            "tool_calls": stat.get("tool_calls"),
+            "cost_usd": stat.get("cost_usd"),
+            "wall_s": stat.get("wall_s"),
+            "failure_kind": failure_kind,
+            "error": error,
+            "provider_ok": stat.get("provider_ok"),
+            "schema_ok": stat.get("schema_ok"),
+            "repair_adopted": stat.get("repair_adopted"),
+            "diagnostics": diagnostics,
+            "rejections": rejections,
+            "units": collect_stage_units(events),
+            "attempt_failure_kinds": dict(attempt_kinds),
+            "family": _stage_family(failure_kind, codes),
+            # The candidate was schema-clean and a semantic/recipe contract
+            # refused it. `contract_rejected` says so directly; a run from before
+            # that label existed reports `invalid_schema` and only the attached
+            # diagnostic code reveals the same thing.
+            "contract_rejection": bool(
+                _stage_family(failure_kind, codes) == "contract/recipe"),
+            "legacy_schema_label": bool(
+                failure_kind in ("invalid_schema", "invalid_json") and codes),
+        })
+
+    terminal = next((r for r in rows if r["stage"] in _STAGES and r["ok"] is False), None)
+    if terminal is None and interrupted:
+        terminal = next((r for r in rows if r["stage"] == interrupted[0]), None)
+    done = [s for s in _STAGES if (status.get(s) or {}).get("ok") is True]
+    return {
+        "present": bool(rows),
+        "stages": rows,
+        "terminal_stage": terminal["stage"] if terminal else None,
+        "terminal_failure_kind": terminal["failure_kind"] if terminal else None,
+        "terminal_family": terminal["family"] if terminal else None,
+        "completed_through": done[-1] if done else None,
+        "interrupted": interrupted,
+        "all_committed": all((status.get(s) or {}).get("ok") is True for s in _STAGES),
+    }
+
+
+def print_stages(d: dict) -> None:
+    print(f"=== LLM stages: {d['run']} ===")
+    if not d["stages"]:
+        print("no stage events and no stage_status — the pipeline never started")
+        return
+    print(f"committed through: {d['completed_through'] or '(none)'}    "
+          f"terminal stage: {d['terminal_stage'] or '(none — all five committed)'}")
+    if d["interrupted"]:
+        print(f"INTERRUPTED (stage_start with no stage_done — the process died): "
+              f"{d['interrupted']}")
+    for s in d["stages"]:
+        mark = "ok  " if s["ok"] else ("FAIL" if s["ok"] is False else "?   ")
+        cost = f"${s['cost_usd']:.6f}" if s["cost_usd"] is not None else "unknown"
+        budget = f" budget>={s['attempt_budget_floor']}" if s["attempt_budget_floor"] else ""
+        print(f"\n{mark} {s['stage']:16s} {_stage_usage_text(s)}{budget} rounds={s['rounds']} "
+              f"cost={cost} wall={s['wall_s']}s")
+        if s["drafts"] is not None:
+            print(f"     first_draft_accepted={s['first_draft_accepted']} "
+                  f"reader_contract_clean={s['reader_contract_clean']}")
+            if s["uncertain_exposure_usd"]:
+                print(f"     uncertain exposure=${s['uncertain_exposure_usd']:.6f}")
+        if s["ok"]:
+            continue
+        print(f"     failure_kind={s['failure_kind']!r} family={s['family']} "
+              f"provider_ok={s['provider_ok']} schema_ok={s['schema_ok']}")
+        if s["error"]:
+            print(f"     error: {_WS_RE.sub(' ', str(s['error']))[:300]}")
+        if s["attempt_failure_kinds"]:
+            print(f"     attempt kinds: {json.dumps(s['attempt_failure_kinds'])}")
+        if s["ladder"]["rungs"]:
+            chain = " -> ".join(
+                f"{i + 1} {r['mode']}" + (f"({r['failure_kind']})" if r["failure_kind"] else "")
+                for i, r in enumerate(s["ladder"]["rungs"]))
+            print(f"     attempt ladder: {chain}"
+                  + ("   [rungs inferred — pre-2026-09-13 artifact]"
+                     if s["ladder"]["inferred"] else ""))
+        if s["contract_rejection"]:
+            print("     ** NOT a malformed-JSON failure: the provider produced schema-clean\n"
+                  "        output that a semantic/recipe contract rejected."
+                  + ("  This run predates the `contract_rejected` label, so the\n"
+                     "        `invalid_schema` wrapper is the only thing naming it. **"
+                     if s["legacy_schema_label"] else " **"))
+        if _budget_note(s):
+            print(f"     {_budget_note(s)}")
+        if s["units"]:
+            failing = [u for u in s["units"] if not u["ok"]]
+            print(f"     work units: {len(s['units'])} ({len(failing)} failing)")
+            for u in failing or s["units"]:
+                print(f"       {u['unit_id']} [{u['sheet']}] attempts={u['attempts']} "
+                      f"outcomes={json.dumps(u['outcomes'])}")
+                for err in u["errors"]:
+                    print(f"         {err}")
+        if s["diagnostics"]:
+            print("     diagnostics:")
+            for dd in s["diagnostics"]:
+                sev = f" [{dd['severity']}]" if dd["severity"] else ""
+                print(f"       {dd['code']} x{dd['count']}{sev}")
+                for c in dd["sub_codes"]:
+                    print(f"         └ {c}")
+                if dd["message"]:
+                    print(f"         {dd['message']}")
+        if s["rejections"]:
+            print("     rejection signatures (gate identity = the runtime's own "
+                  "_commit_rejection_signature + the detector codes):")
+            for r in s["rejections"]:
+                print(f"       {r['label']} x{r['count']}")
+                print(f"         {r['example']}")
+                for o in r["offenders"]:
+                    print(f"         - {o}")
+
+
+def cmd_stages(args) -> int:
+    run, note = resolve_run(args.target)
+    if run is None:
+        print(f"ERROR: {note}", file=sys.stderr)
+        return 2
+    data = collect_stages(run)
+    data["run"] = str(run)
+    if args.json:
+        print(json.dumps(data, indent=2, default=str))
+    else:
+        print_stages(data)
+    return 0
+
+
 def collect_erc(run: Path) -> dict:
-    rpt = next(run.rglob("*_erc.rpt"), None)
+    check = _jdict(next(run.rglob("synthesis_check.json"), None))
+    erc = next(
+        (row for row in (check.get("checks") or [])
+         if isinstance(row, dict) and row.get("name") == "9.12 ERC"),
+        None,
+    )
+    if erc is not None and "report_path" in erc:
+        # The producer records the unique report for this invocation, or null
+        # when none was produced. Never substitute a stale canonical report.
+        name = erc["report_path"]
+        if not isinstance(name, str) or not name or Path(name).name != name:
+            return {"present": False}
+        rpt = next((p for p in run.rglob("*_erc.rpt") if p.name == name), None)
+    else:
+        # Legacy synthesis checks did not carry report provenance.
+        rpt = next(run.rglob("*_erc.rpt"), None)
     if rpt is None:
         return {"present": False}
     d = _jdict(rpt)
@@ -322,6 +984,7 @@ def collect_leaves(exp: Path) -> list[dict]:
         failed_gates = [g for g, r in gates.items()
                         if isinstance(r, dict) and r.get("passed") is False]
         nu = gates.get("no_unconnected") or {}
+        drc = la_raw.get("drc")
         name = ((ex.get("solve_summary") or {}).get("sheet_name")
                 or (payload.get("metadata") or {}).get("sheet_name")
                 or dbg.parent.name)
@@ -341,7 +1004,11 @@ def collect_leaves(exp: Path) -> list[dict]:
                 "ignored_interface": nu.get("ignored_interface_nets"),
                 "ignored_poured": nu.get("ignored_poured_nets"),
             } if nu else None,
-            "signal_repair": la_raw.get("signal_unconnected_repair"),
+            "raw_drc": {
+                "unconnected": drc.get("unconnected"),
+                "unconnected_nets": drc.get("unconnected_nets"),
+            } if isinstance(drc, dict) else None,
+            "unconnected_repair": la_raw.get("unconnected_repair"),
             "placement": {
                 "median_pin_mm": pdiag.get("median_pin_mm"),
                 "max_pin_mm": pdiag.get("max_pin_mm"),
@@ -426,7 +1093,7 @@ def collect_parent(exp: Path) -> dict:
             "drc_flags": {k: drc.get(k) for k in
                           ("timed_out", "missing_cli", "skipped_routing") if drc.get(k)},
             "repairs": {k: rv.get(k) for k in (
-                "post_route_repairs", "signal_unconnected_repair",
+                "post_route_repairs", "unconnected_repair",
                 "illegal_geometry_repair") if rv.get(k) is not None},
         }
     return out
@@ -450,7 +1117,7 @@ def collect_promotion(run: Path) -> dict:
     }
 
 
-def _run_family(exp, parent, promotion, pipeline) -> str:
+def _run_family(exp, parent, promotion, pipeline, stages) -> str:
     """Best-effort build outcome. Precedence: the build's own verdict
     (build_done / the [build] verify line) over per-round artifacts — a round
     can end dirty and still be healed/superseded before the promote verify."""
@@ -462,8 +1129,16 @@ def _run_family(exp, parent, promotion, pipeline) -> str:
                    if isinstance(t, str) and "verify:" in t), None)
     if bd.get("ok") is True:
         return "fab-ready (build_done ok)" + (f" — {verify.strip()}" if verify else "")
+    # An uncommitted LLM stage means the build never started: report the stage,
+    # never the rc<=5 schematic family (there is no schematic to investigate).
+    if stages.get("terminal_stage"):
+        kind = stages.get("terminal_failure_kind") or "?"
+        return (f"LLM STAGE FAILURE at {stages['terminal_stage']} "
+                f"(failure_kind={kind}, family={stages.get('terminal_family')}) — the build "
+                "never ran: triage stages / §1b")
     if exp is None:
-        return "no .experiments -> build never reached layout (rc<=5 family): investigate the schematic"
+        return "no layout evidence or terminal build verdict recorded"
+
     rv = (parent.get("routed_validation") or {}) if parent.get("present") else {}
     kind = (promotion.get("provenance") or {}).get("source_kind")
     if promotion.get("routed_board") or kind == "routed":
@@ -477,9 +1152,11 @@ def _run_family(exp, parent, promotion, pipeline) -> str:
 def collect_run(run: Path) -> dict:
     exp = experiments_dir(run)
     pipeline = collect_pipeline(run)
+    stages = collect_stages(run)
     data = {
         "run": str(run),
         "pipeline": pipeline,
+        "stages": stages,
         "build_meta": collect_build_meta(run),
         "synthesis_check": _jdict(next(run.rglob("synthesis_check.json"), None)) or None,
         "erc": collect_erc(run),
@@ -487,7 +1164,7 @@ def collect_run(run: Path) -> dict:
         "parent": collect_parent(exp) if exp else {"present": False},
         "promotion": collect_promotion(run),
     }
-    data["verdict"] = _run_family(exp, data["parent"], data["promotion"], pipeline)
+    data["verdict"] = _run_family(exp, data["parent"], data["promotion"], pipeline, stages)
     return data
 
 
@@ -502,6 +1179,32 @@ def print_run(d: dict) -> None:
             print("   build_log:", t)
     else:
         print("no events.jsonl (run may not have started the pipeline)")
+    stg = d.get("stages") or {}
+    if stg.get("terminal_stage"):
+        term = next((s for s in stg["stages"] if s["stage"] == stg["terminal_stage"]), {})
+        print(f"\nLLM STAGE FAILURE: {stg['terminal_stage']} "
+              f"(failure_kind={stg.get('terminal_failure_kind')!r}, "
+              f"family={stg.get('terminal_family')}) — build never ran")
+        print(f"  committed through: {stg.get('completed_through') or '(none)'}")
+        for dd in term.get("diagnostics") or []:
+            print(f"  diagnostic {dd['code']} x{dd['count']}"
+                  + (f" [{dd['severity']}]" if dd["severity"] else "")
+                  + (f"  └ {', '.join(dd['sub_codes'])}" if dd["sub_codes"] else ""))
+        for r in (term.get("rejections") or [])[:4]:
+            print(f"  rejection {r['label']} x{r['count']}: {r['example']}")
+        for u in [u for u in (term.get("units") or []) if not u["ok"]][:3]:
+            print(f"  failing unit {u['unit_id']} [{u['sheet']}] "
+                  f"attempts={u['attempts']}")
+            for err in u["errors"][:1]:
+                print(f"    {err}")
+        if term.get("contract_rejection"):
+            print("  ** NOT malformed JSON: a semantic/recipe contract rejected a "
+                  "schema-clean candidate"
+                  + (" (this run predates the `contract_rejected` label) **"
+                     if term.get("legacy_schema_label") else " **"))
+        if _budget_note(term):
+            print(f"  {_budget_note(term)}")
+        print("  full trace: python -m kicraft.cli.triage stages <run>   (skill §1b)")
     if d["build_meta"]:
         bm = d["build_meta"]
         print(f"code: sha={bm.get('git_sha')} branch={bm.get('git_branch')} "
@@ -520,7 +1223,11 @@ def print_run(d: dict) -> None:
                       if it["x_mm"] is not None else "")
                 print(f"       - {it['description']}{xy}")
     else:
-        print("\nNo ERC report — synthesis likely crashed before ERC ran.")
+        if stg.get("terminal_stage"):
+            print("\nNo ERC report — expected: the build never ran (an LLM stage did "
+                  "not commit).")
+        else:
+            print("\nNo ERC report — synthesis likely crashed before ERC ran.")
 
     if d["leaves"]:
         print("\nLEAVES:")
@@ -532,11 +1239,16 @@ def print_run(d: dict) -> None:
             print(f"  [{lf['name']}] accepted={lf['accepted']} "
                   f"reject={lf['rejection_reasons']} failed_gates={lf['failed_gates'] or '-'}")
             nu = lf["unconnected"]
-            if nu and nu["total"]:
-                print(f"      unconnected: total={nu['total']} signal={nu['signal']} "
+            if nu and nu["total"] is not None:
+                print(f"      gate unconnected: total={nu['total']} signal={nu['signal']} "
                       f"interface(compose-owned)={nu['ignored_interface']} "
                       f"poured={nu['ignored_poured']}")
-                print("      router residue — may close on another seed")
+                if nu["total"]:
+                    print("      router residue — may close on another seed")
+            raw = lf.get("raw_drc")
+            if raw is not None:
+                print(f"      raw DRC: unconnected={raw['unconnected']} "
+                      f"nets={raw['unconnected_nets']}")
             if lf["placement"]:
                 p = lf["placement"]
                 print(f"      placement: median_pin={p['median_pin_mm']}mm "
@@ -634,6 +1346,7 @@ _LIB_FLAG_BUCKETS = {"home-fetched": "home_fetched", "missing-lib": "missing_lib
 
 def collect_scan(roots: list[Path]) -> dict:
     run_dirs: set[Path] = set()
+    pipeline_runs: set[Path] = set()
     for root in roots:
         if not root.is_dir():
             continue
@@ -642,7 +1355,12 @@ def collect_scan(roots: list[Path]) -> dict:
         # runs that died before layout still have an ERC report
         for erc in root.rglob("*_erc.rpt"):
             run_dirs.add(erc.parent.parent.parent)
+        # and runs that died before ERC (an uncommitted LLM stage) have only
+        # their event stream + state — the dominant failure class
+        for ev in root.rglob("events.jsonl"):
+            pipeline_runs.add(ev.parent)
     runs = sorted(run_dirs)
+    stage_runs = sorted(pipeline_runs | run_dirs)
     tier = collections.Counter()
     when: dict[str, str] = {}
     sha: dict[str, str] = {}
@@ -650,6 +1368,8 @@ def collect_scan(roots: list[Path]) -> dict:
                ("erc_types", "reject", "drc", "fp_refs", "nets_cross_leaf",
                 "nets_leaf_internal", "nets_unclassified", "leaf_reasons",
                 "home_fetched", "missing_libs")}
+    stage_buckets = {k: collections.defaultdict(set) for k in
+                     ("stage_kinds", "stage_diag", "stage_sigs")}
     for run in runs:
         tag = f"{run.parent.name}/{run.name}"
         try:
@@ -675,6 +1395,7 @@ def collect_scan(roots: list[Path]) -> dict:
         if exp is None:
             tier["no layout (rc<=5 family: synth/ERC)"] += 1
             continue
+
         rounds = parent_rounds(exp)
         _pp, st, _how = pick_parent_round(rounds)
         rv = st.get("routed_validation") or {}
@@ -709,6 +1430,39 @@ def collect_scan(roots: list[Path]) -> dict:
                 continue
             for r in lf.get("round_reasons") or []:
                 buckets["leaf_reasons"][norm_reason(r)].add(tag)
+    # LLM-stage failures: every run with an event stream, INCLUDING the runs
+    # that died before any board or ERC report existed (the layout scan above
+    # cannot see them at all — they are absent from run_dirs by construction).
+    stage_fail_runs = 0
+    for run in stage_runs:
+        tag = f"{run.parent.name}/{run.name}"
+        if tag not in when:
+            try:
+                when[tag] = _dt.date.fromtimestamp(run.stat().st_mtime).isoformat()
+            except OSError:
+                when[tag] = "?"
+            meta = collect_build_meta(run)
+            if meta and meta.get("git_sha"):
+                sha[tag] = str(meta["git_sha"])[:9]
+        stages = collect_stages(run)
+        if not stages.get("terminal_stage"):
+            continue
+        stage_fail_runs += 1
+        st_name = stages["terminal_stage"]
+        stage_buckets["stage_kinds"][
+            f"{st_name}: {stages.get('terminal_failure_kind') or '?'}"].add(tag)
+        term = next((s for s in stages["stages"] if s["stage"] == st_name), {})
+        for dd in term.get("diagnostics") or []:
+            stage_buckets["stage_diag"][f"{st_name}: {dd['code']}"].add(tag)
+        for r in term.get("rejections") or []:
+            if r["gate"] == "(no gate id)":
+                continue
+            stage_buckets["stage_sigs"][f"{st_name}: {r['label']}"].add(tag)
+        for u in term.get("units") or []:
+            if u["ok"]:
+                continue
+            for err in u["errors"][:1]:
+                stage_buckets["stage_sigs"][f"{st_name}: {norm_unit_error(err)}"].add(tag)
     # Rank the library-coverage buckets by #designs, ties by most-recent
     # run, so the printed worklist leads with the most repeated / current
     # gaps (show() re-sorts by count and keeps this order for ties).
@@ -721,7 +1475,10 @@ def collect_scan(roots: list[Path]) -> dict:
         buckets[key] = {k: v for k, v in
                         sorted(ranked, key=lambda kv: -len(kv[1]))}
     return {"run_count": len(runs), "tiers": dict(tier), "when": when, "sha": sha,
-            **{k: {kk: sorted(vv) for kk, vv in v.items()} for k, v in buckets.items()}}
+            "pipeline_run_count": len(stage_runs),
+            "stage_fail_run_count": stage_fail_runs,
+            **{k: {kk: sorted(vv) for kk, vv in v.items()} for k, v in buckets.items()},
+            **{k: {kk: sorted(vv) for kk, vv in v.items()} for k, v in stage_buckets.items()}}
 
 
 def print_scan(d: dict) -> None:
@@ -741,6 +1498,17 @@ def print_scan(d: dict) -> None:
             extra = f"  sha={','.join(shas)}" if shas else ""
             print(f"  {k}: {n}  latest={latest}{extra}  e.g. {eg}")
 
+    print(f"\n--- LLM design stages: {d['stage_fail_run_count']} of "
+          f"{d['pipeline_run_count']} runs with an event stream ended on an uncommitted "
+          "stage (the runs above cannot show these) ---")
+    show("terminal stage : failure_kind (state.json is authoritative; older runs' "
+         "stage_done drops it)", d["stage_kinds"])
+    show("terminal stage : diagnostic code (the ACTIONABLE taxonomy — a recipe/file "
+         "contract the architecture could not satisfy)", d["stage_diag"])
+    show("terminal stage : gate ids that rejected the last candidate (a gate id "
+         "recurring across designs = prompt/contract gap, not model noise)",
+         d["stage_sigs"])
+    print("\n--- board + schematic gates ---")
     show("ERC error types (>1 design = systematic synthesis-code bug)", d["erc_types"])
     show("parent rejection reasons", d["reject"])
     show("parent DRC error types", d["drc"])
@@ -839,12 +1607,10 @@ def _mpn_related(a: str, b: str) -> bool:
 
 
 def _cnum_of(part: dict) -> str | None:
-    for s in (part.get("symbol") or "", part.get("footprint") or ""):
-        m = re.search(r"(?<![A-Za-z0-9])C\d{4,}", s)
-        if m:
-            return m.group(0)
-    m = re.search(r"\bC\d{4,}\b", part.get("sourcing_note") or "")
-    return m.group(0) if m else None
+    """Audit the selected procurement code, never a mechanical-library name."""
+    from kicraft.design.synthesis.fab_export import extract_lcsc_pin
+
+    return extract_lcsc_pin(part.get("sourcing_note") or "")
 
 
 def collect_bom_realness(run: Path) -> dict:
@@ -859,6 +1625,40 @@ def collect_bom_realness(run: Path) -> dict:
     catalog = jlcparts.available()
     out: dict = {"catalog_present": catalog,
                  "catalog_age_days": jlcparts.dump_age_days() if catalog else None}
+    manifest_by_name = {}
+    lib_loaded = False
+    sd = stem_dir(run)
+    try:
+        from kicraft.design.library import _load_library_parts
+        # project tier resolves under <stem_dir>/.kicraft/parts — pass the
+        # SYNTHESIZED PROJECT dir, not the run dir
+        active, _broken = _load_library_parts(sd)
+        manifest_by_name = {pm.manifest.name: pm.manifest for pm in active}
+        lib_loaded = True
+    except Exception as exc:  # library optional for triage
+        out["library_note"] = f"parts-library manifests unavailable: {exc}"
+    manifests_by_lcsc = collections.defaultdict(list)
+    for man in manifest_by_name.values():
+        cid = str((man.sourcing or {}).get("lcsc") or "").strip().upper()
+        if cid:
+            manifests_by_lcsc[cid].append(man)
+    verified_distributors = {}
+
+    def distributor_manifest(cid, *, owner=None, part_mpn=None):
+        from kicraft.design.cli_app import _retail_manifest_identity_verified
+
+        code = str(cid or "").strip().upper()
+        candidates = [owner] if owner is not None else manifests_by_lcsc.get(code, ())
+        for man in candidates:
+            if str((man.sourcing or {}).get("lcsc") or "").strip().upper() != code:
+                continue
+            key = (code, man.name, man.mpn, part_mpn)
+            if key not in verified_distributors:
+                verified_distributors[key] = _retail_manifest_identity_verified(man, part_mpn)
+            if verified_distributors[key]:
+                return man
+        return None
+
 
     prices = (_jdict(run / ".kicraft" / "bom_prices.json")).get("prices") or {}
     pass_a, suspects = [], 0
@@ -868,7 +1668,10 @@ def collect_bom_realness(run: Path) -> dict:
         cnum = e.get("lcsc")
         cand = jlcparts.lookup(cnum) if (catalog and cnum) else None
         if catalog and cand is None:
-            verdict, suspects = "SUSPECT/HALLUCINATED (C# not in catalog)", suspects + 1
+            if distributor_manifest(cnum) is not None:
+                verdict = "REAL distributor identity; assembly stock unverified"
+            else:
+                verdict, suspects = "UNVERIFIED (C# not in assembly catalog)", suspects + 1
         elif cand is None:
             verdict = f"(no catalog) bom_prices stock={e.get('stock')}"
         elif cand.get("stock"):
@@ -887,8 +1690,25 @@ def collect_bom_realness(run: Path) -> dict:
         cand = jlcparts.lookup(c) if catalog else None
         bm = (p.get("mpn") or "").strip()
         if cand is None:
-            tag = "SUSPECT (not in catalog)" if catalog else "(no catalog)"
-            pass_b.append({"ref": p.get("ref"), "lcsc": c, "bom_mpn": bm, "tag": tag})
+            lib = (p.get("symbol") or "").partition(":")[0]
+            owner = manifest_by_name.get(lib)
+            if owner is None:
+                owner = manifest_by_name.get((p.get("footprint") or "").partition(":")[0])
+            man = distributor_manifest(c, owner=owner) if catalog and owner is not None else None
+            if man is not None:
+                cm = str(man.mpn or "").strip()
+                tag = (
+                    "MATCH (distributor verified; assembly stock unverified)"
+                    if bm and bm.casefold() == cm.casefold()
+                    else "MPN-MISMATCH — wrong part?" if bm else "no-bom-mpn"
+                )
+                pass_b.append({
+                    "ref": p.get("ref"), "lcsc": c, "bom_mpn": bm,
+                    "cat_mpn": cm, "stock": None, "tag": tag,
+                })
+            else:
+                tag = "UNVERIFIED (not in assembly catalog)" if catalog else "(no catalog)"
+                pass_b.append({"ref": p.get("ref"), "lcsc": c, "bom_mpn": bm, "tag": tag})
             continue
         cm = (cand.get("model") or "").strip()
         if bm and cm and _mpn_related(bm, cm):
@@ -904,18 +1724,6 @@ def collect_bom_realness(run: Path) -> dict:
 
     covered = set(prices.keys()) | {p.get("ref") for p in parts if _cnum_of(p)}
     pass_c = []
-    manifest_by_name = {}
-    lib_loaded = False
-    sd = stem_dir(run)
-    try:
-        from kicraft.design.library import _load_library_parts
-        # project tier resolves under <stem_dir>/.kicraft/parts — pass the
-        # SYNTHESIZED PROJECT dir, not the run dir
-        active, _broken = _load_library_parts(sd)
-        manifest_by_name = {pm.manifest.name: pm.manifest for pm in active}
-        lib_loaded = True
-    except Exception as exc:  # library optional for triage
-        out["library_note"] = f"parts-library manifests unavailable: {exc}"
     for p in parts:
         ref = p.get("ref")
         if ref in covered:
@@ -937,12 +1745,23 @@ def collect_bom_realness(run: Path) -> dict:
         elif not lcsc:
             pass_c.append({"ref": ref, "tag": "ORPHAN",
                            "note": f"{lib} manifest has no sourcing.lcsc"})
+        elif p.get("mpn") and str(p["mpn"]).strip().casefold() != str(man.mpn or "").strip().casefold():
+            pass_c.append({
+                "ref": ref, "tag": "MPN-MISMATCH — wrong part?",
+                "note": f"{lib} is {man.mpn!r}, BOM claims {p['mpn']!r}",
+            })
         elif catalog and jlcparts.lookup(lcsc) is None:
-            pass_c.append({"ref": ref, "tag": "FABRICATED-LCSC",
-                           "note": f"{lib} claims {lcsc}, not in catalog"})
+            if distributor_manifest(lcsc, owner=man, part_mpn=p.get("mpn")) is not None:
+                pass_c.append({
+                    "ref": ref, "tag": "LIBRARY-BUNDLE",
+                    "note": f"{lib} lcsc={lcsc} (distributor identity verified; assembly stock unverified)",
+                })
+            else:
+                pass_c.append({"ref": ref, "tag": "UNVERIFIED-LCSC",
+                               "note": f"{lib} claims {lcsc}, no verified catalog or distributor identity"})
         else:
             pass_c.append({"ref": ref, "tag": "LIBRARY-BUNDLE",
-                           "note": f"{lib} lcsc={lcsc} (sourceable, not yet priced)"})
+                           "note": f"{lib} lcsc={lcsc} (identity verified; stock checked separately)"})
     out["pass_c"] = pass_c
 
     subs = bom.get("substitutions") or []
@@ -952,50 +1771,32 @@ def collect_bom_realness(run: Path) -> dict:
         # An MPN mismatch WITH a ledger entry is a recorded, gated deviation;
         # WITHOUT one it is the silent_substitution class.
         "silent_substitution_suspects": [
-            r["ref"] for r in pass_b
+            r["ref"] for r in [*pass_b, *pass_c]
             if r.get("tag", "").startswith("MPN-MISMATCH") and not subs],
     }
     try:
         from kicraft.design.models import BOM as _BOM
         from kicraft.design.synthesis.validation import mcu_programming_facts
-        facts = mcu_programming_facts(_BOM.model_validate(bom)) if bom else None
+        facts = mcu_programming_facts(
+            _BOM.model_validate(bom), architecture=st.get("architecture"),
+        ) if bom else None
         out["pass_d"]["mcu_programming"] = facts
     except Exception:
         out["pass_d"]["mcu_programming"] = None
     return out
 
 
-_STAGES = ("intent", "functional_spec", "architecture", "bom", "wiring")
-
-
 def collect_wheel_spin(run: Path) -> dict:
-    """Per-LLM-stage convergence: attempts/rounds/tool loops/recurring errors,
-    plus the reconcile-death signature (2026-07-27 class)."""
+    """Per-stage convergence: actual repairs, rounds, tool loops and recurring errors."""
     st = _jdict(state_path(run))
     ss = st.get("stage_status") or {}
     buckets: dict[str, list] = {s: [] for s in _STAGES}
-    cur = None
-    ev = run / "events.jsonl"
-    if ev.is_file():
-        for line in ev.read_text(errors="replace").splitlines():
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                e = json.loads(line)
-            except ValueError:
-                continue
-            k = e.get("kind")
-            if k == "stage_start":
-                cur = e.get("stage")
-            elif k == "stage_done":
-                cur = None
-            elif cur in buckets:
-                buckets[cur].append(e)
+    for stage, e in iter_stage_events(run):
+        if stage in buckets:
+            buckets[stage].append(e)
     stages, stuck = [], []
     for s in _STAGES:
-        evs = buckets[s]
-        stat = ss.get(s) or {}
+        stat, evs = _current_stage_trace(ss.get(s) or {}, buckets[s])
         if not evs and not stat:
             continue
         attempts = stat.get("attempts")
@@ -1010,7 +1811,11 @@ def collect_wheel_spin(run: Path) -> dict:
         reconcile_death = [x for x in errc
                            if "reconcile" in x.lower() or "bom deficit" in x.lower()]
         sig = []
-        if attempts and attempts >= (4 if s in ("bom", "wiring") else 3):
+        repairs = stat.get("repair_attempts")
+        if repairs is not None:
+            if repairs >= 2:
+                sig.append(f"repeated_repairs({repairs})")
+        elif attempts and attempts >= (4 if s in ("bom", "wiring") else 3):
             sig.append(f"high_attempts({attempts})")
         if top and top[0][1] >= 3:
             sig.append(f"tool_loop({top[0][0][0]}x{top[0][1]})")
@@ -1023,6 +1828,7 @@ def collect_wheel_spin(run: Path) -> dict:
         if sig:
             stuck.append(s)
         stages.append({"stage": s, "attempts": attempts, "rounds": rounds,
+                       **{field: stat.get(field) for field in STAGE_METRIC_FIELDS},
                        "tool_calls": stat.get("tool_calls"), "signals": sig,
                        "recurring_errors": recurring[:3],
                        "reconcile_death": reconcile_death[:2]})
@@ -1192,7 +1998,7 @@ def print_audits(d: dict) -> None:
     ws = d["wheel_spin"]
     print("\n[C] wheel-spin per LLM stage:")
     for s in ws["stages"]:
-        print(f"  {s['stage']:16s} attempts={s['attempts']} rounds={s['rounds']} "
+        print(f"  {s['stage']:16s} {_stage_usage_text(s)} rounds={s['rounds']} "
               f"tool_calls={s['tool_calls']} -> {', '.join(s['signals']) or 'OK'}")
         for x in s["recurring_errors"]:
             print(f"        recurring: {x}")
@@ -1253,13 +2059,15 @@ def main(argv=None) -> int:
 
     add_target(sub.add_parser("locate", help="resolve a run locator to its dir + DB row"))
     add_target(sub.add_parser("run", help="unified per-run failure verdict"))
+    add_target(sub.add_parser("stages",
+                              help="LLM design stages: what committed, what failed, why"))
     add_target(sub.add_parser("audits", help="design-quality audits (run on every investigation)"))
     ps = sub.add_parser("scan", help="cross-run failure-mode ranking")
     ps.add_argument("roots", nargs="*", help="scan roots (default: projects + self-eval dirs)")
     ps.add_argument("--json", action="store_true")
 
     args = ap.parse_args(argv)
-    return {"locate": cmd_locate, "run": cmd_run,
+    return {"locate": cmd_locate, "run": cmd_run, "stages": cmd_stages,
             "scan": cmd_scan, "audits": cmd_audits}[args.cmd](args)
 
 

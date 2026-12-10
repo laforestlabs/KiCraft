@@ -18,7 +18,8 @@ from kicraft.parts_library import jlcparts
 _SCHEMA = """CREATE TABLE jlc_components (
     lcsc INTEGER PRIMARY KEY NOT NULL, mfr TEXT NOT NULL, package TEXT NOT NULL,
     manufacturer TEXT NOT NULL, library_type TEXT NOT NULL, stock INTEGER NOT NULL,
-    price TEXT NOT NULL, description TEXT NOT NULL, joints INTEGER)"""
+    price TEXT NOT NULL, description TEXT NOT NULL, joints INTEGER,
+    attributes TEXT NOT NULL DEFAULT '{}', datasheet TEXT NOT NULL DEFAULT '')"""
 
 _ROWS = [
     # lcsc, mfr, package, manufacturer, type, stock, price, description
@@ -33,6 +34,11 @@ _ROWS = [
      900000, "1-:0.0046", "50V 100nF X7R +-10% 0805 MLCC ROHS"),
 ]
 
+_PARAMETERS = {
+    190004: '{"Voltage - Supply": "2.6V~3.5V", "Operating Temperature": "-40℃~+85℃"}',
+    1525: '{"Capacitance": "100nF", "Voltage Rating": "50V"}',
+}
+
 
 @pytest.fixture
 def catalog(tmp_path, monkeypatch) -> Path:
@@ -40,6 +46,11 @@ def catalog(tmp_path, monkeypatch) -> Path:
     con = sqlite3.connect(db)
     con.execute(_SCHEMA)
     con.executemany("INSERT INTO jlc_components (lcsc, mfr, package, manufacturer, library_type, stock, price, description) VALUES (?,?,?,?,?,?,?,?)", _ROWS)
+    con.executemany(
+        "UPDATE jlc_components SET attributes=?, datasheet=? WHERE lcsc=?",
+        [(attrs, f"https://example.invalid/C{lcsc}.pdf", lcsc)
+         for lcsc, attrs in _PARAMETERS.items()],
+    )
     con.commit()
     con.close()
     monkeypatch.setenv("KICRAFT_JLCPARTS_DB", str(db))
@@ -77,6 +88,30 @@ def test_search_terms_fallback_over_description(catalog):
     assert rows[0]["type"] == "Basic"
     assert rows[0]["package"] is None                   # '-' normalized to None
 
+def test_strict_search_never_widens_and_requires_every_full_query_word(catalog):
+    con = sqlite3.connect(catalog)
+    con.execute(
+        "INSERT INTO jlc_components "
+        "(lcsc, mfr, package, manufacturer, library_type, stock, price, description) "
+        "VALUES (?,?,?,?,?,?,?,?)",
+        (123, "VARIST-IC", "SOT-23", "Example", "base", 1000, "1-:0.1",
+         "logic controller"),
+    )
+    con.commit()
+    con.close()
+    assert [row["lcsc"] for row in jlcparts.search("varistor")] == ["C123"]
+    assert jlcparts.search("varistor", strict=True) == []
+    assert [row["lcsc"] for row in jlcparts.search("100nF 0805 X7R", strict=True)] == ["C1525"]
+    assert jlcparts.search("100nF absent", strict=True) == []
+    assert {row["lcsc"] for row in jlcparts.search("%", strict=True)} == {"C25744", "C1525"}
+
+
+
+def test_button_footprint_keyword_uses_its_reviewed_order_code():
+    footprint = "Button_Switch_SMD:SW_SPST_TL3342"
+    assert jlcparts.bom_keyword("RESET", footprint) == "TL3342F260QG"
+    assert jlcparts.bom_keyword("BOOT", footprint) == "TL3342F260QG"
+
 
 def test_is_multi_element_array_signals():
     # Any one signal triggers: joints, LCSC array package convention, or an
@@ -110,6 +145,31 @@ def test_chip_value_matches_requires_clean_numeric_boundaries():
     assert jlcparts.chip_value_matches("", {"description": "whatever"})
 
 
+@pytest.mark.parametrize("wanted,description,expected", [
+    ("22R", "100mW 22Ω 75V ±1% 0603 Chip Resistor", True),
+    ("22R", "100mW 222Ω 75V ±1% 0603 Chip Resistor", False),
+    ("22R", "100mW 2.2Ω 75V ±1% 0603 Chip Resistor", False),
+    ("22R", "100mW 22kΩ 75V ±1% 0603 Chip Resistor", False),
+    ("10k", "100mW 10kΩ 75V ±1% 0603 Chip Resistor", True),
+    ("10k", "100mW 510kΩ 75V ±1% 0603 Chip Resistor", False),
+    ("1M", "1MΩ 0603 Chip Resistor", True),
+    ("1m", "1MΩ 0603 Chip Resistor", False),
+])
+def test_resistance_uses_physical_value_not_incidental_order_code(wanted, description, expected):
+    assert jlcparts.chip_value_matches(
+        wanted, {"model": "RC0603FR-0722RL", "description": description}) is expected
+
+
+def test_zero_ohm_requires_semantic_value_not_mpn_substrings():
+    for description in ("0Ω 0603 Chip Resistor", "0 ohm", "0.0Ω"):
+        assert jlcparts.chip_value_matches(
+            "0R", {"model": "RC0603JR-070RL", "description": description})
+    for description in ("30Ω", "10Ω", "100Ω", "0.1Ω"):
+        assert not jlcparts.chip_value_matches(
+            "0R", {"model": "RC0603JR-070RL", "description": description})
+    assert not jlcparts.chip_value_matches("0R", {"model": "RC0603JR-070RL"})
+
+
 def test_parse_ladder_and_price_at():
     ladder = jlcparts.parse_ladder("1-9:4.817,10-29:4.27,garbage,1000-:3.16")
     assert ladder == [{"qty_from": 1, "qty_to": 9, "price": 4.817},
@@ -128,6 +188,38 @@ def test_lookup_by_id_with_ladder(catalog):
     assert jlcparts.lookup(190004)["lcsc"] == "C190004"
     assert jlcparts.lookup("C424242") is None
     assert jlcparts.lookup("not-an-id") is None
+
+
+def test_parameters_reads_the_parts_own_parametric_table(catalog):
+    """The catalog's own numbers, exactly as published — the only rating a researched part has."""
+    read = jlcparts.parameters("C1525")
+    assert read["attributes"]["Capacitance"] == "100nF"
+    assert read["attributes"]["Voltage Rating"] == "50V"
+    assert read["datasheet"] == "https://example.invalid/C1525.pdf"
+
+    # A part with no parameters says so by having none, and an unknown part is None.
+    assert jlcparts.parameters("C25744")["attributes"] == {}
+    assert jlcparts.parameters("C424242") is None
+    assert jlcparts.parameters("not-an-id") is None
+
+
+def test_parameters_tolerates_a_dump_without_the_parameter_columns(tmp_path, monkeypatch):
+    """An older dump has no parametric columns: no ratings to read, never a crash."""
+    db = tmp_path / "old.sqlite3"
+    con = sqlite3.connect(db)
+    con.execute("""CREATE TABLE jlc_components (
+        lcsc INTEGER PRIMARY KEY NOT NULL, mfr TEXT NOT NULL, package TEXT NOT NULL,
+        manufacturer TEXT NOT NULL, library_type TEXT NOT NULL, stock INTEGER NOT NULL,
+        price TEXT NOT NULL, description TEXT NOT NULL, joints INTEGER)""")
+    con.execute("INSERT INTO jlc_components (lcsc, mfr, package, manufacturer, library_type, "
+                "stock, price, description) VALUES (190004, 'VL53L1CXV0FY/1', 'LGA-12', 'ST', "
+                "'expand', 5640, '1-:4.8', 'ToF')")
+    con.commit()
+    con.close()
+    monkeypatch.setenv("KICRAFT_JLCPARTS_DB", str(db))
+
+    assert jlcparts.lookup("C190004")["stock"] == 5640   # the dump still serves sourcing facts
+    assert jlcparts.parameters("C190004") is None
 
 
 # ------------------------------------------------- split-zip extraction
@@ -265,3 +357,82 @@ def test_search_widens_zero_stock_exact_hit_to_family(catalog):
     rows = jlcparts.search("VL53L1X")
     assert rows[0]["lcsc"] == "C190004" and rows[0]["stock"] == 5640
     assert {r["lcsc"] for r in rows} >= {"C190004", "C2924337"}
+
+
+def test_update_refuses_a_truncated_dump_over_a_working_catalog(tmp_path, monkeypatch):
+    """Upstream's split volumes can go missing; the last part alone must not win.
+
+    On 2026-09-17 the nightly refresh downloaded only `cache.zip` (the last volume of upstream's
+    split dump), installed 3,343 components over a 633,250-row catalog, and every curated part —
+    the screw terminal's C8404, the canonical 10k 0603 — started reading as "not in the offline
+    catalog". A working catalog must survive that, and the operator must be told how to accept a
+    genuinely smaller one.
+    """
+    small = tmp_path / "small.sqlite3"
+    con = sqlite3.connect(small)
+    con.execute(_SCHEMA)
+    # The raw dump clears the row-count sanity check; almost everything in it is dry, so the
+    # pruned result is a fraction of the catalog that is installed.
+    con.executemany(
+        "INSERT INTO jlc_components (lcsc, mfr, package, manufacturer, library_type, stock, price, description) VALUES (?,?,?,?,?,?,?,?)",
+        (
+            (i, f"P{i}", "0805", "m", "expand", 7 if i < 1_000 else 1, "1-:0.01", "r")
+            for i in range(120_000)
+        ),
+    )
+    con.commit()
+    con.close()
+    blob = _make_zip({"cache.sqlite3": small.read_bytes()})
+    site = tmp_path / "site"
+    site.mkdir()
+    _split(blob, site, [len(blob) // 2])
+
+    dest = tmp_path / "installed" / "cache.sqlite3"
+    dest.parent.mkdir()
+    working = tmp_path / "working.sqlite3"
+    con = sqlite3.connect(working)
+    con.execute(_SCHEMA)
+    con.executemany(
+        "INSERT INTO jlc_components (lcsc, mfr, package, manufacturer, library_type, stock, price, description) VALUES (?,?,?,?,?,?,?,?)",
+        ((i, f"G{i}", "0603", "m", "expand", 9, "1-:0.01", "r") for i in range(100_000)),
+    )
+    con.commit()
+    con.close()
+    dest.write_bytes(working.read_bytes())
+
+    with pytest.raises(RuntimeError) as refused:
+        jlcparts.update(dest=dest, base_url=site.as_uri() + "/")
+
+    assert "truncated" in str(refused.value)
+    con = sqlite3.connect(dest)
+    assert con.execute("SELECT COUNT(*) FROM jlc_components").fetchone()[0] == 100_000
+    con.close()
+
+    # The escape hatch accepts a deliberately smaller catalog.
+    monkeypatch.setenv("KICRAFT_JLCPARTS_ALLOW_SHRINK", "1")
+    stats = jlcparts.update(
+        dest=dest, base_url=site.as_uri() + "/", progress=lambda _msg: None
+    )
+    assert stats["rows"] == 1_000
+
+
+def test_a_single_word_class_query_reaches_the_description(catalog, monkeypatch):
+    """A one-word catalog question ("Varistors") must not come back empty.
+
+    The description fallback only ran for multi-term queries, so a class search -- exactly what
+    part research asks ("varistor", "inductor") -- walked the MPN paths and returned nothing, and a
+    class the catalog holds thousands of parts for looked unavailable.
+    """
+    db = Path(jlcparts.db_path())
+    con = sqlite3.connect(db)
+    con.execute("INSERT INTO jlc_components (lcsc, mfr, package, manufacturer, library_type, "
+                "stock, price, description) VALUES (?,?,?,?,?,?,?,?)",
+                (8760, "10D471K", "插件,P=7.5mm", "VaristorCo", "expand", 211854, "1-:0.02",
+                 "190pF 2.5kA 300V 385V 423V~517V 775V 插件,P=7.5mm Varistors ROHS"))
+    con.commit()
+    con.close()
+
+    rows = jlcparts.search("varistor", limit=5)
+
+    assert [r["lcsc"] for r in rows] == ["C8760"]
+    assert rows[0]["stock"] == 211854

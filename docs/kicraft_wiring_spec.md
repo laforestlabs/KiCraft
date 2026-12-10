@@ -72,6 +72,25 @@ These rules drive the placement and routing algorithms in §7–§9. Sources: [S
 - **P5 Anchor centering.** The leaf's "anchor IC" (the highest-pin-count IC, ties broken by ref dictionary order) is placed at the sheet's spatial center (148.5, 105 mm on A4 portrait).
 - **P6 Functional grouping.** Parts in the same `BOM.ic_groups[<anchor_ref>]` are placed in a contiguous spatial cluster around their anchor.
 
+Schematic grouping is not a PCB distance guarantee. Compiler-owned TMP102
+bypasses are exported separately as `local_bypasses`: both VDD and GND pad
+centers must be within 2.5 mm of their respective owned sensor pads. This
+conservative bound accommodates the qualified DRL courtyard and 0603
+capacitor courtyard; the PCB placer rejects a placement it cannot fit under
+the existing board, courtyard and keepout constraints. It does not prove
+short routed copper or a low-inductance return path; those require inspection
+of the routed board.
+For the reviewed ESP32-S3-MINI-1U and ESP32-C3-MINI-1 variants, the bulk
+and local supply capacitors each have a 3 mm pad-center bound to VDD and a
+reviewed same-net module GND pad. For the reviewed K7803M-1000R3 converter,
+input and output capacitors each have a 4.5 mm bound to their respective
+converter pin and GND. The latter accommodates the converter's SIP-3 and 1206
+capacitor courtyards. These are placement bounds, not routed-loop guarantees.
+The placer reserves each owned IC/capacitor group before assigning unrelated
+passives, retaining board-edge, keepout and courtyard constraints. If the
+owner's original position has no legal group arrangement, it searches other
+positions within the board; fixed or explicitly zoned owners are not moved.
+
 ### Net rendering rules (N-rules)
 
 - **N1 Power symbols, not wires.** Every endpoint of a net in `Architecture.power_nets` is rendered with a `(symbol "power:<NAME>" …)` block (KiCad convention: `power:+3V3`, `power:GND`, `power:VBUS`, etc.), pointing in the canonical direction (up for positive rails, down for ground). No long wire trunks for power.
@@ -108,7 +127,7 @@ Five concrete artifacts need to be added or changed. Each is independent enough 
               │
               ▼
 ┌─────────────────────────────────────────────────────────────────────────┐
-│ .claude/skills/kicraft/stages/wiring.md (NEW):                      │
+│ .agents/skills/kicraft/stages/wiring.md (NEW):                      │
 │   New 5th LLM stage. Reads architecture + bom, emits connections.       │
 │ Calls `lookup-symbol` per part. Pydantic-validates pin existence.       │
 └─────────────────────────────────────────────────────────────────────────┘
@@ -228,7 +247,7 @@ Apply to `PinEndpoint.pin` via a field_validator.
 
 ## 6. New LLM stage: `wiring`
 
-New file: `.claude/skills/kicraft/stages/wiring.md`. Slots in between BOM and synthesis. Promote it to a first-class stage in `SKILL.md` so the per-turn workflow knows about it.
+New file: `.agents/skills/kicraft/stages/wiring.md`. Slots in between BOM and synthesis. Promote it to a first-class stage in `SKILL.md` so the per-turn workflow knows about it.
 
 ### Stage contract
 
@@ -687,7 +706,7 @@ Ship criterion: `kicraft lookup-symbol Device:R` returns the expected JSON.
 
 ### Phase 2 — Wiring stage (LLM-side, no synthesis changes yet)
 
-- Write `.claude/skills/kicraft/stages/wiring.md` (full prompt).
+- Write `.agents/skills/kicraft/stages/wiring.md` (full prompt).
 - Update `SKILL.md`: add `wiring` to the stage ordering and per-turn workflow.
 - Update `cli_app.py`'s `validate` subcommand: if `bom.connections` is non-empty, cross-check pin existence (§9.10) and net coverage (§9.11).
 
@@ -736,7 +755,7 @@ Ship criterion: synthesizing a deliberately broken state (e.g. a wiring stage th
 
 ### Phase 8 — Smoke: full end-to-end
 
-- Run a fresh `/kicraft` session for a small project (3-sheet LDO + ESP32 + LED).
+- Run a fresh `kicraft` skill session for a small project (3-sheet LDO + ESP32 + LED).
 - Confirm: synthesis exits 0, `kicad-cli sch erc` reports 0 errors, `autoexperiment` runs to non-zero scores, KiCad opens the schematic and a human can read signal flow in <2 minutes per sheet.
 
 ---
@@ -745,7 +764,7 @@ Ship criterion: synthesizing a deliberately broken state (e.g. a wiring stage th
 
 Per-phase ship criteria are above. End-to-end acceptance test:
 
-1. Fresh session: `/kicraft` from a blank directory. Describe a USB-C powered ESP32-S3 board with a 3V3 LDO and a 5-LED indicator chain.
+1. Fresh session: ask the agent to use the `kicraft` skill from a blank directory. Describe a USB-C powered ESP32-S3 board with a 3V3 LDO and a 5-LED indicator chain.
 2. Walk through all five stages (intent → functional_spec → architecture → bom → wiring), let the skill archive at each boundary.
 3. Synthesize.
 4. Open `<project>.kicad_pro` in KiCad 9.

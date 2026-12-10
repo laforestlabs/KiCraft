@@ -1,27 +1,20 @@
-"""Run the /kicraft-investigate skill headlessly against a support report.
+"""Run the portable ``kicraft-investigate`` skill against a support report.
 
-The skill is a Claude Code slash command (an LLM agent procedure, no code
-entrypoint), so we drive the installed ``omp`` CLI in print mode::
+The skill is an Agent Skills procedure with no Python entry point, so the web
+service drives the installed ``omp`` agent CLI in print mode::
 
-    omp -p "/kicraft-investigate KC-XXXX" --auto-approve
+    omp -p "Use the kicraft-investigate skill to investigate KC-XXXX." --auto-approve
 
-from the repo root (the skill's bash block resolves the run via ``git
-rev-parse`` + ``accounts.db``), capturing the Markdown deliverable into
-``support_investigations.report_md``. OMP loads the Claude Code slash command
-from ``.claude/commands/`` via the ``claude`` discovery provider
-(``commands.enableClaudeProject=true``); auth comes from the kicraft OMP
-profile's stored credentials, not a Claude subscription. ``-p`` print mode
-emits only the final assistant message, which is what lands in
-``report_md``. Both entry points -- the admin support page's on-demand button
-and the web app's auto-trigger on a user report -- go through
-:func:`enqueue_investigation`.
+The process runs from the repository root, where OMP discovers
+``.agents/skills/kicraft-investigate/SKILL.md``. Its final Markdown response is
+stored in ``support_investigations.report_md``. Both the admin support page and
+the automatic user-report trigger go through :func:`enqueue_investigation`.
 
-Each run is a real agent session (LLM spend + minutes), so a module-level
-semaphore bounds concurrency and :func:`enqueue_investigation` de-dups against
-any already queued/running investigation for the same report. ``--auto-approve``
-is deliberate: this is admin/owner-triggered and the skill only runs read-only
-Bash/Read/Grep, but running headless still needs it (no TTY to approve tool
-calls).
+Each run is a real agent session with LLM spend, so a module-level semaphore
+bounds concurrency and :func:`enqueue_investigation` de-duplicates queued or
+running investigations for the same report. ``--auto-approve`` is deliberate:
+the owner-triggered skill uses read-only investigation commands, while a
+headless process has no TTY for permission prompts.
 """
 from __future__ import annotations
 
@@ -36,6 +29,7 @@ from pathlib import Path
 from kicraft.proc_tree import kill_tree
 
 from .accounts import AccountStore, SupportReport
+from .work_admission import ProductionDraining
 
 # Bound concurrent headless investigations: each saturates an LLM session and
 # costs real money, and they are admin/single-user triggered (never a flood).
@@ -62,17 +56,16 @@ def _omp_bin() -> str | None:
 
 
 def _repo_dir() -> Path:
-    """The repo the skill resolves against (its bash block runs ``git rev-parse``
-    from cwd). Overridable via KICRAFT_REPO_DIR; defaults to this package's repo
-    root (kicraft/server/investigate_runner.py -> three parents up)."""
+    """Repository root containing the project-level Agent Skills directory.
+
+    Overridable via KICRAFT_REPO_DIR; defaults to this package's repository root.
+    """
     env = os.environ.get("KICRAFT_REPO_DIR")
     return Path(env) if env else Path(__file__).resolve().parents[2]
 
 
 def _resolve_target(store: AccountStore, report: SupportReport) -> str | None:
-    """The argument passed to /kicraft-investigate: prefer the board code (the
-    skill maps KC-XXXX -> run dir via accounts.db), else the project's on-disk
-    dir_path, else None (nothing locatable to investigate)."""
+    """Target described to the skill: board code first, then project path."""
     if report.board_code:
         return report.board_code
     if report.project_id is not None:
@@ -106,8 +99,14 @@ def enqueue_investigation(store: AccountStore, report: SupportReport, *,
     if log_dir is not None:
         log_dir.mkdir(parents=True, exist_ok=True)
         log_path = str(log_dir / f"investigate_report_{report.id}.log")
-    inv_id = store.create_investigation(
-        report_id=report.id, board_code=report.board_code, log_path=log_path)
+    try:
+        inv_id = store.create_investigation(
+            report_id=report.id, board_code=report.board_code, log_path=log_path)
+    except ProductionDraining:
+        raise
+    except ValueError:
+        # Account deletion can remove the report while enqueue is in flight.
+        return None
     run = runner or run_investigation
     threading.Thread(target=run, args=(store, inv_id, target), daemon=True).start()
     return inv_id
@@ -143,15 +142,31 @@ def _run_omp(store: AccountStore, inv_id: int, target: str):
                       "headlessly. Install Oh My Pi (omp) or set KICRAFT_OMP_BIN, "
                       "then retry.")
     inv = store.get_investigation(inv_id)
-    log_path = Path(inv.log_path) if inv and inv.log_path else None
+    if inv is None:
+        return None, "Investigation was deleted before it started."
+    log_path = None
+    if inv.log_path and inv.report_id is not None:
+        root = (store.projects_dir.parent / "support_investigations").resolve()
+        candidate = Path(inv.log_path)
+        expected = root / f"investigate_report_{inv.report_id}.log"
+        if candidate.absolute() == expected and not candidate.is_symlink():
+            log_path = candidate
     repo = _repo_dir()
-    cmd = [omp, "-p", f"/kicraft-investigate {target}", "--auto-approve"]
+    prompt = f"Use the kicraft-investigate skill to investigate {target}."
+    cmd = [omp, "-p", prompt, "--auto-approve"]
     model = os.environ.get("KICRAFT_INVESTIGATE_MODEL") or _DEFAULT_MODEL
     cmd += ["--model", model]
-    _log(f"inv {inv_id}: /kicraft-investigate {target} (cwd={repo})")
+    _log(f"inv {inv_id}: kicraft-investigate {target} (cwd={repo})")
     chunks: list[str] = []
-    logf = log_path.open("a", encoding="utf-8") if log_path else None
+    logf = None
+    if log_path is not None:
+        fd = os.open(log_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
+        logf = os.fdopen(fd, "a", encoding="utf-8")
     try:
+        # Account deletion may have unlinked the log just before this open.
+        # Check after opening so a deleted investigation cannot recreate it.
+        if store.get_investigation(inv_id) is None:
+            return None, "Investigation was deleted before it started."
         proc = subprocess.Popen(
             cmd, cwd=str(repo), stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT, text=True, errors="replace",
@@ -192,6 +207,8 @@ def _run_omp(store: AccountStore, inv_id: int, target: str):
     finally:
         if logf:
             logf.close()
+        if log_path is not None and store.get_investigation(inv_id) is None:
+            log_path.unlink(missing_ok=True)
 
 
 def _kill(proc: subprocess.Popen) -> None:

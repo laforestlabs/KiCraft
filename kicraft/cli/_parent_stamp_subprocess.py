@@ -15,15 +15,18 @@ from __future__ import annotations
 
 import json
 import sys
+from pathlib import Path
 
 import pcbnew
 
 from kicraft.autoplacer.hardware._pad_nets import propagate_pad_nets
+from kicraft.autoplacer.hardware.escape_receipt import write_escape_receipt
 from kicraft.autoplacer.hardware.silk_geometry import (
     bbox_inside_poly,
     find_shift_into_poly,
 )
 from kicraft.autoplacer.hardware.silk_refdes import legalize_refdes
+from kicraft.design.synthesis.footprint_library import load_footprint_file
 
 
 def _outline_poly_mm(outline: dict | None) -> list[tuple[float, float]]:
@@ -144,13 +147,9 @@ def main(argv: list[str]) -> int:
                     f"synthesized mounting-hole ref {_sf['ref']!r} already "
                     f"exists on the source board; refusing to overwrite"
                 )
-            _new_fp = pcbnew.FootprintLoad(_sf["lib_dir"], _sf["fp_name"])
-            if _new_fp is None:
-                raise RuntimeError(
-                    f"FootprintLoad({_sf['lib_dir']!r}, {_sf['fp_name']!r}) "
-                    f"returned None; stock MountingHole library missing or "
-                    f"footprint renamed"
-                )
+            _new_fp = load_footprint_file(
+                pcbnew, Path(_sf["lib_dir"]) / f'{_sf["fp_name"]}.kicad_mod'
+            )
             _new_fp.SetReference(_sf["ref"])
             _new_fp.SetPosition(
                 pcbnew.VECTOR2I(pcbnew.FromMM(_sf["x"]), pcbnew.FromMM(_sf["y"]))
@@ -198,6 +197,7 @@ def main(argv: list[str]) -> int:
         except Exception:
             return 0
 
+    _escape_owners = {}
     for _t in _traces:
         _s = pcbnew.PCB_TRACK(board)
         _s.SetStart(
@@ -216,6 +216,8 @@ def main(argv: list[str]) -> int:
         if _nc > 0:
             _s.SetNetCode(_nc)
         board.Add(_s)
+        if owner := _t.get("escape_ownership"):
+            _escape_owners[_s.m_Uuid.AsString()] = (_t["net_name"], owner)
 
     for _v in _vias:
         _tv = pcbnew.PCB_VIA(board)
@@ -231,6 +233,8 @@ def main(argv: list[str]) -> int:
         if _nc > 0:
             _tv.SetNetCode(_nc)
         board.Add(_tv)
+        if owner := _v.get("escape_ownership"):
+            _escape_owners[_tv.m_Uuid.AsString()] = (_v["net_name"], owner)
 
     # --- stamp silkscreen graphics ---
     # Text labels are clamped into the board outline: the group label is
@@ -334,7 +338,12 @@ def main(argv: list[str]) -> int:
         print(f"silk_refdes legalization skipped: {_silk_err}", file=sys.stderr)
 
     board.BuildConnectivity()
-    board.Save(_out_path)
+    if board.Save(_out_path) is False:
+        raise RuntimeError(f"failed to save stamped PCB {_out_path}")
+    write_escape_receipt(_out_path, board, _escape_owners)
+    from kicraft.autoplacer.hardware.history_geometry import capture_board, close_native_history
+    capture_board(board, phase="parent_stamp")
+    close_native_history()
     # Success sentinel (must match routing_board._PCBNEW_OK_SENTINEL) so a
     # pcbnew/wx teardown SIGSEGV after this successful Save is not mistaken for
     # a stamping failure by _retry_pcbnew_run.

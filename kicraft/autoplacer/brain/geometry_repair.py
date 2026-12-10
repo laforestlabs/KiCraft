@@ -86,6 +86,8 @@ def rip_illegal_copper(
     """
     cfg = cfg or {}
     board = pcbnew.LoadBoard(pcb_path)
+    from kicraft.autoplacer.hardware.history_geometry import capture_board
+    capture_board(board, phase="illegal_copper_input")
     tracks_by_uuid = {t.m_Uuid.AsString(): t for t in board.GetTracks()}
 
     to_rip: dict[str, Any] = {}  # uuid -> item, insertion-ordered
@@ -139,6 +141,13 @@ def rip_illegal_copper(
             elif outside(t.GetStart()) or outside(t.GetEnd()):
                 to_rip[u] = t
 
+    from kicraft.autoplacer.brain.signal_escape import declared_usb_nets
+    paired = declared_usb_nets(cfg)
+    for uid, item in list(to_rip.items()):
+        if item.GetNetname() in paired:
+            skipped.append(f"{item.GetNetname()}:USB differential owner required")
+            del to_rip[uid]
+
     max_rips = int(cfg.get("geometry_repair_max_rips", _DEFAULT_MAX_RIPS))
     if len(to_rip) > max_rips:
         return {
@@ -156,6 +165,7 @@ def rip_illegal_copper(
     board.BuildConnectivity()
     pcbnew.ZONE_FILLER(board).Fill(board.Zones())
     board.Save(pcb_path)
+    capture_board(board, phase="illegal_copper_rip_and_fill")
     return {
         "ripped": len(to_rip),
         "over_cap": 0,

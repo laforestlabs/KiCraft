@@ -2,18 +2,16 @@
 finalize math (weighted total, gate caps, grade band).
 
 Everything here operates on a generic ``m`` metrics dict and the parsed rubric,
-never on files directly. That is what lets one implementation serve both the
-offline harness (which builds ``m`` from a harvested ``claude`` transcript) and
-the web app (which builds the same ``m`` shape from its own ``events.jsonl`` +
-artifact tree). A front-end supplies ``m`` with these sub-dicts:
+never on files directly. That lets one implementation serve both the offline
+harness (which builds ``m`` from artifacts and an optional agent transcript) and
+the web app (which builds the same shape from ``events.jsonl`` plus artifacts).
 
     state, synth, erc, generated, perm, transcript, latency, token_usage,
     expected_question_band   (see kicraft.eval.artifacts + each collector)
 
-The ``transcript`` sub-dict is a logical run-trace, not literally a ``claude``
-transcript: the web collector synthesises one (present / crashes / failed_commits
-/ ask_questions / synth_attempts) from its event stream so these scorers run
-unchanged.
+The ``transcript`` sub-dict is a logical run trace, not a vendor-specific
+transcript. The web collector synthesises it from events so the same scorers run
+for both sources.
 """
 from __future__ import annotations
 
@@ -194,6 +192,19 @@ def eval_script_gates(m, rubric) -> list[dict]:
     if attempted and not m["generated"]["synthesized"]:
         fired.append({"id": "synthesis_broken", "cap": caps["synthesis_broken"], "by": "script",
                       "why": "synthesize attempted (transcript) but no project files produced"})
+    # RECORD-class advisories are *recorded*, never blocked (design-yield-recovery plan §4.2
+    # step 3, operator decision D6): the gate carries no effective cap, so it can only ever say
+    # which notes a board shipped with -- no count of advisories penalises or stops a ship.
+    advisories = list((m["state"].get("advisory_codes") if isinstance(m["state"], dict) else None) or ())
+    if advisories:
+        fired.append({
+            "id": "shipped_with_advisories",
+            "cap": caps["shipped_with_advisories"],
+            "by": "script",
+            "why": "shipped with RECORD-class advisories (recorded, never blocking)",
+            "advisories": advisories,
+            "advisory_count": len(advisories),
+        })
     return fired
 
 

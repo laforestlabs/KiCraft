@@ -11,8 +11,8 @@ clean) but functionally wrong.
 This module asks a capable model to review the committed design for exactly that
 class, using ONLY structured design data: the intent, the BOM, and the netlist
 rendered with pin FUNCTION NAMES. It deliberately never sees schematic geometry
--- ad-hoc geometry reading is what made the Claude-Code self-eval judges
-hallucinate "pin scrambles" that the exported netlist showed were correct.
+-- ad-hoc geometry reading made earlier self-evaluation judges hallucinate
+"pin scrambles" that the exported netlist showed were correct.
 
 The client is injected (same contract as the eval judge):
 ``chat(messages, model=, max_tokens=, temperature=, meta_ctx=) ->
@@ -25,8 +25,12 @@ then returns ``ok=False`` with no findings rather than inventing a verdict.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
+
+from kicraft.design.models import ReviewCoverage, ReviewEvidence
+from kicraft.evidence_digest import EvidenceSection, render_evidence_with_status
 
 _SEVERITIES = ("blocker", "warning", "note")
 _REVIEW_RESPONSE_FORMAT = {
@@ -217,13 +221,15 @@ _SYSTEM = (
     "exposed inputs, regulator thermal/current headroom, and whether the design "
     "honors the stated intent. Do NOT invent connections that are not in the "
     "digest, and do NOT speculate about physical layout/geometry -- you only have "
-    "the netlist. Where the digest lacks evidence for a checklist item, treat it "
-    "as NOT done. Do NOT compute or assert a specific numeric value (a voltage, "
-    "current, resistance, reference voltage, or temperature) that is not given "
-    "verbatim in the digest -- if a judgment requires a number the digest does "
-    "not supply, say so explicitly in the finding instead of estimating one "
-    "(a judge once failed a correct 3.3V design by guessing a regulator's Vref). "
-    "Report only concrete, defensible findings. Respond with a "
+    "the netlist. A checklist item is absent ONLY when its relevant evidence "
+    "section is labeled COMPLETE and shows it absent. An OMITTED or INCOMPLETE "
+    "section means the item is unverified, not absent: do not report an "
+    "absence-based finding from it. Do NOT compute or assert a specific numeric "
+    "value (a voltage, current, resistance, reference voltage, or temperature) "
+    "that is not given verbatim in the digest -- if a judgment requires a number "
+    "the digest does not supply, say so explicitly in the finding instead of "
+    "estimating one (a judge once failed a correct 3.3V design by guessing a "
+    "regulator's Vref). Report only concrete, defensible findings. Respond with a "
     "single JSON object and no other text."
 )
 
@@ -258,98 +264,121 @@ def _pin_names(symbol, project_root):
     from .symbol_pinout import SymbolNotFoundError, lookup_pins
 
     try:
-        info = (
-            lookup_pins(symbol, project_root=project_root) if project_root else lookup_pins(symbol)
-        )
+        info = lookup_pins(symbol, project_root=project_root, all_units=True)
     except (SymbolNotFoundError, ValueError, TypeError):
         return {}
     return {p["number"]: (p.get("name") or "") for p in info["pins"]}
 
 
-def build_design_digest(state, *, project_root=None, budget: int = 14000) -> str:
-    """A compact, structured, geometry-free digest for the reviewer.
+def _json_evidence(value) -> str:
+    """Serialize a complete typed evidence category or its explicit null value."""
+    if value is None:
+        return "No committed record."
+    if hasattr(value, "model_dump"):
+        value = value.model_dump(mode="json")
 
-    Renders intent + architecture + BOM + the netlist with pin FUNCTION NAMES so
-    the model reasons about what each pin does, never about pin numbers or
-    coordinates.
-    """
-    parts: list[str] = []
+    def _default(item):
+        return item.model_dump(mode="json") if hasattr(item, "model_dump") else str(item)
 
-    intent = state.intent
-    if intent is not None:
-        lines = [f"GOAL: {intent.goal}"]
-        if intent.constraints:
-            lines.append("CONSTRAINTS:\n" + "\n".join(f"  - {c}" for c in intent.constraints))
-        if intent.named_parts:
-            lines.append("NAMED PARTS: " + ", ".join(intent.named_parts))
-        if intent.assumptions:
-            lines.append(
-                "INTENT ASSUMPTIONS:\n" + "\n".join(f"  - {a}" for a in intent.assumptions)
-            )
-        parts.append("INTENT (what the user asked for):\n" + "\n".join(lines))
+    return json.dumps(value, sort_keys=True, default=_default)
 
-    fs = state.functional_spec
-    if fs is not None:
-        try:
-            blocks = ", ".join(b.name for b in fs.blocks)
-        except AttributeError:
-            blocks = ""
-        if blocks:
-            parts.append("FUNCTIONAL BLOCKS: " + blocks)
 
-    arch = state.architecture
-    if arch is not None:
-        a = []
-        a.append("SHEETS: " + ", ".join(s.name for s in arch.sheets))
-        if arch.power_nets:
-            a.append("POWER NETS: " + ", ".join(arch.power_nets))
-        if arch.inter_sheet_nets:
-            a.append("INTER-SHEET NETS: " + ", ".join(n.name for n in arch.inter_sheet_nets))
-        parts.append("ARCHITECTURE:\n" + "\n".join(a))
+def build_design_evidence(state, *, project_root=None, budget: int = 96000) -> ReviewEvidence:
+    """Project committed electrical facts and account for every mandatory section."""
+    sections: list[EvidenceSection] = []
 
+    def add(name, value, *, available=True):
+        sections.append(EvidenceSection(name, _json_evidence(value), complete=available))
+
+    add("BRIEF AND INTENT", state.intent, available=state.intent is not None)
+    add("FUNCTIONAL REQUIREMENTS", state.functional_spec, available=state.functional_spec is not None)
+    architecture = (
+        state.architecture.model_dump(mode="json", exclude={"protected_identities"})
+        if state.architecture is not None else None
+    )
+    add("ARCHITECTURE REQUIREMENTS", architecture, available=architecture is not None)
     bom = state.bom
-    if bom is not None:
-        # parts table
-        rows = []
-        for p in bom.parts:
-            mpn = getattr(p, "mpn", None) or getattr(p, "lcsc", None) or ""
-            rows.append(
-                f"  {p.ref:<6} {p.value:<16} {p.symbol}"
-                + (f"  [{mpn}]" if mpn else "")
-                + (f"  sheet={p.sheet}" if getattr(p, "sheet", None) else "")
-            )
-        parts.append(f"BOM PARTS ({len(bom.parts)}):\n" + "\n".join(rows))
-
-        # netlist with pin function names
+    expected_refs = [part.ref for part in bom.parts] if bom is not None else []
+    expected_nets = list(dict.fromkeys(c.net_name for c in bom.connections)) if bom is not None else []
+    if bom is None:
+        sections.append(EvidenceSection(
+            "BOM / PINS / NETS",
+            "No committed BOM. Part, pin, net, and delivered-MCU absence is unverified; "
+            "do not report missing or unprogrammable delivered hardware.",
+            complete=False,
+        ))
+    else:
+        rows = [
+            f"  {p.ref}: value={p.value!r}; symbol={p.symbol!r}; footprint={p.footprint!r}; "
+            f"identity={p.mpn!r}; catalog={p.lcsc!r}; sheet={p.sheet!r}; recipe={p.recipe_id!r}; "
+            f"role={p.recipe_role!r}"
+            for p in bom.parts
+        ]
+        sections.append(EvidenceSection("BOM PARTS", "\n".join(rows) or "No committed parts."))
         names_by_ref = {p.ref: _pin_names(p.symbol, project_root) for p in bom.parts}
-        net_lines = []
-        for c in bom.connections:
-            eps = []
-            for ep in c.endpoints:
-                fn = names_by_ref.get(ep.ref, {}).get(ep.pin)
-                eps.append(f"{ep.ref}.{ep.pin}" + (f"({fn})" if fn else ""))
-            net_lines.append(f"  {c.net_name}: " + ", ".join(eps))
-        if bom.no_connect_pins:
-            nc = ", ".join(
-                f"{ep.ref}.{ep.pin}"
-                + (
-                    f"({names_by_ref.get(ep.ref, {}).get(ep.pin)})"
-                    if names_by_ref.get(ep.ref, {}).get(ep.pin)
-                    else ""
-                )
-                for ep in bom.no_connect_pins
-            )
-            net_lines.append(f"  (no-connect: {nc})")
-        parts.append("NETLIST (net: pins, with pin function names):\n" + "\n".join(net_lines))
+        unresolved = []
 
-    if state.open_questions:
-        parts.append(
-            "OPEN QUESTIONS (already surfaced):\n"
-            + "\n".join(f"  - {q.text}" for q in state.open_questions)
-        )
+        def endpoint_text(endpoint):
+            names = names_by_ref.get(endpoint.ref, {})
+            if endpoint.pin not in names:
+                unresolved.append(f"{endpoint.ref}.{endpoint.pin}")
+                return f"{endpoint.ref}.{endpoint.pin}(function unresolved)"
+            return f"{endpoint.ref}.{endpoint.pin}({names[endpoint.pin] or 'unnamed'})"
 
-    digest = "\n\n".join(parts)
-    return digest[:budget]
+        lines = [
+            f"  {c.net_name} [sheet={c.sheet!r}]: "
+            + ", ".join(endpoint_text(e) for e in c.endpoints)
+            for c in bom.connections
+        ]
+        nc = ", ".join(endpoint_text(e) for e in bom.no_connect_pins) or "None declared."
+        sections.append(EvidenceSection("NETS AND PINS", "\n".join(lines) or "No committed nets."))
+        sections.append(EvidenceSection("EXPLICIT NC PINS", nc))
+        add("RECIPE ASSERTIONS", [
+            {"recipe": m.recipe, "instance": m.instance, "refs": m.refs,
+             "port_bindings": m.port_bindings, "pin_allocations": m.pin_allocations,
+             "assertions": m.assertions}
+            for m in bom.recipe_ownership
+        ])
+        add("BOM ENGINEERING FACTS", {
+            "assumptions": [a for a in bom.assumptions if not a.startswith("electrical review (")],
+            "substitutions": bom.substitutions,
+            "edge_interfaces": bom.edge_interfaces,
+        })
+        if unresolved:
+            sections.append(EvidenceSection(
+                "PIN FUNCTIONS", "Unresolved: " + ", ".join(dict.fromkeys(unresolved)),
+                complete=False,
+            ))
+        else:
+            sections.append(EvidenceSection("PIN FUNCTIONS", "All endpoint pin functions resolved."))
+    add("OPEN QUESTIONS", [q for q in state.open_questions if q.stage != "review"])
+
+    # Fingerprint the task-specific source projection, not the bounded rendering;
+    # changing the budget or review/status/history/silk must not invalidate it.
+    source = [{"name": s.name, "content": s.content, "available": s.complete} for s in sections]
+    fingerprint = hashlib.sha256(
+        json.dumps(source, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+    ).hexdigest()
+    digest, statuses = render_evidence_with_status(
+        "STRUCTURED ELECTRICAL-REVIEW EVIDENCE", sections, budget=budget
+    )
+    by_name = dict(zip((s.name for s in sections), statuses))
+    omitted = [s.name for s, status in zip(sections, statuses) if status != "COMPLETE"]
+    coverage = ReviewCoverage(
+        source_fingerprint=fingerprint,
+        expected_refs=expected_refs,
+        included_refs=expected_refs if by_name.get("BOM PARTS") == "COMPLETE" else [],
+        expected_nets=expected_nets,
+        included_nets=expected_nets if by_name.get("NETS AND PINS") == "COMPLETE" else [],
+        omitted_mandatory=omitted,
+        complete=not omitted,
+    )
+    return ReviewEvidence(digest=digest, coverage=coverage)
+
+
+def build_design_digest(state, *, project_root=None, budget: int = 96000) -> str:
+    """Compatibility wrapper for consumers that only need the rendered text."""
+    return build_design_evidence(state, project_root=project_root, budget=budget).digest
 
 
 # --------------------------------------------------------------------------- #
@@ -411,13 +440,13 @@ def _validate(obj):
         if sev not in _SEVERITIES:
             return False, [], f"finding {i} severity {f.get('severity')!r} not in {_SEVERITIES}"
         issue = f.get("issue")
-        if not issue:
-            return False, [], f"finding {i} missing 'issue'"
+        if not isinstance(issue, str) or not issue.strip():
+            return False, [], f"finding {i} missing a nonempty string 'issue'"
         out.append(
             {
                 "severity": sev,
                 "area": str(f.get("area") or "").strip(),
-                "issue": str(issue).strip(),
+                "issue": issue.strip(),
                 "suggestion": str(f.get("suggestion") or "").strip(),
             }
         )
@@ -515,26 +544,34 @@ def review_design(
     guard_factory = getattr(getattr(client, "s", None), "review_reasoning_guard", None)
     reasoning_guard = guard_factory() if callable(guard_factory) else None
     for attempt in range(max_attempts):
-        res = client.chat(
-            messages,
-            model=model,
-            max_tokens=max_tokens,
-            temperature=temperature,
-            reasoning=reasoning,
-            reasoning_guard=reasoning_guard,
-            response_format=_REVIEW_RESPONSE_FORMAT,
-            meta_ctx={
-                "phase": "electrical_review",
-                "stage": "review",
-                "attempt": attempt,
-            },
-        )
+        try:
+            res = client.chat(
+                messages,
+                model=model,
+                max_tokens=max_tokens,
+                temperature=temperature,
+                reasoning=reasoning,
+                reasoning_guard=reasoning_guard,
+                response_format=_REVIEW_RESPONSE_FORMAT,
+                meta_ctx={
+                    "phase": "electrical_review",
+                    "stage": "review",
+                    "attempt": attempt,
+                },
+            )
+        except Exception as exc:
+            return {
+                "ok": False, "provider_ok": False, "schema_ok": False,
+                "findings": [], "cost_usd": total_cost, "error": str(exc), "raw": last_text,
+            }
         last_text = res.get("text") or ""
         total_cost += float(res.get("cost_usd") or 0.0)
         ok, findings, error = _validate(_extract_json(last_text))
         if ok:
             return {
                 "ok": True,
+                "provider_ok": True,
+                "schema_ok": True,
                 "findings": clamp_findings(findings),
                 "cost_usd": total_cost,
                 "error": None,
@@ -552,6 +589,8 @@ def review_design(
 
     return {
         "ok": False,
+        "provider_ok": bool(max_attempts),
+        "schema_ok": False,
         "findings": [],
         "cost_usd": total_cost,
         "error": error or "review produced no valid verdict",
@@ -602,9 +641,9 @@ def review_design_corroborated(
     warning-only designs therefore cost exactly one pass. ``corroboration<=1`` is the
     legacy single-pass gate.
 
-    Returns ``{ok, findings, blocked, cost_usd, error}``. Fail-soft: an unparseable
-    pass 1 -> ``ok=False`` (gate skips, never blocks); an unparseable later pass ->
-    the candidate cannot corroborate and demotes (fail-open toward shipping)."""
+    Returns provider/schema status for all required passes. A failed later pass
+    makes the review incomplete while retaining and demoting uncorroborated
+    candidate findings; it cannot silently turn them into a clean verdict."""
 
     def _run(temp):
         return review_design(
@@ -622,6 +661,8 @@ def review_design_corroborated(
     if not p1["ok"]:
         return {
             "ok": False,
+            "provider_ok": p1["provider_ok"],
+            "schema_ok": p1["schema_ok"],
             "findings": [],
             "blocked": False,
             "cost_usd": cost,
@@ -633,6 +674,8 @@ def review_design_corroborated(
     if not candidates or corroboration <= 1:
         return {
             "ok": True,
+            "provider_ok": True,
+            "schema_ok": True,
             "findings": findings,
             "blocked": bool(candidates),
             "cost_usd": cost,
@@ -647,11 +690,13 @@ def review_design_corroborated(
         if k not in votes:
             votes[k] = 1  # seen once, in pass 1
             uniq.append(c)
+    failure = None
     for _ in range(corroboration - 1):
         p = _run(temperature)
         cost += p["cost_usd"]
         if not p["ok"]:
-            break  # can't corroborate -> demote (fail-open)
+            failure = p
+            break  # can't corroborate -> demote, preserving the original finding
         pblk = [f for f in p["findings"] if f.get("severity") == "blocker"]
         for c in uniq:
             if any(_findings_agree(c, o) for o in pblk):
@@ -666,7 +711,12 @@ def review_design_corroborated(
             f["severity"] = "warning"
             f["demoted_from"] = "blocker"
             f["corroborated"] = False
-    return {"ok": True, "findings": findings, "blocked": blocked, "cost_usd": cost, "error": None}
+    return {
+        "ok": failure is None, "findings": findings, "blocked": blocked, "cost_usd": cost,
+        "provider_ok": failure["provider_ok"] if failure else True,
+        "schema_ok": failure["schema_ok"] if failure else True,
+        "error": failure["error"] if failure else None,
+    }
 
 
 def has_blocker(findings) -> bool:

@@ -1,0 +1,8 @@
+skills:
+  customDirectories:
+    - ../.agents/skills
+retry:
+  enabled: true
+  fallbackRevertPolicy: never
+  usageReservePct: 0
+  usageReservePolicy: auto

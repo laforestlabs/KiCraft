@@ -14,12 +14,19 @@ Consumers: power-pour fragmentation ties (:func:`auto_power_tie_specs`,
 array-routing daisy-chain/ring ties, and GND plane bonding (``gnd_pour.py``).
 This is not an escape-planning engine.
 """
+
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from typing import Any
 
-from kicraft.autoplacer.fab_profile import fab_floors
+from kicraft.autoplacer.fab_profile import fab_floors, requires_two_ounce
+from kicraft.autoplacer.hardware.keepout_extract import (
+    collect_track_via_rule_areas,
+    track_intersects_rule_area,
+    via_intersects_rule_area,
+)
 
 import pcbnew
 
@@ -67,6 +74,19 @@ class BreakoutSpec:
         matching pad nearest this board point (mm) is used. Without it the
         first match wins -- which for a strand repair tied the wrong, already-
         connected pad and silently left the stranded one (run_01/run_03).
+    strict_same_footprint:
+        Apply full pair-clearance to foreign pads on the source footprint when
+        stamping this spec. Required for perimeter power ties: their copper is
+        optional, so it must detour or be omitted rather than use the dense-row
+        escape exception.
+    via_exit:
+        Required ``(end_xy, width_mm)`` launch from the tip via on the
+        opposite outer face. Stamp the dog-bone and launch together or neither.
+    via_outside_smd_pads:
+        Keep the entire tip via clear of all SMD solder lands, including
+        same-net lands. Used for ordinary ground-return dogbones.
+    short_fanout_fallback:
+        Search a shorter outward dense-pad dogbone if the planned one is blocked.
     start_xy / net:
         Free-coordinate anchor (C1 v2 track-endpoint anchors): start the tie
         at this board point (mm) on ``net`` instead of at a pad -- the mode
@@ -89,10 +109,15 @@ class BreakoutSpec:
     net: str | None = None
     via_size_mm: float | None = None
     via_drill_mm: float | None = None
+    strict_same_footprint: bool = False
+    via_outside_smd_pads: bool = False
+    short_fanout_fallback: bool = False
+    via_exit: tuple[tuple[float, float], float] | None = None
 
 
-def _find_pad(board: "pcbnew.BOARD", ref: str, pad_number: str,
-              near_xy: tuple[float, float] | None = None):
+def _find_pad(
+    board: "pcbnew.BOARD", ref: str, pad_number: str, near_xy: tuple[float, float] | None = None
+):
     """The footprint's pad with *pad_number*; nearest to *near_xy* when several
     pads share that number (module footprints number every ground pad "GND")."""
     for fp in board.GetFootprints():
@@ -101,15 +126,17 @@ def _find_pad(board: "pcbnew.BOARD", ref: str, pad_number: str,
             if not matches:
                 return None, None
             if near_xy is not None and len(matches) > 1:
-                matches.sort(key=lambda p: (
-                    (pcbnew.ToMM(p.GetPosition().x) - near_xy[0]) ** 2
-                    + (pcbnew.ToMM(p.GetPosition().y) - near_xy[1]) ** 2))
+                matches.sort(
+                    key=lambda p: (
+                        (pcbnew.ToMM(p.GetPosition().x) - near_xy[0]) ** 2
+                        + (pcbnew.ToMM(p.GetPosition().y) - near_xy[1]) ** 2
+                    )
+                )
             return fp, matches[0]
     return None, None
 
 
-def _nearest_same_net_pad(board: "pcbnew.BOARD", net_name: str,
-                          near_xy: tuple[float, float]):
+def _nearest_same_net_pad(board: "pcbnew.BOARD", net_name: str, near_xy: tuple[float, float]):
     """Any pad on *net_name*, nearest *near_xy*: the netclass/margin stand-in
     for a tie anchored at bare track copper (the guard machinery is
     pad-shaped, but the net's clearance rules are pad-independent)."""
@@ -118,8 +145,9 @@ def _nearest_same_net_pad(board: "pcbnew.BOARD", net_name: str,
         for p in fp.Pads():
             if p.GetNetname() != net_name:
                 continue
-            d = ((pcbnew.ToMM(p.GetPosition().x) - near_xy[0]) ** 2
-                 + (pcbnew.ToMM(p.GetPosition().y) - near_xy[1]) ** 2)
+            d = (pcbnew.ToMM(p.GetPosition().x) - near_xy[0]) ** 2 + (
+                pcbnew.ToMM(p.GetPosition().y) - near_xy[1]
+            ) ** 2
             if best_d is None or d < best_d:
                 best_fp, best_pad, best_d = fp, p, d
     return best_fp, best_pad
@@ -194,7 +222,6 @@ def _pad_ref(pad) -> str:
         return ""
 
 
-
 def _pad_hole_overhang_mm(pad) -> float | None:
     """Hole radius beyond the pad's narrow copper radius, or no hole."""
     try:
@@ -210,6 +237,7 @@ def _pad_hole_overhang_mm(pad) -> float | None:
     except Exception:
         return None
     return max(0.0, drill_r - copper_r)
+
 
 def _foreign_pad_margins(
     board: "pcbnew.BOARD",
@@ -250,9 +278,13 @@ def _foreign_pad_margins(
             floor_mm, src_cl, _own_clearance_mm(pad, layer_id, floor_mm)
         )
         overhang = _pad_hole_overhang_mm(pad)
-        required = pair if overhang is None else max(
-            pair,
-            hole_clearance_mm + overhang,
+        required = (
+            pair
+            if overhang is None
+            else max(
+                pair,
+                hole_clearance_mm + overhang,
+            )
         )
         same_fp = src_ref and _pad_ref(pad) == src_ref
         # Margins bound the track centerline, so include half its width.
@@ -267,7 +299,11 @@ def _foreign_pad_margins(
             if (same_fp and not strict_same_fp)
             else required + half_width_mm
         )
-        path.append((pad, int(pcbnew.FromMM(path_mm))))
+        # A trace cannot touch solder copper on the opposite face. Drilled
+        # pads still obstruct both faces, and a through via must clear every
+        # pad regardless of which face carries its solder land.
+        if pad.IsOnLayer(layer_id) or overhang is not None:
+            path.append((pad, int(pcbnew.FromMM(path_mm))))
         tip.append((pad, int(pcbnew.FromMM(required + half_width_mm))))
     return path, tip
 
@@ -293,9 +329,7 @@ def _segment_clears_obstacles(
     steps = max(1, int(((bx - ax) ** 2 + (by - ay) ** 2) ** 0.5 / step_mm))
     for k in range(steps + 1):
         t = k / steps
-        if not _point_clears_obstacles(
-            obstacles, ax + (bx - ax) * t, ay + (by - ay) * t
-        ):
+        if not _point_clears_obstacles(obstacles, ax + (bx - ax) * t, ay + (by - ay) * t):
             return False
     return True
 
@@ -432,9 +466,7 @@ def _rect_perimeter_path(
     return [c for c, _ in out]
 
 
-def _pads_bbox_mm(
-    pads: list, margin_mm: float = 0.0
-) -> tuple[float, float, float, float]:
+def _pads_bbox_mm(pads: list, margin_mm: float = 0.0) -> tuple[float, float, float, float]:
     """``(x1, y1, x2, y2)`` in mm enclosing every pad's box, grown by *margin_mm*.
 
     This is the footprint's *pad field* -- deliberately not ``fp.GetBoundingBox()``,
@@ -517,9 +549,7 @@ def perimeter_tie_specs(
     one net island.
     """
     specs: list[BreakoutSpec] = []
-    fp = next(
-        (f for f in board.GetFootprints() if f.GetReferenceAsString() == ref), None
-    )
+    fp = next((f for f in board.GetFootprints() if f.GetReferenceAsString() == ref), None)
     if fp is None:
         return specs
     pads_all = list(fp.Pads())
@@ -560,17 +590,25 @@ def perimeter_tie_specs(
         # same net), tie directly. Shortest copper, and immune to the off-board
         # walk below. Both endpoints are placed pads, so the segment is always
         # on the board.
+        # Perimeter ties are optional copper, so they must use the full pair
+        # clearance even against sibling pads. Unlike a radial escape, there
+        # is a legal perimeter fallback; when that cannot fit, omit the tie.
         path_obs, _tip_obs = _foreign_pad_margins(
             board,
             pads[i],
             floor_mm=clearance_mm,
             half_width_mm=0.0765,
             layer_id=_LAYERS.get(layer, pcbnew.F_Cu),
+            strict_same_fp=True,
         )
         if _segment_clears_obstacles(path_obs, p1, p2):
             specs.append(
                 BreakoutSpec(
-                    ref=ref, pad=pads[i].GetNumber(), waypoints=[p2], layer=layer
+                    ref=ref,
+                    pad=pads[i].GetNumber(),
+                    waypoints=[p2],
+                    layer=layer,
+                    strict_same_footprint=True,
                 )
             )
             continue
@@ -602,7 +640,11 @@ def perimeter_tie_specs(
         waypoints = [b1, *corners, b2, p2]
         specs.append(
             BreakoutSpec(
-                ref=ref, pad=pads[i].GetNumber(), waypoints=waypoints, layer=layer
+                ref=ref,
+                pad=pads[i].GetNumber(),
+                waypoints=waypoints,
+                layer=layer,
+                strict_same_footprint=True,
             )
         )
     return specs
@@ -696,30 +738,23 @@ def shield_tie_specs(
             p = pad.GetPosition()
             mate = min(
                 pool,
-                key=lambda m: (m.GetPosition().x - p.x) ** 2
-                + (m.GetPosition().y - p.y) ** 2,
+                key=lambda m: (m.GetPosition().x - p.x) ** 2 + (m.GetPosition().y - p.y) ** 2,
             )
             mp = mate.GetPosition()
-            d_mm = (
-                (pcbnew.ToMM(mp.x - p.x)) ** 2 + (pcbnew.ToMM(mp.y - p.y)) ** 2
-            ) ** 0.5
-            # Touching pads are already connected; a far mate means this is not
-            # the shield-leg shape and a straight tie would cross the part.
-            if d_mm < 0.1 or d_mm > max_mm:
+            d_mm = ((pcbnew.ToMM(mp.x - p.x)) ** 2 + (pcbnew.ToMM(mp.y - p.y)) ** 2) ** 0.5
+            # A plated hole already inside its same-net SMD land is connected;
+            # in particular, thermal-pad holes are not connector shield legs.
+            if mate.HitTest(p, 0) or d_mm < 0.1 or d_mm > max_mm:
                 continue
-            # The tie joins the legs to the SMD pad, but on the PARENT that
-            # whole cluster can still be an island: the F.Cu pour is
-            # clearance-walled out of the connector area and the B.Cu plane
-            # loses its spokes to the slot holes -- the round then burns on
-            # 1-3 GND ratlines until the build clock dies. A via at the SMD
-            # end bonds the island straight down to the B.Cu plane. (Never on
-            # a PTH mate: that would drill into the mate's own hole.)
+            # The starting PTH already bonds the tie to both copper faces.
+            # Drilling a second via at an SMD mate would put the drill through
+            # its assembly mask opening.
             specs.append(
                 BreakoutSpec(
                     ref=ref,
                     pad=pad.GetNumber(),
                     waypoints=[(pcbnew.ToMM(mp.x), pcbnew.ToMM(mp.y))],
-                    via_at_end=bool(smd) and bool(cfg.get("shield_tie_via", True)),
+                    via_at_end=False,
                 )
             )
     return specs
@@ -731,6 +766,7 @@ def add_breakout_stubs(
     *,
     cfg: dict[str, Any] | None = None,
     lock: bool = True,
+    signal_escape_owner: bool = False,
 ) -> dict[str, Any]:
     """Lay each spec as locked track(s) (+ optional via) on the board, save.
 
@@ -745,11 +781,21 @@ def add_breakout_stubs(
         "segments": 0,
         "vias": 0,
         "skipped": [],
+        "owned_signal_escapes": [],
     }
     if not specs:
         return summary
 
     board = pcbnew.LoadBoard(pcb_path)
+    from kicraft.autoplacer.hardware.history_geometry import capture_board
+    capture_board(board, phase="guarded_breakout_input")
+    if any(spec.via_outside_smd_pads or spec.via_exit is not None for spec in specs):
+        from kicraft.autoplacer.brain.gnd_pour import _board_edge_geometry
+
+        via_edge_geometry = _board_edge_geometry(board)
+    else:
+        via_edge_geometry = None
+    rule_areas = collect_track_via_rule_areas(board)
     inner_box = _board_inner_box_mm(board)
     floor_mm = fab_floors(cfg)["clearance_mm"]
     hole_clearance_mm = float(cfg.get("hole_clearance_min_mm", 0.25))
@@ -773,9 +819,10 @@ def add_breakout_stubs(
             b_mm = (pcbnew.ToMM(t.GetEnd().x), pcbnew.ToMM(t.GetEnd().y))
             t_layer = t.GetLayer()
         try:
-            t_half_w = pcbnew.ToMM(t.GetWidth()) / 2.0
+            t_width = t.GetWidth(pcbnew.F_Cu) if is_via else t.GetWidth()
         except TypeError:
-            t_half_w = 0.3
+            t_width = t.GetWidth()
+        t_half_w = pcbnew.ToMM(t_width) / 2.0
         stamped.append((t.GetNetCode(), a_mm, b_mm, t_half_w, floor_mm, t_layer))
 
     # Existing drilled holes (vias + PTH pads): a tip via's hole wall must
@@ -787,22 +834,33 @@ def add_breakout_stubs(
     hole_min_mm = _h2h if _h2h > 0 else float(cfg.get("hole_to_hole_min_mm", 0.25))
     holes: list[tuple[float, float, float]] = []
     via_pts: list[tuple[int, float, float]] = []
+    via_holes: list[tuple[int, float, float, float]] = []
     for t in board.GetTracks():
         if t.GetClass() == "PCB_VIA":
             p = t.GetPosition()
             x_mm, y_mm = pcbnew.ToMM(p.x), pcbnew.ToMM(p.y)
-            holes.append((x_mm, y_mm, pcbnew.ToMM(t.GetDrillValue()) / 2.0))
+            drill_r = pcbnew.ToMM(t.GetDrillValue()) / 2.0
+            holes.append((x_mm, y_mm, drill_r))
+            via_holes.append((t.GetNetCode(), x_mm, y_mm, drill_r))
             via_pts.append((t.GetNetCode(), x_mm, y_mm))
     for _fp in board.GetFootprints():
         for _p in _fp.Pads():
             ds = _p.GetDrillSize()
             if ds.x > 0 or ds.y > 0:
                 pp = _p.GetPosition()
-                holes.append((pcbnew.ToMM(pp.x), pcbnew.ToMM(pp.y),
-                              max(pcbnew.ToMM(ds.x), pcbnew.ToMM(ds.y)) / 2.0))
+                holes.append(
+                    (
+                        pcbnew.ToMM(pp.x),
+                        pcbnew.ToMM(pp.y),
+                        max(pcbnew.ToMM(ds.x), pcbnew.ToMM(ds.y)) / 2.0,
+                    )
+                )
 
     def _pt(xy: tuple[float, float]):
         return pcbnew.VECTOR2I(pcbnew.FromMM(xy[0]), pcbnew.FromMM(xy[1]))
+
+    def _xy(position):
+        return [pcbnew.ToMM(position.x), pcbnew.ToMM(position.y)]
 
     for spec in specs:
         if spec.start_xy is not None:
@@ -810,13 +868,9 @@ def add_breakout_stubs(
             # netclass clearance / foreign-pad margins; geometry starts at
             # start_xy. Waypoints are mandatory (no footprint to escape).
             if not spec.waypoints:
-                summary["skipped"].append(
-                    f"{spec.ref}.{spec.pad}:free_anchor_needs_waypoints"
-                )
+                summary["skipped"].append(f"{spec.ref}.{spec.pad}:free_anchor_needs_waypoints")
                 continue
-            fp, pad = _nearest_same_net_pad(
-                board, spec.net or "", spec.start_xy
-            )
+            fp, pad = _nearest_same_net_pad(board, spec.net or "", spec.start_xy)
             if pad is None:
                 summary["skipped"].append(f"{spec.ref}.{spec.pad}:net_not_found")
                 continue
@@ -833,28 +887,46 @@ def add_breakout_stubs(
         if layer is None:
             summary["skipped"].append(f"{spec.ref}.{spec.pad}:bad_layer:{spec.layer}")
             continue
-        width = pcbnew.FromMM(spec.width_mm if spec.width_mm else default_w)
+        requested_width = spec.width_mm if spec.width_mm else default_w
+        width = pcbnew.FromMM(max(requested_width, default_w)
+                              if requires_two_ounce(cfg) else requested_width)
         half_width_mm = pcbnew.ToMM(width) / 2.0
         src_cl_mm = _own_clearance_mm(pad, layer, floor_mm)
         # A free-coordinate anchor does not start inside the stand-in pad's
-        # own row, so the same-footprint leniency is unjustified there: a
-        # USB_DN tie anchored at a track end grazed the stand-in footprint's
-        # USB_DP pad at 0.05 mm under the relaxed margins (run_10).
+        # own row, so the same-footprint leniency is unjustified there. Perimeter
+        # power ties likewise have a legal detour, rather than a reason to stamp
+        # within a sibling pad's pair-clearance keep-out.
         path_obs, tip_obs = _foreign_pad_margins(
-            board, pad, floor_mm=floor_mm, half_width_mm=half_width_mm,
-            layer_id=layer, strict_same_fp=spec.start_xy is not None,
+            board,
+            pad,
+            floor_mm=floor_mm,
+            half_width_mm=half_width_mm,
+            layer_id=layer,
+            strict_same_fp=spec.strict_same_footprint or spec.start_xy is not None,
             hole_clearance_mm=hole_clearance_mm,
         )
 
-        def _conflicts_with_copper(points: list[tuple[float, float]]) -> bool:
+        def _track_hits_keepout(points, copper_layer=layer, radius=half_width_mm) -> bool:
+            return any(
+                track_intersects_rule_area(a, b, radius, area)
+                for a, b in zip(points, points[1:])
+                for area in rule_areas
+                if area.zone.IsOnLayer(copper_layer)
+            )
+
+        def _via_hits_keepout(xy: tuple[float, float]) -> bool:
+            return any(via_intersects_rule_area(xy, via_r_mm, area) for area in rule_areas)
+
+        def _conflicts_with_copper(
+            points, copper_layer=layer, radius=half_width_mm,
+            *, clearance=src_cl_mm, guard=0.0,
+        ) -> bool:
             """True when the path runs too close to other-net stamped/board copper."""
             for a, b in zip(points, points[1:]):
                 for o_net, o_a, o_b, o_hw, o_cl, o_layer in stamped:
-                    if o_net == net_code:
+                    if o_net == net_code or (o_layer is not None and o_layer != copper_layer):
                         continue
-                    if o_layer is not None and o_layer != layer:
-                        continue
-                    need = max(floor_mm, src_cl_mm, o_cl) + half_width_mm + o_hw
+                    need = max(floor_mm, clearance, o_cl) + radius + o_hw + guard
                     if _seg_seg_dist_mm(a, b, o_a, o_b) < need:
                         return True
             return False
@@ -870,20 +942,37 @@ def add_breakout_stubs(
         via_drill_size_mm = float(spec.via_drill_mm or cfg.get("via_drill_mm", 0.3))
         via_r_mm = via_size_mm / 2.0
         via_drill_r_mm = via_drill_size_mm / 2.0
-        via_obs = ([(p, m + int(pcbnew.FromMM(via_r_mm - half_width_mm)))
-                    for p, m in tip_obs] if spec.via_at_end else [])
+        via_obs = (
+            [(p, m + int(pcbnew.FromMM(via_r_mm - half_width_mm))) for p, m in tip_obs]
+            if spec.via_at_end
+            else []
+        )
 
         def _via_redundant(xy: tuple[float, float]) -> bool:
             """A same-net via already sits under the stub end: the plane bond
             exists, so stamp the track but not a duplicate via (two shield
             legs tying to the same SMD pad is the common case)."""
+            redundancy_radius = 0.000002 if spec.via_exit is not None else via_r_mm
             return any(
-                n == net_code
-                and ((xy[0] - vx) ** 2 + (xy[1] - vy) ** 2) ** 0.5 <= via_r_mm
+                n == net_code and math.hypot(xy[0] - vx, xy[1] - vy) <= redundancy_radius
                 for n, vx, vy in via_pts
             )
 
         def _via_fits(xy: tuple[float, float]) -> bool:
+            from kicraft.autoplacer.brain.gnd_pour import (
+                _via_clears_board_edge,
+                _via_hits_smd_pad,
+            )
+
+            point = _pt(xy)
+            radius = int(pcbnew.FromMM(via_r_mm))
+            if _via_hits_smd_pad(board, point, radius, authorized_net=net_code):
+                return False
+            if spec.via_outside_smd_pads or (spec.via_exit is not None and inner_box is not None):
+                if not _via_clears_board_edge(
+                    point.x, point.y, edge_geometry=via_edge_geometry, via_radius_iu=radius
+                ):
+                    return False
             if not _point_clears_obstacles(via_obs, xy[0], xy[1]):
                 return False
             for o_net, o_a, o_b, o_hw, o_cl, _o_layer in stamped:
@@ -893,8 +982,7 @@ def add_breakout_stubs(
                 if _seg_seg_dist_mm(xy, xy, o_a, o_b) < need:
                     return False
             return not any(
-                ((xy[0] - hx) ** 2 + (xy[1] - hy) ** 2) ** 0.5
-                < hr + via_drill_r_mm + hole_min_mm
+                ((xy[0] - hx) ** 2 + (xy[1] - hy) ** 2) ** 0.5 < hr + via_drill_r_mm + hole_min_mm
                 for hx, hy, hr in holes
             )
 
@@ -910,20 +998,45 @@ def add_breakout_stubs(
             # clear of the source footprint's own pads, but a curated path or a
             # neighbour the geometry could not see may still intrude. A partial
             # tie is useless, so drop the whole spec rather than clip it.
+            reason = None
             if not all(
-                _segment_clears_obstacles(path_obs, a, b)
-                for a, b in zip(points, points[1:])
+                _segment_clears_obstacles(path_obs, a, b) for a, b in zip(points, points[1:])
             ):
-                summary["skipped"].append(f"{spec.ref}.{spec.pad}:waypoint_crosses_pad")
-                continue
-            if _conflicts_with_copper(points):
-                summary["skipped"].append(
-                    f"{spec.ref}.{spec.pad}:conflicts_with_stamped_stub"
-                )
-                continue
-            if (spec.via_at_end and not _via_redundant(points[-1])
-                    and not _via_fits(points[-1])):
-                summary["skipped"].append(f"{spec.ref}.{spec.pad}:via_blocked")
+                reason = "waypoint_crosses_pad"
+            elif _track_hits_keepout(points):
+                reason = "track_keepout"
+            elif not _points_within_box_mm(points[1:], inner_box):
+                reason = "off_board"
+            elif _conflicts_with_copper(points):
+                reason = "conflicts_with_stamped_stub"
+            elif spec.via_at_end and not _via_redundant(points[-1]) and _via_hits_keepout(points[-1]):
+                reason = "via_keepout"
+            elif spec.via_at_end and (spec.via_outside_smd_pads or not _via_redundant(points[-1])) and not _via_fits(points[-1]):
+                reason = "via_blocked"
+            if reason and spec.short_fanout_fallback and spec.via_at_end:
+                # Search the original outward lead without weakening any
+                # pad, mask, copper, hole, edge, or keepout guard.
+                dx = spec.waypoints[0][0] - start_mm[0]
+                dy = spec.waypoints[0][1] - start_mm[1]
+                length = math.hypot(dx, dy)
+                if length > 1e-9:
+                    steps = int((length + via_size_mm) / 0.01)
+                    for step in range(1, steps + 1):
+                        distance = step * 0.01
+                        end = (start_mm[0] + dx / length * distance,
+                               start_mm[1] + dy / length * distance)
+                        candidate = [start_mm, end]
+                        if (not _points_within_box_mm([end], inner_box)
+                            or not _segment_clears_obstacles(path_obs, start_mm, end)
+                            or _track_hits_keepout(candidate)
+                            or _conflicts_with_copper(candidate)
+                            or _via_hits_keepout(end)
+                            or not _via_fits(end)):
+                            continue
+                        points, reason = candidate, None
+                        break
+            if reason:
+                summary["skipped"].append(f"{spec.ref}.{spec.pad}:{reason}")
                 continue
         else:
             fc = fp.GetPosition()
@@ -948,11 +1061,17 @@ def add_breakout_stubs(
             # collision-only margins, so a pad genuinely walled in by its own
             # row still escapes.
             strict_path_obs, _ = _foreign_pad_margins(
-                board, pad, floor_mm=floor_mm, half_width_mm=half_width_mm,
-                layer_id=layer, strict_same_fp=True,
+                board,
+                pad,
+                floor_mm=floor_mm,
+                half_width_mm=half_width_mm,
+                layer_id=layer,
+                strict_same_fp=True,
                 hole_clearance_mm=hole_clearance_mm,
             )
             points = None
+            track_keepout_seen = False
+            via_keepout_seen = False
             for path_set in (strict_path_obs, path_obs):
                 for du in (dir_unit, (1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)):
                     end = _radial_escape_end(
@@ -967,19 +1086,29 @@ def add_breakout_stubs(
                     if end is None:
                         continue
                     cand = [start_mm, end]
+                    if _track_hits_keepout(cand):
+                        track_keepout_seen = True
+                        continue
                     if _conflicts_with_copper(cand):
                         continue
-                    if (spec.via_at_end and not _via_redundant(end)
-                            and not _via_fits(end)):
+                    if spec.via_at_end and not _via_redundant(end) and _via_hits_keepout(end):
+                        via_keepout_seen = True
+                        continue
+                    if spec.via_at_end and (spec.via_outside_smd_pads or not _via_redundant(end)) and not _via_fits(end):
                         continue
                     points = cand
                     break
                 if points is not None:
                     break
             if points is None:
-                summary["skipped"].append(
-                    f"{spec.ref}.{spec.pad}:no_safe_radial_escape"
+                reason = (
+                    "track_keepout"
+                    if track_keepout_seen
+                    else "via_keepout"
+                    if via_keepout_seen
+                    else "no_safe_radial_escape"
                 )
+                summary["skipped"].append(f"{spec.ref}.{spec.pad}:{reason}")
                 continue
 
         # Hard invariant: never stamp locked copper outside the board outline.
@@ -991,18 +1120,69 @@ def add_breakout_stubs(
             summary["skipped"].append(f"{spec.ref}.{spec.pad}:off_board")
             continue
 
-        for a, b in zip(points, points[1:]):
+        exit_points = None
+        if spec.via_exit is not None:
+            exit_end, exit_width_mm = spec.via_exit
+            exit_layer = pcbnew.B_Cu if layer == pcbnew.F_Cu else pcbnew.F_Cu
+            exit_width = pcbnew.FromMM(max(exit_width_mm, default_w))
+            exit_radius = pcbnew.ToMM(exit_width) / 2
+            exit_clearance = _own_clearance_mm(pad, exit_layer, floor_mm)
+            exit_points = [points[-1], exit_end]
+            exit_obs, _ = _foreign_pad_margins(
+                board, pad, floor_mm=floor_mm, half_width_mm=exit_radius,
+                layer_id=exit_layer, strict_same_fp=True, hole_clearance_mm=hole_clearance_mm,
+            )
+            # Check the whole capsule against cutouts as well as the outer
+            # contour; endpoint-only box checks can overrun a rounded edge.
+            exit_off_board = inner_box is not None and (
+                via_edge_geometry is None
+                or not via_edge_geometry["polygon"].Contains(_pt(exit_end))
+                or any(
+                    _seg_seg_dist_mm(*exit_points, (pcbnew.ToMM(ax), pcbnew.ToMM(ay)),
+                                     (pcbnew.ToMM(bx), pcbnew.ToMM(by)))
+                    < pcbnew.ToMM(via_edge_geometry["clearance_iu"]) + exit_radius
+                    for ax, ay, bx, by in via_edge_geometry["segments"]
+                )
+            )
+            if (not spec.via_at_end or exit_off_board
+                or not _segment_clears_obstacles(exit_obs, *exit_points)
+                or _track_hits_keepout(exit_points, exit_layer, exit_radius)
+                or _conflicts_with_copper(
+                    exit_points, exit_layer, exit_radius,
+                    clearance=exit_clearance, guard=STAMP_CLEARANCE_GUARD_MM,
+                )
+                or any(
+                    n != net_code and _seg_seg_dist_mm(*exit_points, (x, y), (x, y))
+                    < exit_radius + drill_r + hole_clearance_mm
+                    for n, x, y, drill_r in via_holes
+                )):
+                summary["skipped"].append(f"{spec.ref}.{spec.pad}:via_exit_blocked")
+                continue
+
+        owned_items = []
+
+        def _stamp_track(a, b, track_layer, track_width, clearance_mm):
             track = pcbnew.PCB_TRACK(board)
             track.SetStart(_pt(a))
             track.SetEnd(_pt(b))
-            track.SetWidth(width)
-            track.SetLayer(layer)
+            track.SetWidth(track_width)
+            track.SetLayer(track_layer)
             track.SetNetCode(net_code)
             if lock:
                 track.SetLocked(True)
             board.Add(track)
+            if signal_escape_owner:
+                owned_items.append({
+                    "uuid": track.m_Uuid.AsString(), "kind": "track",
+                    "net": track.GetNetname(), "layer": board.GetLayerName(track.GetLayer()),
+                    "start_mm": _xy(track.GetStart()), "end_mm": _xy(track.GetEnd()),
+                    "width_mm": pcbnew.ToMM(track.GetWidth()),
+                })
             summary["segments"] += 1
-            stamped.append((net_code, a, b, half_width_mm, src_cl_mm, layer))
+            stamped.append((net_code, a, b, pcbnew.ToMM(track_width) / 2, clearance_mm, track_layer))
+
+        for a, b in zip(points, points[1:]):
+            _stamp_track(a, b, layer, width, src_cl_mm)
 
         if spec.via_at_end and not _via_redundant(points[-1]):
             via = pcbnew.PCB_VIA(board)
@@ -1016,16 +1196,34 @@ def add_breakout_stubs(
             if lock:
                 via.SetLocked(True)
             board.Add(via)
+            if signal_escape_owner:
+                try:
+                    native_width = via.GetWidth(pcbnew.F_Cu)
+                except TypeError:
+                    native_width = via.GetWidth()
+                owned_items.append({
+                    "uuid": via.m_Uuid.AsString(), "kind": "via",
+                    "net": via.GetNetname(), "position_mm": _xy(via.GetPosition()),
+                    "size_mm": pcbnew.ToMM(native_width), "drill_mm": pcbnew.ToMM(via.GetDrill()),
+                })
             summary["vias"] += 1
             # Later specs must respect this via: its hole (hole-to-hole), its
             # barrel (a zero-length all-layer segment for copper checks), and
             # its net (so a tie ending here skips its now-redundant via).
             holes.append((points[-1][0], points[-1][1], via_drill_r_mm))
-            stamped.append((net_code, points[-1], points[-1], via_r_mm,
-                            src_cl_mm, None))
+            stamped.append((net_code, points[-1], points[-1], via_r_mm, src_cl_mm, None))
             via_pts.append((net_code, points[-1][0], points[-1][1]))
+            via_holes.append((net_code, points[-1][0], points[-1][1], via_drill_r_mm))
+        if exit_points is not None:
+            _stamp_track(*exit_points, exit_layer, exit_width, exit_clearance)
 
+        if signal_escape_owner:
+            summary["owned_signal_escapes"].append({
+                "owner": "compiler.signal_escape", "ref": spec.ref,
+                "pad": str(spec.pad), "items": owned_items,
+            })
         summary["stubs"] += 1
+        capture_board(board, phase="guarded_breakout_batch")
 
     board.Save(pcb_path)
     return summary

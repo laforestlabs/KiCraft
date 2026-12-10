@@ -7,9 +7,13 @@ touched (defense in depth behind the prepaid + virtual-card limits).
 
 from __future__ import annotations
 
+import json
 import os
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from typing import Literal
+
+from . import routing_config
 
 # Version of the legal documents in docs/legal/. Stamped into each user's consent
 # record at signup; bumping it (here and in the documents) forces existing users
@@ -63,12 +67,13 @@ def _env_bool_default(name: str, default: bool) -> bool:
 
 @dataclass(frozen=True)
 class CollectionBound:
-    """Cardinality policy for one collection in a design-stage response."""
+    """Cardinality and member identity; an empty ``unique_keys`` disables uniqueness."""
 
     field: str
     total: int
     per_group: int | None = None
     group_key: str | None = None
+    unique_keys: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if self.total <= 0:
@@ -103,14 +108,68 @@ class ReasoningGuardPolicy:
             raise ValueError("reasoning wall-stall ceiling must be positive")
 
 
+BOM_TOTAL_PART_LIMIT = 500
+BOM_SHEET_PART_LIMIT = 450
+BOM_GROUP_LIMIT = 64
+BOM_ARRAY_LIMIT = 100
+BOM_NOTE_LIMIT = 32
+DESIGN_NOTE_LIMIT = 32
+FUNCTIONAL_BLOCK_LIMIT = 32
+FUNCTIONAL_CONNECTION_LIMIT = 128
+ARCHITECTURE_SHEET_LIMIT = 32
+ARCHITECTURE_NET_LIMIT = 128
+
+
 STAGE_COLLECTION_BOUNDS: dict[str, tuple[CollectionBound, ...]] = {
+    "intent": (
+        CollectionBound(field="constraints", total=64),
+        CollectionBound(field="named_parts", total=32),
+        CollectionBound(field="assumptions", total=DESIGN_NOTE_LIMIT),
+    ),
+    "functional_spec": (
+        CollectionBound(
+            field="blocks",
+            total=FUNCTIONAL_BLOCK_LIMIT,
+            unique_keys=("name",),
+        ),
+        CollectionBound(
+            field="connections",
+            total=FUNCTIONAL_CONNECTION_LIMIT,
+            unique_keys=("from_block", "to_block", "signal_type"),
+        ),
+        CollectionBound(field="assumptions", total=DESIGN_NOTE_LIMIT),
+    ),
+    "architecture": (
+        CollectionBound(field="comms_protocols", total=32),
+        CollectionBound(
+            field="sheets",
+            total=ARCHITECTURE_SHEET_LIMIT,
+            unique_keys=("name",),
+        ),
+        CollectionBound(field="power_nets", total=32),
+        CollectionBound(
+            field="inter_sheet_nets",
+            total=ARCHITECTURE_NET_LIMIT,
+            unique_keys=("name",),
+        ),
+        # The intent-shaped slot's signal list: ranges keep this small, so the
+        # cap is on declared entries, not on the nets they expand to. Inert for
+        # the explicit slot, whose schema has no `signals` property.
+        CollectionBound(field="signals", total=ARCHITECTURE_NET_LIMIT),
+        CollectionBound(field="assumptions", total=DESIGN_NOTE_LIMIT),
+        CollectionBound(field="recipe_selections", total=32),
+    ),
     "bom": (
         CollectionBound(
-            field="parts",
-            total=500,
-            per_group=450,
+            field="groups",
+            total=BOM_GROUP_LIMIT,
+            per_group=BOM_GROUP_LIMIT,
             group_key="sheet",
+            unique_keys=("id",),
         ),
+        CollectionBound(field="arrays", total=BOM_ARRAY_LIMIT),
+        CollectionBound(field="assumptions", total=BOM_NOTE_LIMIT),
+        CollectionBound(field="substitutions", total=BOM_NOTE_LIMIT),
     ),
 }
 
@@ -130,25 +189,75 @@ STAGE_SERIALIZATION_MAX_TOKENS = {
     "wiring": 32768,
 }
 
+
+def _resolved_stage_output_limits() -> dict[str, int]:
+    name = "KICRAFT_STAGE_OUTPUT_LIMITS"
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return {}
+    try:
+        limits = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise SystemExit(f"{name} must be a JSON object of stage names to token ceilings") from exc
+    if not isinstance(limits, dict) or any(
+        stage not in STAGE_SERIALIZATION_MAX_TOKENS
+        or type(limit) is not int
+        or not 1 <= limit <= STAGE_SERIALIZATION_MAX_TOKENS[stage]
+        for stage, limit in limits.items()
+    ):
+        raise SystemExit(
+            f"{name} requires known stages and positive integer ceilings no larger "
+            f"than {STAGE_SERIALIZATION_MAX_TOKENS}"
+        )
+    return limits
+
+
+# Designer profiles. Each resolves one exact model plus the backend that serves
+# it: "deepseek" (DeepSeek's own API, DEEPSEEK_API_KEY) or "openrouter"
+# (OPENROUTER_API_KEY). Exactly two profiles exist and the active one is final
+# -- there is no escalation tier and no provider-fallback route.
+#
+# ``luna`` (default) is OpenAI's GPT-6 Luna on OpenRouter, which implements
+# native structured outputs (`response_format: json_schema`, strict) that the
+# complex nested design slots depend on. It is pinned to OpenAI's standard
+# endpoint (`openai`, price verified 2026-09-23: $0.10/$0.50 per Mtok) and
+# capped at that endpoint's price, which is what keeps the `openai/fast` tier
+# ($0.20/$1.00) out of the eligible set. The cheaper `openai/flex` tier was
+# rejected: flex is lower-priority traffic and a deploy path must not trade
+# reliability for the $0.05/Mtok difference.
+#
+# ``deepseek`` runs DeepSeek-V4.1-Flash (`deepseek-flash`) direct on DeepSeek.
+# DeepSeek has NO `json_schema` mode: the client sends `json_object` instead
+# (the schema still travels verbatim in the prompt). It is the cost profile that
+# trades the strict-schema guarantee for a lower price.
+#
+# ``max_price_*`` is the per-Mtok price ceiling. On OpenRouter it caps provider
+# routing; on DeepSeek it doubles as the spend estimate because DeepSeek returns
+# no `usage.cost`. DeepSeek uses the PEAK cache-miss rates ($0.30 / $1.20) so
+# the guard errs high and never under-counts off-peak spend.
 DESIGN_PROFILES: dict[str, dict[str, object]] = {
-    "flash": {
-        "model": "deepseek/deepseek-v4-flash-0731",
-        "provider_order": ["deepinfra/fp8"],
-        "max_price_prompt": 0.11,
-        "max_price_completion": 0.24,
+    "luna": {
+        "model": "openai/gpt-6-luna",
+        "backend": "openrouter",
+        "base_url": "https://openrouter.ai/api/v1",
+        "provider_order": ["openai"],
+        "max_price_prompt": 0.10,
+        "max_price_completion": 0.50,
     },
-    "pro": {
-        "model": "deepseek/deepseek-v4-pro-0813",
-        "provider_order": ["alibaba"],
-        "max_price_prompt": 1.46,
-        "max_price_completion": 4.38,
+    "deepseek": {
+        "model": "deepseek-flash",
+        "backend": "deepseek",
+        "base_url": "https://api.deepseek.com",
+        "provider_order": [],
+        "max_price_prompt": 0.30,
+        "max_price_completion": 1.20,
     },
 }
 
 
 def _resolved_design_profile() -> tuple[str, dict[str, object]]:
     """Resolve and validate the operator-selected designer profile."""
-    name = os.environ.get("KICRAFT_DESIGN_PROFILE", "flash").strip().lower()
+    name = os.environ.get("KICRAFT_DESIGN_PROFILE", "luna").strip().lower()
     if name not in DESIGN_PROFILES:
         raise SystemExit(
             f"KICRAFT_DESIGN_PROFILE must be one of {sorted(DESIGN_PROFILES)}, got {name!r}"
@@ -176,6 +285,72 @@ def _resolved_design_profile() -> tuple[str, dict[str, object]]:
     return name, profile
 
 
+def _resolved_optional_design_profile(env_name: str, active_profile: str) -> str:
+    """Resolve an optional named recovery route, disabled by empty/same."""
+    name = os.environ.get(env_name, "").strip().lower()
+    if not name or name == active_profile:
+        return ""
+    if name not in DESIGN_PROFILES:
+        raise SystemExit(
+            f"{env_name} must be empty or one of {sorted(DESIGN_PROFILES)}, got {name!r}"
+        )
+    return name
+
+
+def _stage_semantics_mode(value: str) -> Literal["observe", "repair", "enforce"]:
+    mode = str(value).strip().lower()
+    if mode not in {"observe", "repair", "enforce"}:
+        raise ValueError("KICRAFT_STAGE_SEMANTICS must be observe, repair, or enforce")
+    return mode
+
+
+# Correction-ladder arms (docs/plans/architecture-contract-correction-ladder.md).
+# One settings value selects the arm; `stock` is the shipped behaviour. Arms are
+# mutually exclusive EXPERIMENTS layered on the same driver — each changes one
+# decision point of the schema/contract correction ladder in `drive_stage` (or,
+# for `completing`/`addr_d_optional`, one deterministic recipe contract):
+#
+#   stock            no change (default)
+#   no_serialization KICRAFT_SERIALIZATION_RETRIES=0: no dedicated serialization
+#                    rung, so the clean-slate escape is unreachable (O1)
+#   signature        schema-path clean-slate is terminal only when the rejection
+#                    identity is unchanged, like the commit path (O3)
+#   preserving       the clean-slate rung carries the previous candidate and the
+#                    current diagnostics instead of a from-scratch slot (O4)
+#   dropped_gate     a correction names declared nets/ports the revision dropped
+#                    without a diagnostic asking for it (O5)
+#   full_feedback    every correction carries every blocking diagnostic seen in
+#                    the drive, not only the current one (O7)
+#
+# Multiple arms may be combined (comma-separated) for the combination round.
+CONTRACT_LADDER_MODES = frozenset(
+    {
+        "stock",
+        "no_serialization",
+        "signature",
+        "preserving",
+        "dropped_gate",
+        "full_feedback",
+    }
+)
+
+
+def parse_contract_ladder(value: str) -> frozenset[str]:
+    """Split and validate a ``KICRAFT_CONTRACT_LADDER`` value into arm tokens."""
+    modes = frozenset(part.strip().lower() for part in str(value).split(",") if part.strip())
+    if not modes:
+        return frozenset({"stock"})
+    unknown = sorted(modes - CONTRACT_LADDER_MODES)
+    if unknown:
+        raise SystemExit(
+            f"KICRAFT_CONTRACT_LADDER must be a comma-separated subset of "
+            f"{sorted(CONTRACT_LADDER_MODES)}, got {unknown}"
+        )
+    if "stock" in modes and len(modes) > 1:
+        raise SystemExit("KICRAFT_CONTRACT_LADDER=stock cannot be combined with another arm")
+    return modes
+
+
 @dataclass(frozen=True)
 class StageResponsePolicy:
     """Immutable response policy for one design-stage drive.
@@ -201,12 +376,17 @@ class Settings:
     """Resolved server configuration. Build with `Settings.from_env()`."""
 
     api_key: str
-    model: str = "deepseek/deepseek-v4-flash-0731"
+    model: str = "openai/gpt-6-luna"
     design_profile: str = "custom"
+    escalation_profile: str = ""
+    provider_fallback_profile: str = ""
     base_url: str = "https://openrouter.ai/api/v1"
+    backend: str = "openrouter"  # "openrouter" | "deepseek" (which key/base_url serve calls)
+    deepseek_api_key: str = ""  # DEEPSEEK_API_KEY; used when backend == "deepseek"
     max_tokens_per_call: int = 1024
     daily_usd_ceiling: float = 5.0
     total_usd_ceiling: float = 50.0
+    project_llm_budget_usd: float = 0.10
     ledger_path: Path = Path.home() / ".kicraft" / "spend_ledger.db"
     users_db_path: Path = Path.home() / ".kicraft" / "accounts.db"
     projects_dir: Path = Path.home() / ".kicraft" / "projects"
@@ -243,18 +423,27 @@ class Settings:
     serialization_max_tokens: dict = field(
         default_factory=lambda: dict(STAGE_SERIALIZATION_MAX_TOKENS)
     )
+    # Optional tighter ceilings for BOTH normal and recovery calls. These never
+    # expand the existing policy or relax any monetary/completeness gate.
+    stage_output_limits: dict[str, int] = field(default_factory=dict)
     # Parse-side degeneration guards. Tuples keep the per-drive policy immutable.
     collection_bounds: dict[str, tuple[CollectionBound, ...]] = field(
         default_factory=lambda: dict(STAGE_COLLECTION_BOUNDS)
     )
 
+    # Semantic diagnostics attempt one bounded repair by default. Operators may
+    # select observe-only rollout or supported-family fabrication enforcement.
+    stage_semantics: Literal["observe", "repair", "enforce"] = "repair"
+    # Correction-ladder arm(s) for the schema/contract path; see
+    # CONTRACT_LADDER_MODES. KICRAFT_CONTRACT_LADDER.
+    contract_ladder: str = "stock"
     # --- Design-stage reasoning budget + in-stream loop breaker ---------------
-    # Reasoning budget for the design stages. Intent/functional_spec (small,
-    # serialization-critical, and the observed loop site) always run with the
-    # reasoning channel DISABLED; the topology/part/netlist stages get a small
-    # budget so deliberation is bounded. 0 disables reasoning for ALL design
-    # stages. KICRAFT_DESIGN_REASONING_TOKENS.
-    design_reasoning_tokens: int = 2048
+    # Structured design stages default to reasoning disabled. Operators may
+    # opt in for architecture/BOM experiments, but recovery does not pay for a
+    # known reasoning loop before asking for the required JSON.
+    # KICRAFT_DESIGN_REASONING_TOKENS.
+    design_reasoning_tokens: int = 0
+    # Which design pipeline builds a project: `current` (this tree) or `legacy` (the August
     # Hard per-call reasoning ceiling enforced IN-STREAM by the client (provider-
     # independent): a reasoning-only stream that exceeds this many tokens with no
     # answer content is aborted. max_tokens does NOT bound DeepSeek's reasoning
@@ -312,7 +501,7 @@ class Settings:
     # ``Settings.from_env`` resolves the selected dated designer profile into
     # these existing fields before client construction. Direct Settings(...)
     # construction remains available to tests and one-off admin tools as the
-    provider_order: list[str] = field(default_factory=lambda: ["deepinfra/fp8"])
+    provider_order: list[str] = field(default_factory=lambda: ["open-inference/fp8"])
     provider_allow_fallbacks: bool = False
     max_price_prompt: float = 0.11
     max_price_completion: float = 0.24
@@ -333,18 +522,20 @@ class Settings:
     eval_judge_max_tokens: int = 24000
     # --- Layer-3 electrical-review pass (the in-product design "judge") --------
     # Reviews a committed design for topology/value/completeness defects the
-    # deterministic §9 gates cannot judge. Runs the DESIGN model by default
-    # (deepseek-v4-flash -- cheap; Claude is prohibitively expensive for a
-    # product) but with a higher THINKING BUDGET, since the review is a one-shot
-    # reasoning task where extra deliberation is worth far more than it costs.
+    # deterministic §9 gates cannot judge. Runs at medium thinking effort, which
+    # this one-shot review benefits from.
     # review_model=None reuses `model`. review_reasoning_tokens is the OpenRouter
     # reasoning max_tokens budget (0 disables the reasoning channel).
-    # Bakeoff winner (2026-06-19): minimax-m3 gives 100% blocker recall + the
-    # lowest over-block (14% clean / 20% warn) vs flash's 83% / 43-71%, at
-    # ~$0.012 & ~2.5 min per review (flash: ~$0.001 / 35 s). The gate is
-    # once-per-build and fail-soft, so the latency is an acceptable trade. None
-    # reuses the design model. See docs/electrical_review_model_bakeoff.md.
-    review_model: str | None = "minimax/minimax-m3"
+    # Owner decision 2026-09-23: the reviewer is the DESIGN model (luna) at medium
+    # effort, and the pre-swap bake-off gate was explicitly dropped. The reviewer
+    # and the author are now the same model, so a review defect and an author
+    # defect can correlate; the corroboration pass and the deterministic severity
+    # clamp are the mitigations. The previous measured arm was minimax-m3 (100%
+    # blocker recall, 14% clean-board over-block, ~$0.012, ~2.5 min) -- see
+    # docs/electrical_review_model_bakeoff.md and
+    # docs/plans/stage-auditor-luna-2026-09-23.md (A4 keeps the harness as an
+    # optional post-ship regression tool, not a gate).
+    review_model: str | None = "openai/gpt-6-luna"
     review_reasoning_tokens: int = 8000
     # Reasoning effort for the review (OpenRouter; portable across the slate --
     # minimax/glm prefer effort and some models 400 on the token form). When
@@ -358,9 +549,13 @@ class Settings:
     # KICRAFT_REVIEW_MAX_TOKENS.
     review_max_tokens: int = 24000
     # Provider routing for role calls is independent from the designer profile.
-    # The incumbent reviewer and judge use the same dated service today, but
-    # retain separate fields so either can be promoted independently.
-    review_provider_order: list[str] = field(default_factory=lambda: ["coreweave/fp4"])
+    # The reviewer now rides the designer's own provider because it runs the
+    # designer's own model (openai/gpt-6-luna). The judge keeps its own route and
+    # its own model. Keep the fields separate so either can be promoted
+    # independently. NOTE: the from_env fallback below carries this same default
+    # as a separate literal -- change both, or a box reading env silently keeps
+    # the old provider (and with fallbacks disabled every review fails to route).
+    review_provider_order: list[str] = field(default_factory=lambda: ["openai"])
     review_max_price_prompt: float = 0.30
     review_max_price_completion: float = 1.25
     judge_provider_order: list[str] = field(default_factory=lambda: ["coreweave/fp4"])
@@ -382,6 +577,21 @@ class Settings:
     # disable (the gate is also fail-soft: any infra/parse error skips it).
     enable_electrical_review: bool = True
 
+    # Pre-flight audit of a design-stage draft by Jev (TypeSafe System One, through OpenRouter):
+    # the rulebook the compiler enforces, asked as typed questions before the draft reaches it, so
+    # a finding costs a correction round instead of a contract refusal. One call per architecture
+    # draft, input-only pricing (~$0.0003 on a real draft). Fail-soft: an unavailable auditor
+    # yields no findings and never blocks a stage. Set KICRAFT_DRAFT_AUDIT=0 to disable.
+    enable_draft_audit: bool = True
+    draft_audit_model: str = "typesafe/jev-1.13"
+    draft_audit_confidence: float = 0.7
+    # Name reconciliation: typed decisions that settle naming differences the deterministic
+    # path cannot (a class spelling, an unbound count subject, a part class no emitted group
+    # claims, a declared contact no symbol publishes). One input-only decision per batch
+    # (~$0.0003), advisory only -- a declined or unavailable decider leaves the stage's own
+    # refusal in place. Independent of the draft audit; KICRAFT_NAME_RECONCILIATION=0 disables.
+    enable_name_reconciliation: bool = True
+
     @classmethod
     def from_env(cls, dotenv: bool = True) -> "Settings":
         if dotenv:
@@ -392,11 +602,39 @@ class Settings:
                 "OPENROUTER_API_KEY is not set. Copy .env.example to .env and add your "
                 "key (the .env file is gitignored; never commit it)."
             )
-        profile_name, profile = _resolved_design_profile()
-        return cls(
+        deepseek_key = os.environ.get("DEEPSEEK_API_KEY", "").strip()
+        # The admin routing config, when present and valid, is authoritative for
+        # the designer profile: its active_profile selects the route outright and
+        # its behavior keys overlay the env-derived values below. Because it wins
+        # over the env, a stale KICRAFT_MODEL/KICRAFT_PROVIDER_ORDER in .env must
+        # not trip the env-vs-profile conflict check (that check exists only for
+        # env-driven selection).
+        routing = routing_config.load()
+        if routing.authoritative:
+            profile_name = routing.active_profile
+            profile = DESIGN_PROFILES[profile_name]
+        else:
+            profile_name, profile = _resolved_design_profile()
+        backend = str(profile["backend"])
+        if backend == "deepseek" and not deepseek_key:
+            raise SystemExit(
+                f"KICRAFT_DESIGN_PROFILE={profile_name!r} routes the designer to the "
+                "DeepSeek API, but DEEPSEEK_API_KEY is not set. Add it to .env (the "
+                "file is gitignored; never commit it)."
+            )
+        settings = cls(
             api_key=key,
+            deepseek_api_key=deepseek_key,
+            backend=backend,
+            base_url=str(profile["base_url"]),
             model=str(profile["model"]),
             design_profile=profile_name,
+            escalation_profile=_resolved_optional_design_profile(
+                "KICRAFT_ESCALATION_PROFILE", profile_name
+            ),
+            provider_fallback_profile=_resolved_optional_design_profile(
+                "KICRAFT_PROVIDER_FALLBACK_PROFILE", profile_name
+            ),
             max_tokens_per_call=int(
                 os.environ.get("KICRAFT_MAX_TOKENS_PER_CALL", cls.max_tokens_per_call)
             ),
@@ -405,6 +643,12 @@ class Settings:
             ),
             total_usd_ceiling=float(
                 os.environ.get("KICRAFT_TOTAL_USD_CEILING", cls.total_usd_ceiling)
+            ),
+            project_llm_budget_usd=float(
+                os.environ.get(
+                    "KICRAFT_PROJECT_LLM_BUDGET_USD",
+                    cls.project_llm_budget_usd,
+                )
             ),
             ledger_path=Path(os.environ.get("KICRAFT_SPEND_LEDGER", str(cls.ledger_path))),
             users_db_path=Path(os.environ.get("KICRAFT_USERS_DB", str(cls.users_db_path))),
@@ -429,7 +673,18 @@ class Settings:
                 )
             ),
             serialization_max_tokens=dict(STAGE_SERIALIZATION_MAX_TOKENS),
+            stage_output_limits=_resolved_stage_output_limits(),
             collection_bounds=dict(STAGE_COLLECTION_BOUNDS),
+            stage_semantics=_stage_semantics_mode(
+                os.environ.get("KICRAFT_STAGE_SEMANTICS", cls.stage_semantics)
+            ),
+            contract_ladder=",".join(
+                sorted(
+                    parse_contract_ladder(
+                        os.environ.get("KICRAFT_CONTRACT_LADDER", cls.contract_ladder)
+                    )
+                )
+            ),
             design_reasoning_tokens=int(
                 os.environ.get("KICRAFT_DESIGN_REASONING_TOKENS", cls.design_reasoning_tokens)
             ),
@@ -512,7 +767,7 @@ class Settings:
             ),
             review_provider_order=[
                 p.strip()
-                for p in os.environ.get("KICRAFT_REVIEW_PROVIDER_ORDER", "coreweave/fp4").split(",")
+                for p in os.environ.get("KICRAFT_REVIEW_PROVIDER_ORDER", "openai").split(",")
                 if p.strip()
             ],
             review_max_price_prompt=float(
@@ -546,12 +801,26 @@ class Settings:
                 os.environ.get("KICRAFT_REVIEW_TEMPERATURE", cls.review_temperature)
             ),
             enable_electrical_review=_env_bool_default("KICRAFT_ELECTRICAL_REVIEW", True),
+            enable_draft_audit=_env_bool_default("KICRAFT_DRAFT_AUDIT", True),
+            enable_name_reconciliation=_env_bool_default("KICRAFT_NAME_RECONCILIATION", True),
+            draft_audit_model=(
+                os.environ.get("KICRAFT_DRAFT_AUDIT_MODEL", "").strip()
+                or cls.draft_audit_model
+            ),
+            draft_audit_confidence=float(
+                os.environ.get("KICRAFT_DRAFT_AUDIT_CONFIDENCE", cls.draft_audit_confidence)
+            ),
         )
+        # Admin behavior knobs (only when the routing file selected the profile;
+        # an ignored file leaves the env-derived values untouched).
+        return routing.apply(settings) if routing.authoritative else settings
 
     def for_review(self) -> "Settings":
         """Return the independently capped electrical-review route."""
         return replace(
             self,
+            backend="openrouter",
+            base_url="https://openrouter.ai/api/v1",
             provider_order=self.review_provider_order,
             provider_allow_fallbacks=False,
             max_price_prompt=self.review_max_price_prompt,
@@ -562,6 +831,8 @@ class Settings:
         """Return the independently capped Class-J route."""
         return replace(
             self,
+            backend="openrouter",
+            base_url="https://openrouter.ai/api/v1",
             provider_order=self.judge_provider_order,
             provider_allow_fallbacks=False,
             max_price_prompt=self.judge_max_price_prompt,
@@ -619,18 +890,23 @@ class Settings:
     def design_stage_policy(self, stage: str, normal_max_tokens: int) -> StageResponsePolicy:
         """Immutable response policy for one design-stage drive.
 
-        ``normal_max_tokens`` is the caller's already-floored normal output cap;
-        the serialization cap is the stage's fixed value from
-        ``serialization_max_tokens`` (never doubled). The normal reasoning
-        payload comes from :meth:`design_reasoning`, the compatibility source.
+        ``normal_max_tokens`` is the caller's already-floored normal output cap.
+        Explicit stage output limits tighten both normal and serialization calls;
+        retries cannot escape the configured ceiling.
         """
+        normal_cap = int(normal_max_tokens)
+        serialization_cap = int(
+            self.serialization_max_tokens.get(stage)
+            or STAGE_SERIALIZATION_MAX_TOKENS.get(stage, 8192)
+        )
+        limit = self.stage_output_limits.get(stage)
+        if limit is not None:
+            normal_cap = min(normal_cap, limit)
+            serialization_cap = min(serialization_cap, limit)
         return StageResponsePolicy(
-            normal_max_tokens=int(normal_max_tokens),
+            normal_max_tokens=normal_cap,
             normal_reasoning=self.design_reasoning(stage),
-            serialization_max_tokens=int(
-                self.serialization_max_tokens.get(stage)
-                or STAGE_SERIALIZATION_MAX_TOKENS.get(stage, 8192)
-            ),
+            serialization_max_tokens=serialization_cap,
             serialization_retries=max(0, int(self.serialization_retries)),
             collection_bounds=tuple(self.collection_bounds.get(stage, ())),
             reasoning_guard=self.design_reasoning_guard(),
@@ -653,10 +929,15 @@ class Settings:
         return {
             "model": self.model,
             "design_profile": self.design_profile,
+            "escalation_profile": self.escalation_profile,
+            "provider_fallback_profile": self.provider_fallback_profile,
             "base_url": self.base_url,
+            "backend": self.backend,
             "max_tokens_per_call": self.max_tokens_per_call,
+            "stage_output_limits": dict(self.stage_output_limits),
             "daily_usd_ceiling": self.daily_usd_ceiling,
             "total_usd_ceiling": self.total_usd_ceiling,
+            "project_llm_budget_usd": self.project_llm_budget_usd,
             "ledger_path": str(self.ledger_path),
             "kill_switch": self.kill_switch,
             "public_url": self.public_url,
@@ -677,6 +958,8 @@ class Settings:
             "enable_prompt_cache": self.enable_prompt_cache,
             "enable_core_defaults": self.enable_core_defaults,
             "eval_judge_model": self.eval_judge_model,
+            "contract_ladder": self.contract_ladder,
+            "design_reasoning_tokens": self.design_reasoning_tokens,
             "design_temperature": self.design_temperature,
             "review_model": self.review_model,
             "review_provider_order": self.review_provider_order,

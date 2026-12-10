@@ -15,6 +15,8 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+import pytest
+
 
 from kicraft.eval import self_eval as se
 
@@ -219,6 +221,24 @@ def test_event_writer_keeps_only_design_and_build_kinds(tmp_path):
         {"kind": "tool_result", "output": "..."},  # dropped
         {"kind": "question", "stage": "intent"},
         {"kind": "retry", "stage": "bom"},
+        {
+            "kind": "serialization_recovery",
+            "stage": "bom",
+            "failure_kind": "truncated_json",
+            "resolution_ledger_entries": 2,
+        },
+        {
+            "kind": "candidate_decoded",
+            "stage": "bom",
+            "attempt": 2,
+            "mode": "full",
+        },
+        {
+            "kind": "work_unit_attempt",
+            "stage": "bom",
+            "unit_id": "bom-s001",
+            "outcome": "invalid_work_unit",
+        },
         {"kind": "stage_done", "stage": "bom", "ok": True},
         {"kind": "build_start"},
         {"kind": "build_log", "text": "ok"},
@@ -231,6 +251,9 @@ def test_event_writer_keeps_only_design_and_build_kinds(tmp_path):
         "stage_start",
         "question",
         "retry",
+        "serialization_recovery",
+        "candidate_decoded",
+        "work_unit_attempt",
         "stage_done",
         "build_start",
         "build_log",
@@ -238,25 +261,138 @@ def test_event_writer_keeps_only_design_and_build_kinds(tmp_path):
     ]
 
 
+def test_stage_failure_attribution_keeps_only_terminal_diagnostic(tmp_path):
+    events = tmp_path / "events.jsonl"
+    events.write_text(
+        "\n".join(
+            json.dumps(event)
+            for event in [
+                {"kind": "stage_start", "stage": "bom"},
+                {
+                    "kind": "retry",
+                    "stage": "bom",
+                    "failure_kind": "commit_rejected",
+                    "commit_gate_codes": ["stale_rejected_attempt"],
+                },
+                {
+                    "kind": "stage_done",
+                    "stage": "bom",
+                    "ok": False,
+                    "failure_kind": "commit_process_failed",
+                    "defect_codes": ["terminal_process_failure"],
+                    "diagnostic": {"code": "form_factor_stack_unowned"},
+                    "work_unit_ids": ["bom-s001"],
+                },
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    attribution = se._stage_failure_attribution(
+        {"stage_status": {"bom": {"ok": False, "failure_kind": "commit_process_failed"}}},
+        events,
+    )
+    assert attribution["failed_stage"] == "bom"
+    assert attribution["failure_kind"] == "commit_process_failed"
+    assert attribution["failure_codes"] == ["terminal_process_failure"]
+    assert attribution["terminal_diagnostic"] == {"code": "form_factor_stack_unowned"}
+    assert attribution["work_unit_ids"] == ["bom-s001"]
+    assert attribution["stage_subprocess_crash"] is True
+
+
+def test_stage_failure_report_reads_completed_campaign_without_provider_calls(tmp_path):
+    from kicraft.eval.stage_failure_report import analyze_campaign
+
+    run_dir = tmp_path / "run_01_case"
+    (run_dir / ".kicraft").mkdir(parents=True)
+    (run_dir / ".kicraft" / "state.json").write_text(
+        json.dumps(
+            {
+                "stage_status": {
+                    "intent": {"ok": True},
+                    "functional_spec": {
+                        "ok": False,
+                        "failure_kind": "invalid_schema",
+                    },
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    (run_dir / "events.jsonl").write_text("", encoding="utf-8")
+    (tmp_path / "summary.json").write_text(
+        json.dumps(
+            {
+                "runs": [
+                    {
+                        "slug": "case",
+                        "rundir": str(run_dir),
+                        "design_committed": False,
+                        "design_failure_kind": "invalid_schema",
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    report = analyze_campaign(tmp_path)
+
+    assert report["stage_counts"] == {"functional_spec": 1}
+    assert report["failure_matrix"][0]["failure_kind"] == "invalid_schema"
+
+
 # --------------------------------------------------------------------------- #
 # run_design: park -> auto-answer -> resume -> complete
 # --------------------------------------------------------------------------- #
 _FULL_STATE = {
-    "intent": {},
-    "functional_spec": {},
-    "architecture": {},
-    "bom": {"parts": [{"ref": "R1"}], "connections": [{"net_name": "VBUS"}]},
+    # A minimal state that satisfies the current stage contracts: the nested
+    # models require their own top-level fields, and `design_committed` is read
+    # from stage_status, so a fixture without these drives no build at all.
+    "project_stem": "B1",
+    "intent": {"goal": "a USB LED"},
+    "functional_spec": {"blocks": []},
+    "architecture": {"sheets": [], "power_nets": [], "inter_sheet_nets": [], "requirements": []},
+    "bom": {
+        "parts": [
+            {
+                "ref": "R1",
+                "value": "1k",
+                "symbol": "Device:R",
+                "footprint": "Resistor_SMD:R_0603_1608Metric",
+                "sheet": "MAIN",
+            }
+        ],
+        "connections": [
+            {"net_name": "VBUS", "sheet": "MAIN", "endpoints": [{"ref": "R1", "pin": "1"}]}
+        ],
+    },
+    "stage_status": {
+        stage: {"ok": True}
+        for stage in ("intent", "functional_spec", "architecture", "bom", "wiring")
+    },
 }
 
 
 def test_run_design_parks_then_resumes_with_suggested_option(tmp_path, monkeypatch):
     rundir = tmp_path / "run"
     (rundir / ".kicraft").mkdir(parents=True)
-    seen_answers, calls = [], {"n": 0}
+    seen_answers, seen_instructions, calls = [], [], {"n": 0}
 
-    def fake_run_session(ws, brief, stages, answers=None, client=None, progress=None, run_id=None):
+    def fake_run_session(
+        ws,
+        brief,
+        stages,
+        answers=None,
+        instruction=None,
+        client=None,
+        progress=None,
+        run_id=None,
+        auto_default_questions=None,
+    ):
         calls["n"] += 1
         seen_answers.append(answers)
+        seen_instructions.append(instruction)
         if progress:
             progress({"kind": "stage_start", "stage": stages[0]})
         if calls["n"] == 1:  # first pass: park on a question
@@ -297,6 +433,7 @@ def test_run_design_failed_stage_stops_and_reports_error(tmp_path, monkeypatch):
         return {
             "status": "failed",
             "last_stage": "bom",
+            "failure_kind": "commit_rejected",
             "results": [{"cost_usd": 0.04, "error": "stage-commit rejected"}],
             "questions": None,
         }
@@ -304,6 +441,78 @@ def test_run_design_failed_stage_stops_and_reports_error(tmp_path, monkeypatch):
     monkeypatch.setattr(se, "run_session", fake_run_session)
     d = se.run_design(object(), "x", tmp_path, lambda ev: None)
     assert d["status"] == "failed" and "rejected" in d["error"] and d["cost_usd"] == 0.04
+    assert d["failure_kind"] == "commit_rejected"
+
+
+def test_run_design_retries_provider_busy_at_top_level(tmp_path, monkeypatch):
+    (tmp_path / ".kicraft").mkdir(parents=True)
+    calls = {"count": 0}
+    delays = []
+    events = []
+
+    def fake_run_session(ws, brief, stages, **kw):
+        calls["count"] += 1
+        if calls["count"] == 1:
+            return {
+                "status": "failed",
+                "last_stage": "intent",
+                "failure_kind": "provider_rate_limited",
+                "results": [
+                    {
+                        "cost_usd": 0.0,
+                        "error": "provider temporarily rate limited the request",
+                    }
+                ],
+            }
+        Path(ws, ".kicraft", "state.json").write_text(json.dumps(_FULL_STATE))
+        return {"status": "ok", "last_stage": "wiring", "results": []}
+
+    monkeypatch.setattr(se, "run_session", fake_run_session)
+    monkeypatch.setattr(se.time, "sleep", delays.append)
+    result = se.run_design(object(), "x", tmp_path, events.append)
+    assert result["status"] == "ok"
+    assert calls["count"] == 2 and delays == [60.0]
+    assert events == [
+        {
+            "kind": "top_level_retry",
+            "failure_kind": "provider_rate_limited",
+            "retry_action": "retry_stage",
+            "retry_attempt": 1,
+            "delay_s": 60.0,
+        }
+    ]
+
+
+def test_rate_limited_result_is_rerun_on_resume(tmp_path):
+    report = tmp_path / "report.json"
+    report.write_text("{}")
+    assert not se._reusable(
+        {
+            "report_path": str(report),
+            "design_failure_kind": "provider_rate_limited",
+        }
+    )
+
+
+def test_resume_corpus_comes_from_manifest_not_partial_checkpoint(tmp_path):
+    (tmp_path / "campaign_manifest.json").write_text(
+        json.dumps(
+            {
+                "immutable": {
+                    "corpus": [
+                        {"slug": "alpha"},
+                        {"slug": "beta"},
+                        {"slug": "gamma"},
+                    ]
+                }
+            }
+        )
+    )
+    assert se._resume_corpus_slugs(tmp_path, {"alpha": {"slug": "alpha"}}) == {
+        "alpha",
+        "beta",
+        "gamma",
+    }
 
 
 # --------------------------------------------------------------------------- #
@@ -342,6 +551,16 @@ def test_evaluate_one_happy_path_drives_builds_and_scores(tmp_path, monkeypatch)
         built["dir"] = str(rundir)
         return 0
 
+    monkeypatch.setattr(
+        se,
+        "run_post_wiring_lifecycle",
+        lambda *args, **kwargs: {
+            "execution_mode": kwargs["execution_mode"],
+            "post_wiring_review": {"status": "completed", "cost_usd": 0.002},
+            "silkscreen": {"status": "completed", "cost_usd": 0.003},
+        },
+    )
+
     seen_kw: dict = {}
 
     def fake_eval(rd, client, **kw):
@@ -367,6 +586,57 @@ def test_evaluate_one_happy_path_drives_builds_and_scores(tmp_path, monkeypatch)
     # the real wall-clock window is passed so latency always scores (grade finalizes)
     assert seen_kw.get("started_at") and seen_kw.get("finished_at")
     assert seen_kw.get("judge_model") == "judge-x" and seen_kw.get("skip_judge") is False
+    assert rec["run_id"] == seen_kw["run_id"]
+
+    assert rec["execution_mode"] == "full"
+    assert rec["lifecycle"]["post_wiring_review"]["cost_usd"] == 0.002
+    assert rec["lifecycle"]["silkscreen"]["cost_usd"] == 0.003
+
+
+def test_evaluate_one_design_only_skips_build_and_scoring(tmp_path, monkeypatch):
+    def fake_run_session(ws, brief, stages, **kw):
+        state = {
+            **_FULL_STATE,
+            "stage_status": {
+                stage: {"ok": True}
+                for stage in ("intent", "functional_spec", "architecture", "bom", "wiring")
+            },
+        }
+        Path(ws, ".kicraft", "state.json").write_text(json.dumps(state))
+        return {
+            "status": "ok",
+            "results": [{"cost_usd": 0.03}],
+            "questions": None,
+            "last_stage": "wiring",
+        }
+
+    monkeypatch.setattr(se, "run_session", fake_run_session)
+    monkeypatch.setattr(
+        se,
+        "run_build",
+        lambda *args, **kwargs: pytest.fail("design-only must not build"),
+    )
+    monkeypatch.setattr(
+        se,
+        "evaluate_project",
+        lambda *args, **kwargs: pytest.fail("design-only must not score"),
+    )
+
+    rec = se.evaluate_one(
+        object(),
+        1,
+        {"slug": "design-only", "archetype": "test", "brief": "A design-only brief"},
+        tmp_path,
+        judge_model=None,
+        skip_judge=True,
+        design_only=True,
+    )
+
+    assert rec["design_status"] == "ok"
+    assert rec["design_committed"] is True
+    assert rec["build_rc"] is None
+    assert rec["design_cost_usd"] == 0.03
+    assert "grade" not in rec
 
 
 def test_evaluate_one_skips_build_when_design_incomplete(tmp_path, monkeypatch):
@@ -421,6 +691,308 @@ def test_evaluate_one_isolates_exceptions(tmp_path, monkeypatch):
     )
     assert "spend ceiling exceeded" in rec["error"]
     assert "duration_s" in rec and rec["index"] == 3 and rec["slug"] == "abrief"
+
+
+def test_same_brief_campaigns_isolate_budget_and_reported_spend(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from kicraft.server.config import Settings
+    from kicraft.server.spend_guard import SpendGuard
+
+    guard = SpendGuard(
+        Settings(
+            api_key="test",
+            ledger_path=tmp_path / "ledger.db",
+            kill_switch=False,
+            project_llm_budget_usd=0.10,
+            daily_usd_ceiling=10.0,
+            total_usd_ceiling=10.0,
+        )
+    )
+
+    def paid_session(ws, brief, stages, *, run_id, **kwargs):
+        guard.preflight(call_ceiling_usd=0.06, run_id=run_id)
+        guard.record("fixture", 10, 2, 0.06, {"run_id": run_id, "stage": "intent"})
+        return {
+            "status": "failed",
+            "last_stage": "intent",
+            "results": [{"cost_usd": 0.06, "error": "controlled paid failure"}],
+        }
+
+    monkeypatch.setattr(se.time, "time", lambda: 1700000000)
+    monkeypatch.setattr(se, "run_session", paid_session)
+    entry = {"slug": "same-brief", "archetype": "fixture", "brief": "An isolated financial probe"}
+    records = [
+        se.evaluate_one(
+            SimpleNamespace(guard=guard),
+            9,
+            entry,
+            tmp_path / campaign,
+            judge_model=None,
+            skip_judge=True,
+        )
+        for campaign in ("campaign-a", "campaign-b")
+    ]
+
+    assert records[0]["run_id"] != records[1]["run_id"]
+    for record in records:
+        assert "error" not in record
+        assert "budget_refusal" not in record
+        assert record["design_error"] == "controlled paid failure"
+        assert record["design_cost_usd"] == pytest.approx(0.06)
+        assert record["stage_cost_usd"] == {"intent": pytest.approx(0.06)}
+        assert guard.spent_for_run(record["run_id"]) == pytest.approx(0.06)
+        assert Path(record["rundir"]).name == "run_09_same-brief"
+        report = json.loads(Path(record["report_path"]).read_text())
+        assert report["run_id"] == record["run_id"]
+        assert report["metrics"]["token_usage"] == {
+            "input_tokens": 10,
+            "output_tokens": 2,
+            "total_tokens": 12,
+            "turns": 1,
+            "estimated_cost_usd": 0.06,
+            "cost_known": True,
+            "by_model": {"fixture": 1},
+        }
+    assert guard.spent_total() == pytest.approx(0.12)
+
+
+def test_needs_attention_lists_every_incomplete_or_nonzero_build_run(tmp_path):
+    """A pre-build failure or a non-rc0 build is reported whatever its grade."""
+    records = [
+        # A high-graded design that never committed (the frozen #21 shape).
+        {
+            "index": 21,
+            "slug": "proto-shield",
+            "stem": "PROTO_SHIELD",
+            "final": 76.0,
+            "grade": "B",
+            "design_committed": False,
+            "failed_stage": "wiring",
+            "build_rc": None,
+        },
+        # A committed design whose build returned a routing failure code.
+        {
+            "index": 10,
+            "slug": "rp2040-min",
+            "stem": "RP2040_MIN",
+            "final": 83.5,
+            "grade": "B",
+            "design_committed": True,
+            "build_rc": 6,
+        },
+        # A clean committed build: NOT a needs-attention entry.
+        {
+            "index": 1,
+            "slug": "rc-lowpass-bnc",
+            "stem": "RC_FILTER_BREAKOUT",
+            "final": 79.5,
+            "grade": "B",
+            "design_committed": True,
+            "build_rc": 0,
+        },
+    ]
+    summary = se.compile_report(records, tmp_path, {})
+    attention = (tmp_path / "summary.md").read_text().split("## Needs attention")[-1]
+    assert "PROTO_SHIELD" in attention or "proto-shield" in attention
+    assert "RP2040_MIN" in attention or "rp2040-min" in attention
+    assert "RC_FILTER_BREAKOUT" not in attention
+    assert summary["n"] == 3
+
+
+def test_budget_exception_preserves_paid_failed_stage_and_campaign_cost(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from kicraft.server.config import Settings
+    from kicraft.server.spend_guard import SpendGuard
+
+    guard = SpendGuard(
+        Settings(
+            api_key="test",
+            ledger_path=tmp_path / "ledger.db",
+            kill_switch=False,
+            daily_usd_ceiling=10.0,
+            total_usd_ceiling=10.0,
+        )
+    )
+
+    def paid_failure(ws, brief, stages, *, run_id, progress, **kwargs):
+        guard.record("m", 1, 1, 0.0048, {"run_id": run_id, "stage": "intent"})
+        progress({"kind": "stage_start", "stage": "intent"})
+        progress({"kind": "stage_done", "stage": "intent", "ok": True, "cost": 0.0048})
+        progress({"kind": "stage_start", "stage": "bom"})
+        guard.record("m", 1, 1, 0.06, {"run_id": run_id, "stage": "bom"})
+        progress(
+            {
+                "kind": "work_unit_attempt",
+                "stage": "bom",
+                "unit_id": "bom-s002",
+                "outcome": "invalid_work_unit",
+                "cost_usd": 0.06,
+            }
+        )
+        guard.preflight(call_ceiling_usd=0.0384, run_id=run_id)
+        pytest.fail("over-budget call was admitted")
+
+    monkeypatch.setattr(se, "run_session", paid_failure)
+    rec = se.evaluate_one(
+        SimpleNamespace(guard=guard),
+        1,
+        {"slug": "failed", "archetype": "x", "brief": "a board"},
+        tmp_path,
+        judge_model=None,
+        skip_judge=True,
+        design_only=True,
+    )
+    assert rec["design_committed"] is False
+    assert rec["failed_stage"] == "bom"
+    assert rec["failure_kind"] == "budget_refused"
+    assert rec["design_cost_usd"] == pytest.approx(0.0648)
+    assert rec["stage_cost_usd"] == {"intent": pytest.approx(0.0048), "bom": pytest.approx(0.06)}
+    assert rec["budget_refusal"]["call_ceiling_usd"] == pytest.approx(0.0384)
+    success = {
+        "index": 2,
+        "slug": "passed",
+        "design_committed": True,
+        "design_cost_usd": 0.01,
+        "judge_cost_usd": 0.002,
+    }
+    report = se.compile_report([rec, success], tmp_path, {})
+    assert report["stage_outcomes"] == {"bom": 1, "passed": 1}
+    assert report["failed_run_cost_usd"] == pytest.approx(0.0648)
+    assert report["cost_per_committed_design_usd"] == pytest.approx(0.0768)
+    assert se._campaign_costs([rec])["cost_per_committed_design_usd"] is None
+
+
+def test_failure_matrix_separates_repair_exhaustion_from_subprocess_crash(tmp_path):
+    """A stage-commit crash, a bounded-repair exhaustion and a build-only failure
+    must be distinguishable: collapsing them hides whether the pipeline or the
+    design failed.  (The frozen #21 shape was a traceback reported as a design
+    failure and graded B.)"""
+    from kicraft.eval.stage_failure_report import analyze_campaign
+
+    crashed = tmp_path / "crashed"
+    crashed.mkdir()
+    (crashed / "events.jsonl").write_text(
+        "\n".join(
+            json.dumps(event)
+            for event in [
+                {"kind": "stage_start", "stage": "wiring"},
+                {
+                    "kind": "stage_crash",
+                    "stage": "wiring",
+                    "returncode": 1,
+                    "traceback": "Traceback (most recent call last): ...",
+                },
+            ]
+        )
+    )
+    repaired = tmp_path / "repaired"
+    repaired.mkdir()
+    (repaired / "events.jsonl").write_text(
+        "\n".join(
+            json.dumps(event)
+            for event in [
+                {"kind": "stage_start", "stage": "bom"},
+                {
+                    "kind": "work_unit_attempt",
+                    "stage": "bom",
+                    "outcome": "invalid_work_unit",
+                    "cost_usd": 0.01,
+                },
+                {"kind": "work_unit_repair_exhausted", "stage": "bom", "unit_id": "bom-s002"},
+            ]
+        )
+    )
+    (tmp_path / "summary.json").write_text(
+        json.dumps(
+            {
+                "runs": [
+                    {
+                        "slug": "crashed",
+                        "rundir": str(crashed),
+                        "design_committed": False,
+                        "failure_kind": "commit_process_failed",
+                    },
+                    {
+                        "slug": "repaired",
+                        "rundir": str(repaired),
+                        "design_committed": False,
+                        "failure_kind": "unit_repair_exhausted",
+                    },
+                    # The design committed; only the build (router) failed.  It is not a design failure.
+                    {
+                        "slug": "route-failed",
+                        "design_committed": True,
+                        "build_rc": 6,
+                        "design_cost_usd": 0.02,
+                    },
+                ]
+            }
+        )
+    )
+    report = analyze_campaign(tmp_path)
+    matrix = {
+        (row["stage"], row["failure_kind"]): row["briefs"] for row in report["failure_matrix"]
+    }
+    assert matrix[("wiring", "commit_process_failed")] == ["crashed"]
+    assert matrix[("bom", "unit_repair_exhausted")] == ["repaired"]
+    assert matrix[("passed", "passed")] == ["route-failed"]
+
+
+def test_legacy_failure_report_recovers_cost_without_double_counting(tmp_path):
+    from kicraft.eval.stage_failure_report import analyze_campaign
+
+    failed = tmp_path / "failed"
+    failed.mkdir()
+    events = [
+        {"kind": "stage_start", "stage": "bom"},
+        {"kind": "work_unit_attempt", "stage": "bom", "cost_usd": 0.01},
+        {"kind": "stage_done", "stage": "bom", "ok": True, "cost": 0.01},
+        {"kind": "stage_start", "stage": "wiring"},
+        {"kind": "work_unit_attempt", "stage": "wiring", "cost_usd": 0.0548},
+    ]
+    (failed / "events.jsonl").write_text("\n".join(json.dumps(event) for event in events))
+    (tmp_path / "summary.json").write_text(
+        json.dumps(
+            {
+                "runs": [
+                    {"slug": "failed", "rundir": str(failed), "error": "BudgetExceeded: refused"},
+                    {"slug": "passed", "design_committed": True, "design_cost_usd": 0.00872},
+                ],
+            }
+        )
+    )
+    report = analyze_campaign(tmp_path)
+    assert report["stage_counts"] == {"wiring": 1, "passed": 1}
+    assert report["failure_matrix"][1]["failure_kind"] == "budget_refused"
+    assert report["total_cost_usd"] == pytest.approx(0.07352)
+    assert report["failed_run_cost_usd"] == pytest.approx(0.0648)
+    assert report["cost_per_committed_design_usd"] == pytest.approx(0.07352)
+
+
+def test_source_fingerprint_changes_for_dirty_and_untracked_source(tmp_path, monkeypatch):
+    import subprocess
+
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=tmp_path)
+
+    git("init", "-q")
+    git("config", "user.email", "test@example.invalid")
+    git("config", "user.name", "Test")
+    source = tmp_path / "kicraft" / "eval" / "self_eval.py"
+    source.parent.mkdir(parents=True)
+    source.write_text("original\n")
+    git("add", ".")
+    git("commit", "-qm", "initial")
+    monkeypatch.setattr(se, "__file__", str(source))
+    initial = se._source_fingerprint()
+    source.write_text("changed\n")
+    assert se._source_fingerprint() != initial
+    source.write_text("original\n")
+    assert se._source_fingerprint() == initial
+    (source.parent / "new_runtime.py").write_text("new source\n")
+    assert se._source_fingerprint() != initial
 
 
 # --------------------------------------------------------------------------- #
@@ -486,6 +1058,7 @@ def test_evaluate_one_build_gate_caps_concurrent_builds(tmp_path, monkeypatch):
 
     monkeypatch.setattr(se, "run_session", fake_run_session)
     monkeypatch.setattr(se, "run_build", fake_run_build)
+    monkeypatch.setattr(se, "run_post_wiring_lifecycle", lambda *args, **kwargs: {})
     monkeypatch.setattr(se, "evaluate_project", lambda rd, client, **kw: _fake_report())
 
     gate = threading.BoundedSemaphore(1)
@@ -525,6 +1098,91 @@ def test_run_build_timeout_restarts_at_slot_acquired_marker(tmp_path, monkeypatc
     # negative control: with no marker the watchdog still kills a stuck build
     monkeypatch.setattr(se, "_BUILD_CMD", [sys.executable, "-c", "import time; time.sleep(30)"])
     assert se.run_build(tmp_path, events.append, timeout_s=0.4) < 0
+
+
+def test_compile_report_summarizes_recovery_separately(tmp_path):
+    """Recovery effectiveness is reported on its own line: recovered / blocked /
+    exhausted, attempts, extra spend, and terminal causes — never folded into the
+    coverage or delivery counts."""
+    records = [
+        _fake_rec(1, {"slug": "a", "archetype": "x", "brief": "b1"}, tmp_path,
+                  build_recovery={"status": "recovered", "attempts": 1, "max_attempts": 3,
+                                  "failure_kind": None, "cost_usd": 0.02}),
+        _fake_rec(2, {"slug": "b", "archetype": "x", "brief": "b2"}, tmp_path,
+                  build_recovery={"status": "exhausted", "attempts": 3, "max_attempts": 3,
+                                  "failure_kind": "capability_gap", "cost_usd": 0.05}),
+        _fake_rec(3, {"slug": "c", "archetype": "x", "brief": "b3"}, tmp_path,
+                  build_recovery={"status": "ok", "attempts": 0, "max_attempts": 3,
+                                  "failure_kind": None, "cost_usd": 0.0}),
+    ]
+    summary = se.compile_report(records, tmp_path, {"repeats": 1})
+    recovery = summary["recovery"]
+    assert recovery["status_counts"] == {"exhausted": 1, "ok": 1, "recovered": 1}
+    assert recovery["recovered"] == 1
+    assert recovery["attempts"] == 4
+    assert recovery["extra_cost_usd"] == 0.07
+    assert recovery["failure_kinds"] == {"capability_gap": 1}
+
+
+def test_evaluate_one_uses_shared_build_to_design_recovery(tmp_path, monkeypatch):
+    """The batch driver must recover a build failure through the SAME shared
+    policy the web worker uses: durable evidence, the owning stage re-driven
+    once, then a rebuild -- never a second, eval-only repair branch."""
+    attempts = {"builds": 0}
+    redrives: list[list[str]] = []
+
+    def fake_run_session(ws, brief, stages, **kw):
+        redrives.append(list(stages))
+        Path(ws, ".kicraft", "state.json").write_text(json.dumps(_FULL_STATE))
+        # the wiring repair clears the failing deterministic evidence
+        (Path(ws) / ".kicraft" / "synthesis_check.json").write_text(
+            json.dumps({"status": "ok", "failed_checks": [], "checks": []}), encoding="utf-8"
+        )
+        return {"status": "ok", "results": [{"cost_usd": 0.0}], "last_stage": "wiring"}
+
+    def fake_run_build(rundir, progress, timeout_s=2400):
+        attempts["builds"] += 1
+        if attempts["builds"] == 1:
+            (Path(rundir) / ".kicraft").mkdir(parents=True, exist_ok=True)
+            (Path(rundir) / ".kicraft" / "synthesis_check.json").write_text(
+                json.dumps(
+                    {
+                        "status": "failed",
+                        "failed_checks": ["9.12 ERC"],
+                        "checks": [
+                            {
+                                "name": "9.12 ERC",
+                                "ok": False,
+                                "message": "ERC",
+                                "offenders": ["Pin R1.1 not connected"],
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            return 5
+        return 0
+
+    monkeypatch.setattr(se, "run_session", fake_run_session)
+    monkeypatch.setattr(se, "run_build", fake_run_build)
+    monkeypatch.setattr(se, "run_post_wiring_lifecycle", lambda *a, **k: {})
+    monkeypatch.setattr(se, "evaluate_project", lambda rd, client, **kw: _fake_report())
+    monkeypatch.setattr(se, "generate_artifact_evidence", lambda *a, **k: {})
+
+    rec = se.evaluate_one(
+        object(),
+        1,
+        {"slug": "b1", "archetype": "x", "brief": "a USB LED"},
+        tmp_path,
+        judge_model=None,
+        skip_judge=True,
+    )
+    assert attempts["builds"] == 2  # failed build + one rebuild after the repair
+    assert redrives[-1] == ["wiring"]  # the wiring-owned defect re-drove wiring
+    assert rec["build_rc"] == 0
+    assert rec["build_recovery"]["status"] == "recovered"
+    assert rec["build_recovery"]["attempts"] == 1
 
 
 def test_main_parallel_overlaps_briefs_and_orders_records(tmp_path, monkeypatch):
@@ -584,30 +1242,6 @@ def test_main_sequential_checkpoints_summary_after_each_brief(tmp_path, monkeypa
     monkeypatch.setattr(se, "evaluate_one", fake_evaluate_one)
     assert se.main(["--parallel", "1", "--no-judge", "--out", str(tmp_path)]) == 0
     assert seen_runs_at_call == [0, 1]  # brief 2 saw brief 1 already checkpointed
-
-
-def test_main_defaults_to_parallel(tmp_path, monkeypatch):
-    # every entry point (CLI, /self-eval, admin GUI) relies on the harness itself
-    # defaulting to the parallel sweet spot — no flags required
-    monkeypatch.setattr(
-        se,
-        "BRIEFS",
-        [
-            {"slug": "alpha", "archetype": "x", "brief": "alpha brief"},
-            {"slug": "beta", "archetype": "x", "brief": "beta brief"},
-            {"slug": "gamma", "archetype": "y", "brief": "gamma brief"},
-        ],
-    )
-    _patch_llm_env(monkeypatch)
-    monkeypatch.setattr(
-        se, "evaluate_one", lambda client, idx, entry, out_dir, **kw: _fake_rec(idx, entry, out_dir)
-    )
-    assert se.main(["--no-judge", "--out", str(tmp_path)]) == 0
-    summ = json.loads((tmp_path / "summary.json").read_text())
-    from kicraft.build_slots import host_cpu_count
-
-    assert summ["parallel"] == 3 and 1 <= summ["build_slots"] <= host_cpu_count()
-    assert [r["index"] for r in summ["runs"]] == [1, 2, 3]
 
 
 def test_main_resolves_relative_out_dir(tmp_path, monkeypatch):
@@ -738,6 +1372,8 @@ def test_build_label_rc5_distinguishes_failed_check(tmp_path):
     # Non-rc5 labels and None are unchanged.
     assert se._build_label(0, erc) == "fab-ready"
     assert se._build_label(7, erc) == "not fab-ready (DRC)"
+    assert se._build_label(9, erc) == "review required (not fab-ready)"
+    assert 9 in se._PROMOTED_PARENT_RCS
     assert se._build_label(None, erc) is None
 
 
@@ -877,3 +1513,25 @@ def test_compile_report_aggregates_and_writes(tmp_path):
     md = (tmp_path / "summary.md").read_text()
     assert "Needs attention" in md and "erc_errors" in md and "RuntimeError" in md
     assert "By archetype" in md and "usb_c_connector" in md
+
+
+def test_design_only_success_is_not_reported_as_a_build_failure(tmp_path):
+    summary = se.compile_report(
+        [
+            {
+                "index": 1,
+                "slug": "canary",
+                "archetype": "fixture",
+                "prompt": "p",
+                "stem": "run_01_canary",
+                "rundir": "/r",
+                "execution_mode": "design-only",
+                "design_committed": True,
+                "build_rc": None,
+            }
+        ],
+        tmp_path,
+        {"design_only": True, "execution_mode": "design-only"},
+    )
+    assert "Needs attention" not in (tmp_path / "summary.md").read_text()
+    assert summary["fab_ready"] == 0

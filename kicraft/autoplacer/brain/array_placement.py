@@ -16,13 +16,14 @@ Members are listed in data-chain order, so the fill order (boustrophedon for
 grids, circular for rings) keeps consecutive members physically adjacent — the
 DOUT->DIN routes stay short.
 """
+
 from __future__ import annotations
 
 import math
 
 from .geometry import rotate_component_in_place, rotate_vector
 from .placement_utils import _update_pad_positions
-from .types import Component, Point
+from .types import Component, Point, opening_rotation_for_edge
 
 
 def _orient_array_grid(
@@ -106,9 +107,7 @@ def _orient_array_grid(
             rotate_component_in_place(comp, delta)
 
 
-def _orient_ring(
-    comps: dict[str, Component], refs: list[str], cfg: dict
-) -> None:
+def _orient_ring(comps: dict[str, Component], refs: list[str], cfg: dict) -> None:
     """Rotate every ring member so its DOUT points along the chain direction
     (the chord toward the next member).
 
@@ -172,19 +171,137 @@ def _move(comp: Component, x: float, y: float) -> None:
     _update_pad_positions(comp, old, comp.rotation)
 
 
-def _pitch(members: list[Component], spec: dict, gap: float) -> tuple[float, float]:
-    """Grid pitch (x, y). Explicit ``pitch_mm`` wins, else courtyard + gap."""
-    p = spec.get("pitch_mm")
-    if p:
-        return float(p), float(p)
+def _pitch(
+    members: list[Component],
+    spec: dict,
+    derived_gap: float,
+    explicit_gap: float,
+) -> tuple[float, float]:
+    """Grid pitch, flooring an explicit request only when bodies overlap."""
+    requested = float(spec.get("pitch_mm") or 0.0)
+    gap = explicit_gap if requested else derived_gap
     px = max(c.width_mm for c in members) + gap
     py = max(c.height_mm for c in members) + gap
+    if requested:
+        return max(requested, px), max(requested, py)
     return px, py
 
 
-def _present_member_refs(
-    spec: dict, comps: dict[str, Component]
-) -> list[str] | None:
+_BOARD_EDGES = frozenset({"left", "right", "top", "bottom"})
+
+
+def _same_edge_connector_bank(
+    refs: list[str], comps: dict[str, Component], cfg: dict
+) -> str | None:
+    """Return the common explicit edge for an all-connector grid, if any."""
+    zones = cfg.get("component_zones")
+    if not isinstance(zones, dict) or not all(comps[ref].kind == "connector" for ref in refs):
+        return None
+    edges: list[str] = []
+    for ref in refs:
+        zone = zones.get(ref)
+        if not isinstance(zone, dict) or zone.get("edge") not in _BOARD_EDGES:
+            return None
+        edges.append(str(zone["edge"]))
+    return edges[0] if len(set(edges)) == 1 else None
+
+
+def _place_edge_connector_bank(
+    comps: dict[str, Component],
+    refs: list[str],
+    edge: str,
+    spec: dict,
+    derived_gap: float,
+    explicit_gap: float,
+) -> tuple[dict, tuple[float, float, float, float]]:
+    """Orient and physically pack a one-dimensional connector edge bank."""
+    members = [comps[ref] for ref in refs]
+    for comp in members:
+        if comp.opening_direction is None:
+            continue
+        target = opening_rotation_for_edge(comp.opening_direction, comp.layer, edge)
+        delta = (target - comp.rotation) % 360.0
+        if delta > 1e-6:
+            rotate_component_in_place(comp, delta)
+
+    requested = float(spec.get("pitch_mm") or 0.0)
+    gap = explicit_gap if requested else derived_gap
+    horizontal = edge in ("top", "bottom")
+    extents: list[tuple[float, float, float, float]] = []
+    for comp in members:
+        tl, br = comp.physical_bbox()
+        extents.append(
+            (
+                tl.x - comp.pos.x,
+                tl.y - comp.pos.y,
+                br.x - comp.pos.x,
+                br.y - comp.pos.y,
+            )
+        )
+
+    tangent_centers: list[float] = []
+    previous_center = previous_max = 0.0
+    for index, extent in enumerate(extents):
+        tangent_min = extent[0] if horizontal else extent[1]
+        tangent_max = extent[2] if horizontal else extent[3]
+        if index == 0:
+            center = gap - tangent_min
+        else:
+            center = max(
+                previous_center + requested,
+                previous_max + gap - tangent_min,
+            )
+        tangent_centers.append(center)
+        previous_center = center
+        previous_max = center + tangent_max
+
+    normal_mins = [extent[1] if horizontal else extent[0] for extent in extents]
+    normal_maxs = [extent[3] if horizontal else extent[2] for extent in extents]
+    if edge in ("top", "left"):
+        outward_target = gap
+        normal_centers = [outward_target - normal_min for normal_min in normal_mins]
+    else:
+        outward_target = gap + max(
+            normal_max - normal_min for normal_min, normal_max in zip(normal_mins, normal_maxs)
+        )
+        normal_centers = [outward_target - normal_max for normal_max in normal_maxs]
+
+    for ref, tangent, normal in zip(refs, tangent_centers, normal_centers):
+        comp = comps[ref]
+        x, y = (tangent, normal) if horizontal else (normal, tangent)
+        _move(comp, x, y)
+        comp.locked = True
+        comp.array_member = True
+
+    physical = [comp.physical_bbox() for comp in members]
+    member_bbox = (
+        min(tl.x for tl, _ in physical),
+        min(tl.y for tl, _ in physical),
+        max(br.x for _, br in physical),
+        max(br.y for _, br in physical),
+    )
+    deltas = [
+        tangent_centers[index] - tangent_centers[index - 1]
+        for index in range(1, len(tangent_centers))
+    ]
+    tangent_pitch = max(deltas, default=requested)
+    grid = {
+        "refs": refs,
+        "pattern": "grid",
+        "edge_connector_bank": edge,
+        "px": tangent_pitch if horizontal else 0.0,
+        "py": 0.0 if horizontal else tangent_pitch,
+        "rows": 1 if horizontal else len(refs),
+        "cols": len(refs) if horizontal else 1,
+        "led_w": max(comp.width_mm for comp in members),
+        "led_h": max(comp.height_mm for comp in members),
+        "centers": [Point(comps[ref].pos.x, comps[ref].pos.y) for ref in refs],
+        "member_bbox": member_bbox,
+    }
+    return grid, member_bbox
+
+
+def _present_member_refs(spec: dict, comps: dict[str, Component]) -> list[str] | None:
     """Validated member refs of a FULLY-present array spec, else None.
 
     The single spec-shape predicate shared by placement, companion detection
@@ -204,9 +321,7 @@ def _present_member_refs(
     return refs if rows > 0 and cols > 0 and rows * cols == len(refs) else None
 
 
-def array_companion_refs(
-    comps: dict[str, Component], arrays: list[dict]
-) -> list[str]:
+def array_companion_refs(comps: dict[str, Component], arrays: list[dict]) -> list[str]:
     """Refs of the per-array decoupling companions in this leaf.
 
     A companion is a 2-pad part whose BOTH nets are power/ground (a decap, not a
@@ -260,47 +375,34 @@ def leaf_is_fully_array(comps: dict[str, Component], arrays: list[dict]) -> bool
 
 
 def _grid_member_bbox(grid: dict) -> tuple[float, float, float, float]:
-    """(min_x, min_y, max_x, max_y) of a placed grid's member pad bodies."""
+    """(min_x, min_y, max_x, max_y) of an array's occupied member bodies."""
+    if "member_bbox" in grid:
+        return grid["member_bbox"]
     xs = [c.x for c in grid["centers"]]
     ys = [c.y for c in grid["centers"]]
-    hw, hh = grid["led_w"] / 2.0, grid["led_h"] / 2.0
+    if grid.get("pattern") == "ring":
+        hw = hh = grid["led_diag"] / 2.0
+    else:
+        hw, hh = grid["led_w"] / 2.0, grid["led_h"] / 2.0
     return (min(xs) - hw, min(ys) - hh, max(xs) + hw, max(ys) + hh)
 
 
 def _assert_grids_disjoint(grids: list[dict]) -> None:
-    """Fail loudly if two array grids were placed over the same coordinates.
-
-    Every grid currently starts at the same origin (``x0, y0 = px, py``), so two
-    arrays on one leaf land on top of each other -- each member of grid B sits on
-    a member of grid A, and B's pads then block A's inter-member routing (the
-    KC-NZXXEE decap-array signature). Layer 1 removes the usual offender (a decap
-    array), but any future two-array leaf would silently produce a broken board.
-    A grid pair overlapping by more than half the smaller grid's footprint is a
-    contradiction, not a layout -- raise rather than route garbage.
-    """
+    """Require every placed array's occupied member bbox to be disjoint."""
     for a in range(len(grids)):
         for b in range(a + 1, len(grids)):
             ax1, ay1, ax2, ay2 = _grid_member_bbox(grids[a])
             bx1, by1, bx2, by2 = _grid_member_bbox(grids[b])
-            ox = max(0.0, min(ax2, bx2) - max(ax1, bx1))
-            oy = max(0.0, min(ay2, by2) - max(ay1, by1))
-            overlap = ox * oy
-            if overlap <= 0:
+            ox = min(ax2, bx2) - max(ax1, bx1)
+            oy = min(ay2, by2) - max(ay1, by1)
+            if ox <= 1e-9 or oy <= 1e-9:
                 continue
-            area_a = max(1e-9, (ax2 - ax1) * (ay2 - ay1))
-            area_b = max(1e-9, (bx2 - bx1) * (by2 - by1))
-            if overlap > 0.5 * min(area_a, area_b):
-                ga, gb = grids[a]["refs"], grids[b]["refs"]
-                raise ValueError(
-                    "array grids overlap on this leaf -- two ArraySpecs were "
-                    "placed on the same coordinates "
-                    f"({ga[0]}..{ga[-1]} and {gb[0]}..{gb[-1]}, "
-                    f"overlap {overlap:.1f}mm^2). Each grid is laid from the same "
-                    "origin, so they co-locate and block each other's routing. "
-                    "If one is a decoupling-cap array it should be dropped at "
-                    "synthesis (drop_decap_only_arrays); a genuine multi-array "
-                    "leaf needs distinct grid origins."
-                )
+            ga, gb = grids[a]["refs"], grids[b]["refs"]
+            raise ValueError(
+                "array grids overlap after packing "
+                f"({ga[0]}..{ga[-1]} and {gb[0]}..{gb[-1]}, "
+                f"overlap {ox * oy:.1f}mm^2)"
+            )
 
 
 def place_array_leaves(
@@ -321,13 +423,57 @@ def place_array_leaves(
     # cells sit closer than that, the overlap resolver treats every adjacent
     # pair as overlapping and thrashes (O(n^2) escape passes that also never
     # reach a "legal" state). So the derived gap is at least the clearance.
-    clearance = float(
-        cfg.get("placement_clearance_mm", cfg.get("clearance_mm", 2.5))
-    )
+    clearance = float(cfg.get("placement_clearance_mm", cfg.get("clearance_mm", 2.5)))
     gap = max(float(cfg.get("array_gap_mm", 0.6)), clearance)
+    explicit_pitch_gap = float(cfg.get("array_gap_mm", 0.6))
     placed: set[str] = set()
     grid_bbox: tuple[float, float, float, float] | None = None
     grids: list[dict] = []  # per-array geometry for adaptive decap colocation
+    packed_member_max_x: float | None = None
+
+    def _pack_grid(
+        grid: dict,
+        layout_bbox: tuple[float, float, float, float],
+    ) -> tuple[float, float, float, float]:
+        """Shelf-pack one placed array and merge its layout bbox."""
+        nonlocal grid_bbox, packed_member_max_x
+        member_bbox = _grid_member_bbox(grid)
+        shift_x = 0.0
+        if packed_member_max_x is not None:
+            shift_x = packed_member_max_x + clearance - member_bbox[0]
+            for ref in grid["refs"]:
+                comp = comps[ref]
+                _move(comp, comp.pos.x + shift_x, comp.pos.y)
+            grid["centers"] = [Point(center.x + shift_x, center.y) for center in grid["centers"]]
+            if grid.get("center") is not None:
+                center = grid["center"]
+                grid["center"] = Point(center.x + shift_x, center.y)
+            member_bbox = (
+                member_bbox[0] + shift_x,
+                member_bbox[1],
+                member_bbox[2] + shift_x,
+                member_bbox[3],
+            )
+        if "member_bbox" in grid:
+            grid["member_bbox"] = member_bbox
+        packed_member_max_x = member_bbox[2]
+        placed_bbox = (
+            layout_bbox[0] + shift_x,
+            layout_bbox[1],
+            layout_bbox[2] + shift_x,
+            layout_bbox[3],
+        )
+        grid_bbox = (
+            placed_bbox
+            if grid_bbox is None
+            else (
+                min(grid_bbox[0], placed_bbox[0]),
+                min(grid_bbox[1], placed_bbox[1]),
+                max(grid_bbox[2], placed_bbox[2]),
+                max(grid_bbox[3], placed_bbox[3]),
+            )
+        )
+        return placed_bbox
 
     for spec in arrays or []:
         refs = _present_member_refs(spec, comps)
@@ -361,29 +507,49 @@ def place_array_leaves(
                 comp.array_member = True
                 placed.add(ref)
             _orient_ring(comps, refs, cfg)
-            b = (cx - r_ring - half, cy - r_ring - half,
-                 cx + r_ring + half, cy + r_ring + half)
-            grid_bbox = b if grid_bbox is None else (
-                min(grid_bbox[0], b[0]),
-                min(grid_bbox[1], b[1]),
-                max(grid_bbox[2], b[2]),
-                max(grid_bbox[3], b[3]),
-            )
-            grids.append({
-                "refs": refs, "pattern": "ring",
-                "px": chord, "py": chord, "rows": 1, "cols": 0,
+            b = (cx - r_ring - half, cy - r_ring - half, cx + r_ring + half, cy + r_ring + half)
+            grid = {
+                "refs": refs,
+                "pattern": "ring",
+                "px": chord,
+                "py": chord,
+                "rows": 1,
+                "cols": 0,
                 "led_w": max(c.width_mm for c in members),
                 "led_h": max(c.height_mm for c in members),
                 "led_diag": diag,
-                "center": Point(cx, cy), "radius": r_ring, "angles": angles,
+                "center": Point(cx, cy),
+                "radius": r_ring,
+                "angles": angles,
                 "centers": [Point(comps[r].pos.x, comps[r].pos.y) for r in refs],
-            })
+            }
+            _pack_grid(grid, b)
+            grids.append(grid)
             continue
 
         rows = int(spec.get("rows", 0) or 0)
         cols = int(spec.get("cols", 0) or 0)
         serpentine = bool(spec.get("serpentine", True))
-        px, py = _pitch(members, spec, gap)
+        edge_bank = _same_edge_connector_bank(refs, comps, cfg)
+        if edge_bank is not None:
+            if rows > 1 and cols > 1:
+                raise ValueError(
+                    "edge_connector_array_not_one_dimensional:"
+                    f"{','.join(refs)}@{edge_bank}({rows}x{cols})"
+                )
+            grid, b = _place_edge_connector_bank(
+                comps,
+                refs,
+                edge_bank,
+                spec,
+                gap,
+                explicit_pitch_gap,
+            )
+            placed.update(refs)
+            _pack_grid(grid, b)
+            grids.append(grid)
+            continue
+        px, py = _pitch(members, spec, gap, explicit_pitch_gap)
         x0, y0 = px, py  # keep coords positive; board-size search fits the leaf
 
         for idx, ref in enumerate(refs):
@@ -402,21 +568,21 @@ def place_array_leaves(
         _orient_array_grid(comps, refs, rows, cols, serpentine, cfg)
 
         b = (x0 - px, y0 - py, x0 + (cols - 1) * px + px, y0 + (rows - 1) * py + py)
-        grid_bbox = b if grid_bbox is None else (
-            min(grid_bbox[0], b[0]),
-            min(grid_bbox[1], b[1]),
-            max(grid_bbox[2], b[2]),
-            max(grid_bbox[3], b[3]),
-        )
-        grids.append({
-            "refs": refs, "pattern": "grid",
-            "px": px, "py": py, "rows": rows, "cols": cols,
+        grid = {
+            "refs": refs,
+            "pattern": "grid",
+            "px": px,
+            "py": py,
+            "rows": rows,
+            "cols": cols,
             "led_w": max(c.width_mm for c in members),
             "led_h": max(c.height_mm for c in members),
             # member centre per chain index, read AFTER placement (serpentine
             # fill + per-row rotation already applied).
             "centers": [Point(comps[r].pos.x, comps[r].pos.y) for r in refs],
-        })
+        }
+        _pack_grid(grid, b)
+        grids.append(grid)
 
     if not placed:
         return placed, False
@@ -433,13 +599,12 @@ def place_array_leaves(
     # overlap bugs). See _place_companion_decaps for the adaptive beside/edge rule.
     if grid_bbox is not None and cfg.get("array_colocate_decaps", True):
         decaps = [
-            r for r in array_companion_refs(comps, arrays)
+            r
+            for r in array_companion_refs(comps, arrays)
             if r not in placed and not getattr(comps[r], "locked", False)
         ]
         if decaps:
-            grid_bbox = _place_companion_decaps(
-                comps, decaps, grids, grid_bbox, cfg
-            )
+            grid_bbox = _place_companion_decaps(comps, decaps, grids, grid_bbox, cfg)
             placed.update(decaps)
             for r in decaps:
                 comps[r].locked = True
@@ -467,8 +632,12 @@ def place_array_leaves(
             for r in placed:
                 c = comps[r]
                 _move(c, c.pos.x + shift_x, c.pos.y + shift_y)
-            grid_bbox = (grid_bbox[0] + shift_x, grid_bbox[1] + shift_y,
-                         grid_bbox[2] + shift_x, grid_bbox[3] + shift_y)
+            grid_bbox = (
+                grid_bbox[0] + shift_x,
+                grid_bbox[1] + shift_y,
+                grid_bbox[2] + shift_x,
+                grid_bbox[3] + shift_y,
+            )
 
     remaining = [r for r in comps if r not in placed]
     # Pure array leaf: nothing but the grid. It is fully placed -- report handled
@@ -536,11 +705,7 @@ def _place_companion_decaps(
     # legacy radially-inward placement stays behind
     # ``array_ring_band_decaps: False`` (it deliberately parks companions in
     # the interior, which nesting invalidates).
-    if (
-        grid is not None
-        and grid.get("pattern") == "ring"
-        and len(refs) <= len(grid["refs"])
-    ):
+    if grid is not None and grid.get("pattern") == "ring" and len(refs) <= len(grid["refs"]):
         if cfg.get("array_ring_band_decaps", True):
             if _place_ring_band_decaps(comps, refs, grid, comp_gap):
                 return grid_bbox

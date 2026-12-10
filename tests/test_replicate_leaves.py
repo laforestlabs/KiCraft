@@ -64,6 +64,7 @@ def test_build_maps_rotation_invariant_footprint_match():
     # That is the SAME footprint and must still match (real KC-8AG6FU stepper
     # leaves differ only this way).
     rep = _rep_components()
+    rep["U1"]["width_mm"], rep["U1"]["height_mm"] = 7.0, 4.0
     sib = _sib_components()
     # swap w/h on the sibling driver to mimic a 90deg-rotated solve
     sib["U2"]["width_mm"], sib["U2"]["height_mm"] = (
@@ -157,3 +158,35 @@ def test_end_to_end_build_then_remap():
     out = remap_solved_layout(rep_layout, ref_map, net_map, {"instance_path": "/Y"})
     assert out["traces"][0]["net"] == "STEP_Y"
     assert set(out["components"]) == {"U2", "C2"}
+
+
+def test_remapped_layout_loads_with_donor_identity():
+    """A sibling's canonical layout carries the donor path the parent keys on.
+
+    ``_layout_from_artifact_payload`` must surface ``replicated_from`` from the
+    canonical solved layout (with the sibling metadata agreeing), otherwise
+    parent compose cannot tell which blocks are identical copies and replica
+    orientations drift apart again.
+    """
+    from kicraft.autoplacer.brain.subcircuit_instances import (
+        _layout_from_artifact_payload,
+    )
+
+    rep_layout = {
+        "instance_path": "/STEPPER_AXIS_X",
+        "components": {},
+        "traces": [],
+        "vias": [],
+        "interface_anchors": [],
+        "ports": [],
+    }
+    out = remap_solved_layout(rep_layout, {}, {}, {"instance_path": "/STEPPER_AXIS_Y"})
+    assert out["replicated_from"] == "/STEPPER_AXIS_X"
+
+    layout = _layout_from_artifact_payload(
+        {"instance_path": "/STEPPER_AXIS_Y", "replicated_from": "/STEPPER_AXIS_X"},
+        {},
+        out,
+    )
+    assert layout.replicated_from == "/STEPPER_AXIS_X"
+    assert layout.subcircuit_id.instance_path == "/STEPPER_AXIS_Y"

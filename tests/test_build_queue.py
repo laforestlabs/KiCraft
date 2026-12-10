@@ -16,7 +16,10 @@ import time
 
 import pytest
 
+from account_fixtures import seed_project
+
 import kicraft.build_slots as build_slots
+from kicraft.build_outcome import REVIEW_REQUIRED_RC
 from kicraft.build_slots import (
     ACQUIRED_MARKER,
     WAITING_MARKER,
@@ -197,7 +200,7 @@ def test_requeue_stale_builds(store):
 
 def test_list_unfinalized_builds(store):
     u = store.create_user("o@example.com", "pw12345678")
-    pid = store.create_project(u.id, "a board")
+    pid = seed_project(store, u.id, "a board")
     j = store.enqueue_build(workspace="/ws", project_id=pid, user_id=u.id)
     store.claim_build(j, "pid:1")
     assert store.list_unfinalized_builds() == []  # running job: leave it alone
@@ -206,6 +209,48 @@ def test_list_unfinalized_builds(store):
     assert [o.id for o in orphans] == [j]
     store.finish_project(pid, "ok")
     assert store.list_unfinalized_builds() == []  # project finalized
+
+
+def test_project_build_jobs_is_owner_scoped_newest_per_project(store):
+    """The UI's one-query view: newest job per project, only for the owner."""
+    mine = store.create_user("mine@example.com", "pw12345678")
+    theirs = store.create_user("theirs@example.com", "pw12345678")
+    p1 = seed_project(store, mine.id, "first")
+    p2 = seed_project(store, mine.id, "second")
+    other = seed_project(store, theirs.id, "not mine")
+
+    older = store.enqueue_build(workspace="/ws1", project_id=p1, user_id=mine.id)
+    store.finish_build(older, rc=0)
+    newest = store.enqueue_build(workspace="/ws1", project_id=p1, user_id=mine.id)
+    store.claim_build(newest, "pid:1")
+    store.enqueue_build(workspace="/ws2", project_id=p2, user_id=mine.id)
+    store.enqueue_build(workspace="/ws3", project_id=other, user_id=theirs.id)
+
+    jobs = store.project_build_jobs(mine.id)
+    assert set(jobs) == {p1, p2}                 # the other owner's job is absent
+    assert jobs[p1].id == newest                 # newest wins, not the oldest
+    assert jobs[p1].status == "running"
+    assert jobs[p2].status == "queued"
+    # The reaper's own API keeps its meaning: a RUNNING job is not unfinalized.
+    assert all(j.id != newest for j in store.list_unfinalized_builds())
+
+
+def test_project_build_jobs_reports_finished_job_waiting_on_finalization(store):
+    """A done job whose project row has not caught up: the list shows Finalizing,
+    so the presentation can tell it apart from genuinely active work."""
+    u = store.create_user("f@example.com", "pw12345678")
+    pid = seed_project(store, u.id, "a board")
+    j = store.enqueue_build(workspace="/ws", project_id=pid, user_id=u.id)
+    store.claim_build(j, "pid:1")
+    store.finish_build(j, rc=0)
+
+    assert store.project_build_jobs(u.id)[pid].status == "done"
+    assert store.get_project(pid).status == "running"
+
+
+def test_project_build_jobs_empty_for_a_user_without_projects(store):
+    u = store.create_user("none@example.com", "pw12345678")
+    assert store.project_build_jobs(u.id) == {}
 
 
 def test_worker_heartbeat(store):
@@ -266,16 +311,17 @@ def test_worker_runs_job_and_logs(store, tmp_path, monkeypatch):
     assert "hello from build" in (ws / ".kicraft" / "build.log").read_text()
 
 
-def test_worker_records_nonzero_rc(store, tmp_path, monkeypatch):
+@pytest.mark.parametrize("rc", [7, REVIEW_REQUIRED_RC], ids=["verification-rejected", "review-draft"])
+def test_worker_records_nonzero_rc(store, tmp_path, monkeypatch, rc):
     monkeypatch.setenv("KICRAFT_BUILD_SLOTS", "0")
     ws = _ws(tmp_path)
     j = store.enqueue_build(workspace=str(ws))
-    w = BuildWorker(store, build_cmd=[sys.executable, "-c", "raise SystemExit(7)"],
+    w = BuildWorker(store, build_cmd=[sys.executable, "-c", f"raise SystemExit({rc})"],
                     poll_s=0.05)
     w.run_once()
     _drain(w)
     job = store.get_build_job(j)
-    assert job.status == "done" and job.rc == 7
+    assert job.status == "done" and job.rc == rc
 
 
 def test_worker_missing_workspace_fails_job(store, tmp_path):
@@ -392,18 +438,21 @@ def test_notify_sends_when_user_away(store, sent):
     assert ok and len(sent) == 1
     to, subject, body, html_body = sent[0]
     assert to == "away@example.com"
-    assert "ready" in subject and "555" in subject
     assert "https://kicraft.io/?project=7" in body
     # The notification carries branded HTML with a clickable CTA to the project.
     assert html_body and 'href="https://kicraft.io/?project=7"' in html_body
-    assert "Download your board" in html_body
 
 
-def test_notify_question_subject(store, sent):
-    u = store.create_user("q@example.com", "pw12345678")
-    notify.notify_run_event(store, _settings(), user_id=u.id, project_id=1,
-                            status="awaiting_input", brief="cat feeder")
-    assert "question" in sent[0][1]
+def test_notify_review_draft_does_not_claim_fabrication_ready(store, sent):
+    u = store.create_user("draft@example.com", "pw12345678")
+    assert notify.notify_run_event(store, _settings(), user_id=u.id, project_id=7,
+                                   status="review_required", brief="USB board")
+    _, subject, body, html_body = sent[0]
+    assert "review" in subject.lower()
+    assert "fabrication confirmation" in body.lower()
+    assert "not a fabrication package" in body.lower()
+    assert "Review your draft" in html_body
+    assert 'href="https://kicraft.io/?project=7"' in html_body
 
 
 def test_notify_suppressed_while_watching(store, sent):

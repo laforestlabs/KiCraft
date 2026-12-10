@@ -21,6 +21,7 @@ Design (see docs/plans/stage-concept-diagrams.md):
 """
 from __future__ import annotations
 
+from html import escape
 import math
 
 from ..design.models import is_power_or_ground_name
@@ -73,40 +74,67 @@ _CIRCLE_R = 320  # architecture: sheet-node ring radius
 
 
 def build_graph_option(nodes, edges, categories, *, title, directed=True):
-    """Assemble an ECharts ``graph`` series option from prebuilt nodes/edges.
+    """Render deterministic graph coordinates on finite, hidden Cartesian axes.
 
-    ``nodes``  -- list of dicts: {name, x, y, category (name str), value,
-                  symbol?, symbolSize?, itemStyle?}.
-    ``edges``  -- list of dicts: {source, target, lineStyle?, label?, value?,
-                  edgeSymbol?}.
-    ``categories`` -- list of {name, itemStyle: {color}} driving the legend
-                  and node colour fallback.
-    ``directed`` -- series-level edgeSymbol default (arrow on target).
+    Graph-view transforms become singular when a tab temporarily has zero height.
+    Explicit finite data extents also handle a single node or a horizontal row
+    without stretching symbols. Descriptions remain escaped HTML tooltips.
     """
-    edge_symbol = ["none", "arrow"] if directed else ["none", "none"]
+    plotted = []
+    for node in nodes:
+        plotted.append({
+            **node,
+            "value": [node["x"], node["y"]],
+            "tooltip": {"formatter": (
+                f"{escape(str(node['name']))}<br/>"
+                f"{escape(str(node.get('value', '')))}")},
+        })
+    links = [{
+        **edge,
+        "tooltip": {"formatter": (
+            f"{escape(str(edge['source']))} → {escape(str(edge['target']))}<br/>"
+            f"{escape(str(edge.get('value', '')))}")},
+    } for edge in edges]
+    axes = {}
+    for axis, coordinate, minimum_span in (
+        ("xAxis", "x", _COL_DX), ("yAxis", "y", _ROW_DY),
+    ):
+        values = [node[coordinate] for node in nodes] or [0]
+        span = max(max(values) - min(values), minimum_span)
+        axes[axis] = {
+            "type": "value", "show": False,
+            "min": min(values) - span * 0.1,
+            "max": max(values) + span * 0.1,
+            "inverse": axis == "yAxis",
+        }
     return {
         "backgroundColor": "transparent",
         "title": {"text": title, "textStyle": _TITLE},
-        "tooltip": {"trigger": "item", "formatter": "{b}<br/>{c}"},
+        "tooltip": {"trigger": "item"},
         "legend": [{
             "top": 24,
             "textStyle": {"color": "#94a3b8", "fontSize": 10},
-            "data": [c["name"] for c in categories],
+            "data": [category["name"] for category in categories],
+        }],
+        "grid": {"left": "10%", "right": "10%", "top": 60, "bottom": 30},
+        **axes,
+        "dataZoom": [{
+            "type": "inside", "xAxisIndex": [0], "yAxisIndex": [0],
+            "filterMode": "none",
         }],
         "series": [{
             "type": "graph",
             "layout": "none",
-            "roam": True,
+            "coordinateSystem": "cartesian2d",
             "label": {"show": True, "color": "#e2e8f0", "fontSize": 11},
             "labelLayout": {"hideOverlap": True},
-            "edgeSymbol": edge_symbol,
+            "edgeSymbol": ["none", "arrow"] if directed else ["none", "none"],
             "edgeSymbolSize": [0, 9],
             "categories": categories,
-            "data": nodes,
-            "links": edges,
+            "data": plotted,
+            "links": links,
             "lineStyle": {"color": "#64748b", "width": 1.5, "curveness": 0.12},
-            "emphasis": {"focus": "adjacency",
-                         "label": {"show": True}},
+            "emphasis": {"focus": "adjacency", "label": {"show": True}},
         }],
     }
 
@@ -253,11 +281,13 @@ def architecture_diagram(slot: dict) -> dict | None:
     n = len(reps)
     nodes = []
     pos: dict[str, tuple[float, float]] = {}
+    node_names: dict[str, str] = {}
     for i, (rep_name, s, count) in enumerate(reps):
         angle = 2 * math.pi * i / n - math.pi / 2  # start at top
         x = _CIRCLE_R * math.cos(angle)
         y = _CIRCLE_R * math.sin(angle)
         label = rep_name if count <= 1 else f"{rep_name} ×{count}"
+        node_names[rep_name] = label
         pos[rep_name] = (x, y)
         nodes.append({
             "name": label,
@@ -291,7 +321,7 @@ def architecture_diagram(slot: dict) -> dict | None:
         for ep in endpoints:
             sheet_name = ep.get("sheet", "")
             rep_name, _ = rep_map.get(sheet_name, (sheet_name, 1))
-            if rep_name in seen_ep:
+            if rep_name not in pos or rep_name in seen_ep:
                 continue
             seen_ep.add(rep_name)
             mapped.append((rep_name, ep.get("direction", "bidirectional")))
@@ -335,7 +365,7 @@ def architecture_diagram(slot: dict) -> dict | None:
                     continue
                 edges.append({
                     "source": hub_label,
-                    "target": r,
+                    "target": node_names[r],
                     "edgeSymbol": ["none", "none"],
                     "lineStyle": {"color": hub_color, "width": 1.5},
                     "value": net_name,
@@ -347,8 +377,8 @@ def architecture_diagram(slot: dict) -> dict | None:
             if src is None or tgt is None or src not in pos or tgt not in pos:
                 continue
             edges.append({
-                "source": src,
-                "target": tgt,
+                "source": node_names[src],
+                "target": node_names[tgt],
                 "edgeSymbol": arrow,
                 "lineStyle": {"color": SIGNAL_HUB_COLOR, "width": 1.8},
                 "label": {"show": True, "formatter": net_name,

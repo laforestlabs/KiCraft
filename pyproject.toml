@@ -24,15 +24,21 @@ design = [
     "easyeda2kicad>=1.0",
     # Robust 2D geometry for non-rectangular board outlines: boolean union of
     # shape-program primitives (e.g. a snowman = union of circles), polygon
-    # offset, and point/rect-in-polygon containment. See kicraft/shapes/.
-    "shapely>=2.0",
+    # offset, containment, and constrained triangulation of local ground witnesses.
+    # See kicraft/shapes/ and kicraft/autoplacer/hardware/ground_reservations.py.
+    "shapely>=2.1",
 ]
 tuning = [
     "cma>=4.0",
 ]
 server = [
     "requests>=2.31",
-    "nicegui>=1.4",
+    # >=3.17: 3.15.0 fixed prune_user_storage() deleting a session's user storage
+    # mid-request (sporadic HTTP 500 on page loads; nicegui #6145/#6146). 3.17.0 is
+    # also the only release patched for GHSA-p92q-2755-mhgh: ui.download()'s
+    # single-use routes were derived from the server-side file path, which the
+    # project-zip buttons hand out from predictable paths.
+    "nicegui>=3.17,<4",
     "stripe>=7",
     # PCB-to-PNG previews (kicraft/render/pcb_renderer.py): cairosvg is the
     # SVG rasterizer fallback when ImageMagick 7 (`magick`) is not installed
@@ -77,6 +83,7 @@ plot-results = "kicraft.cli.plot_results:main"
 token-report = "kicraft.cli.token_report:main"
 web-cost-report = "kicraft.cli.web_cost_report:main"
 part-query-report = "kicraft.cli.part_query_report:main"
+transfer-coverage-report = "kicraft.cli.transfer_coverage_report:main"
 provider-bench = "kicraft.cli.provider_bench:main"
 model-preflight = "kicraft.cli.model_preflight:main"
 
@@ -92,6 +99,9 @@ kicraft-loadtest = "kicraft.loadtest.__main__:main"
 kicraft-eval-web = "kicraft.eval.run_web:main"
 # Batch self-eval: drive every curated example brief end to end and grade it (/self-eval)
 kicraft-eval-batch = "kicraft.eval.self_eval:main"
+kicraft-llm-canary = "kicraft.eval.llm_canary:main"
+kicraft-llm-analysis = "kicraft.eval.llm_analysis:main"
+kicraft-stage-reliability = "kicraft.eval.stage_reliability:main"
 
 # Board manipulation
 move-component = "kicraft.cli.move_component:main"
@@ -101,10 +111,11 @@ add-gnd-zone = "kicraft.cli.add_gnd_zone:main"
 add-group-labels = "kicraft.cli.add_group_labels:main"
 cleanup-routing = "kicraft.cli.cleanup_routing:main"
 
-# KiCraft design CLI: deterministic helpers; LLM stages run in the Claude Code skill
+# KiCraft deterministic design CLI and provider-backed stage debugger
 kicraft = "kicraft.design.cli_app:main"
+kicraft-stage-debug = "kicraft.server.stage_driver:main"
 
-# Leaf library (read-only — promotion is GUI-driven)
+# Leaf library inspection (qualified assets publish automatically during builds)
 kicraft-leaf = "kicraft.cli.leaf:main"
 
 # Inspection
@@ -119,9 +130,10 @@ inspect-solved-subcircuits = "kicraft.cli.inspect_solved_subcircuits:main"
 include = ["kicraft*"]
 
 [tool.setuptools.package-data]
-"kicraft.eval" = ["rubric.yaml"]
+"kicraft.eval" = ["rubric.yaml", "corpora/*/*.json"]
 "kicraft.layout_editor" = ["static/*.js"]
-"kicraft.parts_library" = ["core_blocks.json"]
+"kicraft.server" = ["static/*"]
+"kicraft.parts_library" = ["core_blocks.json", "*/manifest.json", "*/*.kicad_sym", "*/*.pretty/*.kicad_mod", "*/3d/*.[sS][tT][eE][pP]", "*/3d/*.[sS][tT][pP]", "*/3d/*.[wW][rR][lL]", "*/3d/LICENSE.txt"]
 
 [tool.ruff]
 line-length = 100

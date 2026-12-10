@@ -9,7 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from enum import Enum, IntEnum
 from math import atan2, hypot
-from typing import TYPE_CHECKING, Any, Optional
+from typing import TYPE_CHECKING, Any, Literal, Optional
 
 if TYPE_CHECKING:
     from .subcircuit_composer import LeafBlockerSet
@@ -50,6 +50,11 @@ def opening_board_angle(opening_direction: float, rotation: float) -> float:
     return (opening_direction - rotation) % 360.0
 
 
+def opening_rotation_for_edge(opening_direction: float, layer: "Layer", edge: str) -> float:
+    """Absolute KiCad rotation that points a local connector mouth outward."""
+    return (opening_direction - edge_outward_angle(layer, edge)) % 360.0
+
+
 def angles_close(a: float, b: float, tol: float = 1.0) -> bool:
     """True when two angles are equal modulo 360 within ``tol`` degrees."""
     return abs(((a - b + 180.0) % 360.0) - 180.0) <= tol
@@ -66,6 +71,7 @@ class BlockRotationGeometry:
     of a block, since blocks have no pads to rotate via the IC/connector
     rotation path.
     """
+
     width_mm: float
     height_mm: float
 
@@ -153,9 +159,11 @@ class Component:
     kind: str = ""  # "connector", "mounting_hole", "ic", "passive", "misc"
     is_through_hole: bool = False  # True if footprint has PTH pads
     body_center: Point | None = None  # courtyard/body bbox center (absolute coords)
-    opening_direction: float | None = (
-        None  # LOCAL-frame angle (0/90/180/270) where opening faces
-    )
+    opening_direction: float | None = None  # LOCAL-frame angle (0/90/180/270) where opening faces
+    # Board-normal connectors mate along Z and therefore have no in-plane
+    # mouth to align to an Edge.Cuts side. This is extraction evidence, not a
+    # geometric guess: unknown stays fail-closed at every orientation gate.
+    mating_axis: Literal["board_normal", "in_plane", "unknown"] = "unknown"
     block_blocker_set: LeafBlockerSet | None = None
     block_artifact_origin_offset: Point | None = None
     block_side: str | None = None
@@ -201,6 +209,14 @@ class Component:
     # values swap relative to 0°/180°. Used by the placement solver to
     # try alternate block rotations without recomputing geometry.
     block_rotation_geometry: dict[float, "BlockRotationGeometry"] | None = None
+    # Synthetic ref of the donor block this block is an identical replica of
+    # (see the identical-leaf reuse path). Set by parent compose only for
+    # replicas in an UNCONSTRAINED replica group; the placement solver then
+    # searches one shared rotation for the whole group so rigid copies of the
+    # same circuit cannot end up at different parent orientations. None for a
+    # donor, for a constrained replica (which keeps its attachment
+    # constraints), and for every ordinary leaf block.
+    block_replication_donor: str | None = None
 
     @property
     def area(self) -> float:
@@ -275,6 +291,7 @@ class TraceSegment:
     layer: Layer
     net: str
     width_mm: float
+    escape_ownership: dict[str, str] | None = None
 
     @property
     def length(self) -> float:
@@ -287,6 +304,7 @@ class Via:
     net: str
     drill_mm: float = 0.3
     size_mm: float = 0.6
+    escape_ownership: dict[str, str] | None = None
 
 
 @dataclass(slots=True)
@@ -330,6 +348,29 @@ class KeepoutRect:
     owner_origin: Point | None = None
 
 
+@dataclass(slots=True, frozen=True)
+class AntennaEdgeIntent:
+    """Serializable footprint-local antenna anchor and requested board edge.
+
+    ``local_polygon`` and ``local_anchor_midpoint`` stay in the unrotated
+    footprint frame.  This lets leaf and parent placement apply the same
+    KiCad-clockwise transform without rediscovering semantics from a ref or
+    footprint name.
+    """
+
+    owner_ref: str
+    source: str
+    source_id: str
+    local_direction: str
+    local_anchor_mm: float
+    local_anchor_midpoint: Point
+    local_polygon: tuple[Point, ...]
+    target_edge: str
+    inset_mm: float = 0.0
+    explicit_edge: bool = False
+    explicit_rotation: bool = False
+
+
 @dataclass
 class BoardState:
     """Complete snapshot -- the interchange format between Brain and Hardware."""
@@ -339,12 +380,13 @@ class BoardState:
     traces: list[TraceSegment] = field(default_factory=list)
     vias: list[Via] = field(default_factory=list)
     silkscreen: list[SilkscreenElement] = field(default_factory=list)
-    board_outline: tuple[Point, Point] = field(
-        default_factory=lambda: (Point(0, 0), Point(90, 58))
-    )
+    board_outline: tuple[Point, Point] = field(default_factory=lambda: (Point(0, 0), Point(90, 58)))
     # RF antenna keep-clear rects (board coords), populated by adapter.load via
     # hardware.keepout_extract. The placer pushes non-owner parts out of each.
     keepout_rects: list[KeepoutRect] = field(default_factory=list)
+    # Accepted antenna edge contracts. Geometry remains footprint-local so it
+    # survives placement, leaf re-basing, and rigid parent composition.
+    antenna_edge_intents: list[AntennaEdgeIntent] = field(default_factory=list)
 
     @property
     def board_width(self) -> float:
@@ -358,7 +400,6 @@ class BoardState:
     def board_center(self) -> Point:
         tl, br = self.board_outline
         return Point((tl.x + br.x) / 2, (tl.y + br.y) / 2)
-
 
 
 # Default weighting of the PlacementScore sub-scores -- the single source of
@@ -468,7 +509,6 @@ class PlacementScore:
         weight_sum = sum(w.values()) or 1.0
         self.total = sum(getattr(self, k) * v for k, v in w.items()) / weight_sum
         return self.total
-
 
 
 # ---------------------------------------------------------------------------
@@ -589,6 +629,11 @@ class SubCircuitLayout:
     interface_anchors: list[InterfaceAnchor] = field(default_factory=list)
     score: float = 0.0
     artifact_paths: dict[str, str] = field(default_factory=dict)
+    antenna_edge_intents: list[AntennaEdgeIntent] = field(default_factory=list)
+    # Instance path of the donor artifact this layout is an identical rigid
+    # copy of (identical-leaf reuse: ``materialize_sibling`` /
+    # ``remap_solved_layout``). None for a donor or an ordinary leaf.
+    replicated_from: str | None = None
     frozen: bool = True
 
     @property
@@ -622,9 +667,7 @@ class SolveRoundResult:
     placement_diagnostics: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
-        routing = {
-            key: value for key, value in self.routing.items() if not key.startswith("_")
-        }
+        routing = {key: value for key, value in self.routing.items() if not key.startswith("_")}
         return {
             "round_index": self.round_index,
             "seed": self.seed,
@@ -668,12 +711,8 @@ class SolveRoundResult:
                 "traces": int(routing.get("traces", 0) or 0),
                 "vias": int(routing.get("vias", 0) or 0),
                 "total_length_mm": float(routing.get("total_length_mm", 0.0) or 0.0),
-                "failed_internal_nets": list(
-                    routing.get("failed_internal_nets", []) or []
-                ),
-                "routed_internal_nets": list(
-                    routing.get("routed_internal_nets", []) or []
-                ),
+                "failed_internal_nets": list(routing.get("failed_internal_nets", []) or []),
+                "routed_internal_nets": list(routing.get("routed_internal_nets", []) or []),
             },
         }
 
@@ -697,9 +736,5 @@ class HierarchyLevelState:
     child_instances: list[SubCircuitInstance] = field(default_factory=list)
     local_components: dict[str, Component] = field(default_factory=dict)
     interconnect_nets: dict[str, Net] = field(default_factory=dict)
-    board_outline: tuple[Point, Point] = field(
-        default_factory=lambda: (Point(0, 0), Point(0, 0))
-    )
+    board_outline: tuple[Point, Point] = field(default_factory=lambda: (Point(0, 0), Point(0, 0)))
     constraints: dict[str, object] = field(default_factory=dict)
-
-

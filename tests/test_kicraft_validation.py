@@ -53,19 +53,19 @@ LLUPS_AVAILABLE = (LLUPS_ROOT / "LLUPS.kicad_sch").is_file()
 def _write_minimal_project(d: Path, stem: str = "TINY") -> None:
     """Two-sheet fixture that passes every §9 check."""
     (d / f"{stem}.kicad_sch").write_text(
-        f"(kicad_sch\n"
-        f"\t(version 20250114)\n"
-        f'\t(generator "eeschema")\n'
-        f'\t(uuid "11111111-1111-1111-1111-111111111111")\n'
-        f"\t(lib_symbols)\n"
-        f"\t(sheet\n"
-        f"\t\t(at 30 40) (size 30 15)\n"
-        f'\t\t(uuid "22222222-2222-2222-2222-222222222222")\n'
-        f'\t\t(property "Sheetname" "REG" (at 30 39 0))\n'
-        f'\t\t(property "Sheetfile" "REG.kicad_sch" (at 30 56 0))\n'
-        f'\t\t(pin "VBUS" bidirectional (at 60 45 0) (uuid "33333333-3333-3333-3333-333333333333"))\n'
-        f"\t)\n"
-        f")\n"
+        "(kicad_sch\n"
+        "\t(version 20250114)\n"
+        '\t(generator "eeschema")\n'
+        '\t(uuid "11111111-1111-1111-1111-111111111111")\n'
+        "\t(lib_symbols)\n"
+        "\t(sheet\n"
+        "\t\t(at 30 40) (size 30 15)\n"
+        '\t\t(uuid "22222222-2222-2222-2222-222222222222")\n'
+        '\t\t(property "Sheetname" "REG" (at 30 39 0))\n'
+        '\t\t(property "Sheetfile" "REG.kicad_sch" (at 30 56 0))\n'
+        '\t\t(pin "VBUS" bidirectional (at 60 45 0) (uuid "33333333-3333-3333-3333-333333333333"))\n'
+        "\t)\n"
+        ")\n"
     )
     (d / "REG.kicad_sch").write_text(
         "(kicad_sch\n"
@@ -429,6 +429,30 @@ def test_inter_sheet_realized_ignores_power_nets() -> None:
     assert check_inter_sheet_nets_realized(arch, bom).ok
 
 
+def test_inter_sheet_realized_ignores_mechanical_only_sheet_endpoints() -> None:
+    arch, bom = _two_sheet_design()
+    arch.sheets.append(Sheet(name="MOUNTING", stem="MOUNTING", function="Mechanical mounting"))
+    bom.parts.append(
+        BomPart(
+            ref="H1",
+            value="MountingHole",
+            symbol="Mechanical:MountingHole",
+            footprint="MountingHole:MountingHole_3.2mm_M3",
+            sheet="MOUNTING",
+        )
+    )
+    arch.inter_sheet_nets[0].endpoints.append(SheetPin(sheet="MOUNTING", direction="passive"))
+    # A mounting sheet has no pin to carry a hierarchical label, so its endpoint
+    # is not a missing connection; the real DRIVER/CONTROLLER sides still count.
+    assert check_inter_sheet_nets_realized(arch, bom).ok
+
+    # The same rule must not excuse a real unwired sheet.
+    bom.connections = [
+        c for c in bom.connections if not (c.net_name == "SIG" and c.sheet == "DRIVER")
+    ]
+    assert not check_inter_sheet_nets_realized(arch, bom).ok
+
+
 def test_sheets_have_parts_passes_when_populated() -> None:
     arch, bom = _two_sheet_design()
     assert check_sheets_have_parts(arch, bom).ok
@@ -718,15 +742,331 @@ def test_dangling_signal_nets_flags_soil_usb() -> None:
     arch, bom = _soil_like_design(fixed=False)
     r = check_no_dangling_signal_nets(arch, bom)
     assert not r.ok
-    # Exactly the four USB data nets, and nothing else.
     assert len(r.offenders) == 4
-    blob = " ".join(r.offenders)
+    # The A1 topology context may legitimately *mention* other net names
+    # (declared inter-sheet list); the invariant is that no OTHER net is
+    # flagged: each offender's lead clause must name one of the four USB
+    # singletons, and the healthy nets never open an offender.
+    leads = [o.split(" and is neither")[0] for o in r.offenders]
+    blob = " ".join(leads)
     for net in ("USB_DP_POWER", "USB_DN_POWER", "USB_DP_ESP32", "USB_DN_ESP32"):
-        assert net in blob
+        assert f"net {net!r}" in blob
     # The healthy 2-pin local nets, the inter-sheet stub, and power must NOT
     # be flagged.
     for ok_net in ("CC1", "EN", "ANALOG_OUT", "VBUS", "VCC_3V3", "GND"):
-        assert ok_net not in blob
+        assert f"net {ok_net!r}" not in blob
+
+
+# ---------- A1 (KC-VKUT5H): topology-safe §9.15 offender context ----------
+#
+# The context must (a) name candidate destination endpoints for a proven
+# series far-side, (b) expose 74x245-style A/B channel mates, (c) NEVER
+# suggest merging domain-split nets, and (d) keep the offender's identity
+# (pin tokens) untouched: the lead clause's canonical REF.PIN remains the
+# only match for _offender_identity's pin regex.
+
+import re as _re
+
+
+_A1_PINS = {
+    "A:CONN": [("A6", "DP1", "biod"), ("A7", "DM1", "biod"), ("B12", "GND", "pwr")],
+    "A:MCU": [
+        ("14", "IO20/USB_D+", "bidir"),
+        ("13", "IO19/USB_D-", "bidir"),
+        ("16", "SPARE", "bidir"),
+    ],
+    "Device:R": [("1", "1", "passive"), ("2", "2", "passive")],
+    "A:VAR": [("1", "1", "passive"), ("2", "2", "passive"), ("3", "3", "passive")],
+    "esp32-s3-wroom-1-n16r8:ESP32-S3-WROOM-1": [
+        ("14", "IO20/USB_D+", "bidir"),
+        ("36", "RXD0", "bidir"),
+        ("37", "TXD0", "bidir"),
+    ],
+    "A:OCT": [
+        ("1", "A3", "input"),
+        ("2", "B3", "output"),
+        ("20", "VCC", "pwr_in"),
+    ],
+}
+
+
+def _a1_bom(conns, refs) -> BOM:
+    parts = []
+    for ref in refs:
+        symbol = {
+            "J1": "A:CONN",
+            "U3": "A:MCU",
+            "U5": "A:OCT",
+            "RV1": "A:VAR",
+        }.get(ref, "Device:R")
+        parts.append(
+            BomPart(
+                ref=ref,
+                value="x",
+                symbol=symbol,
+                footprint="Resistor_SMD:R_0402_1005Metric",
+                sheet="MCU",
+            )
+        )
+    return BOM(parts=parts, connections=conns)
+
+
+def _a1_arch(inter=()) -> Architecture:
+    sheets = [Sheet(name="MCU", stem="MCU", function="mcu")]
+    if any("OTHER" in {e.sheet for e in n.endpoints} for n in inter):
+        sheets.append(Sheet(name="OTHER", stem="OTHER", function="other"))
+    return Architecture(
+        sheets=sheets,
+        power_nets=["+3V3", "GND"],
+        inter_sheet_nets=list(inter),
+    )
+
+
+def _a1_offenders(monkeypatch, conns, refs, inter=()):
+    monkeypatch.setattr(_sp, "lookup_pins", _fake_lookup(_A1_PINS))
+    r = check_no_dangling_signal_nets(_a1_arch(inter), _a1_bom(conns, refs))
+    return {o.split(" on sheet")[0].split("net ")[1].strip("'"): o for o in r.offenders}
+
+
+def _a1_lead(off: str) -> str:
+    return off.split(" -- ")[0]
+
+
+
+
+
+def test_a1_series_far_side_names_destination_candidates(monkeypatch) -> None:
+    """The KC-VKUT5H USB case: R3.1 sits on USB_D_P with J1 and U3; R3.2
+    dangles as USB_D_P_MCU. Feedback must list USB_D_P's non-series endpoints
+    as identity-safe pin labels with functions, and demand the move keeps the
+    two part terminals on different nets."""
+    conns = [
+        NetConnection(
+            net_name="USB_D_P",
+            sheet="MCU",
+            endpoints=[
+                PinEndpoint(ref="J1", pin="A6"),
+                PinEndpoint(ref="U3", pin="14"),
+                PinEndpoint(ref="R3", pin="1"),
+            ],
+        ),
+        NetConnection(
+            net_name="USB_D_P_MCU", sheet="MCU", endpoints=[PinEndpoint(ref="R3", pin="2")]
+        ),
+    ]
+    offs = _a1_offenders(monkeypatch, conns, ["J1", "U3", "R3"])
+    o = offs["USB_D_P_MCU"]
+    
+    assert "two-terminal series part" in o
+    assert "pin 1 of R3" in o
+    # Candidates sorted by (ref, pin); functions included even when the pin
+    # NUMBER is trivial.
+    assert "pin A6 of J1 (DP1)" in o
+    assert "pin 14 of U3 (IO20/USB_D+)" in o
+    assert o.index("pin A6 of J1") < o.index("pin 14 of U3")
+    assert "Do not assume which side is source or destination" in o
+    assert "Move the intended load/destination endpoint" not in o
+    assert "never merge 'USB_D_P' with 'USB_D_P_MCU'" in o
+    assert "never put both terminals of R3 on one net" in o
+
+
+def test_a1_series_filters_wrong_fixed_signal_candidate(monkeypatch) -> None:
+    """Board 783 shape: keep IO20, but never offer TXD0 as a D+ endpoint."""
+    monkeypatch.setattr(_sp, "lookup_pins", _fake_lookup(_A1_PINS))
+    bom = BOM(
+        parts=[
+            _bpart("J1", "A:CONN", sheet="MCU"),
+            _bpart("R9", "Device:R", sheet="MCU"),
+            _bpart(
+                "U3",
+                "esp32-s3-wroom-1-n16r8:ESP32-S3-WROOM-1",
+                sheet="MCU",
+            ),
+        ],
+        connections=[
+            NetConnection(
+                net_name="USB_DP",
+                sheet="MCU",
+                endpoints=[
+                    PinEndpoint(ref="J1", pin="A6"),
+                    PinEndpoint(ref="R9", pin="1"),
+                    PinEndpoint(ref="U3", pin="14"),
+                    PinEndpoint(ref="U3", pin="37"),
+                ],
+            ),
+            NetConnection(
+                net_name="USB_DP_MCU",
+                sheet="MCU",
+                endpoints=[PinEndpoint(ref="R9", pin="2")],
+            ),
+        ],
+    )
+    result = check_no_dangling_signal_nets(_a1_arch(), bom)
+    offender = next(o for o in result.offenders if "USB_DP_MCU" in _a1_lead(o))
+    
+    candidates = offender.split("candidate endpoints on that net:", 1)[1].split(
+        ". Keep each endpoint", 1
+    )[0]
+    assert "IO20" in candidates
+    assert "TXD0" not in candidates
+    assert "required fixed function: IO20" in offender
+    assert "cannot carry either accepted name variant 'USB_DP' or 'USB_DP_MCU'" in offender
+    assert "keeping the two terminals of R9 on different nets" in offender
+
+
+def test_a1_series_candidate_filter_fails_open_when_pin_unresolved(monkeypatch) -> None:
+    pinmap = {key: value for key, value in _A1_PINS.items() if "esp32-s3" not in key}
+    monkeypatch.setattr(_sp, "lookup_pins", _fake_lookup(pinmap))
+    bom = BOM(
+        parts=[
+            _bpart("R9", "Device:R", sheet="MCU"),
+            _bpart(
+                "U3",
+                "esp32-s3-wroom-1-n16r8:ESP32-S3-WROOM-1",
+                sheet="MCU",
+            ),
+        ],
+        connections=[
+            NetConnection(
+                net_name="USB_DP",
+                sheet="MCU",
+                endpoints=[
+                    PinEndpoint(ref="R9", pin="1"),
+                    PinEndpoint(ref="U3", pin="37"),
+                ],
+            ),
+            NetConnection(
+                net_name="USB_DP_MCU",
+                sheet="MCU",
+                endpoints=[PinEndpoint(ref="R9", pin="2")],
+            ),
+        ],
+    )
+    offender = check_no_dangling_signal_nets(_a1_arch(), bom).offenders[0]
+    assert "candidate endpoints on that net: pin 37 of U3" in offender
+    assert "Rejected wrong-function candidate" not in offender
+
+
+def test_a1_series_guidance_requires_proven_two_pin_part(monkeypatch) -> None:
+    """A three-pin RV part (prefix in _TWO_TERMINAL_REF_PREFIXES, but 3 pins)
+    gets NO two-terminal series guidance (§9.17's exact pin-count invariant).
+    """
+    conns = [
+        NetConnection(
+            net_name="SIG_IN",
+            sheet="MCU",
+            endpoints=[PinEndpoint(ref="U3", pin="14"), PinEndpoint(ref="RV1", pin="1")],
+        ),
+        NetConnection(net_name="SIG_MID", sheet="MCU", endpoints=[PinEndpoint(ref="RV1", pin="2")]),
+    ]
+    offs = _a1_offenders(monkeypatch, conns, ["U3", "RV1"])
+    o = offs["SIG_MID"]
+    
+    assert "two-terminal series part" not in o
+
+
+def test_a1_series_guidance_omitted_when_other_terminal_ambiguous(monkeypatch) -> None:
+    """R5.2 on two distinct nets (a §9.19 short) is ambiguous -> no guess."""
+    conns = [
+        NetConnection(
+            net_name="SIG_DANGLE", sheet="MCU", endpoints=[PinEndpoint(ref="R5", pin="1")]
+        ),
+        NetConnection(
+            net_name="SIG_A",
+            sheet="MCU",
+            endpoints=[PinEndpoint(ref="R5", pin="2"), PinEndpoint(ref="U3", pin="14")],
+        ),
+        NetConnection(net_name="SIG_B", sheet="MCU", endpoints=[PinEndpoint(ref="R5", pin="2")]),
+    ]
+    offs = _a1_offenders(monkeypatch, conns, ["U3", "R5"])
+    o = offs["SIG_DANGLE"]
+    
+    assert "two-terminal series part" not in o
+
+
+def test_a1_translator_channel_mates_exposed(monkeypatch) -> None:
+    """The HUB75 74HCT245 case: dangling HUB75_CLK_5V (U5.2/B3) reports the
+    same-sheet related net HUB75_CLK (U5.1/A3) AND names the channel mate
+    pairing — with an explicit no-merge instruction."""
+    conns = [
+        NetConnection(
+            net_name="HUB75_CLK",
+            sheet="MCU",
+            endpoints=[PinEndpoint(ref="U5", pin="1"), PinEndpoint(ref="R6", pin="1")],
+        ),
+        NetConnection(
+            net_name="HUB75_CLK_5V", sheet="MCU", endpoints=[PinEndpoint(ref="U5", pin="2")]
+        ),
+    ]
+    offs = _a1_offenders(monkeypatch, conns, ["U5", "R6"])
+    o = offs["HUB75_CLK_5V"]
+    
+    assert "related net 'HUB75_CLK'" in o
+    assert "pin 1 of U5 (A3)" in o
+    assert "has its channel mate pin 2 of U5 (B3) on net 'HUB75_CLK_5V'" in o
+    assert "do NOT merge 'HUB75_CLK_5V' with 'HUB75_CLK'" in o
+
+
+def test_a1_negative_normalization(monkeypatch) -> None:
+    """UART0/UART1, LED1/LED2, USB_D_P/USB_D_N never correlate; only an
+    explicit listed domain suffix splits a related pair."""
+    from kicraft.design.synthesis.validation import _net_domain_base
+
+    assert _net_domain_base("UART0") == "UART0"  # numeric suffix never stripped
+    assert _net_domain_base("UART0") != _net_domain_base("UART1")
+    assert _net_domain_base("LED1") != _net_domain_base("LED2")
+    assert _net_domain_base("USB_D_P") != _net_domain_base("USB_D_N")  # one-letter
+    assert _net_domain_base("USB_D_P_MCU") == "USB_D_P"
+    assert _net_domain_base("USB_D_N_MCU") == "USB_D_N"  # ONE suffix only
+    assert _net_domain_base("HUB75_CLK_5V") == _net_domain_base("HUB75_CLK") == "HUB75_CLK"
+    assert _net_domain_base("SIG_ISO") == "SIG"
+    assert _net_domain_base("SIG") == "SIG"
+    conns = [
+        NetConnection(
+            net_name="UART1_TX", sheet="MCU", endpoints=[PinEndpoint(ref="U3", pin="16")]
+        ),
+        NetConnection(
+            net_name="UART0_TX",
+            sheet="MCU",
+            endpoints=[PinEndpoint(ref="U3", pin="14"), PinEndpoint(ref="U3", pin="13")],
+        ),
+    ]
+    offs = _a1_offenders(monkeypatch, conns, ["U3"])
+    o = offs["UART1_TX"]
+    assert "related net" not in o
+
+
+def test_a1_inter_sheet_list_and_determinism(monkeypatch) -> None:
+    """Declared inter-sheet names are appended sorted, capped at eight; the
+    whole offender string is deterministic across repeated calls; an unused
+    GPIO still keeps the lead clause's three valid choices verbatim."""
+    inter = [
+        InterSheetNet(
+            name=n,
+            endpoints=[SheetPin(sheet=s, direction="bidirectional") for s in ("MCU", "OTHER")],
+        )
+        for n in ("ZZ_NET", "ALPHA_NET", "MB", "NB", "OB", "PB", "QB", "RB", "SB")
+    ]
+    conns = [
+        NetConnection(
+            net_name="ESP_UNUSED",
+            sheet="MCU",
+            endpoints=[PinEndpoint(ref="U3", pin="16")],
+        )
+    ]
+    a = _a1_offenders(monkeypatch, conns, ["U3"], inter)
+    b = _a1_offenders(monkeypatch, conns, ["U3"], inter)
+    o = a["ESP_UNUSED"]
+    assert o == b["ESP_UNUSED"]
+    assert (
+        "wire it to a second pin, mark it no_connect, or declare an "
+        "inter-sheet net to carry it to another sheet" in o
+    )
+    assert "declared inter-sheet net names: ALPHA_NET, MB, NB, OB, PB, QB, RB, SB" in o
+    assert "ZZ_NET" not in o
+    assert "two-terminal series part" not in o
+    assert "related net" not in o
+    
 
 
 def test_dangling_signal_nets_pass_when_usb_declared_intersheet() -> None:
@@ -1170,6 +1510,123 @@ def test_family_contract_flags_can_rs_on_rail(monkeypatch) -> None:
     assert any("U3.8" in o for o in res.offenders)
 
 
+# ---------- A2 (KC-VKUT5H): ESP32-S3 native-USB fixed-function assignment ----
+
+_ESP32S3_PINS = {
+    "esp32-s3-wroom-1-n16r8:ESP32-S3-WROOM-1": [
+        ("13", "IO19/USB_D-", "bidirectional"),
+        ("14", "IO20/USB_D+", "bidirectional"),
+        ("19", "IO11", "bidirectional"),
+        ("20", "IO12", "bidirectional"),
+        ("21", "IO13", "bidirectional"),
+        ("22", "IO14", "bidirectional"),
+        ("37", "TXD0", "bidirectional"),
+    ],
+    "esp32s3-mini:ESP32S3-MINI-1": [
+        ("13", "IO19", "bidirectional"),
+        ("14", "IO20", "bidirectional"),
+        ("19", "IO11", "bidirectional"),
+    ],
+    "esp32:ESP32-WROOM-32": [("13", "IO19", "bidirectional")],
+    "ch340g:CH340G": [("5", "D+", "bidirectional"), ("6", "D-", "bidirectional")],
+}
+
+
+def _usb_bom(ref, symbol, sheet, pins_by_net):
+    return BOM(
+        parts=[
+            _bpart(ref, symbol, sheet=sheet),
+            _bpart("R7", "Device:R", sheet=sheet),
+        ],
+        connections=[
+            NetConnection(
+                net_name=net,
+                sheet=sheet,
+                endpoints=[
+                    PinEndpoint(ref=ref, pin=p),
+                    PinEndpoint(ref="R7", pin=str(i + 1)),
+                ],
+            )
+            for i, (net, p) in enumerate(pins_by_net.items())
+        ],
+    )
+
+
+def _a2(monkeypatch, symbol, pins_by_net, ref="U3"):
+    monkeypatch.setattr(_sp, "lookup_pins", _fake_lookup(_ESP32S3_PINS))
+    return check_family_wiring_contracts(_usb_bom(ref, symbol, "MCU", pins_by_net))
+
+
+def test_a2_correct_native_usb_passes_with_aliases(monkeypatch) -> None:
+    """D+ on IO20, D- on IO19 — including the WROOM alias names
+    IO20/USB_D+ / IO19/USB_D- — passes."""
+    res = _a2(
+        monkeypatch,
+        "esp32-s3-wroom-1-n16r8:ESP32-S3-WROOM-1",
+        {"USB_D_P_MCU": "14", "USB_D_N_MCU": "13"},
+    )
+    assert res.ok, res.offenders
+    res = _a2(monkeypatch, "esp32s3-mini:ESP32S3-MINI-1", {"USB_DP": "14", "USB_DN": "13"})
+    assert res.ok, res.offenders
+
+
+def test_a2_swapped_polarity_fails(monkeypatch) -> None:
+    res = _a2(
+        monkeypatch,
+        "esp32-s3-wroom-1-n16r8:ESP32-S3-WROOM-1",
+        {"USB_D_P": "13", "USB_D_N": "14"},
+    )
+    assert not res.ok
+    blob = " ".join(res.offenders)
+    assert "pin 13 of U3 (IO19/USB_D-)" in blob  # identity-safe actual label
+    assert "IO20" in blob and "D+" in blob
+    assert "pin 14 of U3 (IO20/USB_D+)" in blob and "IO19" in blob
+    # The feedback names the concrete target pin + the swap, not just a
+    # function to hunt for.
+    assert (
+        "the correct endpoint is pin 14 of U3 (IO20/USB_D+), currently on net "
+        "'USB_D_N' (swap the two)" in blob
+    )
+
+
+
+
+
+def test_a2_frozen_candidates_wrong_gpios_fail(monkeypatch) -> None:
+    """Attempts 1-2 (IO11/IO12) and attempt 3 (IO11+IO13 / IO12+IO14) of
+    KC-VKUT5H — every wrong-function binding fires."""
+    for pins in (
+        {"USB_D_P": "19", "USB_D_N": "20"},  # IO11 / IO12
+        {"USB_D_P": "19", "USB_D_N": "21"},  # IO11 / IO13
+        {"USB_D+": "20", "USB_D-": "22"},  # IO12 / IO14
+    ):
+        res = _a2(monkeypatch, "esp32-s3-wroom-1-n16r8:ESP32-S3-WROOM-1", pins)
+        assert not res.ok, pins
+        assert all("native USB" in o for o in res.offenders)
+
+
+def test_a2_classifies_suffixed_net_names(monkeypatch) -> None:
+    """Every exact differential form with one known domain suffix classifies;
+    near-miss names never do (no loose substring matching)."""
+    for net in ("USB_DP_ESP32", "USB_D_P_POWER", "USB_D-5V", "USB_DN_HV"):
+        res = _a2(monkeypatch, "esp32-s3-wroom-1-n16r8:ESP32-S3-WROOM-1", {net: "19"})
+        assert not res.ok, net
+    for net in ("USB_DPH", "USB_P", "D_P", "USBX_D_P", "USB_D_Q", "USB_D"):
+        res = _a2(monkeypatch, "esp32-s3-wroom-1-n16r8:ESP32-S3-WROOM-1", {net: "19"})
+        assert res.ok, net
+
+
+def test_a2_fails_open_for_unrelated_families(monkeypatch) -> None:
+    """CH340's D+/D- pins and a classic ESP32 (non-S3) are outside the
+    contract; no USB-named net on an S3 part is never inferred."""
+    res = _a2(monkeypatch, "ch340g:CH340G", {"USB_D_P": "5", "USB_D_N": "6"})
+    assert res.ok, res.offenders
+    res = _a2(monkeypatch, "esp32:ESP32-WROOM-32", {"USB_D_P": "13"})
+    assert res.ok, res.offenders
+    res = _a2(monkeypatch, "esp32-s3-wroom-1-n16r8:ESP32-S3-WROOM-1", {"SPI_CLK": "19"})
+    assert res.ok, res.offenders
+
+
 # ---------- §9.21 MCU first-flash / programming path (advisory) ----------
 
 from kicraft.design.synthesis.validation import (  # noqa: E402
@@ -1279,14 +1736,29 @@ def test_mcu_prog_path_passes_rp2040_with_swd_broken_out(monkeypatch) -> None:
         ),
     )
     bom = BOM(
-        parts=[_bpart("U1", "rp2040:RP2040")],
+        parts=[
+            _bpart("U1", "rp2040:RP2040"),
+            BomPart(
+                ref="J1",
+                value="SWD",
+                symbol="Connector_Generic:Conn_01x04",
+                footprint="Connector_PinHeader_2.54mm:PinHeader_1x04_P2.54mm_Vertical",
+                sheet="MCU",
+            ),
+        ],
         connections=[
             NetConnection(
-                net_name="SWCLK", sheet="MCU", endpoints=[PinEndpoint(ref="U1", pin="2")]
+                net_name="SWCLK",
+                sheet="MCU",
+                endpoints=[PinEndpoint(ref="U1", pin="2"), PinEndpoint(ref="J1", pin="4")],
             ),
             NetConnection(
-                net_name="SWDIO", sheet="MCU", endpoints=[PinEndpoint(ref="U1", pin="3")]
+                net_name="SWDIO",
+                sheet="MCU",
+                endpoints=[PinEndpoint(ref="U1", pin="3"), PinEndpoint(ref="J1", pin="2")],
             ),
+            NetConnection(net_name="GND", sheet="MCU", endpoints=[PinEndpoint(ref="J1", pin="3")]),
+            NetConnection(net_name="+3V3", sheet="MCU", endpoints=[PinEndpoint(ref="J1", pin="1")]),
         ],
     )
     assert check_mcu_programming_path(bom).ok
@@ -1301,6 +1773,7 @@ def test_mcu_prog_path_passes_rp2040_with_bootsel_button(monkeypatch) -> None:
                 "rp2040:RP2040": [
                     ("2", "SWCLK", "input"),
                     ("3", "SWDIO", "bidirectional"),
+                    ("4", "~{QSPI_SS}", "output"),
                 ]
             }
         ),
@@ -1318,6 +1791,11 @@ def test_mcu_prog_path_passes_rp2040_with_bootsel_button(monkeypatch) -> None:
         ],
         connections=[
             NetConnection(net_name="GND", sheet="MCU", endpoints=[PinEndpoint(ref="SW1", pin="1")]),
+            NetConnection(
+                net_name="QSPI_CS",
+                sheet="MCU",
+                endpoints=[PinEndpoint(ref="U1", pin="4"), PinEndpoint(ref="SW1", pin="2")],
+            ),
         ],
         no_connect_pins=[PinEndpoint(ref="U1", pin="2"), PinEndpoint(ref="U1", pin="3")],
     )
@@ -1671,3 +2149,226 @@ def test_prog_access_non_updi_mcu_not_judged_at_wiring(monkeypatch) -> None:
         ],
     )
     assert check_mcu_programming_access(bom).ok
+
+
+def test_a1_usb_dm_rejects_uart_endpoint_without_prescribing_direction(monkeypatch) -> None:
+    """Board 783: USB_DM is D-, so RXD0 cannot be moved across R10 to fix a dangle."""
+    monkeypatch.setattr(_sp, "lookup_pins", _fake_lookup(_A1_PINS))
+    bom = BOM(
+        parts=[
+            _bpart("R10", "Device:R", sheet="MCU"),
+            _bpart(
+                "U3",
+                "esp32-s3-wroom-1-n16r8:ESP32-S3-WROOM-1",
+                sheet="MCU",
+            ),
+        ],
+        connections=[
+            NetConnection(
+                net_name="USB_DM",
+                sheet="MCU",
+                endpoints=[PinEndpoint(ref="R10", pin="1")],
+            ),
+            NetConnection(
+                net_name="USB_DM_MCU",
+                sheet="MCU",
+                endpoints=[PinEndpoint(ref="R10", pin="2"), PinEndpoint(ref="U3", pin="36")],
+            ),
+        ],
+    )
+
+    offender = check_no_dangling_signal_nets(_a1_arch(), bom).offenders[0]
+    
+    assert "required fixed function: IO19" in offender
+    assert "RXD0" in offender
+    assert "Rejected wrong-function candidate" in offender
+    assert "Move the intended load/destination endpoint" not in offender
+    assert "do not assume which side is source or destination" in offender
+
+
+def _typed_led_channel(*, sink=False, drive="LED1"):
+    architecture = Architecture.model_validate(
+        {
+            "sheets": [{"name": "LED", "stem": "LED", "function": "indicator"}],
+            "power_nets": ["GND", "+3V3"],
+            "inter_sheet_nets": [],
+            "requirements": [
+                {
+                    "id": "indicator",
+                    "sheet": "LED",
+                    "role": "driver",
+                    "family": "led-current-resistor",
+                    "ports": {"drive": drive, "gnd": "GND", "vdd": "+3V3"},
+                }
+            ],
+        }
+    )
+    rows = (
+        [("+3V3", [("D1", "2")]), ("LED_NODE", [("D1", "1"), ("R1", "2")])]
+        if sink
+        else [("GND", [("D1", "1")]), ("LED_NODE", [("D1", "2"), ("R1", "2")])]
+    )
+    rows.append((drive, [("R1", "1")]))
+    bom = BOM(
+        parts=[
+            _bpart("D1", "Device:LED", "LED"),
+            _bpart("R1", "Device:R", "LED").model_copy(update={"value": "1k"}),
+        ],
+        connections=[
+            NetConnection(
+                net_name=net,
+                sheet="LED",
+                endpoints=[PinEndpoint(ref=ref, pin=pin) for ref, pin in endpoints],
+            )
+            for net, endpoints in rows
+        ],
+    )
+    return architecture, bom
+
+
+@pytest.mark.parametrize("sink", [False, True])
+def test_typed_led_current_path_requires_forward_symbol_polarity(sink):
+    from kicraft.design.synthesis.validation import check_typed_led_current_paths
+
+    architecture, bom = _typed_led_channel(sink=sink)
+    assert check_typed_led_current_paths(architecture, bom).ok
+    for connection in bom.connections:
+        for endpoint in connection.endpoints:
+            if endpoint.ref == "D1":
+                endpoint.pin = "1" if endpoint.pin == "2" else "2"
+
+    rejected = check_typed_led_current_paths(architecture, bom)
+    assert not rejected.ok
+    assert any("D1.2 (A), D1.1 (K)" in offender for offender in rejected.offenders)
+
+
+def test_typed_led_zero_ohm_bypass_cannot_claim_parallel_resistor_limit():
+    from kicraft.design.synthesis.validation import check_typed_led_current_paths
+
+    architecture, bom = _typed_led_channel()
+    bom.parts.append(_bpart("R2", "Device:R", "LED").model_copy(update={"value": "0R"}))
+    for connection in bom.connections:
+        if connection.net_name in {"LED1", "LED_NODE"}:
+            connection.endpoints.append(
+                PinEndpoint(ref="R2", pin="1" if connection.net_name == "LED1" else "2")
+            )
+    assert not check_typed_led_current_paths(architecture, bom).ok
+    bom.parts[-1].value = "1k"
+    assert check_typed_led_current_paths(architecture, bom).ok
+
+
+def test_typed_led_limiter_does_not_join_unrelated_local_net_names():
+    from kicraft.design.synthesis.validation import check_typed_led_current_paths
+
+    architecture, bom = _typed_led_channel()
+    bom.parts.append(_bpart("R2", "Device:R", "OTHER").model_copy(update={"value": "0R"}))
+    bom.connections.extend(
+        [
+            NetConnection(
+                net_name="LED1", sheet="OTHER", endpoints=[PinEndpoint(ref="R2", pin="1")]
+            ),
+            NetConnection(
+                net_name="LED_NODE", sheet="OTHER", endpoints=[PinEndpoint(ref="R2", pin="2")]
+            ),
+        ]
+    )
+    assert check_typed_led_current_paths(architecture, bom).ok
+
+
+def test_typed_led_guard_does_not_reverse_negative_rail_indicator():
+    from kicraft.design.synthesis.validation import check_typed_led_current_paths
+
+    architecture, bom = _typed_led_channel(drive="-5V")
+    architecture.power_nets.append("-5V")
+    for connection in bom.connections:
+        for endpoint in connection.endpoints:
+            if endpoint.ref == "D1":
+                endpoint.pin = "1" if endpoint.pin == "2" else "2"
+    assert check_typed_led_current_paths(architecture, bom).ok
+
+
+def test_pinless_mechanical_leaf_is_not_an_unwired_sheet(tmp_path: Path) -> None:
+    """§9.9 exempts a leaf whose parts declare no pins at all.
+
+    A mounting-hole sheet has no nets to carry, so "0 wires" is its correct state —
+    flagging it stopped every design whose mechanical sheet was drawn properly. The
+    exemption is read from the symbol library (a property of the part), never from a
+    name or a library prefix."""
+    from kicraft.design.synthesis.validation import check_connectivity
+
+    stem = "MECH"
+    (tmp_path / f"{stem}.kicad_sch").write_text("(kicad_sch (version 20250114) (lib_symbols))\n")
+    holes = "".join(
+        '\t(symbol (lib_id "Mechanical:MountingHole") (at 10 10 0)\n'
+        f'\t\t(uuid "0000000{i}-0000-0000-0000-000000000000")\n'
+        f'\t\t(property "Reference" "H{i}" (at 0 0 0))\n'
+        "\t)\n"
+        for i in range(1, 4)
+    )
+    (tmp_path / "PCB_MECHANICAL.kicad_sch").write_text(
+        f"(kicad_sch (version 20250114) (lib_symbols)\n{holes})\n"
+    )
+
+    assert check_connectivity(tmp_path, stem).ok, \
+        "a mounting-hole sheet cannot be wired and must not be reported as lost"
+
+    # A genuinely lost leaf on the same board is still reported.
+    (tmp_path / "LOST.kicad_sch").write_text(
+        "(kicad_sch (version 20250114) (lib_symbols)\n"
+        '\t(symbol (lib_id "Device:R") (at 10 10 0)\n'
+        '\t\t(uuid "99999999-0000-0000-0000-000000000001")\n'
+        '\t\t(property "Reference" "R1" (at 0 0 0))\n\t)\n'
+        '\t(symbol (lib_id "Device:C") (at 20 10 0)\n'
+        '\t\t(uuid "99999999-0000-0000-0000-000000000002")\n'
+        '\t\t(property "Reference" "C1" (at 0 0 0))\n\t)\n'
+        ")\n"
+    )
+    result = check_connectivity(tmp_path, stem)
+    assert not result.ok
+    assert len(result.offenders) == 1 and "LOST.kicad_sch" in result.offenders[0]
+
+
+def test_board_fabricated_leaf_is_not_an_unwired_sheet(tmp_path: Path) -> None:
+    """§9.9 exempts a leaf built only from board-fabricated parts.
+
+    A prototyping pad field is bare copper: its pads carry no net by design, so the leaf
+    has no wires — and the check exists to catch a leaf whose wiring was LOST, not one
+    that never had any. Keyed off the BOM's own `assembly=False` flag, so an ordinary
+    unwired leaf is still reported.
+    """
+    from kicraft.design.synthesis.validation import check_connectivity
+
+    stem = "PROTO"
+    (tmp_path / f"{stem}.kicad_sch").write_text("(kicad_sch (version 20250114) (lib_symbols))\n")
+    fields = "".join(
+        "\t(symbol (lib_id \"prototyping-area:PrototypingPad\") (at 10 10 0)\n"
+        f'\t\t(uuid "0000000{i}-0000-0000-0000-000000000000")\n'
+        f'\t\t(property "Reference" "PB{i}" (at 0 0 0))\n'
+        "\t)\n"
+        for i in range(1, 5)
+    )
+    (tmp_path / "PADS.kicad_sch").write_text(
+        f"(kicad_sch (version 20250114) (lib_symbols)\n{fields})\n"
+    )
+
+    # Ordinary unwired leaf: still a defect.
+    (tmp_path / "LOST.kicad_sch").write_text(
+        "(kicad_sch (version 20250114) (lib_symbols)\n"
+        '\t(symbol (lib_id "Device:R") (at 10 10 0)\n'
+        '\t\t(uuid "99999999-0000-0000-0000-000000000001")\n'
+        '\t\t(property "Reference" "R1" (at 0 0 0))\n\t)\n'
+        '\t(symbol (lib_id "Device:C") (at 20 10 0)\n'
+        '\t\t(uuid "99999999-0000-0000-0000-000000000002")\n'
+        '\t\t(property "Reference" "C1" (at 0 0 0))\n\t)\n'
+        ")\n"
+    )
+    result = check_connectivity(tmp_path, stem, board_fabricated=frozenset({"prototyping-area:PrototypingPad"}))
+    assert not result.ok
+    assert len(result.offenders) == 1
+    assert "LOST.kicad_sch" in result.offenders[0]
+
+    # The same project with the pad leaf wired is clean, and without the flag the pad
+    # leaf is reported too (the exemption is what silences it).
+    assert check_connectivity(tmp_path, stem).offenders != []
+    (tmp_path / "LOST.kicad_sch").write_text("(kicad_sch (version 20250114) (lib_symbols))\n")
+    assert check_connectivity(tmp_path, stem, board_fabricated=frozenset({"prototyping-area:PrototypingPad"})).ok

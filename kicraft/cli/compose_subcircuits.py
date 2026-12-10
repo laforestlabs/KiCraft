@@ -40,6 +40,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from kicraft.layout_history import history_from_env
 
 from kicraft.autoplacer.brain.hierarchy_parser import parse_hierarchy
 
@@ -55,14 +56,19 @@ from kicraft.autoplacer.brain.parent_adapter import (
     infer_interconnect_nets_pre_placement,
     placements_from_solved_state,
     synthetic_block_ref,
+    usb_affinity_groups,
 )
 from kicraft.layout_editor.model import ManualLayout, load_manual_layout
-from kicraft.autoplacer.brain.placement_solver import PlacementSolver
+from kicraft.autoplacer.brain.placement_solver import (
+    PlacementSolver,
+    _set_block_rotation,
+)
 from kicraft.autoplacer.brain.subcircuit_composer import (
     AttachmentConstraint,
     ChildArtifactPlacement,
     DerivedAttachmentConstraints,
     ParentComposition,
+    _transform_rect,
     build_parent_composition,
     dominant_blocker_side,
     edge_anchor_target_coordinate,
@@ -103,6 +109,18 @@ from kicraft.cli._compose_state import (  # noqa: E402
     CompositionEntry,
     ParentCompositionState,
 )
+
+
+class ConnectorOrientationError(RuntimeError):
+    """An edge-pinned connector cannot be placed with its mouth off-board.
+
+    Raised by ``_compose_artifacts`` before any stamping/routing so a candidate
+    whose wire-entry mouth faces inward -- or whose mouth could not be measured
+    at all -- is rejected instead of routed and then rejected at the end. The
+    message carries the fab gate's own reason prefixes (``connector_misoriented:
+    <ref>`` / ``connector_orientation_unmeasured:<ref>``) so an operator sees
+    the same vocabulary at both gates.
+    """
 
 
 def _emit_inspector_bundle(routed_pcb: Path) -> None:
@@ -603,10 +621,11 @@ def _resolve_constraint_anchor_positions(
 ) -> dict[str, Point]:
     """Compute the world-frame anchor position for every constrained ref.
 
-    For child-artifact constraints, recompute local_anchor_offset at the
-    chosen rotation (the rotation the solver picked, not the spec's first
-    candidate) and add it to the placement origin. For parent-local
-    constraints, use the component's pad centroid or body center.
+    Antenna anchors are derived from footprint-local geometry on components
+    that ``transform_loaded_artifact`` has already moved to the chosen origin,
+    so that result is already world-frame.  The legacy body-anchor path
+    intentionally retains its established origin-relative convention.
+    Parent-local constraints use the component's pad centroid or body center.
     """
     anchors: dict[str, Point] = {}
     for spec in derived.child_specs.values():
@@ -623,7 +642,7 @@ def _resolve_constraint_anchor_positions(
                 from kicraft.autoplacer.brain.subcircuit_composer import (
                     _compute_local_anchor_offset,
                 )
-                local_offset = _compute_local_anchor_offset(
+                world_anchor = _compute_local_anchor_offset(
                     transformed,
                     constraint,
                     spec.constraints,
@@ -632,10 +651,13 @@ def _resolve_constraint_anchor_positions(
                 )
             except Exception:
                 continue
-            anchors[constraint.ref] = Point(
-                placement.origin.x + local_offset.x,
-                placement.origin.y + local_offset.y,
-            )
+            if constraint.anchor_kind == "antenna":
+                anchors[constraint.ref] = world_anchor
+            else:
+                anchors[constraint.ref] = Point(
+                    placement.origin.x + world_anchor.x,
+                    placement.origin.y + world_anchor.y,
+                )
 
     from kicraft.autoplacer.brain.subcircuit_composer import pad_centroid_anchor
 
@@ -981,11 +1003,25 @@ def _compute_final_outline(
     barrel_sides = {
         "left": False, "right": False, "top": False, "bottom": False,
     }
+    # A footprint-owned antenna rule area deliberately projects beyond the
+    # body-facing support line. Unlike a phantom page-frame anchor, that
+    # overhang has a bounded, transformed-source geometry witness.
+    antenna_overhang_mm = {"left": 0.0, "right": 0.0, "top": 0.0, "bottom": 0.0}
     for c in constraints:
         if c.target == "edge":
             edge_constrained_sides[c.value] = True
             if getattr(c, "barrel_overhang", False) and c.value in barrel_sides:
                 barrel_sides[c.value] = True
+            intent = getattr(c, "antenna_intent", None)
+            if (getattr(c, "anchor_kind", None) == "antenna" and intent is not None
+                    and c.ref in anchor_positions and intent.local_polygon
+                    and c.value in antenna_overhang_mm):
+                axis = "x" if intent.local_direction in ("left", "right") else "y"
+                coords = [getattr(point, axis) for point in intent.local_polygon]
+                anchor = getattr(intent.local_anchor_midpoint, axis)
+                overhang = (anchor - min(coords) if intent.local_direction in ("left", "top")
+                            else max(coords) - anchor)
+                antenna_overhang_mm[c.value] = max(antenna_overhang_mm[c.value], overhang)
         elif c.target == "corner":
             for side in c.value.split("-"):
                 if side in corner_constrained_sides:
@@ -1022,6 +1058,8 @@ def _compute_final_outline(
             # Pad-anchored long-barrel connector: trust the anchor (the barrel
             # overhangs by design, so c_val is meant to sit inboard of g_val).
             return c_val
+        if antenna_overhang_mm[side] > 0 and 0 <= c_val - g_val <= antenna_overhang_mm[side] + 0.2:
+            return c_val
         if edge_constrained_sides[side]:
             if abs(c_val - g_val) > anchor_slack_mm:
                 print(
@@ -1041,6 +1079,8 @@ def _compute_final_outline(
             # Pad-anchored long-barrel connector: trust the anchor (the barrel
             # overhangs by design, so the board edge c_val sits inboard of the
             # placed geometry edge g_val at the barrel tip).
+            return c_val
+        if antenna_overhang_mm[side] > 0 and 0 <= g_val - c_val <= antenna_overhang_mm[side] + 0.2:
             return c_val
         if edge_constrained_sides[side]:
             if abs(c_val - g_val) > anchor_slack_mm:
@@ -1322,19 +1362,53 @@ def _ensure_edge_blocks_extremal(
     block_zones: dict[str, Any],
     margin_mm: float = 0.1,
 ) -> list[str]:
-    """Shift each edge-zoned block OUTBOARD so it is the extremity on its zoned
-    side, so the connector it contains defines the board edge and stays flush.
+    """Align same-edge connector datums, or make a solitary block extremal.
 
-    Without this, the parent solver may place another leaf's block a hair more
-    outboard than the edge-zoned connector's block; the board edge (= bbox union
-    of all blocks) is then drawn at that other block and the connector reads as
-    stranded inboard -- the KC-S8PC37 J1 signature once R8 is no longer masking
-    the edge. The shift is OUTBOARD-only (toward the empty board edge), so it
-    never creates an overlap; it just grows the board by the small amount the
-    other block had crowded past the connector. Returns the refs shifted.
+    Multi-leaf banks use each rotated connector's board-edge datum, including
+    its intentional overhang/inset. Whole-leaf bounds are not connector
+    positions. For a solitary edge block the existing bbox extremity policy
+    still protects it from unrelated leaves. All shifts are outward; the
+    subsequent courtyard-separation and geometry checks remain authoritative.
     """
+    from kicraft.autoplacer.brain.geometry import zone_anchor_offset
+
     shifted: list[str] = []
+
+    # Align the actual connector datums, not the outer boxes of their leaves.
+    # A leaf may contain copper or components beyond its connector and a
+    # rotated header's edge-facing end is not its unrotated bottom face.
+    banks: dict[str, list[tuple[str, float]]] = {}
+    for ref, zone in (block_zones or {}).items():
+        side = (zone or {}).get("edge")
+        comp = solved.get(ref)
+        if comp is None or side not in ("left", "right", "top", "bottom"):
+            continue
+        offset = zone_anchor_offset(zone, comp.rotation)
+        if offset is None:
+            continue
+        anchor = (comp.pos.x + offset.x if side in ("left", "right")
+                  else comp.pos.y + offset.y)
+        delta = float(zone.get("edge_anchor_delta_mm", 0.0))
+        datum = anchor + delta if side in ("left", "top") else anchor - delta
+        banks.setdefault(side, []).append((ref, datum))
+    aligned_refs: set[str] = set()
+    for side, members in banks.items():
+        if len(members) < 2:
+            continue
+        target = (min if side in ("left", "top") else max)(
+            anchor for _, anchor in members
+        )
+        for ref, anchor in members:
+            aligned_refs.add(ref)
+            delta = target - anchor
+            if abs(delta) <= 1e-9:
+                continue
+            _apply_slide(solved[ref], side in ("top", "bottom"), delta)
+            shifted.append(ref)
+
     for bref, zone in (block_zones or {}).items():
+        if bref in aligned_refs:
+            continue
         side = (zone or {}).get("edge")
         if side not in ("left", "right", "top", "bottom") or bref not in solved:
             continue
@@ -1371,6 +1445,192 @@ def _ensure_edge_blocks_extremal(
     return shifted
 
 
+def _make_antenna_edges_extremal(
+    solved: dict[str, Component],
+    block_zones: dict[str, Any],
+    antenna_refs: set[str],
+    margin_mm: float,
+) -> None:
+    """Move antenna edge banks beyond other blocks using their edge datums.
+
+    A leaf's bounding box includes the antenna's intentionally outboard
+    keepout/courtyard, so making that box extremal does not make the antenna
+    support line extremal. Keep the entire same-side bank aligned and move
+    it outward enough for other blocks' geometry and its edge clearance.
+    Copper belonging to the bank itself remains subject to outline repair.
+    """
+    from kicraft.autoplacer.brain.geometry import zone_anchor_offset
+
+    for side in ("left", "right", "top", "bottom"):
+        members = []
+        for ref, zone in block_zones.items():
+            comp = solved.get(ref)
+            if comp is None or zone.get("edge") != side:
+                continue
+            offset = zone_anchor_offset(zone, comp.rotation)
+            if offset is None:
+                continue
+            anchor = (comp.pos.x + offset.x if side in ("left", "right")
+                      else comp.pos.y + offset.y)
+            delta = float(zone.get("edge_anchor_delta_mm", 0.0))
+            datum = anchor + delta if side in ("left", "top") else anchor - delta
+            members.append((ref, datum))
+        if not any(ref in antenna_refs for ref, _ in members):
+            continue
+        member_refs = {ref for ref, _ in members}
+        others = [
+            comp.physical_bbox() for ref, comp in solved.items()
+            if ref not in member_refs
+        ]
+        datums = [datum for _, datum in members]
+        low = side in ("left", "top")
+        target = min(datums) if low else max(datums)
+        if others:
+            axis = "x" if side in ("left", "right") else "y"
+            extent = (min(getattr(box[0], axis) for box in others) - margin_mm
+                      if low else
+                      max(getattr(box[1], axis) for box in others) + margin_mm)
+            target = min(target, extent) if low else max(target, extent)
+        for ref, datum in members:
+            delta = target - datum
+            if abs(delta) > 1e-9:
+                _apply_slide(solved[ref], side in ("top", "bottom"), delta)
+
+
+def _directional_edge_candidate(comp: Component) -> bool:
+    """True when an edge-pinned connector lacks required mating evidence.
+
+    ``mating_axis`` is extracted from the footprint and persisted in the leaf
+    artifact. A verified board-normal header deliberately has no in-plane mouth;
+    every other connector without a measured opening remains unverified. This
+    fail-closed distinction replaces the unsound body-depth proxy.
+    """
+    return (
+        comp.kind == "connector"
+        and comp.mating_axis != "board_normal"
+        and comp.opening_direction is None
+    )
+
+
+def _replica_rotation_groups(
+    loaded_artifacts,
+    synthetic_refs: dict[int, str],
+    block_zones: dict[str, dict[str, Any]],
+) -> list[list[str]]:
+    """Group each donor artifact with its present, unconstrained replicas.
+
+    Returns instance-path groups, each starting with the donor. A replica whose
+    donor is not in this loaded set forms no group (the donor lives in another
+    parent/subset). A class with ANY attachment/edge-zoned member is left
+    entirely under the existing attachment constraints: a connector on another
+    edge must still rotate rigidly to face outward, and matching orientation
+    must never be forced at the expense of physical access.
+
+    Malformed cycles/self-donors inside the loaded set are errors rather than a
+    silent partial group.
+    """
+    by_path = {art.instance_path: index for index, art in enumerate(loaded_artifacts)}
+    donor_of: dict[str, str] = {}
+    for art in loaded_artifacts:
+        donor = art.layout.replicated_from
+        if not donor:
+            continue
+        path = art.instance_path
+        if str(donor) == path:
+            raise ValueError(f"replica_rotation_cycle:{path}")
+        donor_of[path] = str(donor)
+
+    def _root(path: str) -> str | None:
+        seen = {path}
+        cursor = donor_of[path]
+        while True:
+            if cursor in seen:
+                raise ValueError(f"replica_rotation_cycle:{path}")
+            if cursor not in by_path:
+                return None  # donor outside this parent/subset
+            seen.add(cursor)
+            nxt = donor_of.get(cursor)
+            if nxt is None:
+                return cursor
+            cursor = nxt
+
+    members_by_root: dict[str, list[str]] = {}
+    for art in loaded_artifacts:
+        path = art.instance_path
+        if path not in donor_of:
+            continue
+        root = _root(path)
+        if root is None:
+            continue
+        members_by_root.setdefault(root, []).append(path)
+
+    groups: list[list[str]] = []
+    for root in sorted(members_by_root):
+        members = sorted(members_by_root[root])
+        refs = [synthetic_refs[by_path[path]] for path in (root, *members)]
+        if any(ref in block_zones for ref in refs):
+            continue
+        groups.append([root, *members])
+    return groups
+
+
+def _validate_replica_rotations(
+    placements: dict[str, ChildArtifactPlacement],
+    groups: list[list[str]],
+) -> None:
+    """Hard invariant: every coupled replica shares its donor's parent rotation.
+
+    Called immediately after automatic artifact-placement recovery and its
+    post-passes, before geometry/stamping work. A missing group member or an
+    unequal angle raises here instead of only marking the candidate's geometry
+    validation unaccepted -- some candidate-picking paths record geometry
+    rejections without hard-rejecting them.
+    """
+    for group in groups:
+        if not group:
+            continue
+        reference = placements.get(group[0])
+        if reference is None:
+            raise ValueError(f"replica_rotation_mismatch:{group[0]}")
+        for instance_path in group[1:]:
+            placement = placements.get(instance_path)
+            if placement is None:
+                raise ValueError(f"replica_rotation_mismatch:{instance_path}")
+            if not angles_close(
+                float(placement.rotation), float(reference.rotation), tol=1e-6
+            ):
+                raise ValueError(f"replica_rotation_mismatch:{instance_path}")
+
+
+def _restore_connector_mating_evidence(artifacts, pcb_path: Path, zones: dict) -> None:
+    """Re-read exact reviewed mating facts for edge-zoned ordinary leaves."""
+    candidates = {
+        ref: component
+        for artifact in artifacts
+        if not (artifact.metadata.get("qualified_reuse") or {}).get("installed_geometry_sha256")
+        for ref, component in artifact.layout.components.items()
+        if (zones.get(ref) or {}).get("edge") and component.kind == "connector"
+        and component.mating_axis != "board_normal"
+    }
+    if not candidates:
+        return
+    from kicraft.autoplacer.hardware.adapter import (
+        _footprint_item_name, connector_mating_evidence, pcbnew,
+    )
+    from kicraft.parts_library.footprint_opening import is_board_normal_header, reviewed_connector_opening
+
+    board = pcbnew.LoadBoard(str(pcb_path))
+    for footprint in board.GetFootprints():
+        component = candidates.get(footprint.GetReference())
+        if component is None:
+            continue
+        name = _footprint_item_name(footprint)
+        if is_board_normal_header(name) or (
+            component.opening_direction is None and reviewed_connector_opening(name) is not None
+        ):
+            component.mating_axis, component.opening_direction = connector_mating_evidence(footprint)
+
+
 def _compose_artifacts(
     loaded_artifacts,
     *,
@@ -1384,6 +1644,8 @@ def _compose_artifacts(
     seed_aspect_target: float = 1.0,
     seed_size_override: tuple[float, float] | None = None,
     manual_layout: ManualLayout | None = None,
+    history=None,
+    history_sources=None,
 ) -> tuple[ParentCompositionState, list[dict[str, Any]]]:
     """Compose loaded artifacts into a parent composition snapshot.
 
@@ -1483,6 +1745,11 @@ def _compose_artifacts(
         i: synthetic_block_ref(i, art.sheet_name)
         for i, art in enumerate(loaded_artifacts)
     }
+    if history:
+        history.decision("reuse", phase="child_mapping", children=[
+            {"synthetic_ref": synthetic_refs[i], "instance_path": art.instance_path}
+            for i, art in enumerate(loaded_artifacts)
+        ])
     block_zones, allowed_rotations = attachment_constraints_to_zones(
         derived, synthetic_refs, list(loaded_artifacts)
     )
@@ -1528,6 +1795,33 @@ def _compose_artifacts(
     for ref, comp in parent_local.items():
         synthetic_comps[ref] = comp
 
+    # --- Replica orientation coupling (automatic layout only) -----------
+    # Identical-leaf replicas are rigid copies of one solved donor. Without
+    # coupling, the parent rotation search optimizes each synthetic block
+    # independently, so the copies ship at different parent orientations even
+    # though their internal leaf geometry matches. Only automatic, fully
+    # unconstrained classes are coupled; manual layout and any class with an
+    # attachment/edge zone keeps its existing constraints, and each coupled
+    # member is initialised at the donor's rotation with its own measured
+    # extents so the solver only has to search one shared angle.
+    replica_rotation_groups: list[list[str]] = []
+    if manual_layout is None:
+        replica_rotation_groups = _replica_rotation_groups(
+            loaded_artifacts, synthetic_refs, block_zones
+        )
+        path_to_ref = {
+            art.instance_path: synthetic_refs[i]
+            for i, art in enumerate(loaded_artifacts)
+        }
+        for group in replica_rotation_groups:
+            donor_ref = path_to_ref[group[0]]
+            donor_rotation = float(synthetic_comps[donor_ref].rotation)
+            for path in group:
+                comp = synthetic_comps[path_to_ref[path]]
+                _set_block_rotation(comp, donor_rotation)
+                if path != group[0]:
+                    comp.block_replication_donor = donor_ref
+
     # Brief-requested outline shape (autoplacer.json ``board_outline``) with a
     # size target bounds the seed to its largest inscribable content rect, so
     # placement happens INSIDE the requested ⌀/size instead of the shape being
@@ -1561,6 +1855,17 @@ def _compose_artifacts(
     interconnect_nets = infer_interconnect_nets_pre_placement(
         parent_subcircuit, loaded_artifacts, synthetic_refs
     )
+    # Bind logical parent nets to their real, rigid child-pad geometry.
+    # Port names can be canonicalized independently of leaf-local net names.
+    for net in interconnect_nets.values():
+        for ref, pad_id in net.pad_refs:
+            matched = False
+            for pad in synthetic_comps[ref].pads:
+                if pad.pad_id == pad_id:
+                    pad.net = net.name
+                    matched = True
+            if not matched:
+                raise ValueError(f"parent interface pad geometry missing: {ref}.{pad_id}")
 
     state_in = BoardState(
         components=synthetic_comps,
@@ -1597,6 +1902,78 @@ def _compose_artifacts(
     # over-provisioned the interior. Set only on the auto (solver) path for
     # rect/parametric boards; stays None for manual/ff/shaped/override runs.
     _refit_seed: tuple[float, float] | None = None
+    group_sources = {}
+    if history:
+        for i, artifact in enumerate(loaded_artifacts):
+            cached = (history_sources or {}).get(artifact.instance_path)
+            source_scene, source_origin = cached if cached else (None, [0, 0])
+            if cached is None:
+                try:
+                    layout_path = artifact.source_files.get("solved_layout_json", "")
+                    saved = json.loads(Path(layout_path).read_text(encoding="utf-8"))
+                    saved_source = saved.get("layout_history_source") or {}
+                    scope_id = saved_source.get("scope_id")
+                    if (saved_source.get("capture_id") == history.descriptor.capture_id
+                            and isinstance(scope_id, str) and len(scope_id) == 32
+                            and all(c in "0123456789abcdef" for c in scope_id)
+                            and (Path(history.descriptor.directory) / f"scope-{scope_id}.jsonl.gz").is_file()):
+                        source_scene = {"scope_id": scope_id, "seq": saved_source.get("seq")}
+                except (OSError, ValueError, TypeError, AttributeError):
+                    pass
+                if source_scene is None:
+                    source = history.child("leaf", "imported child placement model",
+                                           {"instance_path": artifact.instance_path})
+                    source.placement(artifact.layout.components, phase="imported_child")
+                    source_scene = {"scope_id": source.scope_id, "seq": source.seq}
+                    source.decision("reuse", phase="imported_child",
+                                    instance_path=artifact.instance_path,
+                                    geometry_source="placement_model")
+                    source.end("completed")
+                try:
+                    import subprocess
+                    from kicraft.autoplacer.routing_board import _kicad_subprocess_env
+                    board_path = artifact.source_files.get("mini_pcb", "")
+                    if not board_path or not Path(board_path).is_file():
+                        raise ValueError("selected child board unavailable")
+                    result = subprocess.run(
+                        [sys.executable, "-m", "kicraft.autoplacer.hardware.history_geometry",
+                         "--board", board_path, "--phase", "imported_child"],
+                        env=history.child_env(_kicad_subprocess_env()),
+                        capture_output=True, text=True, timeout=60,
+                    )
+                    if result.returncode:
+                        raise RuntimeError(result.stderr[-1000:])
+                    native = json.loads(result.stdout.splitlines()[-1])
+                    origin = native.get("outline_origin")
+                    if not origin or (abs(origin[0]) <= 0.5 and abs(origin[1]) <= 0.5):
+                        origin = [0, 0]
+                    poses = native["footprints"]
+                    components = artifact.layout.components
+                    if set(poses) != set(components) or any(
+                        abs(poses[ref][0] - origin[0] - comp.pos.x) > 0.001
+                        or abs(poses[ref][1] - origin[1] - comp.pos.y) > 0.001
+                        or abs((poses[ref][2] - comp.rotation + 180) % 360 - 180) > 0.001
+                        for ref, comp in components.items()
+                    ):
+                        raise ValueError("native child does not match rebased selected layout")
+                    source_scene = {"scope_id": native["scope_id"]}
+                    source_origin = origin
+                    history.decision("reuse", phase="imported_child_native",
+                                     instance_path=artifact.instance_path,
+                                     source_scope_id=native["scope_id"])
+                except Exception as error:
+                    history.decision("skip", phase="imported_child_native",
+                                     reason="native_source_unavailable",
+                                     gap="native_source_unavailable", detail=str(error))
+                if history_sources is not None:
+                    history_sources[artifact.instance_path] = (source_scene, source_origin)
+            group_sources[i] = (source_scene, source_origin)
+            history.register_group(
+                synthetic_refs[i], source_scene, origin=source_origin,
+                instance_path=artifact.instance_path,
+                synthetic_ref=synthetic_refs[i],
+                net_map=artifact.metadata.get("replication_net_map", {}),
+            )
     if manual_layout is not None:
         # Manual mode: user-supplied placements + outline. Skip the solver
         # and the auto outline-fit pass entirely. Validation, stamping and
@@ -1626,11 +2003,13 @@ def _compose_artifacts(
         parent_local_solved = {
             ref: copy.deepcopy(comp) for ref, comp in parent_local.items()
         }
+        user_positioned_refs: set[str] = set()
         manual_pl_by_ref = manual_layout.parent_local_by_ref()
         for ref, mpl in manual_pl_by_ref.items():
             comp = parent_local_solved.get(ref)
             if comp is not None:
-                comp.pos = mpl.pos
+                _move_component_to(comp, mpl.pos)
+                user_positioned_refs.add(ref)
 
         # Editor mounting-hole panel: holes map onto the parent's
         # existing parent-local mounting-hole footprints in alphabetical
@@ -1642,7 +2021,6 @@ def _compose_artifacts(
         # the stamp subprocess executes (see _parent_stamp_subprocess
         # synthesize_footprints). All are marked user-positioned so the
         # constraint snap below leaves them alone.
-        user_positioned_refs: set[str] = set()
         gui_holes = sorted(
             getattr(manual_layout, "mounting_holes", []) or [],
             key=lambda h: h.index,
@@ -1724,6 +2102,8 @@ def _compose_artifacts(
             ],
             exact_outline,
         )
+        if history:
+            history.placement(parent_local_solved, phase="manual_layout_baseline")
     else:
         solver_cfg = {
             **cfg,
@@ -1733,7 +2113,16 @@ def _compose_artifacts(
             "clearance_mm": spacing_mm,
             "parent_keep_in_rects": parent_keep_in_specs,
         }
-        solver = PlacementSolver(state_in, config=solver_cfg, seed=seed)
+        affinity = usb_affinity_groups(
+            loaded_artifacts, synthetic_refs, cfg.get("usb_routing_contracts", []),
+        )
+        if affinity:
+            groups = {owner: list(members) for owner, members in
+                      (solver_cfg.get("ic_groups") or {}).items()}
+            for owner, members in affinity.items():
+                groups[owner] = sorted(set(groups.get(owner, [])) | set(members))
+            solver_cfg["ic_groups"] = groups
+        solver = PlacementSolver(state_in, config=solver_cfg, seed=seed, **({"history": history} if history else {}))
         solved = solver.solve()
         solver_phase_timings = dict(getattr(solver, "last_solve_phase_timings", {}))
 
@@ -1754,6 +2143,8 @@ def _compose_artifacts(
         # _compute_final_outline shrink the board.
         _pre_slide_positions = {r: (c.pos.x, c.pos.y) for r, c in solved.items()}
         _slide_constrained_to_cluster(solved, derived, synthetic_refs)
+        if history:
+            history.placement(solved, phase="slide_constrained_to_cluster")
         _3d_slide_changes = sum(
             1 for r, c in solved.items()
             if r in _pre_slide_positions
@@ -1767,6 +2158,8 @@ def _compose_artifacts(
         if cfg.get("connector_edge_block_extremity", True):
             _pre_extremal_positions = {r: (c.pos.x, c.pos.y) for r, c in solved.items()}
             _shifted = _ensure_edge_blocks_extremal(solved, block_zones)
+            if history:
+                history.placement(solved, phase="edge_blocks_extremal")
             _3d_extremal_changes = sum(
                 1 for r, c in solved.items()
                 if r in _pre_extremal_positions
@@ -1788,12 +2181,31 @@ def _compose_artifacts(
         if cfg.get("resolve_courtyard_overlaps", True):
             _pre_courtyard_positions = {r: (c.pos.x, c.pos.y) for r, c in solved.items()}
             solver._resolve_courtyard_overlaps(solved)
+            if history:
+                history.placement(solved, phase="courtyard_repair")
             _3d_courtyard_resolved = sum(
                 1 for r, c in solved.items()
                 if r in _pre_courtyard_positions
                 and (abs(c.pos.x - _pre_courtyard_positions[r][0]) > 1e-6
                      or abs(c.pos.y - _pre_courtyard_positions[r][1]) > 1e-6)
             )
+
+        # An antenna leaf's outboard courtyard does not define its support
+        # line. Finish after courtyard separation, which can move blocks.
+        if _ff_scaffold is None:
+            _make_antenna_edges_extremal(
+                solved,
+                block_zones,
+                {
+                    synthetic_refs[index]
+                    for index, spec in derived.child_specs.items()
+                    if any(c.target == "edge" and c.anchor_kind == "antenna"
+                           for c in spec.constraints)
+                },
+                max(0.2, float(cfg.get("connector_edge_pad_clearance_mm", 0.2))),
+            )
+            if history:
+                history.placement(solved, phase="antenna_edges_extremal")
 
         if _3d_slide_changes or _3d_extremal_changes or _3d_courtyard_resolved:
             print(
@@ -1806,6 +2218,20 @@ def _compose_artifacts(
 
         # --- Recover artifact placements from solver output ---
         placements_dict = placements_from_solved_state(solved, list(loaded_artifacts), synthetic_refs)
+        if history:
+            history.decision("accept", phase="child_transforms", children=[
+                {"synthetic_ref": synthetic_refs[i], "instance_path": art.instance_path,
+                 "origin": [placements_dict[art.instance_path].origin.x,
+                            placements_dict[art.instance_path].origin.y],
+                 "rotation": placements_dict[art.instance_path].rotation}
+                for i, art in enumerate(loaded_artifacts)
+                if art.instance_path in placements_dict
+            ])
+        # Hard invariant seam: coupled replicas must have ended at one parent
+        # rotation. Raised before geometry/stamping so a mismatched candidate
+        # cannot proceed (geometry_validation.accepted=False alone is not a
+        # rejection guarantee in the candidate-picking paths).
+        _validate_replica_rotations(placements_dict, replica_rotation_groups)
         parent_local_solved: dict[str, Component] = {
             ref: solved[ref] for ref in parent_local if ref in solved
         }
@@ -1871,6 +2297,24 @@ def _compose_artifacts(
             derived.parent_local_constraints,
             exact_outline,
         )
+    if history:
+        history.placement(parent_local_solved, phase="parent_local_snap")
+        groups = []
+        for i, artifact in enumerate(loaded_artifacts):
+            placement = placements_dict.get(artifact.instance_path)
+            if placement is None:
+                continue
+            source_scene, source_origin = group_sources[i]
+            groups.append({
+                "id": "footprint:" + synthetic_refs[i], "type": "group",
+                "source_scene": source_scene,
+                "instance_path": artifact.instance_path,
+                "synthetic_ref": synthetic_refs[i], "origin": source_origin,
+                "net_map": artifact.metadata.get("replication_net_map", {}),
+                "pose": {"x": placement.origin.x, "y": placement.origin.y,
+                         "rotation": placement.rotation, "side": "front"},
+            })
+        history.delta(groups, phase="child_placements", geometry_source="placement_model")
 
     # --- Build CompositionEntry list + transformed_payloads in artifact order ---
     entries: list[CompositionEntry] = []
@@ -1900,6 +2344,8 @@ def _compose_artifacts(
             trace_count=len(transformed.transformed_traces),
             via_count=len(transformed.transformed_vias),
             anchor_count=len(transformed.transformed_anchors),
+            qualified_reuse=(artifact.metadata.get("qualified_reuse") or {})
+            if (artifact.metadata.get("qualified_reuse") or {}).get("status") in {"reused", "published", "already_published"} else {},
         )
         entries.append(entry)
         child_artifact_placements.append(placement)
@@ -1995,10 +2441,11 @@ def _compose_artifacts(
     # Verify every edge-pinned connector with a detectable mouth ended up
     # facing OUTWARD on its assigned edge. _filter_rotations_for_connector_opening
     # should have guaranteed this, so a violation here means an unsatisfiable
-    # multi-connector leaf or an undetected regression -- surface it loudly
-    # rather than silently shipping a board whose USB port faces inward.
-    misoriented_connectors: list[str] = []
-    unverifiable_connectors: list[str] = []
+    # multi-connector leaf or an undetected regression -- reject the candidate
+    # HERE, before the stamp/route work, rather than routing a board whose USB
+    # port faces inward and only failing it at the final promote gate.
+    orientation_rejections: list[str] = []
+    mouthless_edge_refs: list[str] = []
     for c in all_constraints:
         if c.target != "edge" or c.source != "child_artifact" or c.child_index is None:
             continue
@@ -2008,32 +2455,36 @@ def _compose_artifacts(
         comp = transformed.transformed_components.get(c.ref)
         if comp is None:
             continue
+        if comp.mating_axis == "board_normal":
+            # A verified vertical header mates along Z. There is intentionally
+            # no in-plane opening to aim at an Edge.Cuts side.
+            continue
         if comp.opening_direction is None:
-            # No detectable mouth: nothing to verify against. This used to be
-            # a silent `continue`, which is how the KC-YJ7Q69 screw terminals
-            # (markerless footprint) shipped facing along the board edge.
-            unverifiable_connectors.append(c.ref)
+            # Missing evidence for a connector that is not proven vertical is
+            # blocking. It can be a horizontal terminal without a datum or an
+            # unknown connector; neither can be certified by placement.
+            if _directional_edge_candidate(comp):
+                orientation_rejections.append(
+                    f"connector_orientation_unmeasured:{c.ref}"
+                )
+            else:
+                mouthless_edge_refs.append(c.ref)
             continue
         board_opening = opening_board_angle(comp.opening_direction, comp.rotation)
         want = edge_outward_angle(comp.layer, c.value)
         if not angles_close(board_opening, want):
-            misoriented_connectors.append(c.ref)
-    if misoriented_connectors:
-        logger.warning(
-            "Edge connector(s) %s face INWARD after composition (mouth not at "
-            "the board edge) -- the port may be unmateable. Check that the "
-            "leaf rotation candidates were not over-constrained and that the "
-            "connector's opening_direction was detected correctly.",
-            ", ".join(sorted(misoriented_connectors)),
+            orientation_rejections.append(
+                f"connector_misoriented:{c.ref}(mouth {board_opening:.0f}deg vs "
+                f"{c.value} outward {want:.0f}deg)"
+            )
+    if mouthless_edge_refs:
+        logger.info(
+            "Edge-zoned non-connector(s) %s have no detectable opening "
+            "direction; orientation is informational.",
+            ", ".join(sorted(set(mouthless_edge_refs))),
         )
-    if unverifiable_connectors:
-        logger.warning(
-            "Edge connector(s) %s have no detectable opening direction -- "
-            "orientation was NEITHER placed deliberately NOR verifiable here. "
-            "Add a 'PCB Edge' Dwgs.User marker to the footprint (the fab gate "
-            "will flag these as connector-mouth-unverifiable).",
-            ", ".join(sorted(set(unverifiable_connectors))),
-        )
+    if orientation_rejections:
+        raise ConnectorOrientationError(", ".join(orientation_rejections))
 
     same_side_overlap_conflicts: list[tuple[str, str]] = []
     tht_keepout_violations: list[tuple[str, str]] = []
@@ -2169,6 +2620,9 @@ def _compose_artifacts(
         "strategy": "unified_solver",
         "board_width_mm": round(outline_w, 2),
         "board_height_mm": round(outline_h, 2),
+        # Identical-leaf classes whose parent rotation was coupled (empty when
+        # nothing was coupled, e.g. manual layout or all-constrained classes).
+        "replica_rotation_groups": [list(group) for group in replica_rotation_groups],
     }
     # Area-waste visibility (PCB area-compaction plan, Phase 0): parent-level
     # utilization/aspect metrics ride in packing_metadata -> parent_pipeline.json
@@ -2234,6 +2688,11 @@ def _compose_artifacts(
         edge_constrained_refs=frozenset(
             c.ref for c in all_constraints if c.target in ("edge", "corner")
         ),
+        native_component_rects={
+            ref: _transform_rect(rect, item["origin"], item["rotation"])
+            for item in placed_envelopes
+            for ref, rect in item["blocker_set"].component_edge_rects.items()
+        },
         edge_zoned_outline_sides=frozenset(
             side
             for c in all_constraints
@@ -2505,7 +2964,8 @@ def _compact_routed_validation(validation: dict[str, Any]) -> dict[str, Any]:
         # Repair/power-first evidence (small summaries) remains bounded.
         "power_first",
         "post_route_repairs",
-        "signal_unconnected_repair",
+        "qualified_block_preservation",
+        "unconnected_repair",
         "illegal_geometry_repair",
         # FR process returncode: -1 = watchdog-killed JVM.
     ):
@@ -2709,9 +3169,11 @@ def _edge_demotion_candidates(
     )
 
     zones = (cfg or {}).get("component_zones") or {}
+    required_edge = (cfg or {}).get("required_same_edge_connectors") or {}
+    required_refs = set(required_edge.get("refs") or ()) if isinstance(required_edge, dict) else set()
     pinned = sorted(
         ref for ref, zone in zones.items()
-        if isinstance(zone, dict) and ("edge" in zone or "corner" in zone)
+        if ref not in required_refs and isinstance(zone, dict) and ("edge" in zone or "corner" in zone)
     )
     if not pinned or len(loaded_artifacts) < 2:
         return []
@@ -2804,9 +3266,12 @@ def _search_best_layout(
     from kicraft.autoplacer.brain.placement_scorer import PlacementScorer
     from kicraft.autoplacer.routing_board import run_kicad_cli_drc
 
+    search_history = history_from_env("parent_candidate", "parent search", {"seed": base_seed})
+    candidate_scope_ids = []
     base_cfg = dict(cfg or {})
     base_parent_placement = dict(base_cfg.get("parent_placement", {}))
     _search_cfg = dict(base_parent_placement.get("candidate_search", {}))
+    history_sources = {}
 
     # Manual mode: collapse the candidate search to a single trial. The
     # user has chosen the layout, so seed-aspect sweeping is meaningless
@@ -2831,6 +3296,7 @@ def _search_best_layout(
     cand_states: list[ParentCompositionState] = []
     cand_payloads: list[list[dict[str, Any]]] = []
     cand_pcb_paths: list[Path] = []
+    orientation_rejected: list[str] = []
 
     # Brief-requested outline shape: center the aspect sweep on the shape's
     # own aspect (a circle wants square-ish content; a 60x40 rounded_rect
@@ -2863,6 +3329,8 @@ def _search_best_layout(
     while pending_waves:
         wave_cfg, _cand_prefix = pending_waves.pop(0)
         wave_no += 1
+        if search_history:
+            search_history.decision("accept", phase="candidate_wave", wave=wave_no, prefix=_cand_prefix)
         t_wave_start = time.perf_counter()
         for i in range(k):
             elapsed_ms = (time.perf_counter() - t_wave_start) * 1000.0
@@ -2908,20 +3376,41 @@ def _search_best_layout(
             while _pass_idx < len(_passes):
                 _pass_suffix, _seed_override = _passes[_pass_idx]
                 _pass_idx += 1
+                candidate_history = (search_history.child(
+                    "parent_candidate", f"{_cand_prefix}_{i}{_pass_suffix}",
+                    {"wave": wave_no, "candidate": i, "refit": bool(_pass_suffix),
+                     "seed": seed_i, "seed_size_override": _seed_override},
+                ) if search_history else None)
                 t_solve = time.perf_counter()
-                state, payloads = _compose_artifacts(
-                    loaded_artifacts,
-                    spacing_mm=spacing_mm,
-                    rotation_step_deg=rotation_step_deg,
-                    parent_definition=parent_definition,
-                    pcb_path=pcb_path,
-                    cfg=wave_cfg,
-                    seed=seed_i,
-                    seed_area_overhead=seed_overhead_i,
-                    seed_aspect_target=seed_aspect_i,
-                    seed_size_override=_seed_override,
-                    manual_layout=manual_layout,
-                )
+                try:
+                    state, payloads = _compose_artifacts(
+                        loaded_artifacts,
+                        spacing_mm=spacing_mm,
+                        rotation_step_deg=rotation_step_deg,
+                        parent_definition=parent_definition,
+                        pcb_path=pcb_path,
+                        cfg=wave_cfg,
+                        seed=seed_i,
+                        seed_area_overhead=seed_overhead_i,
+                        seed_aspect_target=seed_aspect_i,
+                        seed_size_override=_seed_override,
+                        manual_layout=manual_layout,
+                        **({"history": candidate_history} if candidate_history else {}),
+                        **({"history_sources": history_sources} if candidate_history else {}),
+                    )
+                except ConnectorOrientationError as exc:
+                    # Rejected before any stamping/routing: this candidate
+                    # cannot produce a mateable port. Try the next seed; if no
+                    # candidate survives, the round fails with the reasons.
+                    orientation_rejected.append(str(exc))
+                    if candidate_history:
+                        candidate_history.decision("reject", phase="orientation", reason=str(exc))
+                        candidate_history.end("rejected")
+                    print(
+                        f"[candidate-search] cand={i}{_pass_suffix} rejected "
+                        f"before routing: {exc}"
+                    )
+                    continue
                 place_solve_ms = (time.perf_counter() - t_solve) * 1000.0
                 state.phase_timings["place_solve_ms"] = place_solve_ms
 
@@ -3142,6 +3631,15 @@ def _search_best_layout(
                     phase_timings=dict(state.phase_timings),
                     shape_fitted=shape_fitted,
                 )
+                if candidate_history:
+                    candidate_history.decision(
+                        "accept" if accepted else "reject", phase="stamp_verdict",
+                        shorts=shorts if pcb_path is not None else None,
+                        drc_unreliable=stamp_drc_unreliable if pcb_path is not None else None,
+                        score=composite, shape_fitted=shape_fitted,
+                    )
+                    candidate_history.end("accepted" if accepted else "rejected")
+                candidate_scope_ids.append(candidate_history.scope_id if candidate_history else None)
                 candidates.append(rec)
                 cand_states.append(state)
                 cand_payloads.append(payloads)
@@ -3197,6 +3695,15 @@ def _search_best_layout(
     total_search_ms = (time.perf_counter() - t_search_start) * 1000.0
 
     if not candidates:
+        if search_history:
+            search_history.end("failed", reason="no_candidates")
+        if orientation_rejected:
+            raise ConnectorOrientationError(
+                "every one of "
+                f"{len(orientation_rejected)} candidate(s) was rejected before "
+                "routing for connector orientation: "
+                + "; ".join(sorted(set(orientation_rejected)))
+            )
         # K iterations exited the budget loop with zero successful
         # appends. Either k <= 0 was passed or the time_budget_s was so
         # tight that the very first compose blew it. Either way it's a
@@ -3208,6 +3715,8 @@ def _search_best_layout(
 
     accepted_recs = [c for c in candidates if c.accepted]
     if not accepted_recs:
+        if search_history:
+            search_history.end("failed", reason="no_accepted_candidates")
         # All K candidates failed at least one hard gate (shorts > 0
         # or geometry_accepted False). Fail loudly -- per "no
         # fallbacks", a masked failure here would let real solver
@@ -3322,6 +3831,11 @@ def _search_best_layout(
     winner_state = cand_states[winner_idx]
     winner_payloads = cand_payloads[winner_idx]
     winner_pcb = cand_pcb_paths[winner_idx]
+    if search_history:
+        search_history.decision("select", phase="candidate_winner", candidate_index=winner_idx,
+                                scope_id=candidate_scope_ids[winner_idx], seed=winner_rec.seed,
+                                refit=winner_rec.refit)
+        search_history.end("completed")
 
     winner_from_demoted_wave = bool(edge_pins_demoted) and winner_idx >= wave1_count
     winner_state.candidate_search = {
@@ -3329,6 +3843,7 @@ def _search_best_layout(
         "tried": len(candidates),
         "accepted": len(accepted_recs),
         "rejected_drc": len(candidates) - len(accepted_recs),
+        "orientation_rejected": len(orientation_rejected),
         "shape_fitted": sum(1 for c in candidates if c.shape_fitted),
         "best_index": winner_idx,
         "best_seed": winner_rec.seed,
@@ -3338,6 +3853,9 @@ def _search_best_layout(
         "total_search_ms": total_search_ms,
         "edge_pins_demoted": edge_pins_demoted,
         "winner_from_demoted_wave": winner_from_demoted_wave,
+        "selection_basis": "pre_route_placement_score_and_stamp_gates",
+        "routed_metrics": None,
+        "routed_metrics_reason": "only the selected placement is routed",
         "candidates": [c.to_dict() for c in candidates],
     }
     winner_state.phase_timings["candidate_search_ms"] = total_search_ms
@@ -3510,6 +4028,17 @@ def main(argv: list[str] | None = None) -> int:
         pin_status = pins.ensure_applied(project_dir / ".experiments")
         for leaf_key, status in pin_status.items():
             print(f"[pins] {leaf_key}: {status}")
+        missing_pins = sorted(
+            leaf_key for leaf_key, status in pin_status.items()
+            if status == "snapshot-missing"
+        )
+        if missing_pins:
+            print(
+                "error: pinned leaf snapshots are missing or incomplete: "
+                + ", ".join(missing_pins),
+                file=sys.stderr,
+            )
+            return 1
 
     try:
         loaded_artifacts = load_solved_artifacts(list(artifact_dirs))
@@ -3519,6 +4048,11 @@ def main(argv: list[str] | None = None) -> int:
             loaded_artifacts,
             parent_definition,
         )
+        from kicraft.leaf_library.qualification import verify_installed_instance
+
+        for artifact in loaded_artifacts:
+            if (artifact.metadata.get("qualified_reuse") or {}).get("status") in {"reused", "published", "already_published"}:
+                verify_installed_instance(Path(artifact.artifact_dir), artifact.metadata["qualified_reuse"])
 
         # NO FALLBACKS: every expected child subcircuit must have produced a
         # solved artifact. A child whose solve FAILED yields none, and absorbing
@@ -3576,6 +4110,8 @@ def main(argv: list[str] | None = None) -> int:
                 compose_cfg.update(load_project_config(str(proj_cfg_path)))
         if args.config:
             compose_cfg.update(load_project_config(args.config))
+        if args.pcb:
+            _restore_connector_mating_evidence(loaded_artifacts, Path(args.pcb), compose_cfg.get("component_zones") or {})
 
         # Candidate-search loop: K fast-cfg solves + DRC, pick shorts==0
         # winner (lex order: shorts asc, composite score desc). K=1 collapses
@@ -4054,6 +4590,15 @@ def main(argv: list[str] | None = None) -> int:
                             return 1
                 else:
                     error_msg = routing_result.get("error", "unknown error")
+                    if routing_result.get("deadline_exceeded"):
+                        # Machine-readable, so the run's failure summary (and the
+                        # rc6 message in design/cli_app.py) names the deadline
+                        # instead of claiming the placement is unroutable.
+                        print(
+                            "router_deadline: parent routing was killed at the "
+                            f"KiCadRoutingTools deadline ({error_msg})",
+                            file=sys.stderr,
+                        )
                     print(
                         f"error: parent routing failed: {error_msg}",
                         file=sys.stderr,

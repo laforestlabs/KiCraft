@@ -53,7 +53,9 @@ def _cmd_web(args) -> int:
     print(
         "Web-tier load is driven by external tools (NiceGUI is websocket-heavy):\n"
         "  HTTP routes:   k6 run scripts/loadtest_web.js  -e BASE=http://127.0.0.1:8080\n"
-        "  authed session: locust -f scripts/loadtest_web_ws.py --host http://127.0.0.1:8080\n"
+        "  HTTP (Locust): locust -f scripts/loadtest_web_ws.py --host http://127.0.0.1:8080\n"
+        "For kicraft.io, start the foreground load generator with:\n"
+        "  bash scripts/run-remote-loadtest.sh SSH_HOST COMMAND [ARG ...]\n"
         "  signed file token (no prod route added):\n"
         "      .venv/bin/python scripts/mint_loadtest_token.py <project_dir>\n"
         "Run the web app with KICRAFT_LLM_MODE=mock + KICRAFT_MOCK_TRANSCRIPT so design\n"

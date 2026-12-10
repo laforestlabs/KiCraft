@@ -10,6 +10,9 @@ an outline that already encloses everything.
 from __future__ import annotations
 
 from types import SimpleNamespace
+import struct
+
+import pytest
 
 from kicraft.autoplacer.brain.types import (
     BoardState,
@@ -118,6 +121,49 @@ def test_edge_connector_body_overhang_does_not_grow_outline():
     assert bs.board_outline[0].x == 0.0
 
 
+@pytest.mark.parametrize("fixed", ["auto", "manual", "form_factor"])
+def test_board_normal_header_body_is_not_an_overhang_exemption(fixed):
+    # Six-position, 90-degree header: the body's end extends 0.415 mm
+    # beyond the connected pad copper. An in-plane housing can overhang,
+    # but this header has no side-facing mating mouth.
+    header = _comp("J1", 5, 10, 2.59, 15.33,
+                   pads=[_pad("J1", 5, 16.35, 1.8, 1.8)], kind="connector")
+    header.rotation = 90
+    header.mating_axis = "board_normal"
+    board = BoardState(components={"J1": header},
+                       board_outline=(Point(0, 0), Point(20, 17.5)))
+    state = _state(board, edge_refs={"J1"}, connector_sides={"bottom"},
+                   manual_outline={"shape": "rect"} if fixed == "manual" else None)
+    state.outline_authoritative = fixed == "form_factor"
+    assert not _validate_parent_geometry(state)["accepted"]
+    result = _repair_parent_outline(state)
+    if fixed != "auto":
+        assert not result["repaired"]
+        assert board.board_outline[1].y == 17.5
+        assert not _validate_parent_geometry(state)["accepted"]
+    else:
+        assert board.board_outline[1].y == pytest.approx(17.665 + 0.2)
+        assert _validate_parent_geometry(state)["accepted"]
+
+
+def test_rf_edge_overhang_preserves_anchor_but_not_outboard_copper():
+    owner = _comp("U1", 30, 2.9, 13.29, 16.69,
+                  pads=[_pad("U1", 30, 0.7, w=0.4, h=0.8)], kind="ic")
+    nearby = _comp("C1", 22, 2.57, 1.91, 1.01,
+                   pads=[_pad("C1", 22, 2.57, w=0.56, h=0.62)])
+    board = BoardState(components={"U1": owner, "C1": nearby},
+                       board_outline=(Point(0, 0), Point(75, 75)))
+    state = _state(board, edge_refs={"U1"}, connector_sides={"top"})
+    _repair_parent_outline(state, margin_mm=2.0, pad_edge_clearance_mm=0.2)
+    assert board.board_outline[0].y == pytest.approx(0.0)
+    assert _validate_parent_geometry(state)["accepted"]
+
+    # Real copper at the line is not covered by the antenna-body exemption.
+    owner.pads[0].pos.y = 0.2
+    _repair_parent_outline(state, margin_mm=2.0, pad_edge_clearance_mm=0.2)
+    assert board.board_outline[0].y == pytest.approx(-0.4)
+
+
 def test_connector_edge_not_buried_by_inboard_neighbor():
     # USB-C J1 mouth defines the LEFT edge at x=0 (outline already snapped
     # there). A neighbor cap C1 sits 0.5mm inboard of the mouth. Without the
@@ -205,6 +251,38 @@ def test_repair_encloses_stamped_traces_and_vias():
     assert _validate_parent_geometry(state)["accepted"] is True
 
 
+@pytest.mark.parametrize("side", ["left", "right", "top", "bottom"])
+@pytest.mark.parametrize("kind", ["trace", "via"])
+def test_connector_side_clears_full_trace_and_via_copper(side, kind):
+    center = {
+        "left": Point(0.1, 10), "right": Point(19.9, 10),
+        "top": Point(10, 0.1), "bottom": Point(10, 19.9),
+    }[side]
+    board = BoardState(components={}, board_outline=(Point(0, 0), Point(20, 20)))
+    if kind == "trace":
+        dx, dy = (0, 2) if side in ("left", "right") else (2, 0)
+        board.traces = [TraceSegment(
+            start=Point(center.x - dx, center.y - dy),
+            end=Point(center.x + dx, center.y + dy),
+            layer=Layer.FRONT, net="RESET", width_mm=0.8,
+        )]
+        radius = 0.4
+    else:
+        board.vias = [Via(pos=center, net="RESET", size_mm=1.0)]
+        radius = 0.5
+    _repair_parent_outline(
+        _state(board, connector_sides={side}), pad_edge_clearance_mm=0.2,
+    )
+    tl, br = board.board_outline
+    clearance = {
+        "left": center.x - radius - tl.x,
+        "right": br.x - center.x - radius,
+        "top": center.y - radius - tl.y,
+        "bottom": br.y - center.y - radius,
+    }[side]
+    assert clearance + 1e-9 >= 0.2
+
+
 def test_manual_outline_is_authoritative_no_grow_and_loud_validation():
     """Manual mode: the user's outline must never be silently grown.
 
@@ -226,6 +304,53 @@ def test_manual_outline_is_authoritative_no_grow_and_loud_validation():
     assert "authoritative" in result["reason"]
     assert bs.board_outline == (Point(0.0, 0.0), Point(10.0, 10.0))
     assert _validate_parent_geometry(state)["accepted"] is False
+
+
+@pytest.mark.parametrize("authority", ["manual", "standard"])
+def test_compacted_castellated_leaf_cannot_grow_authoritative_parent(authority):
+    # The leaf's terminals have moved to the edges of its smaller local
+    # outline; an unrelated ordinary component now extends beyond the parent.
+    left = _comp("E1", 0.0, 5.0, 1.0, 1.0, [_pad("E1", 0.0, 5.0)])
+    right = _comp("E2", 8.0, 5.0, 1.0, 1.0, [_pad("E2", 8.0, 5.0)])
+    bs = BoardState(
+        components={"E1": left, "E2": right, "U1": _comp("U1", 12.0, 5.0, 4.0, 4.0)},
+        board_outline=(Point(0.0, 0.0), Point(10.0, 10.0)),
+    )
+    manual = {"shape": "rect", "min": {"x": 0.0, "y": 0.0},
+              "max": {"x": 10.0, "y": 10.0}}
+    state = _state(bs, manual_outline=manual if authority == "manual" else None)
+    state.outline_authoritative = authority == "standard"
+    state.fabricated_edge_refs = frozenset({"E1", "E2"})
+    # Simulate the leaf's changed/compacted geometry rather than a stale seed.
+    right.pos = Point(6.0, 5.0)
+    right.body_center = Point(6.0, 5.0)
+    right.pads[0].pos = Point(6.0, 5.0)
+
+    def outline_bytes():
+        tl, br = bs.board_outline
+        return struct.pack("!4d", tl.x, tl.y, br.x, br.y)
+
+    before = outline_bytes()
+    result = _repair_parent_outline(state, margin_mm=2.0)
+    assert not result["repaired"]
+    assert outline_bytes() == before
+    validation = _validate_parent_geometry(state)
+    assert not validation["accepted"]
+    assert {item["ref"] for item in validation["outside_components"]} == {"U1"}
+    assert outline_bytes() == before
+
+
+def test_advisory_requested_shape_does_not_make_outline_authoritative():
+    bs = BoardState(
+        components={"U1": _comp("U1", 12.0, 5.0, 4.0, 4.0)},
+        board_outline=(Point(0.0, 0.0), Point(10.0, 10.0)),
+    )
+    state = _state(bs)
+    state.requested_shape = {"shape": "rect", "width_mm": 10.0, "height_mm": 10.0}
+    state.outline_authoritative = False
+    assert _repair_parent_outline(state, margin_mm=2.0)["repaired"]
+    assert bs.board_outline[1].x > 10.0
+    assert _validate_parent_geometry(state)["accepted"]
 
 
 def test_manual_circle_outline_flags_geometry_in_aabb_corner():

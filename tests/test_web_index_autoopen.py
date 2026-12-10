@@ -14,6 +14,8 @@ the fresh app, and yields that module for the test to poke.
 """
 from __future__ import annotations
 
+from account_fixtures import seed_project
+
 import importlib
 import shutil
 import sys
@@ -35,6 +37,24 @@ STATE_FIXTURE = Path(__file__).parent / "fixtures" / "bmp280_reader_state.json"
 @pytest.fixture
 def anyio_backend():
     return "asyncio"
+
+
+async def test_signup_client_ip_uses_only_trusted_proxy_processing():
+    from starlette.requests import Request
+    from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
+    from kicraft.server import web
+
+    seen = []
+
+    async def app(scope, receive, send):
+        seen.append(web._client_ip(Request(scope)))
+
+    middleware = ProxyHeadersMiddleware(app, trusted_hosts="127.0.0.1")
+    for peer in ("203.0.113.5", "127.0.0.1"):
+        scope = {"type": "http", "client": (peer, 1234), "scheme": "http",
+                 "headers": [(b"x-forwarded-for", b"198.51.100.7")]}
+        await middleware(scope, None, None)
+    assert seen == ["203.0.113.5", "198.51.100.7"]
 
 
 @pytest.fixture
@@ -60,16 +80,51 @@ async def harness(tmp_path):
             web._LIVE_RUNS.clear()
 
 
-def _persisted_project(store, user_id: int, brief: str, stem: str) -> int:
+async def test_signup_rechecks_invite_before_creating_account(harness, monkeypatch):
+    u, _web, store, _acct = harness
+    store.create_invite_code("ONEUSE", "pro", duration_days=30, max_uses=1)
+    original_check = store.check_invite_code
+
+    def check_then_concurrent_signup(code):
+        grant = original_check(code)
+        store.create_user("winner@example.com", "password", invite_code=code)
+        return grant
+
+    monkeypatch.setattr(store, "check_invite_code", check_then_concurrent_signup)
+    await u.open("/signup")
+    u.find("Email").type("loser@example.com")
+    u.find("Password").type("password")
+    u.find("Invite code").type("ONEUSE")
+    u.find("I agree to the Terms of Service and Privacy Policy").click()
+    u.find("Create account").click()
+    await u.should_see("Invalid or disabled invite code.")
+    assert store.get_user_by_email("loser@example.com") is None
+    assert store.get_user_by_email("winner@example.com").tier == "pro"
+
+
+async def test_login_throttle_keeps_generic_error(harness):
+    u, _web, store, _acct = harness
+    for _ in range(5):
+        assert store.authenticate(EMAIL, "incorrect", client_ip="203.0.113.5") is None
+    await u.open("/login")
+    u.find("Email").type(EMAIL)
+    u.find("Password").type(PASSWORD).trigger("keydown.enter")
+    await u.should_see("Wrong email or password.")
+    await u.should_not_see("design a PCB from a sentence")
+
+
+def _persisted_project(store, user_id: int, brief: str, stem: str, *, auto_default_questions=True) -> int:
     """Lay a finished project on disk the way build-in-place does (brief +
-    .kicraft/state.json) and record its row, so open/clone flows run against the
-    real artifact layout."""
-    pid = store.create_project(user_id, brief)
+    .kicraft/state.json + the fab package) and record its row, so open/clone flows
+    run against the real artifact layout."""
+    pid = seed_project(store, user_id, brief, auto_default_questions=auto_default_questions)
     base = store.projects_dir / str(user_id) / str(pid)
     (base / ".kicraft").mkdir(parents=True)
     (base / "brief.txt").write_text(brief, encoding="utf-8")
     shutil.copy2(STATE_FIXTURE, base / ".kicraft" / "state.json")
-    store.finish_project(pid, "ok", stem=stem, dir_path=str(base))
+    (base / "kicraft_project.zip").write_bytes(b"package")
+    store.finish_project(pid, "ok", stem=stem, dir_path=str(base),
+                         zip_path=str(base / "kicraft_project.zip"))
     return pid
 
 
@@ -84,7 +139,7 @@ async def _login(u):
 
 async def test_returning_to_index_attaches_to_live_run(harness):
     u, web, store, acct = harness
-    pid = store.create_project(acct.id, "usb battery bank")
+    pid = seed_project(store, acct.id, "usb battery bank")
     live = web._fresh_run_state()
     live.update(running=True, user_id=acct.id, project_id=pid,
                 brief="usb battery bank")
@@ -92,11 +147,27 @@ async def test_returning_to_index_attaches_to_live_run(harness):
 
     await _login(u)  # lands on "/" -- the return to the workspace
     await u.should_see("usb battery bank")  # attached to the run, not blank
-    # The live status line, not a blank composer. (An earlier revision
-    # asserted "Open", which only ever matched placeholder text of the
-    # since-removed stage-edit panel -- the project list lives on /projects.)
-    await u.should_see("live progress is in")
+    # The live summary (above the stage tabs) says what is happening; the project
+    # list lives on /projects, so this is the workspace's own status surface.
+    await u.should_see("Running")
 
+
+async def test_attached_workspace_streams_a_new_attempt_without_reload(harness):
+    u, web, store, acct = harness
+    pid = seed_project(store, acct.id, "resume stream")
+    live = web._fresh_run_state()
+    live.update(running=True, user_id=acct.id, project_id=pid, brief="resume stream")
+    web._LIVE_RUNS[pid] = live
+    web._start_attempt(live, mode="design")
+    web._record_progress_event(live, {"kind": "stage_start", "stage": "intent"})
+    for _ in range(10):
+        web._record_progress_event(live, {"kind": "reasoning_delta", "text": "old "})
+
+    await _login(u)
+    await u.should_see("Intent started")
+    web._start_attempt(live, mode="continue")
+    web._record_progress_event(live, {"kind": "stage_start", "stage": "architecture"})
+    await u.should_see("Architecture started")
 
 async def test_blank_composer_when_nothing_needs_attention(harness):
     # The project list moved to /projects, so a fresh user lands on the blank
@@ -104,6 +175,14 @@ async def test_blank_composer_when_nothing_needs_attention(harness):
     u, web, store, acct = harness
     await _login(u)
     await u.should_see("Welcome to KiCraft")
+
+
+async def test_new_design_clears_previous_brief(harness):
+    u, _web, _store, _acct = harness
+    await _login(u)
+    u.find("Describe your board").type("A connector board")
+    u.find("New design").click()
+    assert next(iter(u.find("Describe your board").elements)).value == ""
 
 
 async def test_router_selector_is_absent_from_new_run(harness, monkeypatch):
@@ -146,11 +225,14 @@ async def test_cloned_project_opens_with_bom(harness):
     u, web, store, acct = harness
 
     owner = store.create_user("owner@example.com", "ownerpw12345")
-    src_id = _persisted_project(store, owner.id, "bmp280 reader", "BMP280_READER")
+    owner = store.consume_verification_token(store.create_verification_token(owner.id))
+    src_id = _persisted_project(store, owner.id, "bmp280 reader", "BMP280_READER",
+                                auto_default_questions=False)
 
     pid, err = web._clone_project(store.get_project(src_id), acct,
                                   make_private=False)
     assert err is None and pid is not None
+    assert store.get_project(pid).auto_default_questions is False
 
     await _login(u)  # the post-clone ui.navigate.to("/")
     await u.should_see("BMP280_READER")  # auto-opened the clone
@@ -169,13 +251,75 @@ async def test_clone_deep_link_outranks_parked_default(harness):
     store.update_project_status(parked, "awaiting_input")
 
     owner = store.create_user("owner2@example.com", "ownerpw12345")
+    owner = store.consume_verification_token(store.create_verification_token(owner.id))
     src = _persisted_project(store, owner.id, "bmp280 reader", "BMP280_READER")
     pid, err = web._clone_project(store.get_project(src), store.get_user(acct.id),
                                   make_private=False)
     assert err is None
 
     await _login(u)  # plain "/": the parked design wins the default pick
-    await u.should_see("waiting for your answer below")
+    await u.should_see("Waiting for your answer")
 
     await u.open(f"/?project={pid}")  # what do_clone navigates to
-    await u.should_see("Done. Your KiCad project is ready.")
+    await u.should_not_see("Waiting for your answer")
+    await u.should_see(store.get_project(pid).brief)
+
+
+async def test_interactive_policy_reopens_and_requires_every_blocker(harness, monkeypatch):
+    from nicegui import ui
+    from nicegui.testing.user_interaction import UserInteraction
+    from kicraft.server.stage_state_io import attach_questions
+
+    u, web, store, acct = harness
+    calls = []
+
+    def scenario(ws, brief, stages, **kwargs):
+        calls.append(kwargs.get("answers"))
+        questions = [
+            {"stage": "intent", "text": "Which connector?", "blocking": True,
+             "options": ["USB-C", "Terminal block"]},
+            {"stage": "intent", "text": "Which mounting style?", "blocking": True,
+             "options": ["Mounting holes", "No mounting holes"]},
+        ] if len(calls) == 1 else [
+            {"stage": "intent", "text": "What enclosure clearance?", "blocking": True,
+             "options": ["Measure the enclosure", "Use supplied dimensions"]},
+        ]
+        if kwargs["auto_default_questions"]:
+            return {"status": "failed"}
+        attach_questions(Path(ws) / ".kicraft" / "state.json", "intent", questions)
+        kwargs["progress"]({"kind": "question", "stage": "intent", "questions": questions})
+        return {"status": "awaiting_input", "last_stage": "intent", "questions": questions}
+
+    monkeypatch.setattr(web, "run_session", scenario)
+    await _login(u)
+    checkbox = next(iter(u.find("Auto default questions?").elements))
+    assert checkbox.value is True
+    u.find("Auto default questions?").click()
+    u.find("Describe your board").type("A connector board")
+    u.find("Design").click()
+    await u.should_see("Which mounting style?")
+    project = store.list_projects(acct.id)[0]
+    assert project.auto_default_questions is False
+    web._LIVE_RUNS.pop(project.id, None)
+    await u.open(f"/?project={project.id}")
+    await u.should_see("Which connector?")
+    fields = sorted(
+        (e for e in u.find(ui.input).elements if e._props.get("placeholder") == "Type your answer…"),
+        key=lambda e: e.id,
+    )
+    assert [e.value for e in fields] == ["", ""]
+    UserInteraction(u, {fields[0]}, None).type("A custom locking connector")
+    u.find("Submit & continue").click()
+    await u.should_see("Answer each required question before continuing.")
+    assert calls == [None]
+    u.find("Mounting holes (Recommended default)").click()
+    u.find("Submit & continue").click()
+    await u.should_see("What enclosure clearance?")
+    assert calls[-1] == [
+        {"text": "Which connector?", "answer": "A custom locking connector"},
+        {"text": "Which mounting style?", "answer": "Mounting holes"},
+    ]
+    u.find("New design").click()
+    await u.should_see("Auto default questions?")
+    assert next(iter(u.find("Auto default questions?").elements)).value is True
+    assert store.get_project(project.id).auto_default_questions is False

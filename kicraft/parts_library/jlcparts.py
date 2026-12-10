@@ -13,6 +13,7 @@ fall through to their network paths.
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -73,11 +74,22 @@ _KW_QUALIFIER_RE = re.compile(
     r"^(\d+(\.\d+)?V|X[57]R|C0G|NP0|Y5V|±?\d+(\.\d+)?%)$", re.IGNORECASE
 )
 
+# The stock TL3342 KiCad land pattern has one reviewed orderable mate.  RESET
+# and BOOT are functional labels, not catalog search terms; use the physical
+# pattern's manufacturer order code when a legacy/generic BOM omitted it.
+_REVIEWED_FOOTPRINT_KEYWORDS = {
+    "sw_spst_tl3342": "TL3342F260QG",
+}
+
+
 
 def is_unsourceable_hardware(footprint: str) -> bool:
-    """True for board features with no orderable part behind them (test
-    points, mounting holes, net ties, fiducials, solder jumpers)."""
+    """True for reviewed bare-board features with no orderable part."""
     fp = footprint or ""
+    if fp == "capacitive-touch-pad:TouchPad_12mm_Front_NoUnderlay":
+        return True
+    if fp == "prototyping-area:PrototypingPad_1.5mm_Drill0.8mm":
+        return True
     lib, _, leaf = fp.partition(":")
     return bool(_UNSOURCEABLE_FP_RE.match(leaf or lib)
                 or _UNSOURCEABLE_FP_RE.match(lib))
@@ -86,17 +98,20 @@ def is_unsourceable_hardware(footprint: str) -> bool:
 def bom_keyword(value: str, footprint: str) -> str | None:
     """The catalog search term for a generic (no-MPN, no-C#) BOM part.
 
-    Generic passives search as ``<value> <size>`` ("1k 0603"). KiCad-ism
-    values like "PinHeader_1x02" match NOTHING in the catalog — J2-class parts
-    previously fell through pricing silently, ending up with no part number,
-    no cost and no vendor link anywhere — so known footprint families are
-    normalized to terms the catalog actually answers ("pin header 2.54mm
-    1x2P"), µ/Ω spellings become the dump's ASCII (u / bare suffix), and
-    mojibake from the pre-`d8fc7b3` SSE decode bug ("1ÂµF") is repaired.
+    Generic passives search as ``<value> <size>`` ("1k 0603"). Known
+    footprint families normalize to catalog terms or, where a reviewed land
+    pattern has one exact orderable mate, its MPN. KiCad-ism values like
+    "PinHeader_1x02" match NOTHING in the catalog — J2-class parts previously
+    fell through pricing silently, ending up with no part number, no cost and
+    no vendor link anywhere. µ/Ω spellings become the dump's ASCII (u / bare
+    suffix), and mojibake from the pre-`d8fc7b3` SSE decode bug ("1ÂµF") is
+    repaired.
     Returns None when the part has nothing searchable; callers should treat
     that as unsourceable rather than skipping it quietly.
     """
     fp_leaf = (footprint or "").split(":", 1)[-1]
+    if keyword := _REVIEWED_FOOTPRINT_KEYWORDS.get(fp_leaf.casefold()):
+        return keyword
     m = _FP_PIN_HEADER_RE.search(fp_leaf)
     if m:
         rows, cols, pitch = int(m.group(1)), int(m.group(2)), m.group(3)
@@ -151,6 +166,29 @@ def chip_value_matches(value_token: str, cand: dict) -> bool:
     tok = (value_token or "").strip()
     if not tok:
         return True
+    if tok.casefold() in ("0r", "0", "0ohm", "0ω"):
+        # MPNs embed "0R" in both jumper and nonzero resistance codes.
+        # Only a standalone zero with an explicit ohm unit in the catalog
+        # description establishes the value; stock is not a current rating.
+        desc = str(cand.get("description") or "")
+        return bool(re.search(
+            r"(?<![\d.])0(?:\.0+)?\s*(?:Ω|ohms?\b|R(?![a-z\d]))",
+            desc, re.IGNORECASE,
+        ))
+    # A manufacturer's ordering code is not the physical resistance. For
+    # example, 22R occurs inside RC0603FR-0722RL but its description correctly
+    # says 22Ω. Prefer an explicit unit-bearing catalog value over that substring.
+    requested = re.fullmatch(r"(\d+(?:\.\d+)?)([rRkKmM]?)(?:Ω|ohms?)?", tok)
+    if requested:
+        scale = {"": 1.0, "r": 1.0, "R": 1.0, "k": 1e3, "K": 1e3,
+                 "m": 1e-3, "M": 1e6}
+        wanted = float(requested[1]) * scale[requested[2]]
+        values = re.findall(
+            r"(?<![\w.])(\d+(?:\.\d+)?)([kKmM]?)\s*(?:Ω|ohms?\b|R\b)",
+            str(cand.get("description") or ""), re.IGNORECASE,
+        )
+        if values:
+            return any(float(value) * scale[prefix] == wanted for value, prefix in values)
     hay = " ".join(str(cand.get(k) or "")
                    for k in ("model", "brand", "description", "package"))
     if tok.lower() not in hay.lower():
@@ -200,19 +238,35 @@ def _candidate(row: sqlite3.Row) -> dict:
         "joints": row["joints"],
         "type": "Basic" if row["library_type"] == "base" else "Extended",
         "price": price_at(ladder, 1),
-        "description": desc[:120] or None,
+        "description": desc[:200] or None,
     }
 
 
-def search(query: str, limit: int = 10) -> list[dict]:
-    """Offline candidate search: exact MPN, then MPN substring, then all
-    query terms ANDed over mfr+description+manufacturer+package. Rows are
-    ordered in-stock-first so callers' exact-match/stock ranking works."""
+def search(query: str, limit: int = 10, *, strict: bool = False) -> list[dict]:
+    """Search the offline catalog, ordered in-stock-first.
+
+    Strict searches require every original query word in the full catalog
+    fields and never widen an MPN prefix. Use them when a returned query
+    match is evidence for a part's identity or function.
+    """
     q = (query or "").strip()
     if not q or not available():
         return []
     order = "ORDER BY stock DESC, library_type ASC LIMIT ?"
     sel = f"SELECT {_CANDIDATE_COLS} FROM jlc_components"
+    if strict:
+        terms = q.split()
+        hay = (
+            "(COALESCE(mfr, '') || ' ' || COALESCE(description, '') || ' ' "
+            "|| COALESCE(manufacturer, '') || ' ' || COALESCE(package, ''))"
+        )
+        cond = " AND ".join(f"instr(lower({hay}), lower(?)) > 0" for _ in terms)
+        con = _connect()
+        try:
+            rows = con.execute(f"{sel} WHERE {cond} {order}", [*terms, limit]).fetchall()
+        finally:
+            con.close()
+        return [_candidate(r) for r in rows]
     con = _connect()
     try:
         rows = con.execute(f"{sel} WHERE mfr = ? COLLATE NOCASE {order}",
@@ -243,7 +297,11 @@ def search(query: str, limit: int = 10) -> list[dict]:
                                (f"%{q}%", limit)).fetchall()
         if not rows:
             terms = [t for t in re.split(r"\s+", q) if len(t) >= 2]
-            if len(terms) > 1:
+            # A one-word query is a legitimate catalog question ("inductor", "varistor"): the
+            # description carries the category even when no MPN does. Without this the class
+            # searches ran to their MPN paths and returned nothing, so a part the catalog holds
+            # thousands of looked unavailable (live 2026-09-25, part research for a demanded class).
+            if terms and (len(terms) > 1 or len(terms[0]) >= 3):
                 hay = "(mfr || ' ' || description || ' ' || manufacturer || ' ' || package)"
                 cond = " AND ".join([f"{hay} LIKE ?"] * len(terms))
                 rows = con.execute(f"{sel} WHERE {cond} {order}",
@@ -277,6 +335,48 @@ def lookup(lcsc_id: str | int) -> dict | None:
     cand = _candidate(row)
     cand["ladder"] = parse_ladder(row["price"])
     return cand
+
+
+def parameters(lcsc_id: str | int) -> dict | None:
+    """One part's own parametric table, exactly as its catalog row publishes it.
+
+    The dump carries LCSC's parametric fields per part (``attributes``, a JSON object keyed by
+    the parameter's own name -- ``"Voltage - DC Reverse(Vr)"``: ``"40V"``). Nothing else in the
+    pipeline reads them: sourcing needs stock and price, and the ratings a reviewed record may
+    claim were, until now, read by hand from a datasheet. A part the pipeline researches for
+    itself has no hand reading, so the catalog's own numbers are where its ratings can honestly
+    come from -- quoted, never invented.
+
+    Returns ``{"attributes": {...}, "datasheet": <url|None>}``. ``None`` when the part is absent,
+    the id is not an LCSC id, or the installed dump predates the parameter columns (an older
+    dump simply has no ratings to read, which the caller records as unverified)."""
+    if not available():
+        return None
+    try:
+        num = int(str(lcsc_id).strip().upper().lstrip("C"))
+    except (ValueError, TypeError):
+        return None
+    con = _connect()
+    try:
+        row = con.execute(
+            "SELECT attributes, datasheet FROM jlc_components WHERE lcsc = ?", (num,)
+        ).fetchone()
+    except sqlite3.OperationalError:
+        return None
+    finally:
+        con.close()
+    if row is None:
+        return None
+    try:
+        attributes = json.loads(row["attributes"] or "{}")
+    except (TypeError, ValueError):
+        attributes = {}
+    if not isinstance(attributes, dict):
+        attributes = {}
+    return {
+        "attributes": {str(key): value for key, value in attributes.items()},
+        "datasheet": row["datasheet"] or None,
+    }
 
 
 def lcsc_exists(lcsc: str) -> bool:
@@ -486,6 +586,20 @@ def prune(db_file: Path, min_stock: int, progress=lambda msg: None) -> int:
     return removed
 
 
+def _installed_rows(dest: Path) -> int | None:
+    """Row count of the catalog currently installed at *dest*, or None."""
+    if not dest.is_file() or dest.stat().st_size == 0:
+        return None
+    try:
+        con = sqlite3.connect(f"file:{dest}?mode=ro", uri=True)
+        try:
+            return con.execute("SELECT COUNT(*) FROM jlc_components").fetchone()[0]
+        finally:
+            con.close()
+    except sqlite3.Error:
+        return None
+
+
 def update(dest: Path | None = None, base_url: str = DATA_URL,
            min_stock: int = 5, progress=lambda msg: None) -> dict:
     """Download the jlcparts dump, extract, prune, index, atomically install.
@@ -496,6 +610,7 @@ def update(dest: Path | None = None, base_url: str = DATA_URL,
     """
     dest = dest or db_path()
     dest.parent.mkdir(parents=True, exist_ok=True)
+    installed_before = _installed_rows(dest)
     tmp = dest.parent / "update.tmp"
     tmp.mkdir(exist_ok=True)
     try:
@@ -543,6 +658,23 @@ def update(dest: Path | None = None, base_url: str = DATA_URL,
             con.close()
 
         size = db_file.stat().st_size
+        # Upstream's dump is a split zip; when the volume parts are absent the last one alone
+        # still extracts into a valid-looking sqlite file holding a fraction of the catalog
+        # (every curated part then reads as "not in the offline catalog", and the §9.26 sourcing
+        # gate refuses broad classes). Never replace a working catalog with a small remnant of
+        # one: the previous catalog stays installed and the operator is told how to accept it.
+        if (
+            installed_before is not None
+            and rows < installed_before // 2
+            and os.environ.get("KICRAFT_JLCPARTS_ALLOW_SHRINK", "") != "1"
+        ):
+            raise RuntimeError(
+                f"refusing to install a catalog with {rows:,} components over the installed "
+                f"{installed_before:,}: the dump looks truncated (upstream's split volumes are "
+                "missing, so only its last part was downloaded). The installed catalog is "
+                "untouched; re-run with KICRAFT_JLCPARTS_ALLOW_SHRINK=1 to accept a smaller "
+                "catalog on purpose."
+            )
         os.replace(db_file, dest)
         progress(f"installed {dest} ({size / 1e9:.2f} GB, {rows:,} parts)")
         return {"db": str(dest), "rows": rows, "pruned": removed, "bytes": size}

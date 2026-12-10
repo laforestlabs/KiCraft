@@ -49,10 +49,12 @@ from .subcircuit_instances import (
     transform_subcircuit_instance,
 )
 from .types import (
+    AntennaEdgeIntent,
     BoardState,
     Component,
     HierarchyLevelState,
     InterfaceAnchor,
+    Layer,
     Net,
     Point,
     SilkscreenElement,
@@ -214,6 +216,9 @@ class LeafBlockerSet:
     # nesting allowance in ``can_overlap_sparse``; see
     # docs/plans/shaped-compose-leaf-nesting.md.
     interior_free_rects: tuple[tuple[Point, Point], ...] = ()
+    # Native geometry excludes reserved label lanes present in component_rects.
+    component_edge_rects: dict[str, tuple[Point, Point]] = field(default_factory=dict)
+    component_pad_rects: dict[str, tuple[Point, Point]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -232,6 +237,9 @@ class AttachmentConstraint:
     # (the barrel tip), which the outline's anchor-slack sanity clamp must trust
     # rather than reject as a transform bug. See ``connector_pad_edge_anchors``.
     barrel_overhang: bool = False
+    anchor_kind: Literal["body", "antenna"] = "body"
+    antenna_intent: AntennaEdgeIntent | None = None
+    edge_pad_clearance_mm: float = 0.0
 
 
 @dataclass(slots=True)
@@ -339,6 +347,16 @@ def derive_attachment_constraints(
                 value,
             )
             continue
+        antenna_intent: AntennaEdgeIntent | None = None
+        if source == "child_artifact" and child_idx is not None:
+            antenna_intent = next(
+                (
+                    intent
+                    for intent in loaded_artifacts[child_idx].layout.antenna_edge_intents
+                    if intent.owner_ref == ref
+                ),
+                None,
+            )
 
         is_hole = ref.startswith("H") or ("hole" in getattr(comp, "kind", "").lower())
         is_conn = ref.startswith("J") or ("connector" in getattr(comp, "kind", "").lower())
@@ -404,11 +422,40 @@ def derive_attachment_constraints(
                 child_index=child_idx,
                 strict=target in ("edge", "corner"),
                 barrel_overhang=barrel_overhang,
+                anchor_kind="antenna" if antenna_intent is not None else "body",
+                antenna_intent=antenna_intent,
+                edge_pad_clearance_mm=(
+                    max(0.0, float(cfg.get("connector_edge_pad_clearance_mm", 0.2)))
+                    if is_conn and target == "edge" else 0.0
+                ),
             )
         )
         constraint = constraints[-1]
         if constraint.source == "child_artifact" and constraint.child_index is not None:
             child_constraints.setdefault(int(constraint.child_index), []).append(constraint)
+
+    explicitly_constrained_refs = set(component_zones)
+    for child_index, artifact in enumerate(loaded_artifacts):
+        for intent in artifact.layout.antenna_edge_intents:
+            if (
+                intent.owner_ref in explicitly_constrained_refs
+                or intent.owner_ref not in artifact.layout.components
+            ):
+                continue
+            constraint = AttachmentConstraint(
+                ref=intent.owner_ref,
+                target="edge",
+                value=intent.target_edge,
+                inward_keep_in_mm=max(0.0, float(intent.inset_mm)),
+                outward_overhang_mm=max(0.0, -float(intent.inset_mm)),
+                source="child_artifact",
+                child_index=child_index,
+                strict=True,
+                anchor_kind="antenna",
+                antenna_intent=intent,
+            )
+            constraints.append(constraint)
+            child_constraints.setdefault(child_index, []).append(constraint)
 
     child_specs: dict[int, PlacementSpec] = {}
     for child_index, grouped_constraints in child_constraints.items():
@@ -427,6 +474,7 @@ def derive_attachment_constraints(
         )
         expand_rotation_candidates(spec)
         _filter_rotations_for_connector_opening(spec, logger)
+        _filter_rotations_for_antenna(spec, logger)
         child_specs[child_index] = spec
 
     return DerivedAttachmentConstraints(
@@ -628,6 +676,78 @@ def _filter_rotations_for_connector_opening(
             len(spec.rotation_candidates),
         )
 
+def _filter_rotations_for_antenna(
+    spec: PlacementSpec,
+    logger: logging.Logger,
+) -> None:
+    """Keep only leaf rotations preserving antenna direction and extremity."""
+    constraints = [
+        constraint
+        for constraint in spec.constraints
+        if constraint.target == "edge"
+        and constraint.anchor_kind == "antenna"
+        and constraint.antenna_intent is not None
+    ]
+    if not constraints:
+        return
+    vectors = {
+        "left": Point(-1.0, 0.0),
+        "right": Point(1.0, 0.0),
+        "top": Point(0.0, -1.0),
+        "bottom": Point(0.0, 1.0),
+    }
+    kept: list[float] = []
+    for rotation in spec.rotation_candidates:
+        model = spec.models.get(rotation)
+        if model is None:
+            continue
+        valid = True
+        for constraint in constraints:
+            component = model.transformed.transformed_components.get(constraint.ref)
+            if component is None:
+                valid = False
+                break
+            intent = constraint.antenna_intent
+            direction = vectors[intent.local_direction]
+            anchor_point = intent.local_anchor_midpoint
+            if component.layer == Layer.BACK:
+                direction = Point(-direction.x, direction.y)
+                anchor_point = Point(-anchor_point.x, anchor_point.y)
+            actual = geometry.rotate_vector(direction, component.rotation)
+            expected = vectors[constraint.value]
+            if abs(actual.x - expected.x) > 1e-6 or abs(actual.y - expected.y) > 1e-6:
+                valid = False
+                break
+            offset = geometry.rotate_vector(anchor_point, component.rotation)
+            anchor = Point(component.pos.x + offset.x, component.pos.y + offset.y)
+            for other_ref, other in model.transformed.transformed_components.items():
+                if other_ref == constraint.ref:
+                    continue
+                other_min, other_max = other.physical_bbox()
+                if (
+                    (constraint.value == "left" and other_min.x < anchor.x - 0.1)
+                    or (constraint.value == "right" and other_max.x > anchor.x + 0.1)
+                    or (constraint.value == "top" and other_min.y < anchor.y - 0.1)
+                    or (constraint.value == "bottom" and other_max.y > anchor.y + 0.1)
+                ):
+                    valid = False
+                    break
+            if not valid:
+                break
+        if valid:
+            kept.append(rotation)
+    if not kept:
+        refs = ",".join(sorted(constraint.ref for constraint in constraints))
+        raise ValueError(f"antenna_edge_orientation_conflict:{refs}")
+    spec.rotation_candidates = kept
+    spec.all_rotation_candidates = kept
+    logger.info(
+        "Leaf %s: antenna edge contract kept rotations %s",
+        spec.instance_path,
+        kept,
+    )
+
+
 
 def _constraint_sides(constraint: AttachmentConstraint) -> list[str]:
     if constraint.target == "edge":
@@ -689,6 +809,12 @@ def _compute_local_anchor_offset(
     rotation_deg: float = 0.0,
 ) -> Point:
     component = transformed.transformed_components[constraint.ref]
+    if constraint.anchor_kind == "antenna" and constraint.antenna_intent is not None:
+        point = constraint.antenna_intent.local_anchor_midpoint
+        if component.layer == Layer.BACK:
+            point = Point(-point.x, point.y)
+        offset = geometry.rotate_vector(point, component.rotation)
+        return Point(component.pos.x + offset.x, component.pos.y + offset.y)
     bbox_min, bbox_max = _constraint_local_rect(
         transformed,
         constraint.ref,
@@ -744,6 +870,25 @@ def _compute_local_anchor_offset(
             anchor.y = edge_marker.y if edge_marker is not None else bbox_min.y
         elif side == "bottom":
             anchor.y = edge_marker.y if edge_marker is not None else bbox_max.y
+
+    # A mouth can have hold-down pads as far out as the housing (JST SH).
+    # Align the bank on an attainable board cut, not an ideal overhang that
+    # the final copper-containment pass would push outward for every member.
+    if (blocker_set is not None and edge_marker is None
+            and constraint.edge_pad_clearance_mm > 0 and constraint.ref in blocker_set.component_pad_rects):
+        lo, hi = _transform_rect(
+            blocker_set.component_pad_rects[constraint.ref], Point(0.0, 0.0), rotation_deg,
+        )
+        offset = (constraint.edge_pad_clearance_mm + constraint.outward_overhang_mm
+                  - constraint.inward_keep_in_mm)
+        if constraint.value == "left":
+            anchor.x = min(anchor.x, lo.x - offset)
+        elif constraint.value == "right":
+            anchor.x = max(anchor.x, hi.x + offset)
+        elif constraint.value == "top":
+            anchor.y = min(anchor.y, lo.y - offset)
+        elif constraint.value == "bottom":
+            anchor.y = max(anchor.y, hi.y + offset)
 
     return anchor
 
@@ -912,6 +1057,11 @@ def build_parent_composition(
         vias=merged_vias,
         silkscreen=merged_silkscreen,
         board_outline=outline,
+        antenna_edge_intents=[
+            copy.deepcopy(intent)
+            for child in composed_children
+            for intent in child.transformed.layout.antenna_edge_intents
+        ],
     )
 
     score = _score_parent_composition(
@@ -1639,7 +1789,7 @@ def _constraint_local_rect(
     rotation_deg: float,
 ) -> tuple[Point, Point]:
     if blocker_set is not None:
-        rect = blocker_set.component_rects.get(ref)
+        rect = blocker_set.component_edge_rects.get(ref) or blocker_set.component_rects.get(ref)
         if rect is not None:
             return _transform_rect(rect, Point(0.0, 0.0), rotation_deg)
     return _component_local_bbox(transformed.transformed_components[ref])
@@ -1891,6 +2041,7 @@ def _extract_blockers_from_pcb(
         pcbnew.B_Cu: back_tht_pads,
     }
     component_rects: dict[str, tuple[Point, Point]] = {}
+    component_pad_rects: dict[str, tuple[Point, Point]] = {}
     component_sides: dict[str, str] = {}
     edge_reference_points: dict[str, Point] = {}
     connector_pad_edge_anchors: dict[str, Point] = {}
@@ -2026,6 +2177,8 @@ def _extract_blockers_from_pcb(
         # barrel_overhang False, the clamp rejected the marker anchor, and the
         # outline grew out to the barrel tip -- burying the mouth on-board).
         if ref.startswith("J") and pad_lo is not None:
+            assert pad_hi is not None
+            component_pad_rects[ref] = (pad_lo, pad_hi)
             barrel_anchor = _connector_barrel_edge_anchor(
                 court_min, court_max, pad_lo, pad_hi, edge_marker=edge_marker
             )
@@ -2059,6 +2212,20 @@ def _extract_blockers_from_pcb(
         rects: tuple[tuple[Point, Point], ...],
     ) -> tuple[tuple[Point, Point], ...]:
         return tuple(_rebase_rect(rect) for rect in rects)
+    # Layout component envelopes include any compiler-owned silk lane.  The
+    # native courtyard alone cannot represent that reserved, empty space.
+    local_edge_rects = {ref: _rebase_rect(rect) for ref, rect in component_rects.items()}
+    local_component_rects = dict(local_edge_rects)
+    for ref, component in artifact.layout.components.items():
+        if ref not in local_component_rects:
+            continue
+        lo, hi = local_component_rects[ref]
+        reserved_lo, reserved_hi = component.physical_bbox()
+        local_component_rects[ref] = (
+            Point(min(lo.x, reserved_lo.x), min(lo.y, reserved_lo.y)),
+            Point(max(hi.x, reserved_hi.x), max(hi.y, reserved_hi.y)),
+        )
+
 
     return LeafBlockerSet(
         front_pads=_rebase_rects(_coalesce_rects(front_pads)),
@@ -2070,9 +2237,9 @@ def _extract_blockers_from_pcb(
         back_traces=_coalesce_rects(back_traces),
         front_tht_pads=_rebase_rects(_coalesce_rects(front_tht_pads)),
         back_tht_pads=_rebase_rects(_coalesce_rects(back_tht_pads)),
-        component_rects={
-            ref: _rebase_rect(rect) for ref, rect in component_rects.items()
-        },
+        component_rects=local_component_rects,
+        component_edge_rects=local_edge_rects,
+        component_pad_rects={ref: _rebase_rect(rect) for ref, rect in component_pad_rects.items()},
         component_sides=dict(component_sides),
         edge_reference_points={
             ref: Point(point.x - shift_x, point.y - shift_y)

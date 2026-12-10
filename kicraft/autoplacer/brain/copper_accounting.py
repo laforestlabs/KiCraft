@@ -270,27 +270,27 @@ def _solve_translation(
     with a deterministic tie-break.  Returns (0.0, 0.0) when no child copper
     exists to constrain the translation.
     """
-    candidates: set[tuple[float, float]] = set()
+    candidate_votes: Counter[tuple[float, float]] = Counter()
 
     post_trace_index: dict[tuple[Any, ...], list[tuple[float, float, float, float, str, float]]] = {}
     for coords in post_traces:
         post_trace_index.setdefault(_trace_shape(coords), []).append(coords)
     for coords in expected_traces:
         for post_coords in post_trace_index.get(_trace_shape(coords), []):
-            candidates.add(
+            candidate_votes[
                 (round(post_coords[0] - coords[0], 6), round(post_coords[1] - coords[1], 6))
-            )
+            ] += 1
 
     post_via_index: dict[tuple[float, float], list[tuple[float, float, float, float]]] = {}
     for coords in post_vias:
         post_via_index.setdefault(_via_shape(coords), []).append(coords)
     for coords in expected_vias:
         for post_coords in post_via_index.get(_via_shape(coords), []):
-            candidates.add(
+            candidate_votes[
                 (round(post_coords[0] - coords[0], 6), round(post_coords[1] - coords[1], 6))
-            )
+            ] += 1
 
-    if not candidates:
+    if not candidate_votes:
         return (0.0, 0.0)
 
     post_trace_fps = Counter(
@@ -300,22 +300,52 @@ def _solve_translation(
         _fingerprint_via_coords(coords) for coords in post_vias
     )
 
+    # Votes only order the search: fingerprint rounding can make a less-voted
+    # translation the best match. No candidate is discarded on vote count.
+    groups = (
+        (
+            sorted(expected_traces, key=lambda c: len(post_trace_index.get(_trace_shape(c), []))),
+            post_trace_fps,
+            _fingerprint_trace_coords,
+        ),
+        (
+            sorted(expected_vias, key=lambda c: len(post_via_index.get(_via_shape(c), []))),
+            post_via_fps,
+            _fingerprint_via_coords,
+        ),
+    )
+    expected_count = len(expected_traces) + len(expected_vias)
     best: tuple[float, float] | None = None
     best_matches = -1
-    for tx, ty in candidates:
-        shifted_trace_fps = Counter(
-            _fingerprint_trace_coords(coords, shift=(tx, ty))
-            for coords in expected_traces
-        )
-        shifted_via_fps = Counter(
-            _fingerprint_via_coords(coords, shift=(tx, ty))
-            for coords in expected_vias
-        )
-        matches = sum((shifted_trace_fps & post_trace_fps).values())
-        matches += sum((shifted_via_fps & post_via_fps).values())
-        if matches > best_matches or (matches == best_matches and (tx, ty) < best):
+    for shift in sorted(candidate_votes, key=lambda c: (-candidate_votes[c], c)):
+        if best_matches == expected_count and best is not None and shift >= best:
+            continue
+        matches = 0
+        remaining = expected_count
+        cannot_win = False
+        for expected, post_fps, fingerprint in groups:
+            consumed: Counter = Counter()
+            for coords in expected:
+                fp = fingerprint(coords, shift=shift)
+                if consumed[fp] < post_fps[fp]:
+                    consumed[fp] += 1
+                    matches += 1
+                remaining -= 1
+                # Every unvisited item can add at most one match. Stop only
+                # when even that bound cannot improve the score or its tie.
+                upper_bound = matches + remaining
+                if upper_bound < best_matches or (
+                    upper_bound == best_matches and best is not None and shift >= best
+                ):
+                    cannot_win = True
+                    break
+            if cannot_win:
+                break
+        if not cannot_win and (
+            matches > best_matches or (matches == best_matches and shift < best)
+        ):
             best_matches = matches
-            best = (tx, ty)
+            best = shift
 
     return best if best is not None else (0.0, 0.0)
 
@@ -568,3 +598,125 @@ def verify_copper_preservation(
             ],
         },
     }
+
+
+def attach_signal_escape_ownership(
+    copper: dict[str, Any], *summaries: dict[str, Any]
+) -> dict[str, Any]:
+    """Rebind explicit stamping receipts to uniquely matching imported copper.
+
+    Matching is exact to KiCad's nanometre grid and includes net and geometry.
+    Ambiguous or missing matches never acquire an owner.
+    """
+    def point(p):
+        return (round(float(p[0]), 6), round(float(p[1]), 6))
+
+    def record_key(item):
+        if item["kind"] == "track":
+            ends = sorted((point(item["start_mm"]), point(item["end_mm"])))
+            return ("track", item["net"], item["layer"], *ends,
+                    round(float(item["width_mm"]), 6))
+        return ("via", item["net"], point(item["position_mm"]),
+                round(float(item["size_mm"]), 6), round(float(item["drill_mm"]), 6))
+
+    def object_key(item, kind):
+        if kind == "track":
+            ends = sorted((point((item.start.x, item.start.y)),
+                           point((item.end.x, item.end.y))))
+            layer = "F.Cu" if getattr(item.layer, "value", item.layer) in (0, "F.Cu", "front") else "B.Cu"
+            return (kind, item.net, layer, *ends, round(float(item.width_mm), 6))
+        return (kind, item.net, point((item.pos.x, item.pos.y)),
+                round(float(item.size_mm), 6), round(float(item.drill_mm), 6))
+
+    records: dict[tuple, list] = {}
+    objects: dict[tuple, list] = {}
+    for summary in summaries:
+        for branch in summary.get("owned_signal_escapes", []):
+            items = branch.get("items", [])
+            if branch.get("owner") != "compiler.signal_escape" or not items:
+                continue
+            branch_id = items[0]["uuid"]
+            for index, item in enumerate(items):
+                records.setdefault(record_key(item), []).append((branch, branch_id, index, item))
+    for kind, name in (("track", "traces"), ("via", "vias")):
+        for item in copper.get(name, []):
+            objects.setdefault(object_key(item, kind), []).append(item)
+    bound, unresolved = 0, []
+    for key, entries in records.items():
+        matches = objects.get(key, [])
+        if len(entries) != 1 or len(matches) != 1:
+            unresolved.extend(item["uuid"] for _, _, _, item in entries)
+            continue
+        branch, branch_id, index, record = entries[0]
+        matches[0].escape_ownership = {
+            "owner": "compiler.signal_escape", "branch_id": branch_id,
+            "source_uuid": record["uuid"], "ref": branch["ref"], "pad": branch["pad"],
+            "branch_item_count": str(len(branch["items"])),
+            "branch_item_index": str(index),
+        }
+        bound += 1
+    return {"bound": bound, "unresolved_source_uuids": unresolved}
+
+
+def signal_escape_geometry_receipt(copper: dict[str, Any]) -> dict:
+    """Serialize ownership already bound to native copper, without inferring it."""
+    return {
+        "traces": [
+            {"start_x": t.start.x, "start_y": t.start.y, "end_x": t.end.x,
+             "end_y": t.end.y, "width": t.width_mm, "net_name": t.net,
+             "layer": "F.Cu" if int(t.layer) == 0 else "B.Cu",
+             "escape_ownership": t.escape_ownership}
+            for t in copper.get("traces", []) if t.escape_ownership
+        ],
+        "vias": [
+            {"x": v.pos.x, "y": v.pos.y, "size": v.size_mm, "drill": v.drill_mm,
+             "net_name": v.net, "escape_ownership": v.escape_ownership}
+            for v in copper.get("vias", []) if v.escape_ownership
+        ],
+    }
+
+
+def attach_stamped_escape_ownership(copper: dict[str, Any], receipt: dict) -> dict:
+    """Carry parent-stamp ownership across native routed-copper re-import."""
+    def pt(x, y):
+        return (round(float(x), 6), round(float(y), 6))
+
+    def key(kind, net, layer, points, width, drill=None):
+        if kind == "track":
+            return (kind, net, layer, *sorted(points), round(float(width), 6))
+        return (kind, net, points[0], round(float(width), 6), round(float(drill), 6))
+
+    sources: dict[tuple, list] = {}
+    targets: dict[tuple, list] = {}
+    for kind, name in (("track", "traces"), ("via", "vias")):
+        for row in receipt.get(name, []):
+            owner = row.get("escape_ownership") or {}
+            if owner.get("owner") != "compiler.signal_escape":
+                continue
+            if kind == "track":
+                k = key(kind, row["net_name"], row["layer"],
+                        [pt(row["start_x"], row["start_y"]), pt(row["end_x"], row["end_y"])],
+                        row["width"])
+            else:
+                k = key(kind, row["net_name"], None, [pt(row["x"], row["y"])],
+                        row["size"], row["drill"])
+            sources.setdefault(k, []).append(owner)
+        for item in copper.get(name, []):
+            if kind == "track":
+                layer = "F.Cu" if int(item.layer) == 0 else "B.Cu"
+                k = key(kind, item.net, layer,
+                        [pt(item.start.x, item.start.y), pt(item.end.x, item.end.y)], item.width_mm)
+            else:
+                k = key(kind, item.net, None, [pt(item.pos.x, item.pos.y)],
+                        item.size_mm, item.drill_mm)
+            targets.setdefault(k, []).append(item)
+    unresolved = []
+    bound = 0
+    for k, owners in sources.items():
+        matches = targets.get(k, [])
+        if len(owners) != 1 or len(matches) != 1:
+            unresolved.extend(owner.get("source_uuid") for owner in owners)
+        else:
+            matches[0].escape_ownership = dict(owners[0])
+            bound += 1
+    return {"bound": bound, "unresolved_source_uuids": unresolved}

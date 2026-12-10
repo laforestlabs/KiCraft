@@ -12,8 +12,7 @@ def testrun_kicad_cli_drc_counts_tracks_crossing_as_short(monkeypatch, tmp_path)
     a genuine short and must gate fab acceptance -- rounded-c3-devboard shipped
     past shorts=0 with a real GND-over-TXD0 crossing before this."""
     report = (
-        "[tracks_crossing]: Tracks crossing @(167.41 mm, 98.84 mm): "
-        "[Net 1](GND) [Net 2](TXD0)\n"
+        "[tracks_crossing]: Tracks crossing @(167.41 mm, 98.84 mm): [Net 1](GND) [Net 2](TXD0)\n"
     )
 
     class _FakeResult:
@@ -300,20 +299,32 @@ def test_validate_routed_board_waives_ignorable_copper_edge(
 
 
 def _clean_drc(_path, timeout_s=30):
-    return {"report_text": "", "violations": [], "clearance": 0,
-            "copper_edge_clearance": 0, "shorts": 0, "unconnected": 0,
-            "timed_out": False, "missing_cli": False}
+    return {
+        "report_text": "",
+        "violations": [],
+        "clearance": 0,
+        "copper_edge_clearance": 0,
+        "shorts": 0,
+        "unconnected": 0,
+        "timed_out": False,
+        "missing_cli": False,
+    }
 
 
-def test_validate_routed_board_rejects_empty_board(
-    tmp_path, monkeypatch: pytest.MonkeyPatch
-):
+def test_validate_routed_board_rejects_empty_board(tmp_path, monkeypatch: pytest.MonkeyPatch):
     # A board with zero footprints has no shorts and no ratsnest, so a clean
     # DRC would otherwise accept it. The empty_board guard must reject it.
     monkeypatch.setattr(
-        routing_board, "count_board_tracks",
-        lambda _p: {"traces": 0, "vias": 0, "total_length_mm": 0.0,
-                    "footprints": 0, "pads": 0, "footprint_refs": []},
+        routing_board,
+        "count_board_tracks",
+        lambda _p: {
+            "traces": 0,
+            "vias": 0,
+            "total_length_mm": 0.0,
+            "footprints": 0,
+            "pads": 0,
+            "footprint_refs": [],
+        },
     )
     monkeypatch.setattr(routing_board, "run_kicad_cli_drc", _clean_drc)
     board_path = tmp_path / "empty.kicad_pcb"
@@ -329,9 +340,16 @@ def test_validate_routed_board_accepts_populated_clean_board(
 ):
     # The empty_board guard must be a no-op for a real, populated board.
     monkeypatch.setattr(
-        routing_board, "count_board_tracks",
-        lambda _p: {"traces": 12, "vias": 2, "total_length_mm": 80.0,
-                    "footprints": 3, "pads": 9, "footprint_refs": ["R1", "C1", "U1"]},
+        routing_board,
+        "count_board_tracks",
+        lambda _p: {
+            "traces": 12,
+            "vias": 2,
+            "total_length_mm": 80.0,
+            "footprints": 3,
+            "pads": 9,
+            "footprint_refs": ["R1", "C1", "U1"],
+        },
     )
     monkeypatch.setattr(routing_board, "run_kicad_cli_drc", _clean_drc)
     board_path = tmp_path / "ok.kicad_pcb"
@@ -348,9 +366,16 @@ def test_validate_routed_board_unknown_footprint_count_not_empty(
     # A count-subprocess failure reports footprints=-1 (unknown); that must NOT
     # be misread as an empty board.
     monkeypatch.setattr(
-        routing_board, "count_board_tracks",
-        lambda _p: {"traces": 0, "vias": 0, "total_length_mm": 0.0,
-                    "footprints": -1, "pads": -1, "footprint_refs": []},
+        routing_board,
+        "count_board_tracks",
+        lambda _p: {
+            "traces": 0,
+            "vias": 0,
+            "total_length_mm": 0.0,
+            "footprints": -1,
+            "pads": -1,
+            "footprint_refs": [],
+        },
     )
     monkeypatch.setattr(routing_board, "run_kicad_cli_drc", _clean_drc)
     board_path = tmp_path / "unknown.kicad_pcb"
@@ -358,6 +383,8 @@ def test_validate_routed_board_unknown_footprint_count_not_empty(
 
     v = routing_board.validate_routed_board(str(board_path))
     assert "empty_board" not in v["rejection_reasons"]
+    assert "track_count_failed" in v["rejection_reasons"]
+    assert not v["accepted"]
 
 
 def testrun_pcbnew_script_retries_transient_failed_to_load_board(
@@ -371,7 +398,10 @@ def testrun_pcbnew_script_retries_transient_failed_to_load_board(
             return type(
                 "Result",
                 (),
-                {"returncode": 1, "stderr": "RuntimeError: Failed to load board: /tmp/foo.kicad_pcb\n"},
+                {
+                    "returncode": 1,
+                    "stderr": "RuntimeError: Failed to load board: /tmp/foo.kicad_pcb\n",
+                },
             )()
         return type("Result", (), {"returncode": 0, "stderr": ""})()
 
@@ -394,7 +424,10 @@ def testrun_pcbnew_script_retries_up_to_six_attempts(
             return type(
                 "Result",
                 (),
-                {"returncode": 1, "stderr": "RuntimeError: Failed to load board: /tmp/foo.kicad_pcb\n"},
+                {
+                    "returncode": 1,
+                    "stderr": "RuntimeError: Failed to load board: /tmp/foo.kicad_pcb\n",
+                },
             )()
         return type("Result", (), {"returncode": 0, "stderr": ""})()
 
@@ -429,6 +462,62 @@ def testrun_pcbnew_script_gives_up_after_six_failed_load_board(
         routing_board.run_pcbnew_script("print('ok')")
 
     assert len(calls) == 6
+
+
+def test_ground_preparation_timeout_uses_remaining_route_budget_and_restores_rules(
+    monkeypatch, tmp_path,
+):
+    import subprocess
+    import time
+
+    from kicraft.autoplacer import kicad_routing_tools as krt
+
+    source = tmp_path / "input.kicad_pcb"
+    source.write_text("input board")
+    output = tmp_path / "output.kicad_pcb"
+    staged = tmp_path / "output.krt-width-input.kicad_pcb"
+    monkeypatch.setattr(krt, "preflight_kicad_routing_tools", lambda _cfg: object())
+    monkeypatch.setattr(krt, "_routing_project", lambda _board, _cfg: source.with_suffix(".kicad_pro"))
+    monkeypatch.setattr(krt, "_project_routing_floors", lambda *_args: {
+        "track_width": 0.17, "clearance": 0.17,
+    })
+
+    def propagate(_source, target):
+        from pathlib import Path
+        Path(target).with_suffix(".kicad_pro").write_text("authoritative project")
+        Path(target).with_suffix(".kicad_dru").write_text("authoritative rules")
+
+    def width_groups(*_args):
+        time.sleep(0.15)
+        return [(0.2, ["signal"])]
+
+    monkeypatch.setattr(krt, "_propagate_sibling_project_rules", propagate)
+    monkeypatch.setattr(krt, "_width_groups", width_groups)
+    original_runner = routing_board.run_pcbnew_script
+
+    def slow_native(_script, *, deadline=None):
+        original_runner(
+            "from pathlib import Path\n"
+            f"Path({str(staged.with_suffix('.kicad_pro'))!r}).write_text('temporary')\n"
+            f"Path({str(staged.with_suffix('.kicad_dru'))!r}).write_text('temporary')\n"
+            "import time; time.sleep(10)\n",
+            deadline=deadline,
+        )
+
+    monkeypatch.setattr(routing_board, "run_pcbnew_script", slow_native)
+    started = time.monotonic()
+    with pytest.raises(krt.KicadRoutingToolsTimeoutError, match="ground preparation") as caught:
+        krt.route_with_kicad_routing_tools(str(source), str(output), {
+            "kicad_routing_tools_timeout_s": 0.5,
+            "routing_local_ground_reservations": True,
+        })
+    assert isinstance(caught.value.__cause__, subprocess.TimeoutExpired)
+    assert str(staged) in str(caught.value)
+    assert time.monotonic() - started < 1.5
+    assert staged.read_text() == "input board"
+    assert staged.with_suffix(".kicad_pro").read_text() == "authoritative project"
+    assert staged.with_suffix(".kicad_dru").read_text() == "authoritative rules"
+    assert not output.exists()
 
 
 def test_validate_routed_board_rejects_on_drc_tool_failure(
@@ -519,9 +608,15 @@ def test_validate_routed_board_flags_copper_outside_outline(
         routing_board,
         "run_kicad_cli_drc",
         lambda _path, timeout_s=30: {
-            "report_text": "", "violations": [], "shorts": 0,
-            "unconnected": 0, "clearance": 0, "copper_edge_clearance": 0,
-            "ran": True, "returncode": 0, "timed_out": False,
+            "report_text": "",
+            "violations": [],
+            "shorts": 0,
+            "unconnected": 0,
+            "clearance": 0,
+            "copper_edge_clearance": 0,
+            "ran": True,
+            "returncode": 0,
+            "timed_out": False,
             "missing_cli": False,
         },
     )
@@ -529,9 +624,10 @@ def test_validate_routed_board_flags_copper_outside_outline(
         routing_board,
         "count_copper_outside_outline",
         lambda _path, tol_mm=0.05: {
-            "ok": True, "outside_tracks": 3, "outside_vias": 1,
-            "examples": [{"kind": "track", "x_mm": 99.0, "y_mm": 1.0,
-                          "net": "GND"}],
+            "ok": True,
+            "outside_tracks": 3,
+            "outside_vias": 1,
+            "examples": [{"kind": "track", "x_mm": 99.0, "y_mm": 1.0, "net": "GND"}],
         },
     )
     board_path = tmp_path / "fake_board.kicad_pcb"
@@ -557,9 +653,15 @@ def test_validate_routed_board_unresolved_outline_is_not_escaped_copper(
         routing_board,
         "run_kicad_cli_drc",
         lambda _path, timeout_s=30: {
-            "report_text": "", "violations": [], "shorts": 0,
-            "unconnected": 0, "clearance": 0, "copper_edge_clearance": 0,
-            "ran": True, "returncode": 0, "timed_out": False,
+            "report_text": "",
+            "violations": [],
+            "shorts": 0,
+            "unconnected": 0,
+            "clearance": 0,
+            "copper_edge_clearance": 0,
+            "ran": True,
+            "returncode": 0,
+            "timed_out": False,
             "missing_cli": False,
         },
     )
@@ -567,7 +669,9 @@ def test_validate_routed_board_unresolved_outline_is_not_escaped_copper(
         routing_board,
         "count_copper_outside_outline",
         lambda _path, tol_mm=0.05: {
-            "ok": False, "outside_tracks": -1, "outside_vias": -1,
+            "ok": False,
+            "outside_tracks": -1,
+            "outside_vias": -1,
             "examples": [],
         },
     )
@@ -580,3 +684,111 @@ def test_validate_routed_board_unresolved_outline_is_not_escaped_copper(
     assert "malformed_board_geometry" not in validation["rejection_reasons"]
 
 
+@pytest.mark.parametrize(
+    ("items_not_allowed", "accepted"),
+    [(0, True), (1, False)],
+)
+def test_validate_routed_board_gates_items_not_allowed(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+    items_not_allowed: int,
+    accepted: bool,
+):
+    monkeypatch.setattr(
+        routing_board,
+        "count_board_tracks",
+        lambda _path: {
+            "footprints": 1,
+            "traces": 0,
+            "vias": 0,
+            "total_length_mm": 0.0,
+        },
+    )
+    monkeypatch.setattr(
+        routing_board,
+        "count_copper_outside_outline",
+        lambda _path: {"ok": True, "outside_tracks": 0, "outside_vias": 0},
+    )
+    monkeypatch.setattr(
+        routing_board,
+        "run_kicad_cli_drc",
+        lambda _path, timeout_s=30: {
+            "report_text": "",
+            "violations": [],
+            "items_not_allowed": items_not_allowed,
+            "clearance": 0,
+            "copper_edge_clearance": 0,
+            "shorts": 0,
+            "timed_out": False,
+            "missing_cli": False,
+        },
+    )
+    board_path = tmp_path / "board.kicad_pcb"
+    board_path.write_text("stub", encoding="utf-8")
+
+    validation = routing_board.validate_routed_board(str(board_path))
+
+    assert validation["accepted"] is accepted
+    assert validation["obviously_illegal_routed_geometry"] is (not accepted)
+    assert ("illegal_routed_geometry" in validation["rejection_reasons"]) is (not accepted)
+
+
+def test_ignored_pad_edge_violation_does_not_waive_track_edge(tmp_path, monkeypatch):
+    report = (
+        "[copper_edge_clearance]: Board edge clearance\n"
+        "    @(1 mm, 1 mm): Pad 1 [SIG] of J1 on F.Cu\n"
+        "    @(1 mm, 2 mm): Board edge\n"
+        "[copper_edge_clearance]: Board edge clearance\n"
+        "    @(3 mm, 3 mm): Track [SIG] on F.Cu\n"
+        "    @(3 mm, 4 mm): Board edge\n"
+    )
+    monkeypatch.setattr(routing_board, "count_board_tracks", lambda _: {"footprints": 1})
+    monkeypatch.setattr(
+        routing_board, "run_kicad_cli_drc",
+        lambda *a, **k: {"copper_edge_clearance": 2, "report_text": report},
+    )
+    board = tmp_path / "board.kicad_pcb"
+    board.write_text("board")
+    validation = routing_board.validate_routed_board(
+        str(board), cfg={"outline_containment_check": False, "ignorable_footprint_refs": ["J1"]}
+    )
+    assert not validation["accepted"]
+    assert validation["footprint_internal_copper_edge_count"] == 1
+    assert validation["obviously_illegal_routed_geometry"]
+
+
+def test_two_ounce_width_and_footprint_clearance_are_not_waived(tmp_path, monkeypatch):
+    report = (
+        "[clearance]: Clearance violation\n"
+        "    @(1 mm, 1 mm): Pad 1 [A] of U1\n"
+        "    @(2 mm, 1 mm): Pad 2 [B] of U1\n"
+        "[track_width]: Track width too small\n"
+    )
+    monkeypatch.setattr(routing_board, "count_board_tracks", lambda _: {"footprints": 1})
+    monkeypatch.setattr(routing_board, "run_kicad_cli_drc", lambda *a, **k: {
+        "clearance": 1, "track_width": 1, "report_text": report,
+    })
+    board = tmp_path / "board.kicad_pcb"
+    board.write_text("board")
+    validation = routing_board.validate_routed_board(
+        str(board), cfg={"outline_containment_check": False,
+                         "thermal_requirements": [{"outer_copper_oz": 2}]},
+    )
+    assert not validation["accepted"]
+    assert "track_width" in validation["rejection_reasons"]
+    assert validation["obviously_illegal_routed_geometry"]
+    assert not validation.get("footprint_internal_clearance_count", 0)
+
+
+def test_drc_counts_track_width_headers(tmp_path, monkeypatch):
+    class Result:
+        returncode = 0
+        stdout = stderr = ""
+
+    def run(cmd, **kwargs):
+        from pathlib import Path
+        Path(cmd[cmd.index("-o") + 1]).write_text("[track_width]: Track width too small\n")
+        return Result()
+
+    monkeypatch.setattr(routing_board.subprocess, "run", run)
+    assert routing_board.run_kicad_cli_drc(str(tmp_path / "board.kicad_pcb"))["track_width"] == 1

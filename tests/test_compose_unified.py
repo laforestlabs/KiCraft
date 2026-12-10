@@ -25,6 +25,7 @@ from kicraft.cli.compose_subcircuits import (
     _compose_artifacts,
     _compute_final_outline,
     _ensure_edge_blocks_extremal,
+    _make_antenna_edges_extremal,
     _snap_parent_local,
     _wrap_loose_parent_components_as_leaves,
 )
@@ -136,6 +137,47 @@ def _back_layer_component(ref: str, pos: Point, w: float, h: float) -> Component
         _pad(ref, "2", pos.x + w / 2 - 0.5, pos.y + h / 2 - 0.5, Layer.BACK),
     ]
     return _comp(ref, pos=pos, width=w, height=h, pads=pads, layer=Layer.BACK)
+
+
+def test_manual_parent_local_override_moves_all_geometry_and_skips_snap(
+    tmp_path, monkeypatch
+):
+    from kicraft.cli import compose_subcircuits
+    from kicraft.layout_editor.model import (
+        ManualLayout, ManualLeafPlacement, ManualParentLocalPlacement,
+    )
+    from kicraft.layout_editor.outline import OutlineSpec
+
+    hole = _comp("H1", pos=Point(2, 3), pads=[_pad("H1", "1", 2, 3)])
+    hole.body_center = Point(2, 3)
+    monkeypatch.setattr(
+        compose_subcircuits, "extract_parent_local_components",
+        lambda *args, **kwargs: {"H1": hole},
+    )
+    monkeypatch.setattr(
+        "kicraft.autoplacer.config.discover_project_config", lambda *_: None
+    )
+    artifact = _make_artifact(
+        "LEAF", width=4, height=4,
+        components={"R1": _comp("R1", pos=Point(2, 2))},
+    )
+    layout = ManualLayout(
+        placements=[ManualLeafPlacement(instance_path=artifact.instance_path, origin=Point(5, 5))],
+        outline=OutlineSpec.rect(Point(0, 0), Point(40, 40)),
+        parent_local=[ManualParentLocalPlacement(ref="H1", pos=Point(20, 30))],
+    )
+
+    state, _ = _compose_artifacts(
+        [artifact], spacing_mm=2.0, rotation_step_deg=0.0,
+        pcb_path=tmp_path / "board.kicad_pcb",
+        cfg={"component_zones": {"H1": {"corner": "top-left"}}},
+        manual_layout=layout,
+    )
+
+    placed = state.composition.board_state.components["H1"]
+    assert placed.pos == Point(20, 30)
+    assert placed.body_center == Point(20, 30)
+    assert placed.pads[0].pos == Point(20, 30)
 
 
 # ---------------------------------------------------------------------------
@@ -520,6 +562,39 @@ def test_compute_final_outline_rejects_far_outboard_edge_anchor():
     )
 
 
+def test_rf_support_line_survives_expected_antenna_courtyard_overhang():
+    from kicraft.autoplacer.brain.types import AntennaEdgeIntent
+
+    # Q7 native parent frame: the footprint's 5.4 mm antenna rule area
+    # extends outward, and its courtyard extends another 0.045 mm.
+    intent = AntennaEdgeIntent(
+        owner_ref="U1", source="footprint_rule_area", source_id="antenna_keepout",
+        local_direction="top", local_anchor_mm=-5.6,
+        local_anchor_midpoint=Point(0, -5.6),
+        local_polygon=(Point(-6.6, -11), Point(6.6, -11),
+                       Point(6.6, -5.6), Point(-6.6, -5.6)),
+        target_edge="top",
+    )
+    constraint = AttachmentConstraint(
+        ref="U1", target="edge", value="top",
+        inward_keep_in_mm=0, outward_overhang_mm=0, source="child_artifact",
+        child_index=0, strict=True, anchor_kind="antenna", antenna_intent=intent,
+    )
+    bounds = [(Point(6, 74.970599), Point(77.542119, 153.397999))]
+    anchor = Point(60, 80.415599)
+    tl, _ = _compute_final_outline(bounds, [constraint], {"U1": anchor}, spacing_mm=1.17)
+    assert tl.y == pytest.approx(anchor.y)
+
+    # Source geometry cannot excuse a phantom antenna anchor in the wrong
+    # frame, nor a different object extending beyond the bounded overhang.
+    far_anchor = Point(60, 100)
+    tl, _ = _compute_final_outline(bounds, [constraint], {"U1": far_anchor}, spacing_mm=1.17)
+    assert tl.y == pytest.approx(74.970599 - 1.17)
+    outboard = Point(60, 60)
+    tl, _ = _compute_final_outline(bounds, [constraint], {"U1": outboard}, spacing_mm=1.17)
+    assert tl.y == pytest.approx(74.970599 - 1.17)
+
+
 def test_compute_final_outline_unconstrained_gets_margin():
     # No constraints at all -> all four sides are unconstrained and
     # should land at geom +/- spacing_mm. This branch is also untouched
@@ -678,3 +753,66 @@ def test_ensure_edge_blocks_extremal_noop_when_already_extremity():
     before = solved["B0"].pos.x
     assert _ensure_edge_blocks_extremal(solved, {"B0": {"edge": "left"}}) == []
     assert solved["B0"].pos.x == before
+
+
+@pytest.mark.parametrize("side", ["left", "right", "top", "bottom"])
+def test_same_edge_bank_aligns_connector_datums_not_leaf_boxes(side):
+    # The second leaf has a much larger box; its connector datum, not the
+    # outboard end of its unrelated content, determines the bank alignment.
+    horizontal = side in ("top", "bottom")
+    sign = 1 if side in ("right", "bottom") else -1
+    first = _block("B0", 10, 10, 4, 4)
+    second = _block("B1", 30, 30, 20, 20)
+    if horizontal:
+        second.pos.y = first.pos.y + sign * 1.15
+    else:
+        second.pos.x = first.pos.x + sign * 1.15
+    offset = Point(0, 0)
+    zones = {
+        "B0": {"edge": side, "anchor_offsets_by_rotation": {0.0: offset}},
+        # This connector's in-plane mouth overhangs its board datum by 0.5mm.
+        "B1": {"edge": side, "anchor_offsets_by_rotation": {0.0: offset},
+               "edge_anchor_delta_mm": 0.5},
+    }
+    _ensure_edge_blocks_extremal({"B0": first, "B1": second}, zones)
+    a = first.pos.y if horizontal else first.pos.x
+    b = second.pos.y if horizontal else second.pos.x
+    assert b - sign * 0.5 == pytest.approx(a)
+
+
+@pytest.mark.parametrize("side", ["left", "right", "top", "bottom"])
+def test_antenna_support_line_extremal_despite_outboard_leaf_bbox(side):
+    horizontal = side in ("top", "bottom")
+    low = side in ("left", "top")
+    antenna = _block("A", 10, 10, 10, 10)
+    other = _block("B", 30, 30, 2, 2)
+    if horizontal:
+        other.pos.y = 8 if low else 12
+    else:
+        other.pos.x = 8 if low else 12
+    zones = {"A": {"edge": side, "anchor_offsets_by_rotation": {0.0: Point(0, 0)}}}
+    solved = {"A": antenna, "B": other}
+    # The antenna bbox is already outermost; only the support datum is not.
+    _ensure_edge_blocks_extremal(solved, zones)
+    assert (antenna.pos.y if horizontal else antenna.pos.x) == 10
+    _make_antenna_edges_extremal(solved, zones, {"A"}, 0.2)
+    assert (antenna.pos.y if horizontal else antenna.pos.x) == pytest.approx(
+        6.8 if low else 13.2
+    )
+
+
+def test_antenna_edge_bank_moves_and_aligns_connector_datum():
+    antenna = _block("A", 10, 10, 10, 10)
+    connector = _block("J", 30, 11, 4, 4)
+    other = _block("B", 50, 8, 2, 2)
+    zones = {
+        "A": {"edge": "top", "anchor_offsets_by_rotation": {0.0: Point(0, 0)}},
+        "J": {"edge": "top", "anchor_offsets_by_rotation": {0.0: Point(0, 0)},
+              "edge_anchor_delta_mm": 0.5},
+    }
+    _make_antenna_edges_extremal(
+        {"A": antenna, "J": connector, "B": other}, zones, {"A"}, 0.2
+    )
+    assert antenna.pos.y == pytest.approx(6.8)
+    assert connector.pos.y + 0.5 == pytest.approx(6.8)
+    assert other.pos.y == 8

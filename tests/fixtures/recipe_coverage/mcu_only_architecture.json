@@ -1,0 +1,236 @@
+{
+  "topologies": {
+    "MCU": "ESP32-S3-MINI-1-N8 controller; +3V3 supplied externally; native USB programming and BOOT/reset recovery"
+  },
+  "rail_voltages": {
+    "+3V3": 3.3,
+    "VBUS": 5.0
+  },
+  "comms_protocols": [
+    "UART"
+  ],
+  "mcu_present": true,
+  "sheets": [
+    {
+      "name": "MCU",
+      "stem": "MCU",
+      "function": "ESP32-S3-MINI-1-N8 controller"
+    },
+    {
+      "name": "USB",
+      "stem": "USB",
+      "function": "USB connector"
+    }
+  ],
+  "power_nets": [
+    "+3V3",
+    "VBUS"
+  ],
+  "inter_sheet_nets": [
+    {
+      "name": "USB_D_N",
+      "endpoints": [
+        {
+          "sheet": "MCU",
+          "direction": "bidirectional"
+        },
+        {
+          "sheet": "USB",
+          "direction": "bidirectional"
+        }
+      ]
+    },
+    {
+      "name": "USB_D_P",
+      "endpoints": [
+        {
+          "sheet": "MCU",
+          "direction": "bidirectional"
+        },
+        {
+          "sheet": "USB",
+          "direction": "bidirectional"
+        }
+      ]
+    }
+  ],
+  "assumptions": [
+    "External +3V3 source provides at least 500mA",
+    "auto_esp32_s3_module: native_usb=True from registered circuit recipe"
+  ],
+  "recipe_selections": [
+    {
+      "recipe": "esp32-s3-mini-1-minimal@1",
+      "instance": "auto_esp32_s3_module",
+      "sheets": {
+        "mcu": "MCU"
+      },
+      "parameters": {
+        "native_usb": true
+      },
+      "port_bindings": {
+        "gnd": "GND",
+        "vdd": "+3V3",
+        "usb_dm": "USB_D_N",
+        "usb_dp": "USB_D_P"
+      },
+      "requirement_ids": [
+        "auto_esp32_s3_module"
+      ],
+      "pin_allocations": []
+    },
+    {
+      "recipe": "usb-c-usb2-device@1",
+      "instance": "usb_connector",
+      "sheets": {
+        "power": "USB"
+      },
+      "parameters": {
+        "series_resistors": false
+      },
+      "port_bindings": {
+        "gnd": "GND",
+        "vbus": "VBUS",
+        "usb_dm": "USB_D_N",
+        "usb_dp": "USB_D_P"
+      },
+      "requirement_ids": [
+        "usb_connector"
+      ],
+      "pin_allocations": []
+    }
+  ],
+  "requirements": [
+    {
+      "id": "auto_esp32_s3_module",
+      "sheet": "MCU",
+      "role": "mcu_core",
+      "family": "esp32-s3-module",
+      "exact_part": "ESP32-S3-MINI-1-N8",
+      "parameters": {
+        "native_usb": true
+      },
+      "ports": {
+        "gnd": "GND",
+        "vdd": "+3V3",
+        "usb_dm": "USB_D_N",
+        "usb_dp": "USB_D_P"
+      },
+      "interfaces": []
+    },
+    {
+      "id": "usb_connector",
+      "sheet": "USB",
+      "role": "connector",
+      "family": "usb-c-usb2-device",
+      "exact_part": "USB-C-USB2-DEVICE",
+      "parameters": {},
+      "ports": {
+        "gnd": "GND",
+        "vbus": "VBUS",
+        "usb_dm": "USB_D_N",
+        "usb_dp": "USB_D_P"
+      },
+      "interfaces": []
+    }
+  ],
+  "recipe_resolution": [
+    {
+      "requirement_id": "auto_esp32_s3_module",
+      "recipe": "esp32-s3-mini-1-minimal@1",
+      "exact_part": "ESP32-S3-MINI-1-N8",
+      "assumptions": [
+        "auto_esp32_s3_module: native_usb=True from registered circuit recipe"
+      ]
+    },
+    {
+      "requirement_id": "usb_connector",
+      "recipe": "usb-c-usb2-device@1",
+      "exact_part": "USB-C-USB2-DEVICE",
+      "assumptions": [
+        "usb_connector: series_resistors=False because esp32-s3-mini-1-minimal@1 owns the USB series pair"
+      ]
+    }
+  ],
+  "unresolved_requirement_ids": [],
+  "protected_identities": [
+    "a4988settrt",
+    "a4988stepperdriver",
+    "ads1115i2cadc",
+    "ads1115idgsr",
+    "ams111733",
+    "ams11173v3",
+    "ap632033v3",
+    "ap63203wu7",
+    "ap632055v",
+    "ap63205wu7",
+    "attiny1614",
+    "attiny1614ssnr",
+    "attiny402",
+    "attiny402ssn",
+    "attiny412",
+    "attiny412ssn",
+    "cannode3v3",
+    "ch224k",
+    "ch32v003",
+    "ch32v003j4m6",
+    "ch32v003j4m6ch32v003j4m6",
+    "ch340c",
+    "drv8833pwpr",
+    "dualdcmotordriver",
+    "esp32c3mini1module",
+    "esp32c3mini1n4",
+    "esp32c3mini1n4esp32c3mini1n4",
+    "esp32s3",
+    "esp32s3mini1",
+    "esp32s3mini1esp32s3mini1n8",
+    "esp32s3mini1n8",
+    "esp32s3module",
+    "esp32s3wroom1esp32s3wroom1",
+    "esp32s3wroom1module",
+    "esp32s3wroom1n8r8",
+    "esp32wroom32emodule",
+    "esp32wroom32en4",
+    "esp32wroom32en4esp32wroom32e",
+    "hub75levelshiftinterface",
+    "hub75sn74hct245",
+    "max3485",
+    "mcp17003v3",
+    "mcp1700t3302ett",
+    "mcp6001follower",
+    "mcp6001tiot",
+    "mcumicrochipattinyattiny1614ss",
+    "mcumicrochipattinyattiny402ss",
+    "mcumicrochipattinyattiny412ss",
+    "mcuraspberrypirp2040",
+    "me62113v3",
+    "me6211c33m5gn",
+    "pca9685pw118",
+    "pca9685servobank",
+    "raspberrypirp2040",
+    "rp2040",
+    "rs485node3v3",
+    "singlecellliioncharger",
+    "sn65hvd230",
+    "stm32f103c8",
+    "stm32f103c8t6",
+    "stm32f103c8t6stm32f103c8t6",
+    "tca9555gpioexpander",
+    "tca9555pwrumw",
+    "tinyavr",
+    "tlv625693v3",
+    "tlv62569dbvr",
+    "tp4056",
+    "tps54331adjustable",
+    "tps54331ddar",
+    "typec31m12",
+    "usbc5vsink",
+    "usbcpowersink",
+    "usbcusb2device",
+    "usblc62sc6",
+    "usbpdfixedtrigger",
+    "usbuartbridge",
+    "ws2812bbt",
+    "ws2812output"
+  ]
+}

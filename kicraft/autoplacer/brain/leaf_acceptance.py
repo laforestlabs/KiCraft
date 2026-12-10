@@ -184,6 +184,44 @@ def _gate_no_python_exception(
     return passed, {"passed": passed, "python_exception": had_exception}
 
 
+def _gate_validation_evidence(
+    validation: dict[str, Any],
+    _anchor: dict[str, Any],
+    _cfg: LeafAcceptanceConfig,
+) -> tuple[bool, dict[str, Any]]:
+    """Reject missing DRC evidence and boards known to contain no parts."""
+    drc = validation.get("drc") or {}
+    reasons = set(validation.get("rejection_reasons") or ())
+    failures = sorted(reasons & {"drc_timeout", "drc_unavailable", "drc_failed", "empty_board"})
+    if drc.get("timed_out") and "drc_timeout" not in failures:
+        failures.append("drc_timeout")
+    if drc.get("missing_cli") and "drc_unavailable" not in failures:
+        failures.append("drc_unavailable")
+    return not failures, {"passed": not failures, "failures": failures}
+
+
+def _gate_current_contract(
+    validation: dict[str, Any],
+    _anchor: dict[str, Any],
+    _cfg: LeafAcceptanceConfig,
+) -> tuple[bool, dict[str, Any]]:
+    """Preserve native current-path rejection through round selection."""
+    errors = list(validation.get("current_contract_errors") or [])
+    failed = bool(errors) or "current_contract" in (validation.get("rejection_reasons") or ())
+    return not failed, {"passed": not failed, "errors": errors}
+
+def _gate_thermal_contract(
+    validation: dict[str, Any],
+    _anchor: dict[str, Any],
+    _cfg: LeafAcceptanceConfig,
+) -> tuple[bool, dict[str, Any]]:
+    """Preserve native thermal rejection through round selection."""
+    errors = list(validation.get("thermal_contract_errors") or [])
+    failed = bool(errors) or "thermal_contract" in (validation.get("rejection_reasons") or ())
+    return not failed, {"passed": not failed, "errors": errors}
+
+
+
 def _gate_no_shorts(
     validation: dict[str, Any],
     _anchor: dict[str, Any],
@@ -227,7 +265,9 @@ def split_unconnected_nets(
     nets = [str(n) for n in (drc.get("unconnected_nets", []) or [])]
     interface = set(validation.get("interface_port_names", []) or [])
     poured = [n for n in nets if _is_poured_net(n, cfg)]
-    iface = [n for n in nets if n in interface and not _is_poured_net(n, cfg)]
+    unlanded = set(validation.get("interface_unlanded_nets", []) or [])
+    iface = [n for n in nets
+             if n in interface and n not in unlanded and not _is_poured_net(n, cfg)]
     excluded = set(poured) | set(iface)
     return [n for n in nets if n not in excluded], poured, iface
 
@@ -250,6 +290,18 @@ def _gate_no_unconnected(
     raw = int(drc.get("unconnected", 0))
     nets = list(drc.get("unconnected_nets", []) or [])
 
+    # This qualifies the interface waiver, independently of the open limit.
+    unlanded = sorted(set(validation.get("interface_unlanded_nets", []) or []))
+    if unlanded:
+        return False, {
+            "passed": False,
+            "failure_class": "router_fail",
+            "unconnected_total": raw,
+            "unconnected_nets": nets,
+            "unlanded_interface_nets": unlanded,
+            "interface_landing_audit": validation.get("interface_landing_audit", {}),
+        }
+
     if cfg.max_unconnected is None:
         return True, {
             "passed": True,
@@ -261,18 +313,16 @@ def _gate_no_unconnected(
 
     signal, poured, iface = split_unconnected_nets(validation, cfg)
 
-    # With net names available, gate on unrouted *local signal* nets only. If the
-    # report had unconnected items but no parsable net names (format drift),
-    # fall back to the raw count so the miss is surfaced rather than hidden.
-    if nets:
-        count = len(signal)
-    else:
-        count = raw
+    # An unnamed DRC block cannot be safely attributed to a poured/interface
+    # net, even when other blocks supplied names. Each such block counts.
+    unnamed = int(drc.get("unconnected_unnamed", 0) or 0)
+    count = len(signal) + unnamed if nets else raw
     passed = count <= cfg.max_unconnected
 
     detail = {
         "passed": passed,
         "unconnected_total": raw,
+        "unconnected_unnamed": unnamed,
         "unconnected_nets": nets,
         "signal_unconnected_nets": signal,
         "ignored_poured_nets": poured,
@@ -379,9 +429,9 @@ def _gate_no_gross_courtyard_overlap(
     )
 
     board_path = validation.get("board_path", "") or ""
-    measured = measure_courtyard_overlaps(board_path) if board_path else []
+    measured = measure_courtyard_overlaps(board_path) if board_path else None
     minor, gross = classify_courtyard_overlaps(
-        measured,
+        measured or [],
         max_penetration_mm=cfg.courtyard_warn_penetration_mm,
         max_area_mm2=cfg.courtyard_warn_area_mm2,
     )
@@ -521,6 +571,9 @@ def _gate_routed_board(
 _GATES: list[tuple[str, Any]] = [
     ("board_exists", _gate_board_exists),
     ("no_python_exception", _gate_no_python_exception),
+    ("validation_evidence", _gate_validation_evidence),
+    ("current_contract", _gate_current_contract),
+    ("thermal_contract", _gate_thermal_contract),
     ("no_shorts", _gate_no_shorts),
     ("no_unconnected", _gate_no_unconnected),
     ("no_illegal_geometry", _gate_no_illegal_geometry),

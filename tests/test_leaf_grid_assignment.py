@@ -11,6 +11,8 @@ from __future__ import annotations
 import random
 
 from kicraft.autoplacer.brain.leaf_grid_assignment import (
+    Grid,
+    Slot,
     _overlaps_rect,
     assign_initial,
     build_anchor_grid,
@@ -298,19 +300,33 @@ def _drift(comp, dx: float) -> None:
     comp.pos.x += dx
     if comp.body_center is not None:
         comp.body_center.x += dx
+    for pad in comp.pads:
+        pad.pos.x += dx
+
+
+def _occupied_decap_grid(component):
+    slot = Slot(
+        sid=0, pos=Point(component.pos.x, component.pos.y),
+        admitted_rotations=(component.rotation,), anchor_ref="U1",
+        near_pins=(("U1", "1"),), nets=frozenset({"+3V3", "GND"}),
+        side="N", occupant=component.ref,
+    )
+    return Grid(
+        slots=[slot], occupied_by_ref={component.ref: 0},
+        rotation_by_ref={component.ref: component.rotation},
+    )
 
 
 def test_resnap_snaps_back_a_drifted_occupant():
     u1 = _ic_4pads()
     comps = {u1.ref: u1, "C1": _decap("C1", 52, 52)}
-    state = _state(comps)
-    grid = build_anchor_grid(comps, board_outline=BOARD, pitch_gap_mm=1.0)
-    grid_assignment_sa(comps, grid, state, PlacementScorer(state, {"psw_pin_locality": 1.0}),
-                       rng=random.Random(0), max_iters=60)
-    if "C1" not in grid.occupied_by_ref:
-        return  # assignment kept the input; nothing gridded to exercise
+    grid = _occupied_decap_grid(comps["C1"])
     _drift(comps["C1"], 3.0)
     assert resnap_to_grid(comps, grid) == 1
+    assert comps["C1"].pos == Point(52, 52)
+    assert comps["C1"].body_center == grid.slots[0].pos
+    assert all(pad.pos.x == 52 for pad in comps["C1"].pads)
+    assert resnap_to_grid(comps, grid) == 0
 
 
 def test_resnap_exclude_preserves_step16_moves():
@@ -319,13 +335,46 @@ def test_resnap_exclude_preserves_step16_moves():
     # overlap Step 16 had just cleared.
     u1 = _ic_4pads()
     comps = {u1.ref: u1, "C1": _decap("C1", 52, 52)}
-    state = _state(comps)
-    grid = build_anchor_grid(comps, board_outline=BOARD, pitch_gap_mm=1.0)
-    grid_assignment_sa(comps, grid, state, PlacementScorer(state, {"psw_pin_locality": 1.0}),
-                       rng=random.Random(0), max_iters=60)
-    if "C1" not in grid.occupied_by_ref:
-        return
+    grid = _occupied_decap_grid(comps["C1"])
     _drift(comps["C1"], 3.0)
     moved_x = comps["C1"].pos.x
     assert resnap_to_grid(comps, grid, exclude={"C1"}) == 0
     assert comps["C1"].pos.x == moved_x
+
+
+def test_grid_history_preserves_rng_and_reconstructs_discarded_input(tmp_path):
+    import gzip
+    import json
+
+    from kicraft.layout_history import HistoryDescriptor
+
+    def run(history):
+        u1 = _ic_4pads()
+        comps = {u1.ref: u1, "C1": _decap("C1", 52.0, 52.0)}
+        state = _state(comps)
+        grid = build_anchor_grid(comps, board_outline=BOARD, pitch_gap_mm=1.0)
+        rng = random.Random(0)
+        best = grid_assignment_sa(comps, grid, state, _CollapseScorer(state),
+                                  rng=rng, history=history, max_iters=60)
+        return best, grid, rng.getstate()
+
+    writer = HistoryDescriptor(str(tmp_path), "b" * 32).writer("placement", "test", {})
+    plain, plain_grid, plain_rng = run(None)
+    captured, grid, captured_rng = run(writer)
+    writer.end("complete")
+    assert plain_rng == captured_rng
+    assert plain_grid.stats == grid.stats
+    assert plain["C1"].pos == captured["C1"].pos
+    records = [json.loads(line) for line in gzip.decompress(writer.path.read_bytes()).splitlines()]
+    assert any(r.get("phase") == "grid_guard" and r["action"] == "reject"
+               and r["grid_discarded"] for r in records)
+    objects = {}
+    for record in records:
+        if record["kind"] == "scene":
+            objects = {obj["id"]: obj for obj in record["objects"]}
+        elif record["kind"] == "delta":
+            for key in record["remove"]:
+                objects.pop(key)
+            objects.update({obj["id"]: obj for obj in record["put"]})
+    pose = objects["footprint:C1"]["pose"]
+    assert (pose["x"], pose["y"]) == (captured["C1"].pos.x, captured["C1"].pos.y)

@@ -1,4 +1,5 @@
 """Stage-chain, replay, budget-client, and full-pipeline sequencing."""
+
 from __future__ import annotations
 
 import json
@@ -7,14 +8,21 @@ import shutil
 import tempfile
 from pathlib import Path
 
+from kicraft.design.stage_state import DESIGN_STAGES
+
 from .client import CappedOpenRouterClient, make_client
 from .config import Settings
 from .spend_guard import BudgetExceeded, SpendGuard
-from .stage_runtime import _stage_max_retries, _stage_max_tokens, drive_stage
+from .stage_runtime import (
+    NONINTERACTIVE_DEFAULTS_INSTRUCTION,
+    _stage_max_retries,
+    _stage_max_tokens,
+    drive_stage,
+)
 from .stage_state_io import KICRAFT, run_design_cli
 
-DESIGN_STAGES = ("intent", "functional_spec", "architecture", "bom", "wiring")
 SUPPORTED_STAGES = DESIGN_STAGES
+
 
 def drive_chain(
     stages,
@@ -29,8 +37,10 @@ def drive_chain(
     instruction=None,
     run_id=None,
     core_defaults=None,
+    attempt_observer=None,
+    auto_default_questions: bool | None = None,
 ):
-    ws = Path(workspace)
+    ws = Path(workspace).resolve()
     (ws / ".kicraft").mkdir(parents=True, exist_ok=True)
     state_path = ws / ".kicraft" / "state.json"
     if client is None:
@@ -39,9 +49,12 @@ def drive_chain(
         client = make_client()
     base_ctx = {"run_id": run_id} if run_id else {}
     results = []
+    noninteractive_defaults = instruction == NONINTERACTIVE_DEFAULTS_INSTRUCTION
     for i, stage in enumerate(stages):
-        # answers/instruction belong to the stage being resumed or edited, which
-        # is the first stage of this chain; downstream stages re-draft cleanly.
+        # User answers/instructions belong only to the stage being resumed or
+        # edited. The internal self-eval policy applies to every stage so the
+        # fixed corpus cannot park for input.
+        stage_instruction = instruction if i == 0 or noninteractive_defaults else None
         r = drive_stage(
             client,
             stage,
@@ -52,9 +65,11 @@ def drive_chain(
             _stage_max_retries(stage, max_retries),
             progress=progress,
             answers=(answers if i == 0 else None),
-            instruction=(instruction if i == 0 else None),
+            instruction=stage_instruction,
             meta_ctx=base_ctx,
             core_defaults=core_defaults,
+            attempt_observer=attempt_observer,
+            auto_default_questions=auto_default_questions,
         )
         results.append(r)
         if on_stage:
@@ -65,7 +80,14 @@ def drive_chain(
         extra = f" rounds={r['rounds']}" if r.get("rounds") else ""
         if r.get("tool_calls") is not None:
             extra += f" tools={r['tool_calls']}"
-        line = f"  [{tag}] {stage:<16} cost={cstr}  attempts={r.get('attempts', '-')}{extra}"
+        if r.get("drafts") is not None:
+            usage = (
+                f"{r['execution_source']} drafts={r['drafts']} repairs={r['repair_attempts']} "
+                f"audits={r['audit_calls']} reconciliations={r['reconciliation_calls']}"
+            )
+        else:
+            usage = f"legacy attempts={r['attempts']}" if r.get("attempts") is not None else ""
+        line = f"  [{tag}] {stage:<16} cost={cstr}{'  ' + usage if usage else ''}{extra}"
         if not r.get("commit_ok"):
             line += f"\n         -> {r.get('error') or r.get('commit')}"
             if r.get("reply_head"):
@@ -79,28 +101,39 @@ def drive_chain(
 
 
 class _BudgetGuard:
-    """Wrap a SpendGuard with a per-run USD ceiling on top of the global ones.
-
-    ``preflight()`` (called before every model completion) refuses once this
-    run's delta past the snapshot reaches ``budget_usd``. Granularity is one
-    completion, so a run may overshoot by at most a single call. Everything
-    else (record / record_stage / status / spent_*) delegates to the base.
-    """
+    """Add an explicit per-run ceiling to the persistent global/project guard."""
 
     def __init__(self, base: SpendGuard, budget_usd: float):
         self._base = base
         self._budget = float(budget_usd)
-        self._start = base.spent_total()
+        active_exposure = getattr(base, "active_exposure", None)
+        self._start = base.spent_total() + (active_exposure() if callable(active_exposure) else 0.0)
 
     def _delta(self) -> float:
-        return self._base.spent_total() - self._start
+        active_exposure = getattr(self._base, "active_exposure", None)
+        return (
+            self._base.spent_total()
+            + (active_exposure() if callable(active_exposure) else 0.0)
+            - self._start
+        )
 
-    def preflight(self) -> None:
-        self._base.preflight()
-        if self._delta() >= self._budget:
+    def preflight(
+        self,
+        call_ceiling_usd: float = 0.0,
+        run_id: str | None = None,
+    ) -> None:
+        reserve = max(0.0, float(call_ceiling_usd or 0.0))
+        self._base.preflight(reserve, run_id)
+        if self._delta() + reserve > self._budget:
             raise BudgetExceeded(
-                f"run budget ${self._budget:.2f} exhausted (spent ${self._delta():.4f})"
+                f"run remaining budget cannot cover next call ceiling ${reserve:.4f} "
+                f"(spent ${self._delta():.4f} of ${self._budget:.2f})"
             )
+
+    def reserve(self, call_ceiling_usd: float, run_id: str | None = None) -> str:
+        return self._base.reserve(
+            call_ceiling_usd, run_id, additional_total_limit=self._start + self._budget
+        )
 
     def __getattr__(self, name):
         return getattr(self._base, name)
@@ -148,18 +181,62 @@ def run_pipeline(
     )
     all_committed = len(results) == len(stages) and all(r.get("commit_ok") for r in results)
     build_rc = None
+    recovery = None
     if build and all_committed:
-        build_rc = run_design_cli(
-            KICRAFT
-            + ["build", ".kicraft/state.json", "generated", "--no-archive", "--quality", quality],
-            cwd=Path(workspace),
-        ).returncode
+        # Same shared build-to-design policy as the web worker and the batch
+        # driver: the deterministic build returns evidence; this session owner
+        # decides whether to revise the design and rebuild. Imported here
+        # because kicraft.server.session builds on this module.
+        from .session import run_build_recovery
+
+        def _build() -> int:
+            return run_design_cli(
+                KICRAFT
+                + ["build", ".kicraft/state.json", "generated", "--no-archive", "--quality", quality],
+                cwd=Path(workspace),
+            ).returncode
+
+        def _redrive(stage_list, instruction: str):
+            rows, _guard, _path = drive_chain(
+                list(stage_list),
+                brief,
+                workspace,
+                max_tokens=max_tokens,
+                max_retries=max_retries,
+                client=client,
+                progress=progress,
+                instruction=instruction,
+                core_defaults=core_defaults,
+            )
+            ok = bool(rows) and all(row.get("commit_ok") for row in rows)
+            return {"status": "ok" if ok else "failed", "results": rows}
+
+        recovery = run_build_recovery(
+            workspace,
+            brief,
+            _build,
+            progress=progress,
+            client=client,
+            core_defaults=core_defaults,
+            redrive=_redrive,
+        )
+        build_rc = recovery.get("rc")
     return {
         "stages": results,
         "all_committed": all_committed,
         "guard": guard,
         "state_path": str(state_path),
         "build_rc": build_rc,
+        "build_recovery": (
+            {
+                "status": recovery.get("status"),
+                "attempts": recovery.get("attempts"),
+                "max_attempts": recovery.get("max_attempts"),
+                "failure_kind": recovery.get("failure_kind"),
+            }
+            if recovery is not None
+            else None
+        ),
     }
 
 
@@ -171,12 +248,18 @@ def drive_replay(
     progress=None,
     core_defaults=None,
     client=None,
+    attempt_observer=None,
+    instruction=None,
 ) -> dict:
     """Re-run ONE design stage from a frozen, already-committed state.json — the
     LLM-side repro harness for prompt/guardrail changes (mirrors ``cli_app
     replay`` for the deterministic place/route stages). Copies the state into a
     temp workspace (the source is never mutated), reads the brief from it, and
-    drives ``stage`` with a budget-capped client."""
+    drives ``stage`` with a budget-capped client.
+
+    ``instruction`` is the caller's instruction for the driven stage; the
+    non-interactive defaults instruction is how an unattended driver states that
+    no user is present to answer a question."""
     src = Path(state_path).expanduser().resolve()
     if not src.is_file():
         return {"error": f"state.json not found: {src}"}
@@ -207,6 +290,8 @@ def drive_replay(
         client=client,
         progress=progress,
         core_defaults=core_defaults,
+        attempt_observer=attempt_observer,
+        instruction=instruction,
     )
     return {
         "brief": brief,

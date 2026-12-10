@@ -59,6 +59,25 @@ JOB_KIND_COMMANDS: dict[str, list[str]] = {
     "manual_route": _MANUAL_ROUTE_CMD,
 }
 
+def job_command(kind: str, command: list[str], workspace: Path, *,
+                project_id: int | None, attempt_generation: int | None) -> list[str]:
+    """Select stable managed output without changing injected or scratch commands."""
+    cmd = list(command)
+    if project_id is None or attempt_generation is None or cmd != JOB_KIND_COMMANDS.get(kind):
+        return cmd
+    if kind == "build":
+        cmd[5] = f"generated/attempt-{attempt_generation}"
+    elif kind == "manual_route":
+        from .storage import _discover_generated_dir
+
+        project = _discover_generated_dir(workspace)
+        if project is None:
+            raise ValueError("no current synthesized project for manual routing")
+        cmd[5] = str(project.resolve())
+    return cmd
+
+
+
 _MAX_ATTEMPTS = 2  # claims a job may burn before it is failed instead of requeued
 
 
@@ -198,7 +217,15 @@ class BuildWorker:
         # mid-round with zero artifacts (same 0.9 factor as self_eval's
         # export); setdefault so an operator env override wins.
         env.setdefault("KICRAFT_BUILD_MAX_WALL_S", f"{self.timeout_s * 0.9:.0f}")
-        cmd = list(cmd_base)
+        if job.attempt_generation is not None:
+            env["KICRAFT_ATTEMPT_GENERATION"] = str(job.attempt_generation)
+        try:
+            cmd = job_command(kind, cmd_base, ws, project_id=job.project_id,
+                              attempt_generation=job.attempt_generation)
+        except ValueError as exc:
+            _log(f"job {job.id}: {exc} -> failed")
+            self.store.finish_build(job.id, rc=None, status="failed")
+            return
         if kind == "build":
             quality = self.store.build_quality_for_user(job.user_id)
             if quality:
@@ -249,6 +276,16 @@ class BuildWorker:
         finally:
             with self._lock:
                 self._procs.pop(job.id, None)
+        from kicraft.layout_history_export import recover_terminated_capture
+        from .storage import _discover_generated_dir
+        project = self.store.get_project(job.project_id) if job.project_id is not None else None
+        if project is not None and project.attempt_generation == job.attempt_generation:
+            directory = _discover_generated_dir(ws)
+            expected = ws / "generated" / f"attempt-{job.attempt_generation}"
+            if directory is not None and (kind == "manual_route" or directory.parent.resolve() == expected.resolve()):
+                recover_terminated_capture(
+                    directory, generation=job.attempt_generation, build_rc=rc,
+                )
         # A shutdown abort already requeued/failed the row; finish_build's
         # status guard makes this a no-op in that case (no TOCTOU window).
         if self.store.finish_build(job.id, rc=rc, status="done"):
@@ -276,7 +313,17 @@ def _store_from_env() -> AccountStore:
 
 
 def main() -> int:
-    BuildWorker(_store_from_env()).run_forever()
+    from .service_control import unmanaged_launch
+
+    if unmanaged_launch("build_worker"):
+        _log("owned by the persistent systemd user unit")
+        return 0
+    store = _store_from_env()
+    if sys.platform == "linux":
+        from .deployment_idle import DeploymentActivity
+
+        DeploymentActivity(store.path).register_service("build_worker")
+    BuildWorker(store).run_forever()
     return 0
 
 

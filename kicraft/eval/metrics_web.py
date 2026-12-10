@@ -7,13 +7,15 @@ The web app runs the whole pipeline server-side and persists, per project under
   * ``generated/<stem>/`` with the KiCad files, ``synthesis_check.json``, ERC reports,
   * ``events.jsonl`` (the design event stream).
 
-Token/cost lives in the SQLite spend ledger keyed by ``run_id`` (``p<pid>-<ts>``).
+Token/cost lives in the SQLite spend ledger keyed by ``run_id``. Exact-run
+collection excludes sibling/history runs; project-wide collection deliberately
+aggregates the ``p<pid>-`` prefix when no exact identity is requested.
 
 This collector reuses the shared artifact parsers (so pipeline-completion and
 ERC/synthesis cleanliness are scored identically to the offline harness) and
 synthesises the ``transcript`` sub-dict from ``events.jsonl`` so the convergence
-and computing-cleanliness scorers run unchanged. The only ``claude``-only signal,
-permission-prompt friction, has no web analog and is reported as zero excess.
+and computing-cleanliness scorers run unchanged. Optional agent-runtime
+permission evidence has no web analog and is reported as zero excess.
 """
 from __future__ import annotations
 
@@ -21,18 +23,19 @@ import json
 from pathlib import Path
 
 from .artifacts import (
-    _find_glob,
     _find_one,
     analyze_state,
     count_generated,
+    find_erc_report,
     parse_erc,
     parse_synthesis_check,
 )
 from .scoring import _parse_ts, compute_latency_min
 
-# build-log lines carrying these markers count as a synthesis-blocking crash,
-# matching the harness transcript crash definition (kept in lockstep on purpose).
-_CRASH_MARKERS = ("Traceback (most recent call last)", "ModuleNotFoundError")
+# Build-log tracebacks and failed stage subprocesses are distinct crash sources.
+# Keeping both avoids a commit subprocess death being mislabeled as a failed build.
+_BUILD_CRASH_MARKERS = ("Traceback (most recent call last)", "ModuleNotFoundError")
+_STAGE_PROCESS_FAILURES = frozenset({"commit_process_failed", "stage_process_failed"})
 
 
 def analyze_events(events_path: Path) -> dict:
@@ -42,15 +45,14 @@ def analyze_events(events_path: Path) -> dict:
     Mapping (web event stream -> run-trace signals):
       retry event        -> one error-driven re-commit  (failed_commits)
       question event     -> one clarifying-question turn (ask_questions)
-      stage_done ok:True  -> a committed slot            (stage_commit_calls)
-      build_start present -> synthesis was attempted     (synth_attempts)
-      build_log traceback -> a synthesis-blocking crash  (crashes)
+      build_log traceback -> a build subprocess crash
+      stage_done failure_kind=*process_failed -> a stage subprocess crash
     Event records carry no timestamps, so latency is computed elsewhere.
     """
     events_path = Path(events_path)
     if not events_path.exists():
         return {"present": False}
-    retries = questions = stage_commits = crashes = 0
+    retries = questions = stage_commits = build_crashes = stage_subprocess_crashes = 0
     build_started = False
     for line in events_path.read_text(errors="replace").splitlines():
         line = line.strip()
@@ -65,14 +67,20 @@ def analyze_events(events_path: Path) -> dict:
             retries += 1
         elif kind == "question":
             questions += 1
-        elif kind == "stage_done" and ev.get("ok"):
-            stage_commits += 1
+        elif kind == "stage_done":
+            if ev.get("ok"):
+                stage_commits += 1
+            failure_kind = str(ev.get("failure_kind") or "")
+            if failure_kind in _STAGE_PROCESS_FAILURES or (
+                failure_kind and ("process" in failure_kind or "subprocess" in failure_kind)
+            ):
+                stage_subprocess_crashes += 1
         elif kind == "build_start":
             build_started = True
         elif kind == "build_log":
             text = ev.get("text") or ""
-            if any(mark in text for mark in _CRASH_MARKERS):
-                crashes += 1
+            if any(mark in text for mark in _BUILD_CRASH_MARKERS):
+                build_crashes += 1
     return {
         "present": True,
         "path": str(events_path),
@@ -81,14 +89,20 @@ def analyze_events(events_path: Path) -> dict:
         "failed_commits": retries,
         "ask_questions": questions,
         "synth_attempts": 1 if build_started else 0,
-        "crashes": crashes,
+        "crashes": build_crashes + stage_subprocess_crashes,
+        "build_crashes": build_crashes,
+        "stage_subprocess_crashes": stage_subprocess_crashes,
     }
 
 
-def _token_usage_from_ledger(ledger_path, run_id_prefix: str | None) -> dict | None:
-    """Sum the project's billed token usage from the spend ledger, grouped by the
-    project's run_id prefix (``p<pid>-``). Observability only; never scored, so a
-    missing ledger or import degrades to None like the harness token summary."""
+def _token_usage_from_ledger(
+    ledger_path, run_id_prefix: str | None, *, run_id: str | None = None
+) -> dict | None:
+    """Sum billed tokens for an exact run, or a project prefix when run_id is None.
+
+    Observability only; never scored, so a missing ledger or import degrades to
+    None like the harness token summary.
+    """
     if not ledger_path or not Path(ledger_path).exists():
         return None
     try:
@@ -106,7 +120,10 @@ def _token_usage_from_ledger(ledger_path, run_id_prefix: str | None) -> dict | N
     for r in rows:
         meta = r.get("meta") or {}
         rid = meta.get("run_id") or ""
-        if run_id_prefix and not rid.startswith(run_id_prefix):
+        if run_id is not None:
+            if rid != run_id:
+                continue
+        elif run_id_prefix and not rid.startswith(run_id_prefix):
             continue
         inp += int(r.get("input_tokens") or 0)
         out += int(r.get("output_tokens") or 0)
@@ -124,6 +141,7 @@ def _token_usage_from_ledger(ledger_path, run_id_prefix: str | None) -> dict | N
 
 
 def collect_web_metrics(project_dir, *, ledger_path=None, run_id_prefix=None,
+                        run_id: str | None = None,
                         started_at: str | None = None,
                         finished_at: str | None = None) -> dict:
     """Build the ``m`` metrics dict for a finished web project directory.
@@ -132,13 +150,14 @@ def collect_web_metrics(project_dir, *, ledger_path=None, run_id_prefix=None,
     script gates run unchanged. ``started_at``/``finished_at`` (the project row's
     ISO timestamps) give a precise latency; without them latency falls back to the
     state-history -> synth-checked_at heuristic (flagged approximate). Token usage
-    is pulled from the ledger when ``ledger_path`` is given (prefix defaults to
-    ``p<project_dir name>-``).
+    is pulled from the ledger when ``ledger_path`` is given. ``run_id`` selects
+    only that exact invocation, taking precedence over ``run_id_prefix``. Without
+    an exact identity, aggregate the project prefix (default ``p<project_dir name>-``).
     """
     pd = Path(project_dir)
     state = analyze_state(_find_one(pd, "state.json"))
     synth = parse_synthesis_check(_find_one(pd, "synthesis_check.json"))
-    erc = parse_erc(_find_glob(pd, "*_erc.rpt"))
+    erc = parse_erc(find_erc_report(pd, synth))
     generated = count_generated(pd)
     transcript = analyze_events(pd / "events.jsonl")
 
@@ -150,9 +169,9 @@ def collect_web_metrics(project_dir, *, ledger_path=None, run_id_prefix=None,
     if latency is None:
         latency = compute_latency_min(transcript, state, synth)
 
-    if run_id_prefix is None:
+    if run_id is None and run_id_prefix is None:
         run_id_prefix = f"p{pd.name}-"
-    token_usage = _token_usage_from_ledger(ledger_path, run_id_prefix)
+    token_usage = _token_usage_from_ledger(ledger_path, run_id_prefix, run_id=run_id)
 
     return {
         "state": state, "synth": synth, "erc": erc, "generated": generated,

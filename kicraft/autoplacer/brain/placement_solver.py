@@ -8,11 +8,14 @@ or directly from this module in new code.
 from __future__ import annotations
 
 import copy
+import json
 import math
 import os
 import random
 import time
+from collections import OrderedDict
 from contextlib import contextmanager
+from typing import NamedTuple
 
 try:
     import numpy as np
@@ -56,9 +59,7 @@ def _timed_phase(
             _record_placed_extent(timings, prefix, capture_comps())
 
 
-def _record_placed_extent(
-    timings: dict[str, float], prefix: str, comps_dict: dict
-) -> None:
+def _record_placed_extent(timings: dict[str, float], prefix: str, comps_dict: dict) -> None:
     """Record AABB of unlocked components under <prefix>_placed_{w,h}_mm.
 
     Drives the parent-compose sprawl diagnostic. Filters out locked
@@ -81,9 +82,13 @@ def _record_placed_extent(
         from .leaf_tidiness import median_pin_distance_mm, parts_from_components
 
         med = median_pin_distance_mm(parts_from_components(comps_dict))
-        print(f"    [pin-trace] {prefix}: median pad->pin "
-              + ("n/a" if med is None else f"{med:.2f}mm"))
-from .geometry import rotate_component_in_place, rotate_vector
+        print(
+            f"    [pin-trace] {prefix}: median pad->pin "
+            + ("n/a" if med is None else f"{med:.2f}mm")
+        )
+
+
+from .geometry import rotate_component_in_place, rotate_vector, zone_anchor_offset
 from .placement_scorer import PlacementScorer
 from .placement_utils import (
     _back_courtyard,
@@ -97,12 +102,206 @@ from .placement_utils import (
     _world_artifact_origin,
 )
 from .types import (
+    AntennaEdgeIntent,
     BoardState,
     Component,
     Layer,
     Point,
     edge_outward_angle,
+    opening_rotation_for_edge,
 )
+
+# One picometre in mm: suppress binary round-off only, far below KiCad's
+# one-nanometre internal coordinate quantum and any physical design rule.
+_PAD_INSET_ROUNDOFF_MM = 1e-9
+
+
+_DIRECTION_VECTORS = {
+    "left": Point(-1.0, 0.0),
+    "right": Point(1.0, 0.0),
+    "top": Point(0.0, -1.0),
+    "bottom": Point(0.0, 1.0),
+}
+
+
+def antenna_board_vector(
+    local_direction: str, rotation_deg: float, layer: Layer = Layer.FRONT
+) -> Point:
+    """Transform a footprint-local antenna direction into board space."""
+    vector = _DIRECTION_VECTORS[local_direction]
+    if layer == Layer.BACK:
+        vector = Point(-vector.x, vector.y)
+    return rotate_vector(vector, rotation_deg)
+
+
+def antenna_rotation_for_edge(
+    local_direction: str, target_edge: str, layer: Layer = Layer.FRONT
+) -> float:
+    """Cardinal KiCad rotation that points an antenna out of ``target_edge``."""
+    want_angle = edge_outward_angle(Layer.FRONT, target_edge)
+    want = Point(
+        round(math.cos(math.radians(want_angle)), 6),
+        round(math.sin(math.radians(want_angle)), 6),
+    )
+    for rotation in (0.0, 90.0, 180.0, 270.0):
+        got = antenna_board_vector(local_direction, rotation, layer)
+        if abs(got.x - want.x) <= 1e-6 and abs(got.y - want.y) <= 1e-6:
+            return rotation
+    raise ValueError(f"Unsupported antenna direction/edge: {local_direction}/{target_edge}")
+
+
+def antenna_anchor_offset(intent: AntennaEdgeIntent, comp: Component) -> Point:
+    """Board-space vector from footprint origin to antenna support midpoint."""
+    point = intent.local_anchor_midpoint
+    if comp.layer == Layer.BACK:
+        point = Point(-point.x, point.y)
+    return rotate_vector(point, comp.rotation)
+
+
+def antenna_faces_edge(intent: AntennaEdgeIntent, comp: Component) -> bool:
+    got = antenna_board_vector(intent.local_direction, comp.rotation, comp.layer)
+    want_angle = edge_outward_angle(Layer.FRONT, intent.target_edge)
+    want = Point(
+        round(math.cos(math.radians(want_angle)), 6),
+        round(math.sin(math.radians(want_angle)), 6),
+    )
+    return abs(got.x - want.x) <= 1e-6 and abs(got.y - want.y) <= 1e-6
+
+
+def _set_block_rotation(comp: Component, rotation: float) -> None:
+    """Apply an exact synthetic-block rotation and its measured extents.
+
+    ``block_rotation_geometry`` holds the block's per-rotation width/height
+    (90°/270° are NOT always exact transposes of 0°/180°, because the extents
+    come from the leaf's real content bbox). A rotation with no recorded
+    geometry is an error rather than a transpose guess: guessing would stamp
+    extents the artifact was never measured at.
+    """
+    rot = float(rotation)
+    geom = (comp.block_rotation_geometry or {}).get(rot)
+    if geom is None:
+        raise ValueError(f"missing_block_rotation_geometry:{comp.ref}@{rot:g}")
+    rotate_component_in_place(comp, rot - comp.rotation)
+    comp.rotation = rot
+    comp.width_mm = geom.width_mm
+    comp.height_mm = geom.height_mm
+
+
+class _LocalPlacementPose(NamedTuple):
+    """Retain world geometry, not a deep Component copy, for each grid pose."""
+
+    prototype: Component
+    pos: Point
+    body_center: Point | None
+    pad_positions: tuple[Point, ...]
+    bounds: tuple[float, float, float, float]
+
+    @classmethod
+    def capture(cls, prototype: Component, candidate: Component, gap: float):
+        tl, br = _effective_bbox(candidate, gap / 2)
+        # Translation replaces these Points rather than mutating them.
+        return cls(prototype, candidate.pos, candidate.body_center,
+                   tuple(p.pos for p in candidate.pads), (tl.x, tl.y, br.x, br.y))
+
+    @property
+    def rotation(self):
+        return self.prototype.rotation
+
+    @property
+    def width_mm(self):
+        return self.prototype.width_mm
+
+    @property
+    def height_mm(self):
+        return self.prototype.height_mm
+
+    def materialize(self) -> Component:
+        component = copy.deepcopy(self.prototype)
+        component.pos = Point(self.pos.x, self.pos.y)
+        component.body_center = (None if self.body_center is None else
+                                 Point(self.body_center.x, self.body_center.y))
+        for pad, position in zip(component.pads, self.pad_positions, strict=True):
+            pad.pos = Point(position.x, position.y)
+        return component
+
+
+def _ordered_local_groups(groups: dict[str, list[dict]], preferred=None):
+    """Reserve an anchor before groups whose owner it positions."""
+    priority = list(groups) if preferred is None else list(preferred)
+    rank = {ref: index for index, ref in enumerate(priority)}
+    successors = {ref: set() for ref in groups}
+    incoming = dict.fromkeys(groups, 0)
+    for owner_ref, specs in groups.items():
+        for spec in specs:
+            member_ref = spec["bypass_ref"]
+            if member_ref in groups and member_ref not in successors[owner_ref]:
+                successors[owner_ref].add(member_ref)
+                incoming[member_ref] += 1
+    ready = [ref for ref in priority if incoming[ref] == 0]
+    result = []
+    while ready:
+        ref = min(ready, key=rank.__getitem__)
+        ready.remove(ref)
+        result.append((ref, groups[ref]))
+        for child in successors[ref]:
+            incoming[child] -= 1
+            if incoming[child] == 0:
+                ready.append(child)
+    if len(result) != len(groups):
+        raise ValueError("cyclic local placement ownership")
+    return result
+
+
+def _local_ownership_families(specs):
+    """Nested owners and all their members share one hard-clearance family."""
+    parents = {}
+
+    def root(ref):
+        while parents[ref] != ref:
+            parents[ref] = parents[parents[ref]]
+            ref = parents[ref]
+        return ref
+
+    for spec in specs:
+        owner, member = spec["owner_ref"], spec["bypass_ref"]
+        parents.setdefault(owner, owner)
+        parents.setdefault(member, member)
+        parents[root(member)] = root(owner)
+    return {ref: root(ref) for ref in parents}
+
+
+class LocalBypassPlacementError(ValueError):
+    """The current geometry cannot reserve the required owned capacitor group."""
+
+
+def local_contract_violations(state: BoardState, specs: list[dict]) -> list[str]:
+    """Check native-extracted pad-centre placement contracts without moving them."""
+    violations = []
+    for spec in specs:
+        owner_ref, member_ref = spec["owner_ref"], spec["bypass_ref"]
+        owner, member = state.components.get(owner_ref), state.components.get(member_ref)
+        if owner is None or member is None:
+            violations.append(f"local contract {owner_ref}/{member_ref}: missing footprint")
+            continue
+        owner_pads = {p.pad_id: p for p in owner.pads}
+        member_pads = {p.pad_id: p for p in member.pads}
+        pairs = spec.get("pin_pairs") or [spec["power_pins"], spec["ground_pins"]]
+        limit = float(spec["max_distance_mm"])
+        for owner_ids, member_id in pairs:
+            owner_ids = [owner_ids] if isinstance(owner_ids, str) else owner_ids
+            if member_id not in member_pads or not owner_ids or any(p not in owner_pads for p in owner_ids):
+                violations.append(f"local contract {owner_ref}/{member_ref}: missing pad")
+                continue
+            target = member_pads[member_id]
+            anchors = [owner_pads[p] for p in owner_ids]
+            if not target.net or any(p.net != target.net for p in anchors):
+                violations.append(f"local contract {owner_ref}/{member_ref}: net mismatch")
+                continue
+            distance = min(p.pos.dist(target.pos) for p in anchors)
+            if distance > limit + 1e-6:
+                violations.append(f"local contract {owner_ref}/{member_ref}: pad distance "
+                                  f"{distance:.3f} mm exceeds {limit:.3f} mm")
+    return violations
 
 
 class PlacementSolver:
@@ -113,9 +312,29 @@ class PlacementSolver:
     when score improvement plateaus.
     """
 
-    def __init__(self, state: BoardState, config: dict = None, seed: int = 0):
+    def __init__(self, state: BoardState, config: dict = None, seed: int = 0, *, history=None):
         self.state = state
-        self.cfg = config or {}
+        self.history = history
+        # Effective config is solver-local: inferred antenna defaults never
+        # mutate the caller's project config.
+        self.cfg = copy.deepcopy(config or {})
+        self._local_bypass_group_by_ref = _local_ownership_families(
+            self.cfg.get("local_bypasses", []))
+        self._antenna_intents_by_ref = {
+            intent.owner_ref: intent for intent in state.antenna_edge_intents
+        }
+        effective_zones = copy.deepcopy(self.cfg.get("component_zones") or {})
+        antenna_components = self.cfg.get("antenna_components") or {}
+        for ref, intent in self._antenna_intents_by_ref.items():
+            zone = effective_zones.setdefault(ref, {})
+            if not isinstance(zone, dict):
+                continue
+            if not any(key in zone for key in ("edge", "corner", "zone")):
+                zone["edge"] = intent.target_edge
+            explicit = antenna_components.get(ref)
+            if isinstance(explicit, dict) and "rotation" in explicit and "rotation" not in zone:
+                zone["rotation"] = explicit["rotation"]
+        self.cfg["component_zones"] = effective_zones
         self.seed = seed
         self.rng = random.Random(seed)
         # Discrete anchor-relative grid active this solve (SA-as-assignment);
@@ -131,19 +350,13 @@ class PlacementSolver:
         self.cooling = max(0.5, min(0.999, self.cfg.get("cooling_factor", 0.97)))
         self.edge_margin = max(0.5, min(30.0, self.cfg.get("edge_margin_mm", 2.0)))
         self.grid_snap = self.cfg.get("placement_grid_mm", 0.5)
-        self.max_iterations = max(
-            10, min(2000, int(self.cfg.get("max_placement_iterations", 300)))
-        )
-        self.convergence_threshold = self.cfg.get(
-            "placement_convergence_threshold", 0.5
-        )
+        self.max_iterations = max(10, min(2000, int(self.cfg.get("max_placement_iterations", 300))))
+        self.convergence_threshold = self.cfg.get("placement_convergence_threshold", 0.5)
         self.score_every_n = self.cfg.get("placement_score_every_n", 1)
         self.intra_cluster_iters = self.cfg.get("intra_cluster_iters", 80)
         # placement_clearance_mm is the min gap between component bboxes.
         # Falls back to clearance_mm for backwards compatibility, then 2.5mm.
-        self.clearance = self.cfg.get(
-            "placement_clearance_mm", self.cfg.get("clearance_mm", 2.5)
-        )
+        self.clearance = self.cfg.get("placement_clearance_mm", self.cfg.get("clearance_mm", 2.5))
         # What "illegal" MEANS, as opposed to how far apart the force loop likes
         # to hold parts. Defaults to the placement clearance (unchanged for the
         # parent and for classic leaves). The connectivity-first leaf path lowers
@@ -153,9 +366,7 @@ class PlacementSolver:
         # pin-adjacent decap illegal -- the escape loop then scattered the whole
         # grid (5.6 -> 14.4 mm median pad->pin) and the leaf was rejected
         # `illegal_unrepaired_leaf_placement` (dense-soc plan P0.1).
-        self.legality_clearance = float(
-            self.cfg.get("legality_clearance_mm", self.clearance)
-        )
+        self.legality_clearance = float(self.cfg.get("legality_clearance_mm", self.clearance))
         self._seen_force_states: set[int] = set()
         # Aligned pairs: list of (ref_a, ref_b, axis) tuples.
         # Populated by _align_large_pairs(); used by _force_step().
@@ -174,6 +385,8 @@ class PlacementSolver:
 
         # Deep copy so we don't mutate the original
         comps = {ref: copy.deepcopy(c) for ref, c in self.state.components.items()}
+        if self.history:
+            self.history.placement(comps, phase="initial")
         # Build a working state for scoring
         work_state = copy.copy(self.state)
         work_state.components = comps
@@ -189,6 +402,8 @@ class PlacementSolver:
         array_refs, array_fully_handled = place_array_leaves(
             comps, self.cfg.get("arrays", []) or [], self.cfg
         )
+        if self.history:
+            self.history.placement(comps, phase="array_placement")
         if array_refs:
             print(
                 f"  Grid-placed {len(array_refs)} array member(s)"
@@ -222,21 +437,27 @@ class PlacementSolver:
             # Step 0.5: Assign layers BEFORE edge pinning so pad positions
             # reflect the flip when computing connector placement
             self._assign_layers(comps)
+            if self.history:
+                self.history.placement(comps, phase="assign_layers")
 
             # Step 1: Pin edge components (connectors, mounting holes)
             self._pin_edge_components(comps)
+            if self.history:
+                self.history.placement(comps, phase="pin_edges")
 
         with _timed_phase(phase_t, "solve_align_pairs_ms", capture_comps=lambda: comps):
             # Step 1.3: Align large paired components side-by-side
             self._align_large_pairs(comps)
+            if self.history:
+                self.history.placement(comps, phase="align_pairs")
 
         with _timed_phase(phase_t, "solve_clusters_ms", capture_comps=lambda: comps):
             # Step 1.5: Use explicit IC groups to boost connectivity weights
             ic_groups = self.cfg.get("ic_groups", {})
             if ic_groups:
                 # Add extra weight to connections within IC groups
-                for ic_ref, supporting in ic_groups.items():
-                    for sup_ref in supporting:
+                for ic_ref in sorted(ic_groups):
+                    for sup_ref in sorted(ic_groups[ic_ref]):
                         if sup_ref in comps and ic_ref in comps:
                             conn_graph.add_edge(sup_ref, ic_ref, 2.0)  # Strong bond
                 clusters = find_communities(conn_graph, seed=self.seed)
@@ -252,7 +473,7 @@ class PlacementSolver:
             # similar dimensions should be placed adjacent to conserve space.
             # Detects siblings by kind+value or kind+similar area.
             sibling_pairs = []
-            comp_list = list(comps.values())
+            comp_list = [comps[ref] for ref in sorted(comps)]
             for i, a in enumerate(comp_list):
                 for b in comp_list[i + 1 :]:
                     if a.locked or b.locked:
@@ -278,6 +499,8 @@ class PlacementSolver:
         with _timed_phase(phase_t, "solve_place_clusters_ms", capture_comps=lambda: comps):
             # Step 3: Initial cluster placement (with seeded jitter)
             self._place_clusters(comps, clusters, conn_graph)
+            if self.history:
+                self.history.placement(comps, phase="cluster_initialization")
 
         with _timed_phase(phase_t, "solve_intra_cluster_ms", capture_comps=lambda: comps):
             # Step 4: Optimize layout within each cluster before global layout
@@ -316,11 +539,7 @@ class PlacementSolver:
         _t_force = time.perf_counter()
         for iteration in range(self.max_iterations):
             # Temperature reheat: at 50% of iterations, apply perturbation kick
-            if (
-                not reheat_done
-                and reheat_strength > 0
-                and iteration == self.max_iterations // 2
-            ):
+            if not reheat_done and reheat_strength > 0 and iteration == self.max_iterations // 2:
                 reheat_done = True
                 tl_r, br_r = self.state.board_outline
                 diag = math.hypot(br_r.x - tl_r.x, br_r.y - tl_r.y)
@@ -328,16 +547,12 @@ class PlacementSolver:
                 unlocked_refs = [r for r in comps if not comps[r].locked]
                 for ref in unlocked_refs:
                     old_pos = Point(comps[ref].pos.x, comps[ref].pos.y)
+                    hw, hh = _pad_half_extents(comps[ref])
                     comps[ref].pos.x += self.rng.gauss(0, kick_mag)
                     comps[ref].pos.y += self.rng.gauss(0, kick_mag)
                     # Clamp to board (pad-aware)
-                    hw, hh = _pad_half_extents(comps[ref])
-                    comps[ref].pos.x = max(
-                        tl_r.x + hw + 1, min(br_r.x - hw - 1, comps[ref].pos.x)
-                    )
-                    comps[ref].pos.y = max(
-                        tl_r.y + hh + 1, min(br_r.y - hh - 1, comps[ref].pos.y)
-                    )
+                    comps[ref].pos.x = max(tl_r.x + hw + 1, min(br_r.x - hw - 1, comps[ref].pos.x))
+                    comps[ref].pos.y = max(tl_r.y + hh + 1, min(br_r.y - hh - 1, comps[ref].pos.y))
                     _update_pad_positions(comps[ref], old_pos, comps[ref].rotation)
                 damping = 0.7  # partial reheat of damping
                 stagnant = 0
@@ -355,12 +570,19 @@ class PlacementSolver:
             if iteration % self.score_every_n == 0:
                 work_state.components = comps
                 s = scorer.score()
+                if prefer_legal:
+                    diag = self.legality_diagnostics(comps)
+                    violations = diag["overlap_count"] + diag["pad_outside_count"]
+                if self.history:
+                    became_best = (violations < best_violations or (
+                        violations == best_violations and s.total > best_score.total
+                    )) if prefer_legal else s.total > best_score.total
+                    self.history.placement(comps, phase="force_iteration", iteration=iteration,
+                                           metrics={"score": s.total, "became_best": became_best})
                 # When prefer_legal_states is on, factor legality into
                 # best-state selection: fewer violations wins even if
                 # placement score is slightly lower.
                 if prefer_legal:
-                    diag = self.legality_diagnostics(comps)
-                    violations = diag["overlap_count"] + diag["pad_outside_count"]
                     # Accept if: fewer violations, OR same violations + better score
                     if violations < best_violations or (
                         violations == best_violations and s.total > best_score.total
@@ -373,6 +595,9 @@ class PlacementSolver:
                         stagnant += 1
                         if stagnant >= 3 and stagnant % 3 == 0:
                             comps = {r: copy.deepcopy(c) for r, c in best_comps.items()}
+                            if self.history:
+                                self.history.placement(comps, phase="force_restore", iteration=iteration)
+                                self.history.decision("restore", phase="force_restore", reason="stagnation")
                 elif s.total > best_score.total:
                     best_score = s
                     best_comps = {r: copy.deepcopy(c) for r, c in comps.items()}
@@ -381,10 +606,16 @@ class PlacementSolver:
                     stagnant += 1
                     if stagnant >= 3 and stagnant % 3 == 0:
                         comps = {r: copy.deepcopy(c) for r, c in best_comps.items()}
+                        if self.history:
+                            self.history.placement(comps, phase="force_restore", iteration=iteration)
+                            self.history.decision("restore", phase="force_restore", reason="stagnation")
 
                 if stagnant >= 20:
                     print(f"  Converged at iteration {iteration + 1}")
                     break
+            elif self.history:
+                self.history.placement(comps, phase="force_iteration", iteration=iteration,
+                                       metrics={"became_best": False})
 
             if max_disp < self.convergence_threshold and iteration > 30:
                 print(f"  Displacement converged at iteration {iteration + 1}")
@@ -424,6 +655,16 @@ class PlacementSolver:
         # of best_comps so the diagnostic compares apples-to-apples with
         # the SA phase that consumes best_comps as its input.
         _record_placed_extent(phase_t, "solve_force_loop", best_comps)
+        if self.history:
+            self.history.placement(best_comps, phase="force_best_restore")
+            self.history.decision("restore", phase="force_best_restore", reason="selected_best")
+
+        # Reserve mandatory owned supply groups before the passive grid spends
+        # their pin-adjacent space. The normal legalizers then move unowned
+        # components around these locked, courtyard-legal groups.
+        self._reserve_local_bypasses(best_comps)
+        if self.history:
+            self.history.placement(best_comps, phase="reserve_local_bypasses")
 
         # Discrete anchor-relative grid (connectivity-first) is the leaf placement
         # path: with the anchors placed, derive pin-adjacent slots from their pad
@@ -443,23 +684,29 @@ class PlacementSolver:
 
             keepouts = [
                 (tl, br)
-                for tl, br, _owner in _resolved_keepout_rects(
-                    self.state.keepout_rects, best_comps
-                )
+                for tl, br, _owner in _resolved_keepout_rects(self.state.keepout_rects, best_comps)
             ]
+            # Grid's ordinary obstacle cull rejects courtyard overlap but
+            # does not reserve the solver's legality gap. Preserve that gap
+            # around the owned groups through the final grid re-snap.
+            reserved_gap = max(
+                self.legality_clearance,
+                float(self.cfg.get("courtyard_overlap_min_gap_mm", 0.15)),
+            )
+            keepouts.extend(
+                c.physical_bbox(reserved_gap)
+                for ref, c in best_comps.items()
+                if ref in self._local_bypass_group_by_ref and c.locked
+            )
             grid = build_anchor_grid(
                 best_comps,
                 board_outline=self.state.board_outline,
-                pitch_gap_mm=float(
-                    self.cfg.get("leaf_grid_pitch_gap_mm", self.clearance)
-                ),
+                pitch_gap_mm=float(self.cfg.get("leaf_grid_pitch_gap_mm", self.clearance)),
                 rings=int(self.cfg.get("leaf_grid_rings", 2)),
                 lateral=int(self.cfg.get("leaf_grid_lateral", 1)),
                 overprovision=float(self.cfg.get("leaf_grid_overprovision", 10.0)),
                 max_slots=int(self.cfg.get("leaf_grid_max_slots", 400)),
-                orientation_policy=str(
-                    self.cfg.get("leaf_grid_orientation_policy", "auto")
-                ),
+                orientation_policy=str(self.cfg.get("leaf_grid_orientation_policy", "auto")),
                 grid_snap=self.grid_snap,
                 keepout_rects=keepouts,
                 pad_inset_mm=float(self.cfg.get("pad_inset_margin_mm", 0.3)),
@@ -520,6 +767,8 @@ class PlacementSolver:
             # current group mean and redistributes at fixed pitch.
             if alignment_groups:
                 apply_alignment_repair(best_comps, alignment_groups)
+            if self.history:
+                self.history.placement(best_comps, phase="alignment_repair")
 
         with _timed_phase(phase_t, "solve_swap_opt_ms", capture_comps=lambda: best_comps):
             # Step 7: Swap optimization — directly minimize crossovers. Disabled
@@ -544,16 +793,12 @@ class PlacementSolver:
                 while improved and swap_round < 5:
                     improved = False
                     swap_round += 1
-                    unlocked = [
-                        r for r in comps if not comps[r].locked and r not in aligned_refs
-                    ]
+                    unlocked = [r for r in comps if not comps[r].locked and r not in aligned_refs]
                     for i in range(len(unlocked)):
                         for j in range(i + 1, len(unlocked)):
                             a, b = comps[unlocked[i]], comps[unlocked[j]]
                             # Only swap components of similar size
-                            size_ratio = max(a.area, b.area) / max(
-                                min(a.area, b.area), 0.01
-                            )
+                            size_ratio = max(a.area, b.area) / max(min(a.area, b.area), 0.01)
                             if size_ratio > 4:
                                 continue
                             # Swap positions and update pads
@@ -563,6 +808,10 @@ class PlacementSolver:
                             if cross < best_cross:
                                 best_cross = cross
                                 improved = True
+                                if self.history:
+                                    self.history.placement(comps, phase="crossover_swap",
+                                                           refs=(a.ref, b.ref),
+                                                           metrics={"crossings": cross})
                             else:
                                 # Revert
                                 a.pos, b.pos = (
@@ -579,25 +828,28 @@ class PlacementSolver:
 
             # Re-snap aligned pairs after swap optimization
             self._re_snap_aligned_pairs(best_comps)
+            if self.history:
+                self.history.placement(best_comps, phase="crossover_repair")
 
             # Step 8: Snap to grid
             self._snap_to_grid(best_comps)
 
             # Re-snap aligned pairs after grid snap
             self._re_snap_aligned_pairs(best_comps)
+            if self.history:
+                self.history.placement(best_comps, phase="snap_to_grid")
 
         with _timed_phase(phase_t, "solve_orderedness_ms", capture_comps=lambda: best_comps):
             # Step 8.5: Orderedness — align passives into neat rows/columns.
             # Kept for the PARENT compose path; gridded leaves skip it (the grid
             # makes passive rows structural, so orderedness=0 for those leaves).
             orderedness = self.cfg.get("orderedness", 0.0)
-            if (
-                orderedness > 0.01
-                and not self._grid_assignment_active
-            ):
+            if orderedness > 0.01 and not self._grid_assignment_active:
                 self._apply_orderedness(best_comps, orderedness)
                 # Re-snap aligned pairs after orderedness
                 self._re_snap_aligned_pairs(best_comps)
+            if self.history:
+                self.history.placement(best_comps, phase="orderedness")
 
         with _timed_phase(phase_t, "solve_stack_blocks_ms", capture_comps=lambda: best_comps):
             # Step 8.7: Block stacking pass -- for parent-side blocks only.
@@ -611,6 +863,8 @@ class PlacementSolver:
             # neighbor whose bbox can accommodate it.
             if self.cfg.get("opposite_side_stacking_pass", True):
                 self._stack_compatible_blocks(best_comps)
+            if self.history:
+                self.history.placement(best_comps, phase="stack_blocks")
 
         with _timed_phase(phase_t, "solve_nest_blocks_ms", capture_comps=lambda: best_comps):
             # Step 8.8: Interior-hole nesting pass -- shaped parents only.
@@ -619,6 +873,8 @@ class PlacementSolver:
             # ring + MCU pack side-by-side and the requested circle can
             # never fit (docs/plans/shaped-compose-leaf-nesting.md).
             self._nest_blocks_in_interior_holes(best_comps)
+            if self.history:
+                self.history.placement(best_comps, phase="nest_blocks")
 
         with _timed_phase(phase_t, "solve_resolve_overlaps_ms", capture_comps=lambda: best_comps):
             # Step 9: Final exhaustive overlap resolution — guarantee no courtyard
@@ -629,6 +885,8 @@ class PlacementSolver:
             # Re-snap aligned pairs after overlap resolution
             self._re_snap_aligned_pairs(best_comps)
 
+            if self.history:
+                self.history.placement(best_comps, phase="resolve_overlaps")
             # Step 9.1: Push any unlocked components out of parent-local
             # keep-in zones (mounting holes etc.). Runs after stacking/SA
             # so we correct any drift those passes introduced; runs before
@@ -640,6 +898,8 @@ class PlacementSolver:
                 if self._resolve_keep_in_rects(best_comps) == 0:
                     break
                 self._resolve_overlaps(best_comps)
+            if self.history:
+                self.history.placement(best_comps, phase="resolve_keep_in")
 
             # Step 9.2: Push unlocked parts out of antenna keep-out rects (RF
             # near-field, from BoardState.keepout_rects). Same bounded
@@ -649,6 +909,8 @@ class PlacementSolver:
                 if self._resolve_keepout_rects(best_comps) == 0:
                     break
                 self._resolve_overlaps(best_comps)
+            if self.history:
+                self.history.placement(best_comps, phase="resolve_keepout")
 
             # Step 9.3: Push unlocked non-array parts clear of the locked array
             # grid. A part wider than the grid pitch can't escape the dense grid
@@ -659,12 +921,16 @@ class PlacementSolver:
                 if self._resolve_array_grid(best_comps) == 0:
                     break
                 self._resolve_overlaps(best_comps)
+            if self.history:
+                self.history.placement(best_comps, phase="resolve_array_grid")
 
         with _timed_phase(phase_t, "solve_legalize_ms", capture_comps=lambda: best_comps):
             # Step 9.5: Comprehensive legalization repair for subcircuit mode
             if prefer_legal:
                 repair_passes = int(self.cfg.get("leaf_legality_repair_passes", 12))
                 self.legalize_components(best_comps, max_passes=repair_passes)
+            if self.history:
+                self.history.placement(best_comps, phase="legalize")
 
         with _timed_phase(phase_t, "solve_clamp_ms", capture_comps=lambda: best_comps):
             # Step 10: Hard clamp — nothing outside the board
@@ -672,6 +938,8 @@ class PlacementSolver:
 
             # Step 11: Ensure all pads are inside the board boundary
             self._clamp_pads_to_board(best_comps)
+            if self.history:
+                self.history.placement(best_comps, phase="initial_clamp")
 
             # Step 12: Validate pad containment — re-clamp if any pads still outside
             for clamp_pass in range(3):
@@ -680,11 +948,12 @@ class PlacementSolver:
                 any_outside = False
                 for comp in best_comps.values():
                     for pad in comp.pads:
+                        pad_tl, pad_br = pad.bbox()
                         if (
-                            pad.pos.x < tl_v.x + inset_v
-                            or pad.pos.x > br_v.x - inset_v
-                            or pad.pos.y < tl_v.y + inset_v
-                            or pad.pos.y > br_v.y - inset_v
+                            pad_tl.x < tl_v.x + inset_v
+                            or pad_br.x > br_v.x - inset_v
+                            or pad_tl.y < tl_v.y + inset_v
+                            or pad_br.y > br_v.y - inset_v
                         ):
                             any_outside = True
                             break
@@ -694,12 +963,16 @@ class PlacementSolver:
                     break
                 self._clamp_to_board(best_comps)
                 self._clamp_pads_to_board(best_comps)
+                if self.history:
+                    self.history.placement(best_comps, phase="clamp", iteration=clamp_pass)
                 if clamp_pass == 2:
                     print("  WARNING: some pads still outside board after 3 clamp passes")
 
             # Step 13: Re-pin edge/corner components that may have drifted
             # during overlap resolution (both-locked case can push pinned parts)
             self._restore_pinned_positions(best_comps)
+            if self.history:
+                self.history.placement(best_comps, phase="pinned_restore")
 
             # Step 13.5: Overlap resolution after restoration — restoring pinned
             # components can introduce new overlaps (e.g. a mounting hole restored
@@ -708,6 +981,8 @@ class PlacementSolver:
             # overlap-free placement AND correct pinned positions.
             self._resolve_overlaps(best_comps)
             self._restore_pinned_positions(best_comps)
+            if self.history:
+                self.history.placement(best_comps, phase="pinned_overlap_repair")
 
             # Step 14: Re-validate pad containment after restoring pinned positions
             self._clamp_pads_to_board(best_comps)
@@ -720,6 +995,8 @@ class PlacementSolver:
             # Updates _pinned_targets, so no later restore re-introduces it.
             if self._clear_pinned_from_keepouts(best_comps):
                 self._clamp_pads_to_board(best_comps)
+            if self.history:
+                self.history.placement(best_comps, phase="clamp_and_keepout")
 
         with _timed_phase(phase_t, "solve_compaction_ms", capture_comps=lambda: best_comps):
             # Step 15.5: Deterministic compaction squeeze (area-compaction
@@ -752,6 +1029,8 @@ class PlacementSolver:
                     )
                     self._re_snap_aligned_pairs(best_comps)
                     self._clamp_pads_to_board(best_comps)
+            if self.history:
+                self.history.placement(best_comps, phase="compaction")
 
         _step16_moved: set[str] = set()
         with _timed_phase(phase_t, "solve_courtyard_ms", capture_comps=lambda: best_comps):
@@ -765,10 +1044,7 @@ class PlacementSolver:
             # has no same-side courtyard overlap. Only unlocked parts move, so
             # pinned connectors/holes keep the positions Steps 13-15 set.
             if self.cfg.get("resolve_courtyard_overlaps", True):
-                _pre_step16 = {
-                    r: (c.pos.x, c.pos.y, c.rotation)
-                    for r, c in best_comps.items()
-                }
+                _pre_step16 = {r: (c.pos.x, c.pos.y, c.rotation) for r, c in best_comps.items()}
                 unresolved = self._resolve_courtyard_overlaps(best_comps)
                 self._clamp_pads_to_board(best_comps)
                 _step16_moved = {
@@ -787,6 +1063,8 @@ class PlacementSolver:
                         "locked/pinned parts could not be legalized (left for the "
                         "minor-overlap gate tolerance)"
                     )
+            if self.history:
+                self.history.placement(best_comps, phase="courtyard_separation")
 
         # Grid-assignment: the legality tail moves individual parts, which can
         # nudge a gridded passive off its (legal-by-construction) slot. Re-snap
@@ -800,6 +1078,21 @@ class PlacementSolver:
 
             resnap_to_grid(best_comps, self._grid, exclude=_step16_moved)
             self._clamp_pads_to_board(best_comps)
+            if self.history:
+                self.history.placement(best_comps, phase="grid_resnap")
+
+        # Castellations intentionally violate the normal "all copper inside"
+        # invariant. Restore their exact drill datums after every generic clamp
+        # and courtyard pass; no subsequent geometry pass may move them.
+        self._restore_fabricated_edge_interfaces(best_comps)
+        if self.history:
+            self.history.placement(best_comps, phase="edge_interface_restore")
+        # A compiler-owned bypass must survive every legalization and grid
+        # operation. Never hand an unsatisfied local pair to the router.
+        self._place_local_bypasses(best_comps)
+        if self.history:
+            self.history.placement(best_comps, phase="local_bypass_placement")
+
 
         # Final score
         work_state.components = best_comps
@@ -813,9 +1106,859 @@ class PlacementSolver:
 
         return best_comps
 
-    def _score_rotation_for_routing(
-        self, work_state: BoardState, comp: Component
-    ) -> float:
+    def _place_local_bypasses(self, comps: dict[str, Component], *, reserve: bool = False) -> None:
+        """Place owned supply capacitors jointly, or refuse an infeasible leaf.
+
+        Both pad-center distances are checked against the actual owner's power
+        pad and a reviewed same-net ground pad. Search retains the existing
+        legality/courtyard gaps, edge margin and keepouts.
+        """
+        groups: dict[str, list[dict]] = {}
+        for raw_spec in self.cfg.get("local_bypasses", []):
+            spec = raw_spec
+            if "pin_pairs" in raw_spec:
+                pairs = raw_spec["pin_pairs"]
+                if not 1 <= len(pairs) <= 2:
+                    raise ValueError("local pin contract requires one or two pin pairs")
+                # Reuse the joint placement engine without describing a
+                # floating node or an inductor as a ground bypass.
+                spec = dict(raw_spec, power_pins=pairs[0],
+                            ground_pins=pairs[-1])
+            owner_ref, cap_ref = spec["owner_ref"], spec["bypass_ref"]
+            if owner_ref not in comps and cap_ref not in comps:
+                continue
+            if owner_ref not in comps or cap_ref not in comps:
+                raise ValueError(f"local bypass {owner_ref}/{cap_ref} split across leaves")
+            groups.setdefault(owner_ref, []).append(spec)
+        gap = max(self.legality_clearance,
+                  float(self.cfg.get("courtyard_overlap_min_gap_mm", 0.15)))
+
+        ordered_groups = _ordered_local_groups(groups)
+        for owner_ref, specs in ordered_groups:
+            if len({s["bypass_ref"] for s in specs}) != len(specs):
+                raise ValueError(f"{owner_ref}: duplicate local bypass ownership")
+
+        # The same candidate builder serves anchor enumeration and the joint
+        # fixed-domain search. Only already selected anchors are obstacles;
+        # unselected movable members instead compete in the joint search.
+        active_members = set()
+        selected_anchors = set()
+        roots = set()
+
+        def search_group(owner_ref, specs, *, check_only=False, domains=None):
+            owner = comps[owner_ref]
+            owner_pads = {p.pad_id: p for p in owner.pads}
+            cap_refs = {s["bypass_ref"] for s in specs}
+            def obstacle(ref, component):
+                return (check_only or ref in roots or ref in selected_anchors
+                        or self._locality_fixed(ref, component)
+                        or not reserve and ref not in active_members)
+
+            # Components in comps do not move during a group search: selected
+            # poses are installed only after assignment, at the end of the
+            # group. Rebuild this cache for the next group (including nested
+            # ownership, where a previous group's cap may now be the owner).
+            obstacle_bounds = {}
+
+            def overlaps(a, b, candidate_bounds):
+                if _blocker_pair_compatible(a, b) and _back_courtyard(a) != _back_courtyard(b):
+                    return False
+                # Ordinary locked obstacles must also survive the solver's
+                # broader separation heuristic; the owned group is already
+                # checked against its actual legality/courtyard gap.
+                family = self._local_bypass_group_by_ref.get(a.ref)
+                same_family = (family is not None
+                               and family == self._local_bypass_group_by_ref.get(b.ref))
+                pair_gap = (max(gap, self.clearance)
+                            if reserve and not same_family else gap)
+                if pair_gap not in candidate_bounds:
+                    candidate_bounds[pair_gap] = _effective_bbox(a, pair_gap / 2)
+                at, ab = candidate_bounds[pair_gap]
+                key = (id(b), pair_gap)
+                if key not in obstacle_bounds:
+                    obstacle_bounds[key] = _effective_bbox(b, pair_gap / 2)
+                bt, bb = obstacle_bounds[key]
+                ox, oy = _bbox_overlap_xy(at, ab, bt, bb)
+                return ox > 0 and oy > 0
+            # Most calls are post-legalization rechecks of an already placed
+            # group. Avoid enumerating thousands of candidate grid positions.
+            def current_is_valid(spec):
+                cap = comps[spec["bypass_ref"]]
+                cp = {p.pad_id: p for p in cap.pads}
+                po, pc = spec["power_pins"]
+                go, gc = spec["ground_pins"]
+                grounds = [go] if isinstance(go, str) else list(go)
+                if (po not in owner_pads or pc not in cp or gc not in cp or not grounds
+                        or any(g not in owner_pads for g in grounds)):
+                    return False
+                if (not cp[pc].net or cp[pc].net != owner_pads[po].net
+                        or not cp[gc].net
+                        or any(owner_pads[g].net != cp[gc].net for g in grounds)):
+                    return False
+                if (owner_pads[po].pos.dist(cp[pc].pos) > float(spec["max_distance_mm"])
+                        or min(owner_pads[g].pos.dist(cp[gc].pos) for g in grounds)
+                        > float(spec["max_distance_mm"])):
+                    return False
+                tl, br = cap.physical_bbox()
+                bt, bb = self.state.board_outline
+                if (tl.x < bt.x + self.edge_margin or tl.y < bt.y + self.edge_margin
+                        or br.x > bb.x - self.edge_margin or br.y > bb.y - self.edge_margin):
+                    return False
+                candidate_bounds = {}
+                if any(overlaps(cap, other, candidate_bounds) for ref, other in comps.items()
+                       if ref != cap.ref and obstacle(ref, other)):
+                    return False
+                for keepout in getattr(self.state, "keepout_rects", None) or []:
+                    if keepout.owner_ref != cap.ref:
+                        kt, kb = self._keepout_rect_now(keepout, comps)
+                        ox, oy = _bbox_overlap_xy(tl, br, kt, kb)
+                        if ox > 0 and oy > 0:
+                            return False
+                for entry in self.cfg.get("parent_keep_in_rects", []):
+                    protected = comps.get(entry.get("ref"))
+                    if protected is not None and protected.ref != cap.ref:
+                        kt, kb = protected.bbox(float(entry.get("margin_mm", 0.0)))
+                        ox, oy = _bbox_overlap_xy(tl, br, kt, kb)
+                        if ox > 0 and oy > 0:
+                            return False
+                return True
+
+            if check_only:
+                return all(current_is_valid(spec) for spec in specs)
+            options = []
+            for spec in specs:
+                cap_ref = spec["bypass_ref"]
+                cap = comps[cap_ref]
+                power_owner, power_cap = spec["power_pins"]
+                ground_owner, ground_cap = spec["ground_pins"]
+                grounds = [ground_owner] if isinstance(ground_owner, str) else list(ground_owner)
+                cap_pads = {p.pad_id: p for p in cap.pads}
+                if (power_owner not in owner_pads or not grounds
+                        or any(pin not in owner_pads for pin in grounds)
+                        or power_cap not in cap_pads or ground_cap not in cap_pads):
+                    raise ValueError(f"local bypass {owner_ref}/{cap_ref} missing pads")
+                if (not owner_pads[power_owner].net
+                        or owner_pads[power_owner].net != cap_pads[power_cap].net
+                        or not cap_pads[ground_cap].net
+                        or any(owner_pads[p].net != cap_pads[ground_cap].net for p in grounds)):
+                    raise ValueError(f"local bypass {owner_ref}/{cap_ref} has mismatched nets")
+                limit = float(spec["max_distance_mm"])
+
+                def distances(candidate):
+                    pads = {p.pad_id: p for p in candidate.pads}
+                    return (owner_pads[power_owner].pos.dist(pads[power_cap].pos),
+                            min(owner_pads[p].pos.dist(pads[ground_cap].pos) for p in grounds))
+
+                def legal(candidate):
+                    tl, br = candidate.physical_bbox()
+                    board_tl, board_br = self.state.board_outline
+                    margin = self.edge_margin
+                    if (tl.x < board_tl.x + margin or tl.y < board_tl.y + margin
+                            or br.x > board_br.x - margin or br.y > board_br.y - margin):
+                        return False
+                    candidate_bounds = {}
+                    if any(overlaps(candidate, other, candidate_bounds) for ref, other in comps.items()
+                           if ref != cap_ref and obstacle(ref, other)):
+                        return False
+                    for keepout in getattr(self.state, "keepout_rects", None) or []:
+                        if keepout.owner_ref != cap_ref:
+                            kt, kb = self._keepout_rect_now(keepout, comps)
+                            ox, oy = _bbox_overlap_xy(tl, br, kt, kb)
+                            if ox > 0 and oy > 0:
+                                return False
+                    for entry in self.cfg.get("parent_keep_in_rects", []):
+                        protected = comps.get(entry.get("ref"))
+                        if protected is not None and protected.ref != cap_ref:
+                            kt, kb = protected.bbox(float(entry.get("margin_mm", 0.0)))
+                            ox, oy = _bbox_overlap_xy(tl, br, kt, kb)
+                            if ox > 0 and oy > 0:
+                                return False
+                    return True
+
+                candidates = []
+                initial_distances = distances(cap)
+                if max(initial_distances) <= limit and legal(cap):
+                    prototype = copy.deepcopy(cap)
+                    candidates.append(((max(initial_distances), sum(initial_distances), 0),
+                                       _LocalPlacementPose.capture(prototype, prototype, gap)))
+                fixed = self._locality_fixed(cap_ref, cap)
+                if not fixed:
+                    anchor = owner_pads[power_owner].pos
+                    # Wider bank envelopes use a coarser search grid; the
+                    # pad-distance and courtyard checks remain exact.
+                    pitch = 0.5 if limit > 5.0 else 0.1
+                    steps = math.ceil(limit / pitch)
+                    for delta in (0, 90, 180, 270):
+                        prototype = copy.deepcopy(cap)
+                        rotate_component_in_place(prototype, delta)
+                        if prototype.allowed_rotations and not any(
+                            abs((prototype.rotation - angle + 180) % 360 - 180) < 1e-6
+                            for angle in prototype.allowed_rotations
+                        ):
+                            continue
+                        candidate = copy.deepcopy(prototype)
+                        cp = next(p for p in candidate.pads if p.pad_id == power_cap)
+                        offset = Point(cp.pos.x - candidate.pos.x, cp.pos.y - candidate.pos.y)
+                        for ix in range(-steps, steps + 1):
+                            for iy in range(-steps, steps + 1):
+                                if math.hypot(ix * pitch, iy * pitch) > limit:
+                                    continue
+                                candidate.pos = Point(anchor.x + ix * pitch - offset.x,
+                                                      anchor.y + iy * pitch - offset.y)
+                                # Start from immutable geometry; incremental
+                                # grid steps drift outside exact board margins.
+                                candidate.body_center = prototype.body_center
+                                for pad, original_pad in zip(
+                                        candidate.pads, prototype.pads, strict=True):
+                                    pad.pos = original_pad.pos
+                                _update_pad_positions(candidate, prototype.pos, prototype.rotation)
+                                ds = distances(candidate)
+                                if max(ds) <= limit and legal(candidate):
+                                    score = (max(ds), sum(ds), cap.pos.dist(candidate.pos))
+                                    candidates.append((score, _LocalPlacementPose.capture(
+                                        prototype, candidate, gap)))
+                if not candidates:
+                    ds = distances(cap)
+
+                    def box(rect):
+                        tl, br = rect
+                        return [tl.x, tl.y, br.x, br.y]
+
+                    def component_evidence(component):
+                        return {
+                            "ref": component.ref, "locked": component.locked,
+                            "zone": (self.cfg.get("component_zones") or {}).get(component.ref),
+                            "pinned": component.ref in getattr(self, "_pinned_targets", {}),
+                            "fabricated_edge": component.ref in getattr(self, "_fabricated_edge_refs", set()),
+                            "antenna_edge": component.ref in self._antenna_intents_by_ref,
+                            "position_mm": [component.pos.x, component.pos.y],
+                            "rotation_deg": component.rotation,
+                            "layer": str(component.layer),
+                            "courtyard_bbox_mm": box(component.bbox()),
+                            "physical_bbox_mm": box(component.physical_bbox()),
+                            "pads": [
+                                {"pin": p.pad_id, "net": p.net, "xy_mm": [p.pos.x, p.pos.y],
+                                 "bbox_mm": box(p.bbox())} for p in component.pads
+                            ],
+                        }
+
+                    ctl, cbr = cap.physical_bbox()
+                    candidate_bounds = {}
+                    blockers = [
+                        component_evidence(other) for ref, other in comps.items()
+                        if ref != cap_ref and obstacle(ref, other)
+                        and overlaps(cap, other, candidate_bounds)
+                    ]
+                    keepout_blockers = []
+                    for keepout in getattr(self.state, "keepout_rects", None) or []:
+                        if keepout.owner_ref != cap_ref:
+                            kt, kb = self._keepout_rect_now(keepout, comps)
+                            ox, oy = _bbox_overlap_xy(ctl, cbr, kt, kb)
+                            if ox > 0 and oy > 0:
+                                keepout_blockers.append({
+                                    "owner_ref": keepout.owner_ref,
+                                    "bbox_mm": box((kt, kb)),
+                                })
+                    keepin_blockers = []
+                    for entry in self.cfg.get("parent_keep_in_rects", []):
+                        protected = comps.get(entry.get("ref"))
+                        if protected is not None and protected.ref != cap_ref:
+                            kt, kb = protected.bbox(float(entry.get("margin_mm", 0.0)))
+                            ox, oy = _bbox_overlap_xy(ctl, cbr, kt, kb)
+                            if ox > 0 and oy > 0:
+                                keepin_blockers.append({"ref": protected.ref, "bbox_mm": box((kt, kb))})
+                    evidence = {
+                        "reserve": reserve, "fixed": fixed, "owner": component_evidence(owner),
+                        "cap": component_evidence(cap), "power_pins": [power_owner, power_cap],
+                        "ground_pins": [grounds, ground_cap], "power_distance_mm": ds[0],
+                        "ground_distance_mm": ds[1], "max_distance_mm": limit,
+                        "board_bbox_mm": box(self.state.board_outline), "edge_margin_mm": self.edge_margin,
+                        "legality_gap_mm": gap, "blockers": blockers,
+                        "keepout_blockers": keepout_blockers, "keepin_blockers": keepin_blockers,
+                    }
+                    raise LocalBypassPlacementError(
+                        f"local bypass {owner_ref}/{cap_ref}: no legal placement within "
+                        f"{limit:g} mm of both owned pads; evidence="
+                        + json.dumps(evidence, sort_keys=True, separators=(",", ":"))
+                    )
+                candidates.sort(key=lambda row: row[0])
+                options.append((cap_ref, candidates))
+
+            if domains is None:
+                return options
+            options = domains
+            # Propagate courtyard conflicts before descending. Fixed-order
+            # permutation search over large identical capacitor banks can
+            # revisit the same impossible free-space state for hours.
+            options.sort(key=lambda row: len(row[1]))
+            chosen: list[tuple[str, _LocalPlacementPose]] = []
+            compatible_masks: dict[tuple[int, int, int], int] = {}
+            # A forgotten failure is recomputed, never treated as a result.
+            # Bound the cache by the size of this finite-domain problem.
+            failed_states: OrderedDict[tuple[tuple[int, int], ...], None] = OrderedDict()
+            failed_limit = sum(len(poses) for _, poses in options)
+            option_bounds = [[pose.bounds for _, pose in poses] for _, poses in options]
+            protected_refs = {
+                keepout.owner_ref for keepout in
+                (getattr(self.state, "keepout_rects", None) or [])
+            } | {entry.get("ref") for entry in self.cfg.get("parent_keep_in_rects", [])}
+            symmetry_groups = {}
+            symmetry_index = {}
+            for index, (ref, poses) in enumerate(options):
+                component = comps[ref]
+                if (self._locality_fixed(ref, component) or ref in protected_refs
+                        or component.block_blocker_set is not None
+                        or component.block_rotation_geometry is not None
+                        or component.block_artifact_origin_offset is not None
+                        or component.block_side is not None
+                        or component.block_force_back_only
+                        or component.block_stacked_anchor is not None
+                        or component.block_nested_anchor is not None
+                        or component.array_member):
+                    continue
+                # Exchange reference labels only when complete physical and
+                # electrical pose alternatives match exactly, not merely boxes.
+                signature = (
+                    component.value, component.kind, component.layer,
+                    tuple(sorted(json.dumps({k: v for k, v in spec.items()
+                                             if k != "bypass_ref"}, sort_keys=True)
+                                 for _, spec in contracts[ref])),
+                    frozenset((
+                        pose.bounds, pose.rotation, pose.width_mm, pose.height_mm,
+                        (pose.pos.x, pose.pos.y),
+                        None if pose.body_center is None else
+                        (pose.body_center.x, pose.body_center.y),
+                        tuple((pad.pad_id, pad.net, pad.layer, position.x, position.y,
+                               None if pad.size_mm is None else
+                               (pad.size_mm.x, pad.size_mm.y))
+                              for pad, position in zip(
+                                  pose.prototype.pads, pose.pad_positions, strict=True)),
+                    ) for _, pose in poses),
+                )
+                symmetry_index[index] = symmetry_groups.setdefault(signature, index)
+
+            def symmetry_ordered(index, bounds, other_index, other_bounds):
+                group = symmetry_index.get(index)
+                if group is None or group != symmetry_index.get(other_index):
+                    return True
+                return bounds <= other_bounds if index < other_index else bounds >= other_bounds
+            posed_components: dict[tuple[int, int], Component] = {}
+
+            def posed_component(index, candidate_index):
+                key = (index, candidate_index)
+                component = posed_components.get(key)
+                if component is None:
+                    component = options[index][1][candidate_index][1].materialize()
+                    posed_components[key] = component
+                return component
+
+            def compatible_mask(index, candidate_index, other_index):
+                key = (index, candidate_index, other_index)
+                cached = compatible_masks.get(key)
+                if cached is not None:
+                    return cached
+                candidate = options[index][1][candidate_index][1]
+                ax0, ay0, ax1, ay1 = option_bounds[index][candidate_index]
+                mask = 0
+                for n, (_, other) in enumerate(options[other_index][1]):
+                    if not symmetry_ordered(index, option_bounds[index][candidate_index],
+                                            other_index, option_bounds[other_index][n]):
+                        continue
+                    if (candidate.prototype.block_blocker_set is not None
+                            and other.prototype.block_blocker_set is not None):
+                        a = posed_component(index, candidate_index)
+                        b = posed_component(other_index, n)
+                        if _blocker_pair_compatible(a, b) and _back_courtyard(a) != _back_courtyard(b):
+                            mask |= 1 << n
+                            continue
+                    bx0, by0, bx1, by1 = option_bounds[other_index][n]
+                    if ax0 >= bx1 or ax1 <= bx0 or ay0 >= by1 or ay1 <= by0:
+                        mask |= 1 << n
+                compatible_masks[key] = mask
+                return mask
+
+            def assign(remaining, available):
+                if not remaining:
+                    return True
+                key = tuple((index, available[index]) for index in remaining)
+                if key in failed_states:
+                    return False
+                index = min(remaining, key=lambda n: (available[n].bit_count(), n))
+                rest = tuple(n for n in remaining if n != index)
+                candidates = available[index]
+                while candidates:
+                    bit = candidates & -candidates
+                    candidates ^= bit
+                    candidate_index = bit.bit_length() - 1
+                    next_available = list(available)
+                    for other_index in rest:
+                        next_available[other_index] &= compatible_mask(
+                            index, candidate_index, other_index
+                        )
+                        if not next_available[other_index]:
+                            break
+                    else:
+                        ref, poses = options[index]
+                        chosen.append((ref, poses[candidate_index][1]))
+                        if assign(rest, next_available):
+                            return True
+                        chosen.pop()
+                if len(failed_states) >= failed_limit:
+                    failed_states.popitem(last=False)
+                failed_states[key] = None
+                return False
+
+            available = [(1 << len(candidates)) - 1 for _, candidates in options]
+            if not assign(tuple(range(len(options))), available):
+                # These are the complete independently legal candidate sets,
+                # not a claim that either cap alone can represent the pair.
+                geometry = []
+                for ref, candidates in options:
+                    components = [candidate for _, candidate in candidates]
+                    geometry.append({
+                        "ref": ref, "count": len(components),
+                        "x_range_mm": [min(c.pos.x for c in components),
+                                       max(c.pos.x for c in components)],
+                        "y_range_mm": [min(c.pos.y for c in components),
+                                       max(c.pos.y for c in components)],
+                        "rotations_deg": sorted({c.rotation for c in components}),
+                        "courtyard_sizes_mm": sorted({
+                            (c.width_mm, c.height_mm) for c in components
+                        }),
+                    })
+                raise LocalBypassPlacementError(
+                    f"local bypasses for {owner_ref}: no joint legal placement; "
+                    "joint_evidence=" + json.dumps(
+                        {"owner_ref": owner_ref, "gap_mm": gap, "specs": specs,
+                         "candidate_geometry": geometry},
+                        sort_keys=True, separators=(",", ":"),
+                    )
+                )
+            return chosen
+
+        if not reserve and all(search_group(ref, specs, check_only=True)
+                               for ref, specs in ordered_groups):
+            return
+
+        families = {}
+        for owner_ref, specs in ordered_groups:
+            family = self._local_bypass_group_by_ref.get(owner_ref, owner_ref)
+            families.setdefault(family, []).append((owner_ref, specs))
+
+        for family_groups in families.values():
+            contracts = {}
+            for owner_ref, specs in family_groups:
+                for spec in specs:
+                    contracts.setdefault(spec["bypass_ref"], []).append((owner_ref, spec))
+            active_members = set(contracts)
+            roots = {ref for ref, _ in family_groups if ref not in active_members}
+            anchors = [ref for ref, _ in family_groups if ref in active_members]
+            anchor_set = set(anchors)
+            leaves = [ref for ref in contracts if ref not in anchor_set]
+            # Reject impossible fixed/tight members before building large bulk
+            # domains for an anchor pose that cannot satisfy them.
+            leaves.sort(key=lambda ref: (
+                not self._locality_fixed(ref, comps[ref]),
+                min(float(spec["max_distance_mm"]) for _, spec in contracts[ref]),
+            ))
+            selected_anchors = set()
+            failure = None
+
+            def domain(ref):
+                # Retain every contract's original lattice, then intersect
+                # physical pad-distance constraints rather than overwriting
+                # one owner's contract with another's.
+                candidates = []
+                seen = set()
+                last_error = None
+                for owner_ref, spec in contracts[ref]:
+                    try:
+                        rows = search_group(owner_ref, [spec])[0][1]
+                    except LocalBypassPlacementError as exc:
+                        last_error = exc
+                        continue
+                    for score, pose in rows:
+                        key = (pose.pos.x, pose.pos.y, pose.rotation)
+                        if key not in seen:
+                            seen.add(key)
+                            candidates.append((score, pose))
+                if not candidates:
+                    raise last_error
+                candidates.sort(key=lambda row: row[0])
+                for other_owner, other_spec in contracts[ref]:
+                    owner_pads = {p.pad_id: p for p in comps[other_owner].pads}
+                    member_pads = {p.pad_id: (i, p) for i, p in enumerate(comps[ref].pads)}
+                    pairs = (other_spec["power_pins"], other_spec["ground_pins"])
+                    for owner_ids, member_id in pairs:
+                        owner_ids = [owner_ids] if isinstance(owner_ids, str) else list(owner_ids)
+                        if (not owner_ids or member_id not in member_pads
+                                or any(pin not in owner_pads for pin in owner_ids)):
+                            raise ValueError(f"local bypass {other_owner}/{ref} missing pads")
+                        member_pad = member_pads[member_id][1]
+                        if (not member_pad.net
+                                or any(owner_pads[pin].net != member_pad.net for pin in owner_ids)):
+                            raise ValueError(f"local bypass {other_owner}/{ref} has mismatched nets")
+                    limit = float(other_spec["max_distance_mm"])
+                    def satisfies(pose):
+                        for owner_ids, member_id in pairs:
+                            owner_ids = [owner_ids] if isinstance(owner_ids, str) else owner_ids
+                            position = pose.pad_positions[member_pads[member_id][0]]
+                            if min(owner_pads[pin].pos.dist(position) for pin in owner_ids) > limit:
+                                return False
+                        return True
+                    candidates = [(score, pose) for score, pose in candidates if satisfies(pose)]
+                    if not candidates:
+                        raise LocalBypassPlacementError(
+                            f"local bypass {other_owner}/{ref}: no pose satisfies all ownership contracts")
+                return (ref, candidates)
+
+            def solve_anchors(index):
+                nonlocal failure
+                if index == len(anchors):
+                    try:
+                        domains = [domain(ref) for ref in leaves]
+                        return dict(search_group(family_groups[0][0], [], domains=domains))
+                    except LocalBypassPlacementError as exc:
+                        failure = exc
+                        return None
+                ref = anchors[index]
+                try:
+                    _, candidates = domain(ref)
+                except LocalBypassPlacementError as exc:
+                    failure = exc
+                    return None
+                original = comps[ref]
+                try:
+                    for _, pose in candidates:
+                        comps[ref] = pose.materialize()
+                        comps[ref].locked = True
+                        selected_anchors.add(ref)
+                        result = solve_anchors(index + 1)
+                        if result is not None:
+                            result[ref] = pose
+                            return result
+                    return None
+                finally:
+                    selected_anchors.discard(ref)
+                    comps[ref] = original
+
+            solution = solve_anchors(0)
+            if solution is None:
+                raise failure or LocalBypassPlacementError(
+                    f"local bypasses for {family_groups[0][0]}: no joint legal placement")
+            for ref, pose in solution.items():
+                comps[ref] = pose.materialize()
+
+    def _locality_fixed(self, ref: str, component: Component) -> bool:
+        """Explicit/pinned geometry must never be moved to satisfy locality."""
+        return (component.locked or ref in (self.cfg.get("component_zones") or {})
+                or ref in getattr(self, "_fabricated_edge_refs", set())
+                or ref in self._antenna_intents_by_ref
+                or ref in getattr(self, "_pinned_targets", {}))
+
+    def _reserve_local_bypasses(self, comps: dict[str, Component]) -> None:
+        """Reserve complete owned groups before unowned parts are packed.
+
+        Movable unrelated parts are not obstacles yet: the existing overlap
+        legalizer moves them around the reserved groups. Authored zones, locked
+        parts, board edges and keepouts remain hard constraints. If necessary,
+        search alternative owner positions on the existing board outline.
+        """
+        original = self.cfg.get("local_bypasses", [])
+        groups: dict[str, list[dict]] = {}
+        for spec in original:
+            owner, cap = spec["owner_ref"], spec["bypass_ref"]
+            if owner not in comps and cap not in comps:
+                continue
+            if owner not in comps or cap not in comps:
+                raise ValueError(f"local bypass {owner}/{cap} split across leaves")
+            groups.setdefault(owner, []).append(spec)
+        self._local_bypass_group_by_ref = _local_ownership_families(
+            spec for specs in groups.values() for spec in specs)
+        single_family = len(set(self._local_bypass_group_by_ref.values())) == 1
+        family_gap = max(self.legality_clearance,
+                         float(self.cfg.get("courtyard_overlap_min_gap_mm", 0.15)))
+        board_tl, board_br = self.state.board_outline
+        try:
+            # Reserve constrained groups before movable ones can occupy the
+            # only legal space around an authored/pinned owner or capacitor.
+            preferred = sorted(groups, key=lambda ref: not any(
+                self._locality_fixed(ref, comps[ref])
+                for ref in (ref, *(spec["bypass_ref"] for spec in groups[ref]))
+            ))
+            ordered = _ordered_local_groups(groups, preferred)
+            reserved_families = set()
+            for owner_ref, specs in ordered:
+                family = self._local_bypass_group_by_ref[owner_ref]
+                if family in reserved_families:
+                    continue
+                family_groups = [(ref, items) for ref, items in ordered
+                                 if self._local_bypass_group_by_ref[ref] == family]
+                family_specs = [spec for _, items in family_groups for spec in items]
+                self.cfg["local_bypasses"] = family_specs
+                owner = comps[owner_ref]
+                original_pos = Point(owner.pos.x, owner.pos.y)
+                fixed = self._locality_fixed(owner_ref, owner)
+                original_rotation = owner.rotation
+
+                def candidate_offsets():
+                    if fixed:
+                        yield 0.0, 0.0
+                        return
+                    # Reserve a complete group in a stable allowed orientation,
+                    # not an arbitrary soft routing pose. Trying orientations
+                    # only after locking other groups can strand repeated ICs.
+                    angles = sorted({angle % 360 for angle in (
+                        owner.allowed_rotations or (0, 90, 180, 270)
+                    )})
+                    nested_pins = {
+                        (spec["pin_pairs"][0][0] if "pin_pairs" in spec
+                         else spec["power_pins"][0])
+                        for spec in specs if spec["bypass_ref"] in groups
+                    }
+                    if nested_pins:
+                        def inward_angle(angle):
+                            rotated = copy.deepcopy(owner)
+                            rotate_component_in_place(rotated, angle - rotated.rotation)
+                            center = rotated.body_center or rotated.pos
+                            vectors = [(pad.pos.x - center.x, pad.pos.y - center.y)
+                                       for pad in rotated.pads if pad.pad_id in nested_pins]
+                            # The reservation lattice starts at the top left.
+                            return (-sum(y for _, y in vectors),
+                                    -sum(x for x, _ in vectors), angle)
+                        angles.sort(key=inward_angle)
+                    # Try coarse bank hints for every rotation before any
+                    # full grid. The second pass retains the complete grid.
+                    for hints, angle in ((hints, angle) for hints in (True, False)
+                                         for angle in angles):
+                        old = Point(owner.pos.x, owner.pos.y)
+                        owner.pos = Point(original_pos.x, original_pos.y)
+                        _update_pad_positions(owner, old, owner.rotation)
+                        rotate_component_in_place(owner, angle - owner.rotation)
+                        low, high = owner.physical_bbox()
+                        left = board_tl.x + self.edge_margin + original_pos.x - low.x
+                        right = board_br.x - self.edge_margin + original_pos.x - high.x
+                        top = board_tl.y + self.edge_margin + original_pos.y - low.y
+                        bottom = board_br.y - self.edge_margin + original_pos.y - high.y
+                        # Inward search roundoff keeps hard legality unchanged.
+                        inset_x = min(_PAD_INSET_ROUNDOFF_MM, max(0.0, right - left) / 2)
+                        inset_y = min(_PAD_INSET_ROUNDOFF_MM, max(0.0, bottom - top) / 2)
+                        left, right = left + inset_x, right - inset_x
+                        top, bottom = top + inset_y, bottom - inset_y
+                        if hints and len(family_specs) > 1 and (not single_family or nested_pins):
+                            # Pack joint banks on a coarse envelope lattice,
+                            # rather than jumping across a wide fallback canvas.
+                            # Retain stable orientations, all hard checks and
+                            # the exhaustive owner grid below.
+                            # Descendants are checked jointly, not projected
+                            # into an oversized circular owner envelope.
+                            reach = max(float(spec["max_distance_mm"]) for spec in specs)
+                            low_x, high_x = left + reach, right - reach
+                            low_y, high_y = top + reach, bottom - reach
+                            if low_x > high_x:
+                                low_x = high_x = (left + right) / 2
+                            if low_y > high_y:
+                                low_y = high_y = (top + bottom) / 2
+                            pitch_x = 2 * reach + (high.x - low.x) + self.clearance
+                            pitch_y = 2 * reach + (high.y - low.y) + self.clearance
+                            hint_xs = [
+                                low_x + n * pitch_x
+                                for n in range(math.floor((high_x - low_x) / pitch_x) + 1)
+                            ]
+                            hint_ys = [
+                                low_y + n * pitch_y
+                                for n in range(math.floor((high_y - low_y) / pitch_y) + 1)
+                            ]
+                            if hint_xs[-1] < high_x - 1e-9:
+                                hint_xs.append(high_x)
+                            if hint_ys[-1] < high_y - 1e-9:
+                                hint_ys.append(high_y)
+                            for hint_y in hint_ys:
+                                for hint_x in hint_xs:
+                                    yield hint_x - original_pos.x, hint_y - original_pos.y
+                        if hints:
+                            continue
+                        xs = [left + x for x in range(math.floor(right - left) + 1)]
+                        ys = [top + y for y in range(math.floor(bottom - top) + 1)]
+                        if xs and xs[-1] < right - 1e-9:
+                            xs.append(right)
+                        if ys and ys[-1] < bottom - 1e-9:
+                            ys.append(bottom)
+                        # A single coupled bank needs space around its anchor;
+                        # independent groups pack edge-first to avoid splitting
+                        # the remaining canvas. Both retain every grid pose.
+                        if single_family:
+                            xs.sort(key=lambda x: abs(x - (left + right) / 2))
+                            ys.sort(key=lambda y: abs(y - (top + bottom) / 2))
+                        for y in ys:
+                            for x in xs:
+                                yield x - original_pos.x, y - original_pos.y
+                        if (left <= original_pos.x <= right
+                                and top <= original_pos.y <= bottom
+                                and (original_pos.x not in xs or original_pos.y not in ys)):
+                            yield 0.0, 0.0
+                failure = None
+                failure_reason = "owner_blocked"
+                failure_blocker = None
+                for dx, dy in candidate_offsets():
+                    old = Point(owner.pos.x, owner.pos.y)
+                    owner.pos = Point(original_pos.x + dx, original_pos.y + dy)
+                    _update_pad_positions(owner, old, owner.rotation)
+                    tl, br = owner.physical_bbox()
+                    margin = self.edge_margin
+                    if owner_ref in self._antenna_intents_by_ref:
+                        # The antenna's physical body intentionally overhangs
+                        # Edge.Cuts. Its copper pads, not its body AABB, must
+                        # remain inside the solver's established pad inset.
+                        inset = float(self.cfg.get("pad_inset_margin_mm", 0.3))
+                        if any(pt.x < board_tl.x + inset - _PAD_INSET_ROUNDOFF_MM
+                               or pt.y < board_tl.y + inset - _PAD_INSET_ROUNDOFF_MM
+                               or pb.x > board_br.x - inset + _PAD_INSET_ROUNDOFF_MM
+                               or pb.y > board_br.y - inset + _PAD_INSET_ROUNDOFF_MM
+                               for pt, pb in (pad.bbox() for pad in owner.pads)):
+                            failure_reason = "antenna_pad_inset"
+                            continue
+                    elif owner_ref not in getattr(self, "_fabricated_edge_refs", set()):
+                        # Match the edge pinning policy, including its authored
+                        # connector inset; general components retain the margin.
+                        edge = (self.cfg.get("component_zones") or {}).get(owner_ref, {}).get("edge")
+                        inset = float(self.cfg.get("connector_edge_inset_mm", 1.0))
+                        epsilon = _PAD_INSET_ROUNDOFF_MM
+                        if (tl.x < board_tl.x + (inset if edge == "left" else margin) - epsilon
+                                or tl.y < board_tl.y + (inset if edge == "top" else margin) - epsilon
+                                or br.x > board_br.x - (inset if edge == "right" else margin) + epsilon
+                                or br.y > board_br.y - (inset if edge == "bottom" else margin) + epsilon):
+                            failure_reason = "owner_board_margin"
+                            continue
+                    blocked = False
+                    for ref, other in comps.items():
+                        if ref == owner_ref or not self._locality_fixed(ref, other):
+                            continue
+                        if ref in {spec["bypass_ref"] for spec in specs}:
+                            continue
+                        if (_blocker_pair_compatible(owner, other)
+                                and _back_courtyard(owner) != _back_courtyard(other)):
+                            continue
+                        family = self._local_bypass_group_by_ref.get(owner_ref)
+                        same_family = (family is not None
+                                       and family == self._local_bypass_group_by_ref.get(ref))
+                        pair_gap = family_gap if same_family else self.clearance
+                        owner_tl, owner_br = _effective_bbox(owner, pair_gap / 2)
+                        ot, ob = _effective_bbox(other, pair_gap / 2)
+                        ox, oy = _bbox_overlap_xy(owner_tl, owner_br, ot, ob)
+                        if ox > 0 and oy > 0:
+                            failure_reason = "fixed_component_overlap"
+                            failure_blocker = ref
+                            blocked = True
+                            break
+                    if blocked:
+                        continue
+                    for keepout in getattr(self.state, "keepout_rects", None) or []:
+                        if keepout.owner_ref != owner_ref:
+                            kt, kb = self._keepout_rect_now(keepout, comps)
+                            ox, oy = _bbox_overlap_xy(tl, br, kt, kb)
+                            if ox > 0 and oy > 0:
+                                blocked = True
+                                failure_reason = "keepout_overlap"
+                                failure_blocker = keepout.owner_ref
+                                break
+                    if blocked:
+                        continue
+                    for entry in self.cfg.get("parent_keep_in_rects", []):
+                        protected = comps.get(entry.get("ref"))
+                        if protected is not None and protected.ref != owner_ref:
+                            kt, kb = protected.bbox(float(entry.get("margin_mm", 0.0)))
+                            ox, oy = _bbox_overlap_xy(tl, br, kt, kb)
+                            if ox > 0 and oy > 0:
+                                blocked = True
+                                failure_reason = "keepin_overlap"
+                                failure_blocker = protected.ref
+                                break
+                    if blocked:
+                        continue
+                    try:
+                        self._place_local_bypasses(comps, reserve=True)
+                    except LocalBypassPlacementError as exc:
+                        failure = exc
+                        continue
+                    except BaseException:
+                        rotate_component_in_place(owner, original_rotation - owner.rotation)
+                        old = Point(owner.pos.x, owner.pos.y)
+                        owner.pos = original_pos
+                        _update_pad_positions(owner, old, owner.rotation)
+                        raise
+                    for ref, member_family in self._local_bypass_group_by_ref.items():
+                        if member_family == family:
+                            comps[ref].locked = True
+                    reserved_families.add(family)
+                    break
+                else:
+                    def box(rect):
+                        low, high = rect
+                        return [low.x, low.y, high.x, high.y]
+
+                    intent = self._antenna_intents_by_ref.get(owner_ref)
+                    inset = float(self.cfg.get("pad_inset_margin_mm", 0.3))
+                    owner_evidence = {
+                        "reason": failure_reason, "blocker_ref": failure_blocker,
+                        "fixed": fixed, "locked": owner.locked,
+                        "zone": (self.cfg.get("component_zones") or {}).get(owner_ref),
+                        "pinned_target": (
+                            [target.x, target.y]
+                            if (target := getattr(self, "_pinned_targets", {}).get(owner_ref))
+                            is not None else None
+                        ),
+                        "fabricated_edge": owner_ref in getattr(self, "_fabricated_edge_refs", set()),
+                        "position_mm": [owner.pos.x, owner.pos.y], "rotation_deg": owner.rotation,
+                        "courtyard_bbox_mm": box(owner.bbox()),
+                        "physical_bbox_mm": box(owner.physical_bbox()),
+                        "board_bbox_mm": box(self.state.board_outline),
+                        "pad_inset_mm": inset, "edge_margin_mm": self.edge_margin,
+                        "placement_clearance_mm": self.clearance,
+                        "pads": [
+                            {"pin": p.pad_id, "net": p.net, "xy_mm": [p.pos.x, p.pos.y],
+                             "bbox_mm": box(p.bbox())} for p in owner.pads
+                        ],
+                        "antenna_intent": None if intent is None else {
+                            "target_edge": intent.target_edge,
+                            "local_direction": intent.local_direction,
+                            "local_anchor_mm": intent.local_anchor_mm,
+                            "local_anchor_midpoint_mm": [
+                                intent.local_anchor_midpoint.x, intent.local_anchor_midpoint.y,
+                            ],
+                            "inset_mm": intent.inset_mm,
+                            "world_anchor_offset_mm": [
+                                antenna_anchor_offset(intent, owner).x,
+                                antenna_anchor_offset(intent, owner).y,
+                            ],
+                        },
+                        "keepouts": [
+                            {"owner_ref": k.owner_ref, "bbox_mm": box(self._keepout_rect_now(k, comps))}
+                            for k in (getattr(self.state, "keepout_rects", None) or [])
+                        ],
+                    }
+                    if failure_blocker in comps:
+                        other = comps[failure_blocker]
+                        owner_evidence["blocker"] = {
+                            "ref": other.ref, "locked": other.locked,
+                            "zone": (self.cfg.get("component_zones") or {}).get(other.ref),
+                            "position_mm": [other.pos.x, other.pos.y],
+                            "courtyard_bbox_mm": box(other.bbox()),
+                            "physical_bbox_mm": box(other.physical_bbox()),
+                        }
+                    rotate_component_in_place(owner, original_rotation - owner.rotation)
+                    old = Point(owner.pos.x, owner.pos.y)
+                    owner.pos = original_pos
+                    _update_pad_positions(owner, old, owner.rotation)
+                    raise LocalBypassPlacementError(
+                        f"local bypasses for {owner_ref}: no legal group reservation "
+                        f"on the board; {failure or 'owner blocked'}; owner_evidence="
+                        + json.dumps(owner_evidence, sort_keys=True, separators=(",", ":"))
+                    )
+        finally:
+            self.cfg["local_bypasses"] = original
+
+    def _score_rotation_for_routing(self, work_state: BoardState, comp: Component) -> float:
         """Score component rotation for routability.
 
         Considers: crossovers, pad accessibility (pads not blocked by component body),
@@ -903,9 +2046,7 @@ class PlacementSolver:
         return True
 
     @staticmethod
-    def _best_rotation_for_edge(
-        comp: Component, edge: str, cfg: dict | None = None
-    ) -> float:
+    def _best_rotation_for_edge(comp: Component, edge: str, cfg: dict | None = None) -> float:
         """Find the rotation (0/90/180/270) that orients a connector flush
         against the named edge with its opening facing outward.
 
@@ -919,12 +2060,7 @@ class PlacementSolver:
            so a connector bank packs tight and its shared-net pads line up.
         """
         if comp.opening_direction is not None:
-            # Direct computation: we need the opening (local-frame angle)
-            # to end up pointing at edge_outward_angle in board-space.
-            # KiCad forward: board_angle = local_angle - rotation.
-            # So: rotation = opening_direction - outward.
-            rot = (comp.opening_direction - edge_outward_angle(comp.layer, edge)) % 360
-            return rot
+            return opening_rotation_for_edge(comp.opening_direction, comp.layer, edge)
 
         # -- Fallback: no detectable opening direction --
         if not comp.pads:
@@ -977,9 +2113,43 @@ class PlacementSolver:
         Saves target positions in self._pinned_targets for later restoration
         by _restore_pinned_positions().
         """
-        self._pinned_targets: dict[str, Point] = {}
+        # Validate every usable declaration before changing even the saved
+        # pinned-target state. Leaf-local subsets may omit whole interfaces.
+        interfaces = []
+        seen_refs: set[str] = set()
+        for interface in self.cfg.get("edge_interfaces", []) or []:
+            refs = [str(ref) for ref in interface.get("refs", [])]
+            edge = str(interface.get("side", ""))
+            pitch = float(interface.get("pitch_mm", 0.0))
+            if not refs or edge not in {"left", "right", "top", "bottom"} or pitch <= 0:
+                continue
+            members = [comps.get(ref) for ref in refs]
+            if any(member is None or not member.pads for member in members):
+                continue
+            for ref in refs:
+                if ref in seen_refs:
+                    raise ValueError(f"edge interface reference declared more than once: {ref}")
+                seen_refs.add(ref)
+            interfaces.append((refs, edge, pitch, members))
+
         tl, br = self.state.board_outline
         margin = self.edge_margin
+        width, height = br.x - tl.x, br.y - tl.y
+        for refs, edge, pitch, _members in interfaces:
+            required_span = (len(refs) - 1) * pitch + 2 * margin
+            if edge in {"left", "right"}:
+                height = max(height, required_span)
+            else:
+                width = max(width, required_span)
+        if width > br.x - tl.x or height > br.y - tl.y:
+            br = Point(tl.x + width, tl.y + height)
+            self.state.board_outline = (tl, br)
+
+        self._fabricated_edge_refs = seen_refs
+        self._pinned_targets: dict[str, Point] = {}
+        self._pinned_rotations: dict[str, float] = {}
+        self.antenna_edge_conflicts: list[str] = []
+        tl, br = self.state.board_outline
         zones = self.cfg.get("component_zones", {})
         unlock_all = self.cfg.get("unlock_all_footprints", False)
         jitter = self.cfg.get("edge_jitter_mm", 5.0)
@@ -1010,11 +2180,8 @@ class PlacementSolver:
             cy += self.rng.uniform(-jitter, jitter)
 
             if comp.kind == "subcircuit":
-                anchor_off = zones.get(comp.ref, {}).get("anchor_offset_mm")
-                if anchor_off is not None:
-                    # KiCad-CW, matching how the block is actually stamped
-                    # (parent_adapter._rotated / _world_artifact_origin).
-                    off = rotate_vector(anchor_off, comp.rotation)
+                off = zone_anchor_offset(zones.get(comp.ref, {}), comp.rotation)
+                if off is not None:
                     cx -= off.x
                     cy -= off.y
 
@@ -1024,9 +2191,7 @@ class PlacementSolver:
             cy = max(tl.y + hh + 1, min(br.y - hh - 1, cy))
             return Point(cx, cy)
 
-        def _escape_corner_from_locked(
-            corner: str, comp: Component, target: Point
-        ) -> Point:
+        def _escape_corner_from_locked(corner: str, comp: Component, target: Point) -> Point:
             """Slide ``target`` along the corner's edges until comp's bbox no
             longer overlaps any already-locked component's bbox.
 
@@ -1077,12 +2242,7 @@ class PlacementSolver:
                 ctl = Point(x - hw - half_gap, y - hh - half_gap)
                 cbr = Point(x + hw + half_gap, y + hh + half_gap)
                 for o_tl, o_br in conflicts:
-                    if (
-                        ctl.x < o_br.x
-                        and cbr.x > o_tl.x
-                        and ctl.y < o_br.y
-                        and cbr.y > o_tl.y
-                    ):
+                    if ctl.x < o_br.x and cbr.x > o_tl.x and ctl.y < o_br.y and cbr.y > o_tl.y:
                         return False
                 return True
 
@@ -1119,8 +2279,9 @@ class PlacementSolver:
             """
             if not comp.pads:
                 return
-            pad_xs = [p.pos.x for p in comp.pads]
-            pad_ys = [p.pos.y for p in comp.pads]
+            pad_boxes = [pad.bbox() for pad in comp.pads]
+            pad_xs = [x for low, high in pad_boxes for x in (low.x, high.x)]
+            pad_ys = [y for low, high in pad_boxes for y in (low.y, high.y)]
             shift_x = shift_y = 0.0
 
             # X axis shifts (skip the assigned-edge side)
@@ -1147,23 +2308,31 @@ class PlacementSolver:
                         comp.body_center.y + shift_y,
                     )
 
+        def _antenna_pad_conflict(comp: Component) -> bool:
+            if comp.ref not in self._antenna_intents_by_ref:
+                return False
+            for pad in comp.pads:
+                pad_tl, pad_br = pad.bbox()
+                if (
+                    pad_tl.x < tl.x + pad_inset - _PAD_INSET_ROUNDOFF_MM
+                    or pad_br.x > br.x - pad_inset + _PAD_INSET_ROUNDOFF_MM
+                    or pad_tl.y < tl.y + pad_inset - _PAD_INSET_ROUNDOFF_MM
+                    or pad_br.y > br.y - pad_inset + _PAD_INSET_ROUNDOFF_MM
+                ):
+                    return True
+            return False
+
         def _connector_edge_x(comp: Component, edge: str) -> float:
-            """Compute X position so connector body edge is flush with the
-            board edge (plus connector_inset_mm offset).
-
-            For left edge: body left edge at tl.x + connector_inset
-            For right edge: body right edge at br.x - connector_inset
-
-            For ``kind == "subcircuit"`` blocks with ``anchor_offset_mm``
-            in their zone config, the named anchor -- not the body edge
-            -- is what we flush against the board edge. The body half
-            offset is replaced by the inverse-rotated anchor offset.
-            """
+            """Place a connector body or antenna support line on an X edge."""
+            intent = self._antenna_intents_by_ref.get(comp.ref)
+            if intent is not None:
+                offset = antenna_anchor_offset(intent, comp)
+                target = tl.x + intent.inset_mm if edge == "left" else br.x - intent.inset_mm
+                return target - offset.x
             if comp.kind == "subcircuit":
-                anchor_off = zones.get(comp.ref, {}).get("anchor_offset_mm")
-                if anchor_off is not None:
-                    # KiCad-CW rotation, matching the stamp transform.
-                    rotated_x = rotate_vector(anchor_off, comp.rotation).x
+                off = zone_anchor_offset(zones.get(comp.ref, {}), comp.rotation)
+                if off is not None:
+                    rotated_x = off.x
                     if edge == "left":
                         return tl.x + connector_inset - rotated_x
                     else:
@@ -1179,47 +2348,36 @@ class PlacementSolver:
             # 2026-07-19). Same mechanism at 1-2mm scale for screw
             # terminals / JST (the KC-YXQ4EC inset-mouth family).
             hw = comp.width_mm / 2
-            off_x = (
-                comp.body_center.x - comp.pos.x
-                if comp.body_center is not None
-                else 0.0
-            )
+            off_x = comp.body_center.x - comp.pos.x if comp.body_center is not None else 0.0
             if edge == "left":
                 return tl.x + connector_inset + hw - off_x
             else:  # right
                 return br.x - connector_inset - hw - off_x
 
         def _connector_edge_y(comp: Component, edge: str) -> float:
-            """Compute Y position so connector body edge is flush with the
-            board edge (plus connector_inset_mm offset).
-
-            For top edge: body top edge at tl.y + connector_inset
-            For bottom edge: body bottom edge at br.y - connector_inset
-
-            See ``_connector_edge_x`` for the subcircuit-block override.
-            """
+            """Place a connector body or antenna support line on a Y edge."""
+            intent = self._antenna_intents_by_ref.get(comp.ref)
+            if intent is not None:
+                offset = antenna_anchor_offset(intent, comp)
+                target = tl.y + intent.inset_mm if edge == "top" else br.y - intent.inset_mm
+                return target - offset.y
             if comp.kind == "subcircuit":
-                anchor_off = zones.get(comp.ref, {}).get("anchor_offset_mm")
-                if anchor_off is not None:
-                    # KiCad-CW rotation, matching the stamp transform.
-                    rotated_y = rotate_vector(anchor_off, comp.rotation).y
+                off = zone_anchor_offset(zones.get(comp.ref, {}), comp.rotation)
+                if off is not None:
+                    rotated_y = off.y
                     if edge == "top":
                         return tl.y + connector_inset - rotated_y
                     else:
                         return br.y - connector_inset - rotated_y
             # Body-offset compensation: see _connector_edge_x.
             hh = comp.height_mm / 2
-            off_y = (
-                comp.body_center.y - comp.pos.y
-                if comp.body_center is not None
-                else 0.0
-            )
+            off_y = comp.body_center.y - comp.pos.y if comp.body_center is not None else 0.0
             if edge == "top":
                 return tl.y + connector_inset + hh - off_y
             else:  # bottom
                 return br.y - connector_inset - hh - off_y
 
-        def _orient_for_edge(comp: Component, edge: str):
+        def _orient_for_edge(comp: Component, edge: str, rotation_cfg: dict):
             """Rotate the connector to face the edge, keeping extents honest.
 
             ``width_mm``/``height_mm`` describe the part at its CURRENT
@@ -1232,18 +2390,21 @@ class PlacementSolver:
             wrong half-extent.
             """
             zone_cfg = zones.get(comp.ref, {})
+            intent = self._antenna_intents_by_ref.get(comp.ref)
             if "rotation" in zone_cfg:
-                new_rot = zone_cfg["rotation"]
+                new_rot = float(zone_cfg["rotation"]) % 360.0
+                if intent is not None:
+                    probe = copy.copy(comp)
+                    probe.rotation = new_rot
+                    if not antenna_faces_edge(intent, probe):
+                        self.antenna_edge_conflicts.append(
+                            f"antenna_edge_orientation_conflict:{comp.ref}"
+                        )
+            elif intent is not None:
+                new_rot = antenna_rotation_for_edge(intent.local_direction, edge, comp.layer)
             else:
-                new_rot = self._best_rotation_for_edge(comp, edge, self.cfg)
-            old_rot = comp.rotation
-            if abs((new_rot - old_rot) % 360.0) < 0.001:
-                return
-            comp.rotation = new_rot
-            # Rotate pads + body_center in place around the current position.
-            _update_pad_positions(comp, comp.pos, old_rot)
-            if round((new_rot - old_rot) / 90.0) % 2 != 0:
-                comp.width_mm, comp.height_mm = comp.height_mm, comp.width_mm
+                new_rot = self._best_rotation_for_edge(comp, edge, rotation_cfg)
+            rotate_component_in_place(comp, new_rot - comp.rotation)
 
         def _place_at(comp: Component, edge: str, pos: Point):
             """Translate an already-oriented connector to its packed slot."""
@@ -1251,6 +2412,8 @@ class PlacementSolver:
             comp.pos = pos
             _update_pad_positions(comp, old_pos, comp.rotation)
             _shift_pads_inside(comp, assigned_edge=edge)
+            if _antenna_pad_conflict(comp):
+                self.antenna_edge_conflicts.append(f"antenna_edge_pad_conflict:{comp.ref}")
 
         # --- Collect edge-pinned connectors by edge for grouped placement ---
         edge_groups: dict[str, list[str]] = {}  # edge -> [ref, ...]
@@ -1262,16 +2425,13 @@ class PlacementSolver:
                 # re-orient it -- but record its target so the overlap/keepout
                 # passes restore it if a neighbour nudges it.
                 self._pinned_targets[ref] = Point(comp.pos.x, comp.pos.y)
+                self._pinned_rotations[ref] = comp.rotation
                 continue
             zone_cfg = zones.get(ref, {})
             if "edge" in zone_cfg:
                 edge = zone_cfg["edge"]
                 edge_groups.setdefault(edge, []).append(ref)
-            elif (
-                comp.kind == "connector"
-                and "corner" not in zone_cfg
-                and "zone" not in zone_cfg
-            ):
+            elif comp.kind == "connector" and "corner" not in zone_cfg and "zone" not in zone_cfg:
                 # Fallback: assign to nearest edge
                 x, y = comp.pos.x, comp.pos.y
                 distances = {
@@ -1297,6 +2457,31 @@ class PlacementSolver:
             if keep:
                 self._edge_pinned_groups[edge] = keep
 
+        def _parallel_span(comp: Component, edge: str) -> tuple[float, float]:
+            """Occupied parallel-axis span and its center offset from ``pos``."""
+            intent = self._antenna_intents_by_ref.get(comp.ref)
+            if intent is None or not intent.local_polygon:
+                low, high = comp.physical_bbox()
+                if edge in ("left", "right"):
+                    return high.y - low.y, (high.y + low.y) / 2 - comp.pos.y
+                return high.x - low.x, (high.x + low.x) / 2 - comp.pos.x
+            body_tl, body_br = comp.bbox()
+            if edge in ("left", "right"):
+                lows = [body_tl.y - comp.pos.y]
+                highs = [body_br.y - comp.pos.y]
+            else:
+                lows = [body_tl.x - comp.pos.x]
+                highs = [body_br.x - comp.pos.x]
+            for point in intent.local_polygon:
+                if comp.layer == Layer.BACK:
+                    point = Point(-point.x, point.y)
+                offset = rotate_vector(point, comp.rotation)
+                value = offset.y if edge in ("left", "right") else offset.x
+                lows.append(value)
+                highs.append(value)
+            low, high = min(lows), max(highs)
+            return high - low, (low + high) / 2.0
+
         # Reserve corner space along edge before placing edge groups so
         # edge connectors don't land where a corner-pinned mounting hole
         # will go. Without this, on LLUPS J1 (USB-C, edge=left) could
@@ -1309,19 +2494,21 @@ class PlacementSolver:
         #   - geometry validation flagged USB pads as outside the
         #     constraint-derived outline.
         # Reserving the corner footprint up front side-steps both.
+
         mh_cfg = self.cfg.get("mounting_holes") or {}
         corner_keep = float((mh_cfg.get("keepout") or {}).get("size_mm", 4.0))
         zones_cfg_all = self.cfg.get("component_zones", {})
         # Detect corner mounts that landed at this edge's two extremes
         edge_to_corners = {
-            "left":   ("top-left", "bottom-left"),
-            "right":  ("top-right", "bottom-right"),
-            "top":    ("top-left", "top-right"),
+            "left": ("top-left", "bottom-left"),
+            "right": ("top-right", "bottom-right"),
+            "top": ("top-left", "top-right"),
             "bottom": ("bottom-left", "bottom-right"),
         }
         # Auto-detect mounting hole assignment for unconfigured holes
         mh_unzoned = [
-            r for r, c in comps.items()
+            r
+            for r, c in comps.items()
             if c.kind == "mounting_hole"
             and zones_cfg_all.get(r, {}).get("corner") is None
             and zones_cfg_all.get(r, {}).get("edge") is None
@@ -1344,9 +2531,7 @@ class PlacementSolver:
         for edge, refs in edge_groups.items():
             group_comps = [comps[r] for r in refs]
             # Sort by component area descending (largest first = anchor)
-            order = sorted(
-                range(len(refs)), key=lambda i: group_comps[i].area, reverse=True
-            )
+            order = sorted(range(len(refs)), key=lambda i: group_comps[i].area, reverse=True)
 
             corner_a, corner_b = edge_to_corners.get(edge, (None, None))
             # Reserve length for any corner mount that shares this edge's ends,
@@ -1361,16 +2546,22 @@ class PlacementSolver:
             # Orient every group member BEFORE measuring: the pack pitch,
             # grow-to-fit trigger, and flush inset must all use the extents
             # of the part as it will actually sit on the edge.
+            # Perpendicular orientation packs a bank, not a lone header whose
+            # unnecessary depth can strand an otherwise legal owned IC group.
+            orientation_cfg = self.cfg
+            if sum(self._connector_wants_perp_axis(comp, self.cfg)
+                   for comp in group_comps) < 2:
+                orientation_cfg = {**self.cfg, "connector_perp_orientation": False}
             for i in order:
-                _orient_for_edge(group_comps[i], edge)
+                _orient_for_edge(group_comps[i], edge, orientation_cfg)
 
             if edge in ("left", "right"):
-                # Column along Y axis — body edge flush with board edge
-                sizes = [group_comps[i].height_mm for i in order]
+                # Column along Y axis — include antenna keepout parallel span.
+                spans = [_parallel_span(group_comps[i], edge) for i in order]
+                sizes = [span[0] for span in spans]
                 total_h = sum(sizes) + connector_gap * (len(sizes) - 1)
                 # Grow the board height so EVERY same-edge connector fits flush
                 # in ONE column. Without this, a column taller than the leaf
-                # (e.g. 4 screw terminals on a short board, run_19) overflows:
                 # _shift_pads_inside pulls the overrun back inside, the overlap
                 # resolver then shoves it inboard into a 2nd column, and that
                 # connector reads as stranded. Grow-only, and only when the
@@ -1384,18 +2575,12 @@ class PlacementSolver:
                 # Subtract corner-mount footprint from each end so the
                 # column never starts inside the corner mount's keep-in.
                 if corner_a and _has_corner_mount(corner_a):
-                    usable_top = max(
-                        usable_top, tl.y + corner_keep * 2 + sizes[0] / 2
-                    )
+                    usable_top = max(usable_top, tl.y + corner_keep * 2 + sizes[0] / 2)
                 if corner_b and _has_corner_mount(corner_b):
-                    usable_bot = min(
-                        usable_bot, br.y - corner_keep * 2 - sizes[-1] / 2
-                    )
+                    usable_bot = min(usable_bot, br.y - corner_keep * 2 - sizes[-1] / 2)
                 group_span = total_h
                 if group_span < (usable_bot - usable_top):
-                    start_y = self.rng.uniform(
-                        usable_top, usable_bot - group_span + sizes[0] / 2
-                    )
+                    start_y = self.rng.uniform(usable_top, usable_bot - group_span + sizes[0] / 2)
                 else:
                     start_y = usable_top  # not enough room, pack from top
 
@@ -1403,24 +2588,24 @@ class PlacementSolver:
                 for k, idx in enumerate(order):
                     comp = group_comps[idx]
                     fixed_x = _connector_edge_x(comp, edge)
-                    pos = Point(fixed_x, cursor_y)
+                    pos = Point(fixed_x, cursor_y - spans[k][1])
                     _place_at(comp, edge, pos)
                     self._pinned_targets[refs[idx]] = Point(comp.pos.x, comp.pos.y)
+                    if comp.ref in self._antenna_intents_by_ref:
+                        self._pinned_rotations[comp.ref] = comp.rotation
                     comp.locked = not unlock_all
                     # The cursor is the part CENTER, so the pitch is
                     # half-this + gap + half-next (keeps the packed span
                     # equal to total_h; full-extent pitch overlaps a
                     # taller-but-smaller-area follower).
                     if k + 1 < len(order):
-                        cursor_y += (
-                            sizes[k] / 2 + connector_gap + sizes[k + 1] / 2
-                        )
+                        cursor_y += sizes[k] / 2 + connector_gap + sizes[k + 1] / 2
             else:
-                # Row along X axis — body edge flush with board edge
-                sizes = [group_comps[i].width_mm for i in order]
+                # Row along X axis — include antenna keepout parallel span.
+                spans = [_parallel_span(group_comps[i], edge) for i in order]
+                sizes = [span[0] for span in spans]
                 total_w = sum(sizes) + connector_gap * (len(sizes) - 1)
                 # Grow the board width so the same-edge row fits in ONE line
-                # (see the column branch above for why overflow strands).
                 needed_w = total_w + 2 * margin + _corner_reserve
                 if needed_w > (br.x - tl.x):
                     br = Point(tl.x + needed_w, br.y)
@@ -1428,13 +2613,9 @@ class PlacementSolver:
                 usable_left = tl.x + margin + sizes[0] / 2
                 usable_right = br.x - margin - sizes[-1] / 2
                 if corner_a and _has_corner_mount(corner_a):
-                    usable_left = max(
-                        usable_left, tl.x + corner_keep * 2 + sizes[0] / 2
-                    )
+                    usable_left = max(usable_left, tl.x + corner_keep * 2 + sizes[0] / 2)
                 if corner_b and _has_corner_mount(corner_b):
-                    usable_right = min(
-                        usable_right, br.x - corner_keep * 2 - sizes[-1] / 2
-                    )
+                    usable_right = min(usable_right, br.x - corner_keep * 2 - sizes[-1] / 2)
                 group_span = total_w
                 if group_span < (usable_right - usable_left):
                     start_x = self.rng.uniform(
@@ -1446,15 +2627,45 @@ class PlacementSolver:
                 for k, idx in enumerate(order):
                     comp = group_comps[idx]
                     fixed_y = _connector_edge_y(comp, edge)
-                    pos = Point(cursor_x, fixed_y)
+                    pos = Point(cursor_x - spans[k][1], fixed_y)
                     _place_at(comp, edge, pos)
                     self._pinned_targets[refs[idx]] = Point(comp.pos.x, comp.pos.y)
+                    if comp.ref in self._antenna_intents_by_ref:
+                        self._pinned_rotations[comp.ref] = comp.rotation
                     comp.locked = not unlock_all
-                    # Half-extent pitch; see the column branch above.
                     if k + 1 < len(order):
-                        cursor_x += (
-                            sizes[k] / 2 + connector_gap + sizes[k + 1] / 2
-                        )
+                        cursor_x += sizes[k] / 2 + connector_gap + sizes[k + 1] / 2
+        # Fabrication primitives are not ordinary edge connectors. Their plated
+        # pad centers must lie on Edge.Cuts, at the declared pitch and in the
+        # declared order; body-flush placement leaves the drill stranded inside.
+        for refs, edge, pitch, members in interfaces:
+            parallel_start = (
+                (tl.y + br.y - (len(refs) - 1) * pitch) / 2
+                if edge in {"left", "right"}
+                else (tl.x + br.x - (len(refs) - 1) * pitch) / 2
+            )
+            for index, (ref, comp) in enumerate(zip(refs, members)):
+                pad = comp.pads[0]
+                pad_offset = Point(pad.pos.x - comp.pos.x, pad.pos.y - comp.pos.y)
+                pad_x = (
+                    tl.x
+                    if edge == "left"
+                    else br.x
+                    if edge == "right"
+                    else parallel_start + index * pitch
+                )
+                pad_y = (
+                    tl.y
+                    if edge == "top"
+                    else br.y
+                    if edge == "bottom"
+                    else parallel_start + index * pitch
+                )
+                old_pos = Point(comp.pos.x, comp.pos.y)
+                comp.pos = Point(pad_x - pad_offset.x, pad_y - pad_offset.y)
+                _update_pad_positions(comp, old_pos, comp.rotation)
+                comp.locked = True
+                self._pinned_targets[ref] = Point(comp.pos.x, comp.pos.y)
 
         # --- Non-edge constraints (corners, zones, mounting holes) ---
         for ref, comp in comps.items():
@@ -1482,19 +2693,13 @@ class PlacementSolver:
                 # bias toward the inward edge so larger blocks don't slip
                 # outside the zone after edge-of-zone jitter.
                 if comp.kind == "subcircuit":
-                    anchor_off = zone_cfg.get("anchor_offset_mm")
+                    off = zone_anchor_offset(zone_cfg, comp.rotation)
                     off_x = 0.0
                     off_y = 0.0
-                    if anchor_off is not None:
-                        # KiCad-CW rotation, matching the stamp transform.
-                        off = rotate_vector(anchor_off, comp.rotation)
+                    if off is not None:
                         off_x, off_y = off.x, off.y
-                    target_x = self.rng.uniform(
-                        zx0 + hw, max(zx0 + hw + 1, zx1 - hw)
-                    )
-                    target_y = self.rng.uniform(
-                        zy0 + hh, max(zy0 + hh + 1, zy1 - hh)
-                    )
+                    target_x = self.rng.uniform(zx0 + hw, max(zx0 + hw + 1, zx1 - hw))
+                    target_y = self.rng.uniform(zy0 + hh, max(zy0 + hh + 1, zy1 - hh))
                     comp.pos = Point(target_x - off_x, target_y - off_y)
                 else:
                     comp.pos = Point(
@@ -1571,6 +2776,17 @@ class PlacementSolver:
                 self._pinned_targets[ref] = Point(comp.pos.x, comp.pos.y)
                 comp.locked = not unlock_all
 
+    def _restore_fabricated_edge_interfaces(self, comps: dict[str, Component]) -> None:
+        refs = getattr(self, "_fabricated_edge_refs", set())
+        for ref in refs:
+            comp = comps.get(ref)
+            target = self._pinned_targets.get(ref)
+            if comp is None or target is None:
+                continue
+            old_pos = Point(comp.pos.x, comp.pos.y)
+            comp.pos = Point(target.x, target.y)
+            _update_pad_positions(comp, old_pos, comp.rotation)
+
     def _restore_pinned_positions(self, comps: dict[str, Component]):
         """Restore edge/corner-pinned components to their target positions.
 
@@ -1583,6 +2799,11 @@ class PlacementSolver:
             comp = comps.get(ref)
             if comp is None:
                 continue
+            target_rotation = self._pinned_rotations.get(ref)
+            if target_rotation is not None:
+                delta = (target_rotation - comp.rotation) % 360.0
+                if abs(delta) > 0.001:
+                    rotate_component_in_place(comp, delta)
             dx = target.x - comp.pos.x
             dy = target.y - comp.pos.y
             if abs(dx) < 0.01 and abs(dy) < 0.01:
@@ -1641,9 +2862,9 @@ class PlacementSolver:
 
         # Build reverse map: component ref -> group leader
         ref_to_leader = {}
-        for leader, members in ic_groups.items():
+        for leader in sorted(ic_groups):
             ref_to_leader[leader] = leader
-            for m in members:
+            for m in sorted(ic_groups[leader]):
                 ref_to_leader[m] = leader
 
         # Build signal-flow X targets (evenly spaced across board width)
@@ -1653,19 +2874,16 @@ class PlacementSolver:
             usable_right = br.x - margin
             for i, leader in enumerate(signal_flow):
                 frac = (i + 0.5) / len(signal_flow)
-                flow_x_targets[leader] = usable_left + frac * (
-                    usable_right - usable_left
-                )
+                flow_x_targets[leader] = usable_left + frac * (usable_right - usable_left)
 
         # Find locked component positions for attraction
-        locked_positions = {ref: comp.pos for ref, comp in comps.items() if comp.locked}
+        locked_positions = {ref: comps[ref].pos for ref in sorted(comps) if comps[ref].locked}
 
         # Sort clusters by total connectivity (highest first) so the most
         # connected cluster gets placed first, improving net-topology bias.
         clusters = sorted(
-            clusters,
-            key=lambda c: sum(conn_graph.degree(r) for r in c),
-            reverse=True,
+            (tuple(sorted(cluster)) for cluster in clusters),
+            key=lambda cluster: (-sum(conn_graph.degree(ref) for ref in cluster), cluster),
         )
 
         for cluster in clusters:
@@ -1676,7 +2894,7 @@ class PlacementSolver:
             if scatter_mode == "random":
                 # --- Random scatter: uniform random positions within bounds ---
                 # Sort by area descending: large components placed first
-                unlocked.sort(key=lambda r: comps[r].area, reverse=True)
+                unlocked.sort(key=lambda ref: (-comps[ref].area, ref))
                 for ref in unlocked:
                     zone_cfg = zones_cfg.get(ref, {})
                     if "zone" in zone_cfg:
@@ -1694,9 +2912,7 @@ class PlacementSolver:
                     elif comps[ref].kind == "passive":
                         new_rot = self.rng.choice([0, 90])
                     old_pos = Point(comps[ref].pos.x, comps[ref].pos.y)
-                    rotate_component_in_place(
-                        comps[ref], new_rot - comps[ref].rotation
-                    )
+                    rotate_component_in_place(comps[ref], new_rot - comps[ref].rotation)
                     hw, hh = comps[ref].width_mm / 2, comps[ref].height_mm / 2
                     comps[ref].pos = Point(
                         self.rng.uniform(zx0 + hw, max(zx0 + hw + 1, zx1 - hw)),
@@ -1757,7 +2973,7 @@ class PlacementSolver:
             n = len(unlocked)
             # Sort by area descending: ICs and large components placed first,
             # then passives fill in around them.
-            unlocked.sort(key=lambda r: comps[r].area, reverse=True)
+            unlocked.sort(key=lambda ref: (-comps[ref].area, ref))
             radius = math.sqrt(n) * 3.0  # spread based on count
 
             # Radius variation: wider for randomize_group_layout mode
@@ -1770,10 +2986,8 @@ class PlacementSolver:
                 # Net-topology bias: if this component has already-placed
                 # connected neighbors, bias position toward their centroid.
                 nbr_cx, nbr_cy, nbr_w = 0.0, 0.0, 0.0
-                for nbr, w in conn_graph.neighbors(ref).items():
-                    if nbr in comps and (
-                        comps[nbr].locked or nbr in placed_this_cluster
-                    ):
+                for nbr, w in sorted(conn_graph.neighbors(ref).items()):
+                    if nbr in comps and (comps[nbr].locked or nbr in placed_this_cluster):
                         nbr_cx += comps[nbr].pos.x * w
                         nbr_cy += comps[nbr].pos.y * w
                         nbr_w += w
@@ -1830,19 +3044,13 @@ class PlacementSolver:
                     for rot in rotations:
                         # rotate_component_in_place keeps pads, body_center
                         # and the width/height AABB in sync with rotation.
-                        rotate_component_in_place(
-                            comps[ref], rot - comps[ref].rotation
-                        )
-                        rscore = self._score_rotation_for_routing(
-                            temp_state, comps[ref]
-                        )
+                        rotate_component_in_place(comps[ref], rot - comps[ref].rotation)
+                        rscore = self._score_rotation_for_routing(temp_state, comps[ref])
                         if rscore > best_rscore:
                             best_rscore = rscore
                             best_rot = rot
                     # Apply best rotation (revert from last-tried candidate)
-                    rotate_component_in_place(
-                        comps[ref], best_rot - comps[ref].rotation
-                    )
+                    rotate_component_in_place(comps[ref], best_rot - comps[ref].rotation)
 
                 placed_this_cluster.add(ref)
 
@@ -1860,7 +3068,7 @@ class PlacementSolver:
         """
         tl, br = self.state.board_outline
         for cluster in clusters:
-            unlocked = [r for r in cluster if not comps[r].locked]
+            unlocked = [ref for ref in sorted(cluster) if not comps[ref].locked]
             if len(unlocked) < 2:
                 continue
 
@@ -1870,7 +3078,7 @@ class PlacementSolver:
 
             # Mini force-directed loop: attract connected, repel overlapping
             damping = 1.0
-            for _ in range(self.intra_cluster_iters):
+            for iteration in range(self.intra_cluster_iters):
                 forces = {r: Point(0, 0) for r in unlocked}
 
                 # Attract connected pairs within cluster
@@ -1921,13 +3129,12 @@ class PlacementSolver:
                     comps[r].pos.y += dy
                     # Clamp to board
                     hw, hh = comps[r].width_mm / 2, comps[r].height_mm / 2
-                    comps[r].pos.x = max(
-                        tl.x + hw + 1.0, min(br.x - hw - 1.0, comps[r].pos.x)
-                    )
-                    comps[r].pos.y = max(
-                        tl.y + hh + 1.0, min(br.y - hh - 1.0, comps[r].pos.y)
-                    )
+                    comps[r].pos.x = max(tl.x + hw + 1.0, min(br.x - hw - 1.0, comps[r].pos.x))
+                    comps[r].pos.y = max(tl.y + hh + 1.0, min(br.y - hh - 1.0, comps[r].pos.y))
                     _update_pad_positions(comps[r], old_pos, comps[r].rotation)
+                if self.history:
+                    self.history.placement(comps, phase="intra_cluster", iteration=iteration,
+                                           refs=unlocked)
 
                 damping *= 0.95
 
@@ -1938,16 +3145,16 @@ class PlacementSolver:
 
         - IC/connector with pads: rotate pads via KiCad math, score with
           routing signal (crossings, pad accessibility, ratsnest length).
-        - Synthetic leaf block (kind="subcircuit", no pads, populated
-          ``block_rotation_geometry``): swap bbox width/height per
-          rotation, score with placement signal (opposite-side blocker
-          overlap + inverse courtyard overlap). Leaf blocks have no pads
-          to rotate, so the IC/connector path doesn't apply -- but they
-          still benefit from rotation because their footprint AABB
-          changes shape under 90°/270°, opening packing opportunities
-          with neighbours that single-rotation placement misses.
+        - Synthetic leaf block: use its measured per-rotation body geometry
+          and real interface-pad geometry with the same placement objective
+          used by refinement and annealing.
         """
         work_state.components = comps
+
+        # Replica rotation groups are built ONCE per pass; the per-candidate
+        # search below must not re-derive membership or intersections.
+        groups = self._replica_rotation_groups(comps)
+        handled_groups: set[str] = set()
 
         for ref, comp in comps.items():
             if comp.kind == "mounting_hole":
@@ -1960,22 +3167,34 @@ class PlacementSolver:
             # Synthetic leaf blocks: locked means the *position* is committed
             # to a zone, but rotation is still freely searchable. For non-block
             # components, locked still means hands-off.
-            is_subcircuit_block = (
-                comp.kind == "subcircuit"
-                and comp.block_rotation_geometry
-            )
+            is_subcircuit_block = comp.kind == "subcircuit" and comp.block_rotation_geometry
             if comp.locked and not is_subcircuit_block:
                 continue
 
-            rotations = (
-                comp.allowed_rotations
-                if comp.allowed_rotations
-                else [0, 90, 180, 270]
-            )
+            # Coupled replicas: rotate the whole group jointly, once. A group
+            # containing an edge-pinned member is never coupled here -- the
+            # side-orientation contract owns that member's rotation.
+            group = groups.get(ref)
+            if group is not None and any(
+                member in self._pinned_targets for member in group
+            ):
+                group = None
+            if group is not None:
+                if ref in handled_groups:
+                    continue
+                handled_groups.update(group)
+                self._optimize_block_rotation_group(group, comps, work_state)
+                if self.history:
+                    self.history.placement(comps, phase="greedy_rotation", refs=group)
+                continue
 
-            # Branch: synthetic leaf block (no pads, but per-rotation geometry)
+            rotations = comp.allowed_rotations if comp.allowed_rotations else [0, 90, 180, 270]
+
+            # Synthetic blocks retain their measured per-rotation geometry.
             if is_subcircuit_block:
                 self._optimize_block_rotation(comp, rotations, work_state)
+                if self.history:
+                    self.history.placement(comps, phase="greedy_rotation", refs=(ref,))
                 continue
 
             if len(comp.pads) < 2:
@@ -1999,6 +3218,55 @@ class PlacementSolver:
 
             # Apply best rotation (revert from the last-tried candidate)
             rotate_component_in_place(comp, best_rot - comp.rotation)
+            if self.history:
+                self.history.placement(comps, phase="greedy_rotation", refs=(ref,))
+
+    def _replica_rotation_groups(
+        self, comps: dict[str, Component]
+    ) -> dict[str, tuple[str, ...]]:
+        """Map every coupled replica ref to its full rotation group.
+
+        Parent compose tags each replica of an UNCONSTRAINED identical-leaf
+        class with ``block_replication_donor`` (the donor's synthetic ref).
+        Expanding that into ref -> ``(donor, replicas...)`` once per pass keeps
+        group membership out of the per-candidate rotation loop.
+        """
+        members: dict[str, list[str]] = {}
+        for ref, comp in comps.items():
+            donor = getattr(comp, "block_replication_donor", None)
+            if donor and donor != ref and donor in comps:
+                members.setdefault(donor, []).append(ref)
+        groups: dict[str, tuple[str, ...]] = {}
+        for donor, replicas in members.items():
+            group = (donor, *sorted(replicas))
+            for ref in group:
+                groups[ref] = group
+        return groups
+
+    def _replica_rotation_candidates(
+        self, group: tuple[str, ...], comps: dict[str, Component]
+    ) -> list[float]:
+        """Angles a coupled replica group can take as one joint move.
+
+        The intersection of every member's ``allowed_rotations`` (unrestricted
+        when None) with its own available ``block_rotation_geometry`` keys: a
+        member with no geometry at an angle cannot be stamped there, so the
+        group cannot move there either.
+        """
+        candidates: set[float] | None = None
+        for ref in group:
+            comp = comps[ref]
+            allowed = comp.allowed_rotations
+            member = (
+                {float(r) for r in allowed}
+                if allowed
+                else {0.0, 90.0, 180.0, 270.0}
+            )
+            member &= {float(r) for r in (comp.block_rotation_geometry or {})}
+            candidates = member if candidates is None else candidates & member
+        if not candidates:
+            raise ValueError(f"replica_rotation_conflict:{group[0]}")
+        return sorted(candidates)
 
     def _optimize_block_rotation(
         self,
@@ -2008,11 +3276,8 @@ class PlacementSolver:
     ) -> None:
         """Choose the best rotation for a synthetic leaf block.
 
-        Leaf blocks have no pads; their geometry under rotation is captured
-        in ``block_rotation_geometry`` (width/height per rotation; the body
-        center is the rotation pivot, so it's invariant). Scoring uses a
-        placement signal (opposite-side blocker overlap + inverse courtyard
-        overlap) because pad-facing routing scores don't apply to blocks.
+        Measured body extents and rigid interface pads move together. The
+        same global objective scores packing, legality and inter-child wiring.
         """
         geo_by_rot = comp.block_rotation_geometry or {}
         if not geo_by_rot:
@@ -2029,12 +3294,9 @@ class PlacementSolver:
             rot = float(rot)
             if rot == orig_rot:
                 continue
-            geom = geo_by_rot.get(rot)
-            if geom is None:
+            if geo_by_rot.get(rot) is None:
                 continue
-            comp.rotation = rot
-            comp.width_mm = geom.width_mm
-            comp.height_mm = geom.height_mm
+            _set_block_rotation(comp, rot)
 
             score = self._score_rotation_for_block(work_state)
             if score > best_score:
@@ -2043,28 +3305,62 @@ class PlacementSolver:
 
         # Apply best (revert to original geometry first if no improvement)
         if best_rot == orig_rot:
-            comp.rotation = orig_rot
+            _set_block_rotation(comp, orig_rot)
             comp.width_mm = orig_w
             comp.height_mm = orig_h
         else:
-            geom = geo_by_rot[best_rot]
-            comp.rotation = best_rot
-            comp.width_mm = geom.width_mm
-            comp.height_mm = geom.height_mm
+            _set_block_rotation(comp, best_rot)
+
+    def _optimize_block_rotation_group(
+        self,
+        group: tuple[str, ...],
+        comps: dict[str, Component],
+        work_state: BoardState,
+    ) -> None:
+        """Choose ONE rotation for a whole coupled replica group.
+
+        Every candidate is applied to ALL members before the single global
+        ``_score_rotation_for_block`` call, so the winner is the angle that
+        scores best for the group and its neighbours together -- never the
+        donor's angle copied onto siblings after scoring the donor alone. The
+        whole group is restored after a rejected candidate; ties keep the
+        group's current (initial) angle.
+        """
+        candidates = self._replica_rotation_candidates(group, comps)
+        initial_rot = float(comps[group[0]].rotation)
+        saved = {
+            ref: (comps[ref].rotation, comps[ref].width_mm, comps[ref].height_mm)
+            for ref in group
+        }
+
+        best_rot = initial_rot
+        best_score = self._score_rotation_for_block(work_state)
+
+        for rot in candidates:
+            if rot == initial_rot:
+                continue
+            for ref in group:
+                _set_block_rotation(comps[ref], rot)
+            score = self._score_rotation_for_block(work_state)
+            if score > best_score:
+                best_score = score
+                best_rot = rot
+
+        if best_rot == initial_rot:
+            # Restore the exact pre-search extents left over from the last
+            # rejected candidate.
+            for ref in group:
+                comp = comps[ref]
+                rotation, width, height = saved[ref]
+                _set_block_rotation(comp, rotation)
+                comp.width_mm, comp.height_mm = width, height
+        else:
+            for ref in group:
+                _set_block_rotation(comps[ref], best_rot)
 
     def _score_rotation_for_block(self, work_state: BoardState) -> float:
-        """Placement-signal score for synthetic leaf block rotation choice.
-
-        Combines opposite-side blocker overlap (rewards F.Cu/B.Cu compatible
-        leaves stacking, e.g. front-side regulators on top of a back-side
-        battery footprint) with inverse courtyard overlap (penalises
-        incompatible bbox overlap). Both come from ``PlacementScorer`` so
-        the rotation search uses the same signals as the global scorer.
-        """
-        scorer = PlacementScorer(work_state, self.cfg)
-        opposite = scorer._score_block_opposite_side()
-        inv_overlap = scorer._score_courtyard_overlap()
-        return 0.6 * opposite + 0.4 * inv_overlap
+        """Use the global placement objective, including physical port wiring."""
+        return PlacementScorer(work_state, self.cfg).score().total
 
     def _force_step(
         self, comps: dict[str, Component], conn_graph: AdjacencyGraph, damping: float
@@ -2198,9 +3494,7 @@ class PlacementSolver:
             corrections += self._push_out_of_rect(comps, p_tl, p_br, protected_ref)
         return corrections
 
-    def _keepout_rect_now(
-        self, kr, comps: dict[str, Component]
-    ) -> tuple[Point, Point]:
+    def _keepout_rect_now(self, kr, comps: dict[str, Component]) -> tuple[Point, Point]:
         """Owner-tracked board-coord rect for ``kr``.
 
         The keep-out is rigidly attached to its owner footprint, but the rect
@@ -2261,12 +3555,7 @@ class PlacementSolver:
             c_tl = Point(x - hw - half_gap, y - hh - half_gap)
             c_br = Point(x + hw + half_gap, y + hh + half_gap)
             for o_tl, o_br in boxes:
-                if (
-                    c_tl.x < o_br.x
-                    and c_br.x > o_tl.x
-                    and c_tl.y < o_br.y
-                    and c_br.y > o_tl.y
-                ):
+                if c_tl.x < o_br.x and c_br.x > o_tl.x and c_tl.y < o_br.y and c_br.y > o_tl.y:
                     return False
             return True
 
@@ -2325,11 +3614,7 @@ class PlacementSolver:
                 comp = comps.get(ref)
                 if comp is None:
                     continue
-                boxes = [
-                    self._keepout_rect_now(kr, comps)
-                    for kr in rects
-                    if kr.owner_ref != ref
-                ]
+                boxes = [self._keepout_rect_now(kr, comps) for kr in rects if kr.owner_ref != ref]
                 if not boxes:
                     continue
                 new_pos = self._slide_pinned_clear(comp, edge, boxes, half_gap)
@@ -2340,9 +3625,7 @@ class PlacementSolver:
                     continue
                 comp.pos = Point(comp.pos.x + dx, comp.pos.y + dy)
                 if comp.body_center is not None:
-                    comp.body_center = Point(
-                        comp.body_center.x + dx, comp.body_center.y + dy
-                    )
+                    comp.body_center = Point(comp.body_center.x + dx, comp.body_center.y + dy)
                 for pad in comp.pads:
                     pad.pos = Point(pad.pos.x + dx, pad.pos.y + dy)
                 self._pinned_targets[ref] = Point(comp.pos.x, comp.pos.y)
@@ -2374,9 +3657,7 @@ class PlacementSolver:
         # companion set would scatter it into a board-bloating sprawl. "Bulky" =
         # smaller dimension exceeds a grid member's footprint.
         member_extent = max(max(c.width_mm, c.height_mm) for c in members)
-        return self._push_out_of_rect(
-            comps, tl, br, owner_ref=None, min_extent_mm=member_extent
-        )
+        return self._push_out_of_rect(comps, tl, br, owner_ref=None, min_extent_mm=member_extent)
 
     def _clamp_companions_inboard_of_connectors(
         self, comps: dict[str, Component], clearance: float
@@ -2395,10 +3676,7 @@ class PlacementSolver:
         for side, conn_refs in groups.items():
             conn_set = set(conn_refs)
             pad_boxes = [
-                p.bbox()
-                for r in conn_refs
-                if (c := comps.get(r)) is not None
-                for p in c.pads
+                p.bbox() for r in conn_refs if (c := comps.get(r)) is not None for p in c.pads
             ]
             if not pad_boxes:
                 continue
@@ -2437,9 +3715,7 @@ class PlacementSolver:
                     continue
                 comp.pos = Point(comp.pos.x + dx, comp.pos.y + dy)
                 if comp.body_center is not None:
-                    comp.body_center = Point(
-                        comp.body_center.x + dx, comp.body_center.y + dy
-                    )
+                    comp.body_center = Point(comp.body_center.x + dx, comp.body_center.y + dy)
                 for pad in comp.pads:
                     pad.pos = Point(pad.pos.x + dx, pad.pos.y + dy)
                 moved += 1
@@ -2481,11 +3757,25 @@ class PlacementSolver:
         current_score = scorer.score().total
         best_score = current_score
         best_comps = {r: copy.deepcopy(c) for r, c in comps.items()}
+        if self.history:
+            self.history.placement(comps, phase="sa_initial", metrics={"score": current_score})
 
         # Get unlocked component refs
         unlocked = [r for r, c in comps.items() if not c.locked]
         if not unlocked:
             return best_comps
+
+        # Coupled replica groups, built ONCE for this SA pass. A group is only
+        # eligible when every member is unlocked and unpinned, so pinned/locked
+        # behavior is untouched.
+        pinned = getattr(self, "_pinned_targets", {})
+        groups = {
+            ref: group
+            for ref, group in self._replica_rotation_groups(comps).items()
+            if all(
+                not comps[m].locked and m not in pinned for m in group
+            )
+        }
 
         # Board bounds for clamping
         tl = work_state.board_outline[0]
@@ -2532,6 +3822,11 @@ class PlacementSolver:
                         best_score = new_score
                         best_comps = {r: copy.deepcopy(c) for r, c in comps.items()}
                         improved += 1
+                    if self.history:
+                        self.history.placement(comps, phase="sa_swap", iteration=iteration,
+                                               refs=(ref_a, ref_b), metrics={
+                                                   "score": new_score,
+                                                   "became_best": improved > prev_improved})
                 else:
                     # Revert swap
                     comp_a.pos = Point(old_a.x, old_a.y)
@@ -2540,35 +3835,58 @@ class PlacementSolver:
                     _update_pad_positions(comp_b, old_a, comp_b.rotation)
 
             elif roll < swap_prob + rotation_prob:
-                # Rotation perturbation
+                # Rotation perturbation. A selected member of a coupled replica
+                # group proposes a SHARED angle: every member moves, the whole
+                # state is scored once, and the group is accepted or restored
+                # together. Ungrouped components keep the per-instance move.
                 ref = rng.choice(unlocked)
                 comp = comps[ref]
-                old_rot = comp.rotation
-                if comp.allowed_rotations:
-                    candidates = [r for r in comp.allowed_rotations if r != old_rot]
-                    if not candidates:
-                        continue
-                    new_rot = float(rng.choice(candidates))
+                group = groups.get(ref)
+                if group is not None:
+                    group_rot = float(comps[group[0]].rotation)
+                    candidates = [
+                        r
+                        for r in self._replica_rotation_candidates(group, comps)
+                        if r != group_rot
+                    ]
                 else:
-                    # Try 90-degree rotation increments
-                    new_rot = (old_rot + rng.choice([90.0, 180.0, 270.0])) % 360.0
-                # Keep the width/height AABB in sync with the rotation so
-                # the scorer/legality passes and the eventual stamp see the
-                # same extents. Blocks carry per-rotation geometry (not
-                # always exact transposes); skip the move if the target
-                # rotation has no geometry entry.
+                    old_rot = comp.rotation
+                    if comp.allowed_rotations:
+                        candidates = [r for r in comp.allowed_rotations if r != old_rot]
+                    else:
+                        # Try 90-degree rotation increments
+                        candidates = [
+                            (old_rot + delta) % 360.0
+                            for delta in (90.0, 180.0, 270.0)
+                        ]
+                if not candidates:
+                    continue
+                new_rot = float(rng.choice(candidates))
+
+                # Sync each moved component's AABB with the rotation so the
+                # scorer/legality passes and the eventual stamp see the same
+                # extents. Blocks carry per-rotation geometry (not always exact
+                # transposes); skip the move if the target rotation has no
+                # geometry entry.
+                move_refs = group if group is not None else (ref,)
                 block_geom = None
-                if comp.kind == "subcircuit":
-                    block_geom = (comp.block_rotation_geometry or {}).get(
-                        float(new_rot)
-                    )
+                if group is None and comp.kind == "subcircuit":
+                    block_geom = (comp.block_rotation_geometry or {}).get(float(new_rot))
                     if block_geom is None:
                         continue
-                old_w, old_h = comp.width_mm, comp.height_mm
-                rotate_component_in_place(comp, new_rot - old_rot)
-                if block_geom is not None:
-                    comp.width_mm = block_geom.width_mm
-                    comp.height_mm = block_geom.height_mm
+                saved = {
+                    m: (comps[m].rotation, comps[m].width_mm, comps[m].height_mm)
+                    for m in move_refs
+                }
+                old_rot = comp.rotation
+                if group is not None:
+                    for m in move_refs:
+                        _set_block_rotation(comps[m], new_rot)
+                else:
+                    rotate_component_in_place(comp, new_rot - old_rot)
+                    if block_geom is not None:
+                        comp.width_mm = block_geom.width_mm
+                        comp.height_mm = block_geom.height_mm
 
                 work_state.components = comps
                 new_score = scorer.score().total
@@ -2581,10 +3899,26 @@ class PlacementSolver:
                         best_score = new_score
                         best_comps = {r: copy.deepcopy(c) for r, c in comps.items()}
                         improved += 1
+                    if self.history:
+                        self.history.placement(comps, phase="sa_rotation", iteration=iteration,
+                                               refs=move_refs, metrics={
+                                                   "score": new_score,
+                                                   "became_best": improved > prev_improved})
                 else:
-                    # Revert rotation and restore the exact saved extents
-                    rotate_component_in_place(comp, old_rot - new_rot)
-                    comp.width_mm, comp.height_mm = old_w, old_h
+                    # Revert: restore every moved member's exact rotation and
+                    # extents. A coupled group is restored from the snapshot
+                    # (set_block_rotation is its own inverse); a single block or
+                    # pad-bearing component is rotated back so its pads/body
+                    # center return too.
+                    if group is not None:
+                        for m in move_refs:
+                            member = comps[m]
+                            rotation, width, height = saved[m]
+                            _set_block_rotation(member, rotation)
+                            member.width_mm, member.height_mm = width, height
+                    else:
+                        rotate_component_in_place(comp, old_rot - new_rot)
+                        comp.width_mm, comp.height_mm = saved[ref][1], saved[ref][2]
 
             else:
                 # Single component displacement
@@ -2616,6 +3950,11 @@ class PlacementSolver:
                         best_score = new_score
                         best_comps = {r: copy.deepcopy(c) for r, c in comps.items()}
                         improved += 1
+                    if self.history:
+                        self.history.placement(comps, phase="sa_displacement", iteration=iteration,
+                                               refs=(ref,), metrics={
+                                                   "score": new_score,
+                                                   "became_best": improved > prev_improved})
                 else:
                     # Revert displacement
                     comp.pos = Point(old_pos.x, old_pos.y)
@@ -2642,11 +3981,16 @@ class PlacementSolver:
                 break
 
         if improved > 0:
-            print(f"  SA refine: {improved} improvements, {accepted} accepted of "
-                  f"{iters_run}/{max_iters} (best {best_score:.1f} vs initial "
-                  f"{current_score:.1f})")
+            print(
+                f"  SA refine: {improved} improvements, {accepted} accepted of "
+                f"{iters_run}/{max_iters} (best {best_score:.1f} vs initial "
+                f"{current_score:.1f})"
+            )
         else:
             print(f"  SA refine: no improvement after {iters_run}/{max_iters} iterations")
+        if self.history:
+            self.history.placement(best_comps, phase="sa_best_restore", metrics={"score": best_score})
+            self.history.decision("restore", phase="sa_best_restore", reason="selected_best")
 
         return best_comps
 
@@ -2664,6 +4008,7 @@ class PlacementSolver:
             work_state,
             scorer,
             rng=self.rng,
+            history=self.history,
             max_iters=int(self.cfg.get("sa_refine_iterations", 300)),
             init_temp=float(self.cfg.get("sa_refine_initial_temp", 5.0)),
             cooling_rate=float(self.cfg.get("sa_refine_cooling_rate", 0.995)),
@@ -2671,9 +4016,7 @@ class PlacementSolver:
             move_prob=float(self.cfg.get("grid_assignment_move_prob", 0.4)),
             no_improve_break=int(self.cfg.get("sa_refine_no_improve_break", 150)),
             pin_floor_tol_mm=float(self.cfg.get("leaf_grid_pin_floor_tol_mm", 0.5)),
-            pin_floor_score_slack=float(
-                self.cfg.get("leaf_grid_pin_floor_score_slack", 8.0)
-            ),
+            pin_floor_score_slack=float(self.cfg.get("leaf_grid_pin_floor_score_slack", 8.0)),
         )
 
     def _accumulate_attraction(
@@ -2873,8 +4216,7 @@ class PlacementSolver:
             return
         if mode == "auto":
             outline = self.cfg.get("board_outline")
-            shape = (str(outline.get("shape", "")).lower()
-                     if isinstance(outline, dict) else "")
+            shape = str(outline.get("shape", "")).lower() if isinstance(outline, dict) else ""
             if shape in ("", "rect", "rectangle"):
                 return
         from .subcircuit_composer import _blocker_occupied_rects, _transform_rect
@@ -2932,23 +4274,21 @@ class PlacementSolver:
                         g_origin = _world_artifact_origin(guest)
                         g_rects = [
                             _transform_rect(r, g_origin, guest.rotation)
-                            for r in _blocker_occupied_rects(
-                                guest.block_blocker_set
-                            )
+                            for r in _blocker_occupied_rects(guest.block_blocker_set)
                         ]
                         if g_rects:
-                            obb_cx = (min(r[0].x for r in g_rects)
-                                      + max(r[1].x for r in g_rects)) / 2.0
-                            obb_cy = (min(r[0].y for r in g_rects)
-                                      + max(r[1].y for r in g_rects)) / 2.0
+                            obb_cx = (
+                                min(r[0].x for r in g_rects) + max(r[1].x for r in g_rects)
+                            ) / 2.0
+                            obb_cy = (
+                                min(r[0].y for r in g_rects) + max(r[1].y for r in g_rects)
+                            ) / 2.0
                             before = Point(guest.pos.x, guest.pos.y)
                             guest.pos = Point(
                                 guest.pos.x + (cx - obb_cx),
                                 guest.pos.y + (cy - obb_cy),
                             )
-                            _update_pad_positions(
-                                guest, before, guest.rotation
-                            )
+                            _update_pad_positions(guest, before, guest.rotation)
                     if _blocker_pair_compatible(host, guest):
                         guest.block_nested_anchor = host_ref
                         guest.locked = True
@@ -3074,9 +4414,7 @@ class PlacementSolver:
         locked = np.array([comps[r].locked for r in ref_list], dtype=bool)
 
         max_dims = np.maximum(widths, heights)
-        min_dists = (
-            max_dims[:, np.newaxis] + max_dims[np.newaxis, :]
-        ) / 2 + self.clearance
+        min_dists = (max_dims[:, np.newaxis] + max_dims[np.newaxis, :]) / 2 + self.clearance
 
         dx = pos_x[:, np.newaxis] - pos_x[np.newaxis, :]
         dy = pos_y[:, np.newaxis] - pos_y[np.newaxis, :]
@@ -3090,9 +4428,7 @@ class PlacementSolver:
         # force), and use a true unit direction vector.
         clamped = np.maximum(dists, 0.1)
         force_mags = (
-            self.k_repel
-            * (areas[:, np.newaxis] * areas[np.newaxis, :])
-            / (clamped * clamped)
+            self.k_repel * (areas[:, np.newaxis] * areas[np.newaxis, :]) / (clamped * clamped)
         )
         np.fill_diagonal(force_mags, 0)
         force_mags = np.where(skip_mask, 0, force_mags)
@@ -3103,9 +4439,7 @@ class PlacementSolver:
         # the matrix antisymmetric (entry [i, j] is the force ON i FROM j).
         degenerate = dists < 1e-9
         idx = np.arange(len(ref_list))
-        fallback_dx = np.sign(idx[np.newaxis, :] - idx[:, np.newaxis]).astype(
-            np.float64
-        )
+        fallback_dx = np.sign(idx[np.newaxis, :] - idx[:, np.newaxis]).astype(np.float64)
         safe_dists = np.where(degenerate, 1.0, dists)
         norm_dx = np.where(degenerate, fallback_dx, dx / safe_dists)
         norm_dy = np.where(degenerate, 0.0, dy / safe_dists)
@@ -3163,9 +4497,7 @@ class PlacementSolver:
         """
         if not self.cfg.get("smt_opposite_tht", True):
             return
-        back_tht = [
-            c for c in comps.values() if c.is_through_hole and c.layer == Layer.BACK
-        ]
+        back_tht = [c for c in comps.values() if c.is_through_hole and c.layer == Layer.BACK]
         if not back_tht:
             return
         smt_k = self.k_attract * 0.6
@@ -3295,14 +4627,16 @@ class PlacementSolver:
                 dy *= max_step / mag
                 mag = max_step
 
-            old_pos = Point(comps[ref].pos.x, comps[ref].pos.y)
-            old_rot = comps[ref].rotation
-            comps[ref].pos.x += dx
-            comps[ref].pos.y += dy
-
-            # Hard clamp: pad-aware extents must stay inside board
             c = comps[ref]
+            old_pos = Point(c.pos.x, c.pos.y)
+            old_rot = c.rotation
+            # Measure before changing the origin, while body and pads still
+            # share its coordinate frame.
             hw, hh = _pad_half_extents(c)
+            c.pos.x += dx
+            c.pos.y += dy
+
+            # Hard clamp: pad-aware extents must stay inside board.
             c.pos.x = max(tl.x + hw + 1.0, min(br.x - hw - 1.0, c.pos.x))
             c.pos.y = max(tl.y + hh + 1.0, min(br.y - hh - 1.0, c.pos.y))
 
@@ -3354,18 +4688,14 @@ class PlacementSolver:
         half_gap = self.legality_clearance / 2.0
         tl, br = self.state.board_outline
 
-        def _clamp_comp_to_board(
-            comp: Component, nx: float, ny: float
-        ) -> tuple[float, float]:
+        def _clamp_comp_to_board(comp: Component, nx: float, ny: float) -> tuple[float, float]:
             hw, hh = _pad_half_extents(comp)
             return (
                 max(tl.x + hw + 1.0, min(br.x - hw - 1.0, nx)),
                 max(tl.y + hh + 1.0, min(br.y - hh - 1.0, ny)),
             )
 
-        def _total_overlap_area_for(
-            comp: Component, others: dict[str, Component]
-        ) -> float:
+        def _total_overlap_area_for(comp: Component, others: dict[str, Component]) -> float:
             comp_tl, comp_br = _effective_bbox(comp, half_gap)
             total = 0.0
             for other in others.values():
@@ -3535,9 +4865,16 @@ class PlacementSolver:
                     # grid and are self-legal by construction; never escape one
                     # grid member from another. A dense locked array would
                     # otherwise thrash this O(n^2) escape loop indefinitely.
-                    if getattr(a, "array_member", False) and getattr(
-                        b, "array_member", False
-                    ):
+                    if getattr(a, "array_member", False) and getattr(b, "array_member", False):
+                        continue
+
+                    # Reservation already checked the owned pair against
+                    # actual legality, not this wider heuristic. Never move a
+                    # reserved member or another locked datum in a both-locked
+                    # conflict; the ordinary legality gate reports a real one.
+                    group = self._local_bypass_group_by_ref
+                    if (a.locked and b.locked
+                            and (refs[i] in group or refs[j] in group)):
                         continue
 
                     if a.locked and b.locked:
@@ -3668,6 +5005,12 @@ class PlacementSolver:
             edge pin). Returns True when a part moved."""
             if a.kind == "mounting_hole" or b.kind == "mounting_hole":
                 return False
+            # Reserved locality members are rigid, even if another locked
+            # part intrudes. Report the conflict rather than silently tearing
+            # their pin contract apart through this connector-specific slide.
+            if (ref_a in self._local_bypass_group_by_ref
+                    or ref_b in self._local_bypass_group_by_ref):
+                return False
             a_tl, a_br = _effective_bbox(a, half_gap)
             b_tl, b_br = _effective_bbox(b, half_gap)
             ox, oy = _bbox_overlap_xy(a_tl, a_br, b_tl, b_br)
@@ -3722,9 +5065,7 @@ class PlacementSolver:
                     # two THT pin-headers whose annular rings don't touch) still
                     # share one courtyard layer and DO produce a real
                     # courtyards_overlap DRC, so they must be separated here.
-                    if _blocker_pair_compatible(a, b) and _back_courtyard(
-                        a
-                    ) != _back_courtyard(b):
+                    if _blocker_pair_compatible(a, b) and _back_courtyard(a) != _back_courtyard(b):
                         continue
                     # Intentional nest (Step 8.8): the BLOCK bboxes overlap
                     # by design, but the guest sits inside the host's
@@ -3733,12 +5074,12 @@ class PlacementSolver:
                     # can_overlap_sparse guarantees standoff). KiCad's
                     # courtyard DRC on the stamped board stays the
                     # authoritative measurement.
-                    if (getattr(a, "block_nested_anchor", None) == refs[j]
-                            or getattr(b, "block_nested_anchor", None) == refs[i]):
-                        continue
-                    if getattr(a, "array_member", False) and getattr(
-                        b, "array_member", False
+                    if (
+                        getattr(a, "block_nested_anchor", None) == refs[j]
+                        or getattr(b, "block_nested_anchor", None) == refs[i]
                     ):
+                        continue
+                    if getattr(a, "array_member", False) and getattr(b, "array_member", False):
                         continue
                     if a.locked and b.locked:
                         # Edge pins fix only the perpendicular coordinate:
@@ -3780,17 +5121,47 @@ class PlacementSolver:
         pads_outside: list[dict[str, object]] = []
         overlaps: list[dict[str, object]] = []
         refs = list(comps.keys())
+        # An explicit fabrication datum names one pad that must lie ON its
+        # declared Edge.Cuts side.  The generic inset check is for ordinary
+        # pads and must not drag a castellation inboard; it still reports every
+        # other side violation and every non-datum pad normally.
+        datum_sides: dict[tuple[str, str], str] = {}
+        for interface in self.cfg.get("edge_interfaces", []) or []:
+            if not isinstance(interface, dict) or not interface.get("exact_edge_datum", False):
+                continue
+            side = str(interface.get("side", ""))
+            if side not in {"left", "right", "top", "bottom"}:
+                continue
+            refs_in_interface = [str(ref) for ref in interface.get("refs", []) or []]
+            if (
+                not refs_in_interface
+                or float(interface.get("pitch_mm", 0.0)) <= 0
+                or any(ref not in comps or not comps[ref].pads for ref in refs_in_interface)
+            ):
+                continue
+            for ref in refs_in_interface:
+                datum_sides[(ref, comps[ref].pads[0].pad_id)] = side
         for ref, comp in comps.items():
             for pad in comp.pads:
                 violations: list[str] = []
-                if pad.pos.x < tl.x + inset:
+                pad_tl, pad_br = pad.bbox()
+                if pad_tl.x < tl.x + inset:
                     violations.append("left")
-                if pad.pos.x > br.x - inset:
+                if pad_br.x > br.x - inset:
                     violations.append("right")
-                if pad.pos.y < tl.y + inset:
+                if pad_tl.y < tl.y + inset:
                     violations.append("top")
-                if pad.pos.y > br.y - inset:
+                if pad_br.y > br.y - inset:
                     violations.append("bottom")
+                datum_side = datum_sides.get((ref, pad.pad_id))
+                on_datum = (
+                    (datum_side == "left" and abs(pad.pos.x - tl.x) <= 1e-3)
+                    or (datum_side == "right" and abs(pad.pos.x - br.x) <= 1e-3)
+                    or (datum_side == "top" and abs(pad.pos.y - tl.y) <= 1e-3)
+                    or (datum_side == "bottom" and abs(pad.pos.y - br.y) <= 1e-3)
+                )
+                if on_datum:
+                    violations = [side for side in violations if side != datum_side]
                 if violations:
                     pads_outside.append(
                         {
@@ -3954,9 +5325,7 @@ class PlacementSolver:
                         trial_ox, trial_oy = _bbox_overlap_xy(
                             keepout_tl, keepout_br, trial_tl, trial_br
                         )
-                        still_overlapping = (
-                            1 if trial_ox > 0.0 and trial_oy > 0.0 else 0
-                        )
+                        still_overlapping = 1 if trial_ox > 0.0 and trial_oy > 0.0 else 0
                         travel = old_pos.dist(Point(nx, ny))
                         key = (still_overlapping, travel)
                         if best_key is None or key < best_key:
@@ -3979,11 +5348,10 @@ class PlacementSolver:
             self._resolve_overlaps(comps)
             self._clamp_to_board(comps)
             self._clamp_pads_to_board(comps)
+            self._restore_fabricated_edge_interfaces(comps)
             diagnostics = self.legality_diagnostics(comps)
             if _diag_key(diagnostics) < _diag_key(best_diagnostics):
-                best_snapshot = {
-                    ref: copy.deepcopy(comp) for ref, comp in comps.items()
-                }
+                best_snapshot = {ref: copy.deepcopy(comp) for ref, comp in comps.items()}
                 best_diagnostics = diagnostics
             for ref, comp in comps.items():
                 old_x, old_y = before[ref]
@@ -4120,8 +5488,7 @@ class PlacementSolver:
                 moved.append(ref)
         if moved:
             print(
-                f"  Assigned {len(moved)} large THT component(s) to back layer: "
-                f"{', '.join(moved)}"
+                f"  Assigned {len(moved)} large THT component(s) to back layer: {', '.join(moved)}"
             )
 
     def _align_large_pairs(self, comps: dict[str, Component]):
@@ -4149,8 +5516,7 @@ class PlacementSolver:
             (ref, comp)
             for ref, comp in comps.items()
             if comp.area >= min_area
-            and comp.kind
-            not in ("", "misc", "passive", "connector", "mounting_hole", "subcircuit")
+            and comp.kind not in ("", "misc", "passive", "connector", "mounting_hole", "subcircuit")
         ]
 
         # Detect pairs: same kind, similar area
@@ -4268,14 +5634,15 @@ class PlacementSolver:
             shift_up = 0.0  # positive = need to move down
             shift_down = 0.0  # negative = need to move up
             for pad in comp.pads:
-                if pad.pos.x < min_x:
-                    shift_left = max(shift_left, min_x - pad.pos.x)
-                if pad.pos.x > max_x:
-                    shift_right = min(shift_right, max_x - pad.pos.x)
-                if pad.pos.y < min_y:
-                    shift_up = max(shift_up, min_y - pad.pos.y)
-                if pad.pos.y > max_y:
-                    shift_down = min(shift_down, max_y - pad.pos.y)
+                pad_tl, pad_br = pad.bbox()
+                if pad_tl.x < min_x:
+                    shift_left = max(shift_left, min_x - pad_tl.x)
+                if pad_br.x > max_x:
+                    shift_right = min(shift_right, max_x - pad_br.x)
+                if pad_tl.y < min_y:
+                    shift_up = max(shift_up, min_y - pad_tl.y)
+                if pad_br.y > max_y:
+                    shift_down = min(shift_down, max_y - pad_br.y)
 
             # Use the larger magnitude violation for each axis
             shift_x = shift_left if abs(shift_left) >= abs(shift_right) else shift_right

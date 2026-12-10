@@ -8,13 +8,12 @@ and the admin tier gate.
 from __future__ import annotations
 
 import json
-
-import pytest
+from pathlib import Path
 
 from kicraft.eval import load_rubric
 from kicraft.eval.judge import grade_class_j
 from kicraft.eval.metrics_web import collect_web_metrics
-from kicraft.eval.run_web import evaluate_project
+from kicraft.eval.run_web import build_run_digest, evaluate_project
 from kicraft.eval.scoring import eval_script_gates, score_class_c_dims
 
 
@@ -69,6 +68,36 @@ def _make_project(root, *, retries=0, questions=0, erc_errors=0, erc_warnings=0,
     return base
 
 
+def _digest_metrics():
+    return {
+        "synth": {"status": "ok", "failed_checks": []},
+        "erc": {"errors": 0, "warnings": 0},
+        "transcript": {"failed_commits": 0, "ask_questions": 0, "crashes": 0},
+        "generated": {"synthesized": True, "pcb": 1, "sch": 1},
+    }
+
+
+def test_frozen_r2r_dac_digest_retains_c1_supply_nets():
+    run_dir = (
+        Path(__file__).resolve().parents[1]
+        / "logs/self_eval/20260915T132650Z/run_02_r2r-dac"
+    )
+    digest = build_run_digest(run_dir, _digest_metrics())
+    assert "C1: value='100nF'" in digest
+    assert "+5V [sheet='BUFFER']: U1.5, C1.1" in digest
+    assert "GND [sheet='BUFFER']: U1.2, C1.2" in digest
+
+
+def test_run_digest_no_bom_is_incomplete_not_an_mcu_claim(tmp_path):
+    project = tmp_path / "no-bom"
+    project.mkdir()
+    (project / "brief.txt").write_text("Controller board")
+    (project / "state.json").write_text(json.dumps({"intent": {"goal": "Controller board"}}))
+    digest = build_run_digest(project, _digest_metrics())
+    assert "BOM / PINS / NETS — INCOMPLETE" in digest
+    assert "do not claim a missing or unprogrammable delivered MCU" in digest
+
+
 class FakeClient:
     """Returns scripted replies; records the meta_ctx of the last call."""
 
@@ -107,6 +136,94 @@ def test_collect_web_metrics_clean_run(tmp_path):
     assert dims["convergence_efficiency"]["level"] == 4
     assert dims["convergence_efficiency"]["partial"] is False
     assert eval_script_gates(m, rub) == []
+
+
+def test_collect_web_metrics_uses_current_erc_receipt_not_stale_report(tmp_path):
+    base = _make_project(tmp_path)
+    generated = base / "generated" / "DEMO"
+    current = generated / "DEMO.0123456789abcdef_erc.rpt"
+    current.write_text(json.dumps({"sheets": [{"violations": [{"severity": "error"}]}]}))
+    check = generated / "synthesis_check.json"
+
+    def set_report(name):
+        check.write_text(json.dumps({"checks": [{"name": "9.12 ERC", "report_path": name}]}))
+
+    set_report(current.name)
+    assert collect_web_metrics(base)["erc"]["errors"] == 1
+    set_report(None)
+    assert collect_web_metrics(base)["erc"]["present"] is False
+    set_report("missing_erc.rpt")
+    assert collect_web_metrics(base)["erc"]["present"] is False
+    check.write_text(json.dumps({"checks": [
+        {"name": "9.12 ERC", "report_path": current.name}, {"name": "9.12 ERC"},
+    ]}))
+    assert collect_web_metrics(base)["erc"]["present"] is False
+
+
+def test_collect_web_metrics_distinguishes_stage_subprocess_crash(tmp_path):
+    from kicraft.eval.metrics_web import analyze_events
+
+    events = tmp_path / "events.jsonl"
+    events.write_text(
+        "\n".join(
+            json.dumps(event)
+            for event in [
+                {"kind": "stage_start", "stage": "wiring"},
+                {
+                    "kind": "stage_done",
+                    "stage": "wiring",
+                    "ok": False,
+                    "failure_kind": "commit_process_failed",
+                },
+                {"kind": "build_log", "text": "Traceback (most recent call last)"},
+            ]
+        )
+    )
+    transcript = analyze_events(events)
+    assert transcript["stage_subprocess_crashes"] == 1
+    assert transcript["build_crashes"] == 1
+    assert transcript["crashes"] == 2
+
+
+def test_token_metrics_distinguish_exact_run_from_project_aggregation(tmp_path):
+    from kicraft.server.config import Settings
+    from kicraft.server.spend_guard import SpendGuard
+
+    base = _make_project(tmp_path)
+    guard = SpendGuard(Settings(api_key="test", ledger_path=tmp_path / "ledger.db"))
+    guard.record("design", 10, 2, 0.01, {"run_id": "p123-current", "stage": "intent"})
+    guard.record("design", 20, 3, 0.02, {"run_id": "p123-current", "stage": "bom"})
+    guard.record("sibling", 100, 20, 0.10, {"run_id": "p123-current-other"})
+    guard.record("history", 200, 30, 0.20, {"run_id": "p123-previous"})
+    guard.record("unrelated", 1000, 200, 1.0, {"run_id": "p1234-current"})
+
+    report = evaluate_project(
+        base, None, ledger_path=guard.path, run_id="p123-current", skip_judge=True,
+    )
+    assert report["run_id"] == "p123-current"
+    assert report["metrics"]["token_usage"] == {
+        "input_tokens": 30, "output_tokens": 5, "total_tokens": 35,
+        "turns": 2, "estimated_cost_usd": 0.03,
+        "cost_known": True, "by_model": {"design": 2},
+    }
+    # Explicit exact identity wins even if the caller also supplies a broad prefix.
+    exact = collect_web_metrics(
+        base, ledger_path=guard.path, run_id="p123-current", run_id_prefix="p123",
+    )
+    assert exact["token_usage"] == report["metrics"]["token_usage"]
+    # A missing exact run must not fall back to the project's historical spend.
+    missing = collect_web_metrics(base, ledger_path=guard.path, run_id="p123-absent")
+    assert missing["token_usage"] is None
+
+    project = evaluate_project(base, None, ledger_path=guard.path, skip_judge=True)
+    assert project["metrics"]["token_usage"] == {
+        "input_tokens": 330, "output_tokens": 55, "total_tokens": 385,
+        "turns": 4, "estimated_cost_usd": 0.33,
+        "cost_known": True, "by_model": {"design": 2, "sibling": 1, "history": 1},
+    }
+    custom = collect_web_metrics(base, ledger_path=guard.path, run_id_prefix="p1234-")
+    assert custom["token_usage"]["total_tokens"] == 1200
+    assert custom["token_usage"]["estimated_cost_usd"] == 1.0
 
 
 def test_collect_web_metrics_convergence_penalty(tmp_path):
@@ -166,12 +283,15 @@ def test_friction_penalizes_interrogating_a_complete_brief(tmp_path):
 def test_judge_valid_verdict_and_gate(tmp_path):
     rub = load_rubric()
     client = FakeClient(_verdict(level=2, gates=[{"id": "unprogrammable_mcu", "evidence": "no SWD/USB"}]))
-    out = grade_class_j(client, "DIGEST", rub, model="x")
+    out = grade_class_j(client, "DIGEST", rub, model="x", meta_ctx={"run_id": "p1-7"})
     assert out["ok"] and client.calls == 1
     assert all(v["level"] == 2 for v in out["dimensions"].values())
     assert out["gates"] == [{"id": "unprogrammable_mcu", "cap": 50, "by": "observer", "why": "no SWD/USB"}]
     # judge call is tagged for the ledger
     assert client.last_meta["phase"] == "eval_judge"
+    assert client.last_meta["run_id"] == "p1-7"
+    assert client.last_meta["stage"] == "judge"
+    assert client.last_meta["attempt"] == 0
 
 
 def test_judge_repairs_after_malformed(tmp_path):
@@ -213,9 +333,10 @@ def _assert_report_shape(report):
 def test_evaluate_project_full(tmp_path):
     base = _make_project(tmp_path)
     client = FakeClient(_verdict(level=4))
-    report = evaluate_project(base, client, judge_model="judge-x")
+    report = evaluate_project(base, client, judge_model="judge-x", run_id="p123-9")
     _assert_report_shape(report)
     assert report["judge"]["ran"] and report["judge"]["ok"]
+    assert client.last_meta["run_id"] == "p123-9"
     # all 11 dims graded -> finalized with a numeric grade
     assert all(v["level"] is not None for v in report["dimensions"].values())
     assert report["score"]["grade"] in ("A", "B", "C", "D", "F")

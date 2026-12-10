@@ -11,23 +11,21 @@ If ``bom.connections`` is empty (Stage A pre-wiring callers, or tests),
 the function falls back to writing an empty board (the prior behavior).
 This keeps existing callers working unchanged.
 
-Uses ``pcbnew.NewBoard()`` + ``pcbnew.FootprintLoad()`` — both stable
-across the KiCad 6 → 9 transitions in scope for this project.
+Uses the shared scoped native loader, with owned footprints and fresh
+item UUIDs transferred to the destination board.
 """
+
 from __future__ import annotations
 
 from pathlib import Path
 
-from ..models import BOM
-from .parts_lookup import (
-    DEFAULT_KICAD_FOOTPRINT_DIR,
-    LibraryNotFoundError,
-    resolve_footprint_library_path,
-)
+from ..models import BOM, MIN_BOARD_COPPER_LAYERS
+from .footprint_library import load_footprint
+from .parts_lookup import DEFAULT_KICAD_FOOTPRINT_DIR
 
-
-class FootprintNotFoundError(LookupError):
-    """Raised when a footprint cannot be loaded from the resolver chain."""
+#: The board a design that states no stack-up gets: two copper layers, the fab-standard board
+#: every earlier stage assumes.
+DEFAULT_COPPER_LAYERS = MIN_BOARD_COPPER_LAYERS
 
 
 class PadBindingError(ValueError):
@@ -48,53 +46,6 @@ def _split_footprint_id(fid: str) -> tuple[str, str]:
     return library, name
 
 
-def _load_footprint(
-    pcbnew_mod,
-    library: str,
-    name: str,
-    project_root: Path | None = None,
-    stock_dir: Path = DEFAULT_KICAD_FOOTPRINT_DIR,
-):
-    try:
-        lib_dir = resolve_footprint_library_path(
-            library, project_root=project_root, stock_dir=stock_dir
-        )
-    except LibraryNotFoundError as exc:
-        raise FootprintNotFoundError(str(exc)) from exc
-    try:
-        fp = pcbnew_mod.FootprintLoad(str(lib_dir), name)
-    except Exception as exc:  # noqa: BLE001
-        raise FootprintNotFoundError(
-            f"could not load {library}:{name} from {lib_dir}: {exc}"
-        ) from exc
-    if fp is None:
-        raise FootprintNotFoundError(
-            f"footprint {library}:{name} not found in {lib_dir}"
-        )
-    # Every footprint enters a board through this load. Rebuild any malformed
-    # (non-closing / self-intersecting) courtyard here so all downstream
-    # geometry -- which reads the courtyard as the part's physical extent --
-    # sees the real part size instead of a degenerate sliver.
-    from kicraft.parts_library.footprint_courtyard import (
-        normalize_pth_pads_for_fab,
-        repair_malformed_courtyard,
-    )
-
-    repair_malformed_courtyard(fp)
-    # Same single-seam rationale: fetched footprints ship PTH pads below the
-    # board's fab floors (sub-min thermal-via drills, zero-annular shell legs)
-    # that fail DRC outright; already-cached bundles heal here on load.
-    pth_changes = normalize_pth_pads_for_fab(fp)
-    if pth_changes:
-        print(
-            f"footprint {library}:{name}: normalized {len(pth_changes)} PTH "
-            f"pad(s) to fab floors ({'; '.join(pth_changes[:4])}"
-            f"{'; ...' if len(pth_changes) > 4 else ''})"
-        )
-    _normalize_text_heights(pcbnew_mod, fp)
-    return fp
-
-
 def _normalize_text_heights(pcbnew_mod, fp) -> None:
     """Bump SILK-layer footprint text below the board's min_text_height up to it.
 
@@ -111,8 +62,9 @@ def _normalize_text_heights(pcbnew_mod, fp) -> None:
     min_h = pcbnew_mod.FromMM(DEFAULT_RULES["min_text_height"])
     min_t = pcbnew_mod.FromMM(DEFAULT_RULES["min_text_thickness"])
     texts = [fp.Reference(), fp.Value()]
-    texts += [it for it in fp.GraphicalItems()
-              if it.GetClass() in ("PCB_TEXT", "FP_TEXT", "PCB_FIELD")]
+    texts += [
+        it for it in fp.GraphicalItems() if it.GetClass() in ("PCB_TEXT", "FP_TEXT", "PCB_FIELD")
+    ]
     for t in texts:
         if t.GetLayer() not in silk:
             continue
@@ -120,12 +72,22 @@ def _normalize_text_heights(pcbnew_mod, fp) -> None:
         h = min(size.x, size.y)
         if 0 < h < min_h:
             scale = min_h / h
-            t.SetTextSize(pcbnew_mod.VECTOR2I(
-                max(int(size.x * scale), min_h), max(int(size.y * scale), min_h)
-            ))
-            t.SetTextThickness(
-                max(int(t.GetTextThickness() * scale), min_t)
+            t.SetTextSize(
+                pcbnew_mod.VECTOR2I(
+                    max(int(size.x * scale), min_h), max(int(size.y * scale), min_h)
+                )
             )
+            t.SetTextThickness(max(int(t.GetTextThickness() * scale), min_t))
+
+
+def _apply_copper_layers(pcbnew_mod, board, copper_layers: int) -> None:
+    """Declare the board's copper stack-up (pcbnew's own default is two layers).
+
+    ``SetCopperLayerCount`` both enables the inner layers and writes them into the file's
+    ``(layers ...)`` block, which is what the placer, router, DRC and fab export read.
+    """
+    if int(copper_layers) != board.GetCopperLayerCount():
+        board.SetCopperLayerCount(int(copper_layers))
 
 
 def write_empty_pcb(
@@ -135,22 +97,44 @@ def write_empty_pcb(
     *,
     project_root: Path | None = None,
     stock_dir: Path = DEFAULT_KICAD_FOOTPRINT_DIR,
+    copper_layers: int = DEFAULT_COPPER_LAYERS,
+    usb_stack_profile: str | None = None,
 ) -> Path:
     """Create `<project_stem>.kicad_pcb`.
 
     Empty board when ``bom`` is None or ``bom.connections`` is empty
     (Stage A backwards compatibility). Populated board with footprints
     and nets otherwise.
+
+    ``copper_layers`` declares the board's stack-up. Every stage after this one (placement,
+    routing, pour, DRC, fab export) follows the board file, so this is the single place the
+    requested layer count is applied; the default is the conventional two-layer board.
     """
     import pcbnew  # noqa: WPS433 — local import keeps non-pcbnew callers (tests) clean
 
     out = project_dir / f"{project_stem}.kicad_pcb"
 
+    def save_seed(board) -> None:
+        from kicraft.pcb_layers import USB_FOUR_LAYER_PROFILE, stamp_usb_four_layer_stack
+
+        if usb_stack_profile is not None and (usb_stack_profile != USB_FOUR_LAYER_PROFILE or copper_layers != 4):
+            raise ValueError("unsupported native USB review stack")
+        if usb_stack_profile:
+            from kicraft.autoplacer.hardware.keepout_extract import review_esp_antenna_keepout
+
+            review_esp_antenna_keepout(board, extend=True)
+        board.Save(str(out))
+        if usb_stack_profile:
+            stamp_usb_four_layer_stack(out)
+
     if bom is None or not bom.connections:
-        pcbnew.NewBoard(str(out))
+        board = pcbnew.NewBoard(str(out))
+        _apply_copper_layers(pcbnew, board, copper_layers)
+        save_seed(board)
         return out
 
     board = pcbnew.NewBoard(str(out))
+    _apply_copper_layers(pcbnew, board, copper_layers)
 
     # Scatter footprints on a 200×150 mm grid; the autoplacer.json
     # carries the real placement plan, this just gets parts on the board.
@@ -162,18 +146,22 @@ def write_empty_pcb(
 
     for idx, part in enumerate(bom.parts):
         lib, name = _split_footprint_id(part.footprint)
-        fp = _load_footprint(
+        fp, _lib_dir = load_footprint(
             pcbnew, lib, name, project_root=project_root, stock_dir=stock_dir
         )
+        _normalize_text_heights(pcbnew, fp)
         fp.SetReference(part.ref)
         fp.SetValue(part.value)
+        if not part.assembly:
+            attributes = fp.GetAttributes()
+            attributes |= getattr(pcbnew, "FP_EXCLUDE_FROM_BOM", 0)
+            attributes |= getattr(pcbnew, "FP_EXCLUDE_FROM_POS_FILES", 0)
+            fp.SetAttributes(attributes)
         col = idx % cols
         row = idx // cols
         x_mm = origin_x_mm + col * pitch_mm
         y_mm = origin_y_mm + row * pitch_mm
-        fp.SetPosition(
-            pcbnew.VECTOR2I(pcbnew.FromMM(x_mm), pcbnew.FromMM(y_mm))
-        )
+        fp.SetPosition(pcbnew.VECTOR2I(pcbnew.FromMM(x_mm), pcbnew.FromMM(y_mm)))
         board.Add(fp)
         fps_by_ref[part.ref] = fp
 
@@ -215,13 +203,14 @@ def write_empty_pcb(
     if unbound:
         raise PadBindingError(
             "wired endpoint(s) match no footprint pad and would become "
-            "invisible dead copper: " + "; ".join(unbound[:20])
+            "invisible dead copper: "
+            + "; ".join(unbound[:20])
             + (f" (+{len(unbound) - 20} more)" if len(unbound) > 20 else "")
         )
 
     _draw_board_outline(pcbnew, board, fps_by_ref.values())
 
-    board.Save(str(out))
+    save_seed(board)
     return out
 
 

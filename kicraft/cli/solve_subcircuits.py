@@ -43,12 +43,15 @@ import os
 import random
 import shutil
 import site
+import subprocess
 import sys
 import time
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from kicraft.cli._round_scheduler import LEAF_PHASE_DEADLINE_ENV
+from kicraft.layout_history import HistoryDescriptor
 
 
 def _round_index(r: dict, default: int = -1) -> int:
@@ -129,7 +132,10 @@ from kicraft.autoplacer.brain.leaf_tidiness import (
     parts_from_components,
     pin_distances_mm,
 )
-from kicraft.autoplacer.brain.placement_solver import PlacementSolver
+from kicraft.autoplacer.brain.placement_solver import (
+    LocalBypassPlacementError,
+    PlacementSolver,
+)
 from kicraft.autoplacer.brain.leaf_routing import route_local_subcircuit
 from kicraft.autoplacer.brain.subcircuit_render_diagnostics import (
     trim_losing_round_diagnostics,
@@ -173,8 +179,16 @@ from kicraft.autoplacer.brain.types import (
 )
 from kicraft.autoplacer.config import DEFAULT_CONFIG, load_project_config
 from kicraft.autoplacer.hardware.adapter import KiCadAdapter, StampSubprocessError
-from kicraft.autoplacer.kicad_routing_tools import KicadRoutingToolsUnavailableError
-from kicraft.cli._leaf_replication import materialize_sibling, plan_leaf_replication
+from kicraft.autoplacer.kicad_routing_tools import (
+    KicadRoutingToolsTimeoutError,
+    KicadRoutingToolsUnavailableError,
+)
+from kicraft.cli._leaf_replication import (
+    LeafGroup, materialize_qualified_leaf, materialize_sibling, plan_leaf_replication,
+)
+from kicraft.fsutil import atomic_write_text
+from kicraft.leaf_library import LeafLibrary
+from kicraft.leaf_library.qualification import discover, qualify_and_publish, read_requests, validate_entry
 
 
 # Minimum outline-origin offset (mm) that counts as a genuine A4 page-centering when
@@ -197,6 +211,8 @@ class SolvedLeafSubcircuit:
     failure_summary: dict[str, Any] = field(default_factory=dict)
     experiment_round: int = 0
     prior_rounds: list[dict[str, Any]] = field(default_factory=list)
+    history_descriptor: HistoryDescriptor | None = None
+    round_history_scopes: dict[int, str] = field(default_factory=dict)
 
     @property
     def sheet_name(self) -> str:
@@ -248,6 +264,20 @@ class SolvedLeafSubcircuit:
             solved_components = copy.deepcopy(routed_state.components)
             routed_traces = copy.deepcopy(routed_state.traces)
             routed_vias = copy.deepcopy(routed_state.vias)
+            receipt = round_result.routing.get("validation", {}).get("signal_escape_geometry_receipt")
+            if receipt:
+                import hashlib
+
+                from kicraft.autoplacer.brain.copper_accounting import attach_stamped_escape_ownership
+
+                if receipt["board_sha256"] != hashlib.sha256(Path(routed_board_path).read_bytes()).hexdigest():
+                    raise ValueError("signal escape ownership receipt does not bind the selected leaf round")
+                ownership = attach_stamped_escape_ownership(
+                    {"traces": routed_traces, "vias": routed_vias}, receipt,
+                )
+                if ownership["unresolved_source_uuids"]:
+                    raise ValueError("selected leaf round lost signal escape copper ownership")
+            antenna_edge_intents = copy.deepcopy(routed_state.antenna_edge_intents)
             # The standalone leaf board is centered on its A4 page for viewing
             # (leaf_routing._center_on_leaf_page). Re-base its geometry back to its own
             # outline origin (top-left -> (0,0)) before serializing solved_layout.json,
@@ -297,6 +327,9 @@ class SolvedLeafSubcircuit:
                 self.extraction.local_state.board_width,
                 self.extraction.local_state.board_height,
             )
+            antenna_edge_intents = copy.deepcopy(
+                self.extraction.local_state.antenna_edge_intents
+            )
 
         anchors = infer_interface_anchors(
             self.extraction.interface_ports,
@@ -325,6 +358,7 @@ class SolvedLeafSubcircuit:
             interface_anchors=anchors,
             score=round_result.score,
             artifact_paths={},
+            antenna_edge_intents=antenna_edge_intents,
             frozen=True,
         )
 
@@ -458,8 +492,10 @@ def _attempt_leaf_size_reduction(
     extraction: ExtractedSubcircuitBoard,
     best_round: SolveRoundResult,
     cfg: dict[str, Any],
+    *,
+    history=None,
 ) -> tuple[ExtractedSubcircuitBoard, SolveRoundResult, dict[str, Any]]:
-    return attempt_leaf_size_reduction(extraction, best_round, cfg)
+    return attempt_leaf_size_reduction(extraction, best_round, cfg, **({"history": history} if history else {}))
 
 
 def _score_local_components(
@@ -478,6 +514,17 @@ def _repair_leaf_placement_legality(
     return repair_leaf_placement_legality(extraction, solved_components, cfg)
 
 
+def _leaf_route_budget(cfg: dict[str, Any]) -> dict[str, Any]:
+    deadline = os.environ.get(LEAF_PHASE_DEADLINE_ENV)
+    if deadline is None:
+        return cfg
+    remaining = float(deadline) - time.monotonic()
+    if remaining <= 0:
+        raise KicadRoutingToolsTimeoutError("leaf phase deadline expired before routing")
+    return {**cfg, "kicad_routing_tools_timeout_s":
+            min(float(cfg.get("kicad_routing_tools_timeout_s", 120)), remaining)}
+
+
 def _route_local_subcircuit(
     extraction: ExtractedSubcircuitBoard,
     solved_components: dict[str, Component],
@@ -485,6 +532,7 @@ def _route_local_subcircuit(
     *,
     generate_diagnostics: bool = True,
     round_index: int | None = None,
+    history=None,
 ) -> tuple[dict[str, Any], dict[str, float]]:
     return route_local_subcircuit(
         extraction,
@@ -492,6 +540,7 @@ def _route_local_subcircuit(
         cfg,
         generate_diagnostics=generate_diagnostics,
         round_index=round_index,
+        **({"history": history} if history else {}),
     )
 
 
@@ -529,6 +578,9 @@ def _placement_diagnostics(
         parts_from_components(components), plane_nets=frozenset(plane_nets)
     )
     diag: dict[str, Any] = {"grid": dict(getattr(solver, "last_grid_stats", {}) or {})}
+    antenna_conflicts = list(getattr(solver, "antenna_edge_conflicts", []) or [])
+    if antenna_conflicts:
+        diag["antenna_edge_conflicts"] = antenna_conflicts
     if rows:
         dists = sorted(d for _ref, d in rows)
         mid = len(dists) // 2
@@ -550,6 +602,8 @@ def _solve_one_round(
     round_index: int,
     route: bool,
     place_quality_best_mm: float | None = None,
+    *,
+    history=None,
 ) -> SolveRoundResult:
     round_timing: dict[str, float] = {}
     round_total_start = time.monotonic()
@@ -557,7 +611,7 @@ def _solve_one_round(
     local_state = copy.deepcopy(extraction.local_state)
 
     placement_start = time.monotonic()
-    solver = PlacementSolver(local_state, cfg, seed=seed)
+    solver = PlacementSolver(local_state, cfg, seed=seed, **({"history": history} if history else {}))
     solved_components = solver.solve()
     round_timing["placement_solve_s"] = round(
         max(0.0, time.monotonic() - placement_start), 3
@@ -569,6 +623,8 @@ def _solve_one_round(
         solved_components,
         cfg,
     )
+    if history:
+        history.placement(repaired_components, phase="legality_repair")
     # Adaptive retry: if the first pass used its full budget without
     # converging, retry once with double the pass limit. Empirically this
     # recovers a majority of "illegal_unrepaired_leaf_placement" failures on
@@ -583,6 +639,8 @@ def _solve_one_round(
             solved_components,
             retry_cfg,
         )
+        if history:
+            history.placement(retry_components, phase="legality_repair_retry")
         round_timing["legality_repair_retry"] = True
         if retry_legality.get("resolved", False):
             repaired_components = retry_components
@@ -593,6 +651,8 @@ def _solve_one_round(
 
     if ordering_legality.get("resolved", False):
         solved_components = repaired_components
+    if history:
+        history.placement(solved_components, phase="legality_repair_retained")
 
     # Keep ordinary parts behind their edge connector's pads (KC-S8PC37 R8).
     # Compose stamps this leaf rigidly, so a companion fixed behind the pads
@@ -608,6 +668,14 @@ def _solve_one_round(
             solver._resolve_overlaps(solved_components)
             solver._restore_pinned_positions(solved_components)
         solver._clamp_companions_inboard_of_connectors(solved_components, companion_clear)
+        if history:
+            history.placement(solved_components, phase="connector_clamp")
+
+    # Post-solve legalization and connector repair can move a bypass again.
+    # Re-establish the mandatory owned pair before scoring and stamping.
+    solver._place_local_bypasses(solved_components)
+    if history:
+        history.placement(solved_components, phase="local_bypass")
 
     placement_score_start = time.monotonic()
     placement = _score_local_components(local_state, solved_components, cfg)
@@ -616,6 +684,48 @@ def _solve_one_round(
     )
 
     diagnostics = _placement_diagnostics(solver, solved_components, cfg)
+    antenna_conflicts = diagnostics.get("antenna_edge_conflicts") or []
+    if antenna_conflicts:
+        reason = str(antenna_conflicts[0])
+        if history:
+            history.decision("skip", phase="route", reason=reason)
+        round_timing["route_local_subcircuit_total_s"] = 0.0
+        round_timing["solve_one_round_total_s"] = round(
+            max(0.0, time.monotonic() - round_total_start), 3
+        )
+        return SolveRoundResult(
+            round_index=round_index,
+            seed=seed,
+            score=float("-inf"),
+            placement=placement,
+            components=solved_components,
+            routing={
+                "enabled": bool(route),
+                "skipped": True,
+                "reason": reason,
+                "router": "kicad-routing-tools",
+                "traces": 0,
+                "vias": 0,
+                "total_length_mm": 0.0,
+                "round_board_illegal_pre_stamp": "",
+                "round_board_pre_route": "",
+                "round_board_routed": "",
+                "routed_internal_nets": [],
+                "failed_internal_nets": list(sorted(extraction.internal_net_names)),
+                "_trace_segments": [],
+                "_via_objects": [],
+                "validation": {
+                    "accepted": False,
+                    "rejected": True,
+                    "rejection_stage": "antenna_edge_placement",
+                    "rejection_reasons": antenna_conflicts,
+                },
+                "failed": True,
+            },
+            routed=False,
+            timing_breakdown=round_timing,
+            placement_diagnostics=diagnostics,
+        )
 
     # Place-quality gate: routing a placement whose decaps sit tens of mm from
     # the pins they bridge burns 30-100 s to learn what the geometry already
@@ -643,6 +753,9 @@ def _solve_one_round(
             f"{round_index} and re-placing"
         )
         diagnostics["place_quality_gate"] = "skipped_route"
+        if history:
+            history.decision("skip", phase="route", reason="place_quality_gate",
+                             median_pin_mm=median_pin, threshold_mm=gate_threshold)
         round_timing["route_local_subcircuit_total_s"] = 0.0
         round_timing["solve_one_round_total_s"] = round(
             max(0.0, time.monotonic() - round_total_start), 3
@@ -686,12 +799,13 @@ def _solve_one_round(
             routing, route_timing = _route_local_subcircuit(
                 extraction,
                 solved_components,
-                cfg,
+                _leaf_route_budget(cfg),
                 # Headless build/worker runs set subcircuit_render_intermediate
                 # False to skip per-round diagnostic renders; the winning round's
                 # canonical renders are produced downstream and are unaffected.
                 generate_diagnostics=cfg.get("subcircuit_render_intermediate", True),
                 round_index=round_index,
+                **({"history": history} if history else {}),
             )
             round_timing.update(route_timing)
         except StampSubprocessError:
@@ -705,6 +819,36 @@ def _solve_one_round(
             # Missing KRT is a host misconfiguration, not a per-leaf failure.
             # Surface one clear hard failure instead of masking every leaf.
             raise
+        except KicadRoutingToolsTimeoutError as exc:
+            # The router was killed at its wall-clock deadline. That is a
+            # budget statement, not a verdict on the board: keep it loud and
+            # distinct so the round record names the real cause and the outer
+            # search does not read a slow leaf as structurally unroutable.
+            print(f"  WARNING: router deadline in round {round_index}: {exc}")
+            routing = {
+                "enabled": True,
+                "skipped": True,
+                "reason": "routing_timeout",
+                "router": "kicad-routing-tools",
+                "traces": 0,
+                "vias": 0,
+                "total_length_mm": 0.0,
+                "round_board_illegal_pre_stamp": "",
+                "round_board_pre_route": "",
+                "round_board_routed": "",
+                "routed_internal_nets": [],
+                "failed_internal_nets": list(sorted(extraction.internal_net_names)),
+                "_trace_segments": [],
+                "_via_objects": [],
+                "validation": {
+                    "accepted": False,
+                    "rejected": True,
+                    "rejection_stage": "routing_timeout",
+                    "rejection_reasons": [str(exc)],
+                },
+                "failed": True,
+            }
+            round_timing["route_local_subcircuit_total_s"] = 0.0
         except Exception as exc:
             print(f"  WARNING: unexpected routing error in round {round_index}: {exc}")
             routing = {
@@ -826,8 +970,16 @@ def _solve_leaf_subcircuit(
     base_seed: int,
     route: bool,
     experiment_round: int = 0,
+    history_descriptor: HistoryDescriptor | None = None,
 ) -> SolvedLeafSubcircuit:
     leaf_total_start = time.monotonic()
+    history_descriptor = history_descriptor or HistoryDescriptor.from_env()
+    history = (history_descriptor.writer(
+        "leaf", node.definition.id.instance_path,
+        {"instance_path": node.definition.id.instance_path,
+         "experiment_round": experiment_round, "seed": base_seed},
+    ) if history_descriptor else None)
+    round_scopes = {}
 
     # -- Canvas plan (PCB area-compaction plan, Phase 1) -------------------
     # In "content" mode the leaf solves on a canvas sized from its component
@@ -873,6 +1025,7 @@ def _solve_leaf_subcircuit(
                     cfg, extraction.local_state.components
                 ),
                 component_zones=cfg.get("component_zones") or {},
+                edge_interfaces=cfg.get("edge_interfaces") or [],
             )
             set_extraction_canvas(
                 extraction,
@@ -988,6 +1141,7 @@ def _solve_leaf_subcircuit(
         1.0 - max(0.0, min(0.9, _seed_bbox_reserve_frac))
     )
     _deadline_hit = False
+    phase_deadline = float(os.environ.get(LEAF_PHASE_DEADLINE_ENV, "inf"))
 
     # Best median pad->pin distance any round has produced so far; the
     # place-quality gate never skips a round that beats it.
@@ -995,10 +1149,19 @@ def _solve_leaf_subcircuit(
 
     canvas_attempts_run: list[str] = []
     for attempt_index, canvas_fill in enumerate(canvas_fills):
+        if time.monotonic() >= phase_deadline:
+            failure_reasons.append("leaf_solve_deadline")
+            break
         if _deadline_hit and canvas_fill is not None:
             # Deadline tripped on an earlier rung: skip the remaining
             # compaction rungs and go straight to the seed-bbox fallback.
+            if history:
+                history.decision("skip", phase="canvas", reason="leaf_solve_deadline",
+                                 canvas_index=attempt_index, fill=canvas_fill)
             continue
+        if history:
+            history.decision("accept", phase="canvas_start", canvas_index=attempt_index,
+                             fill=canvas_fill)
         extraction_start = time.monotonic()
         extraction = _build_extraction(canvas_fill)
         extraction_elapsed_s = round(max(0.0, time.monotonic() - extraction_start), 3)
@@ -1028,6 +1191,10 @@ def _solve_leaf_subcircuit(
 
         for local_round_index in range(effective_rounds):
             _elapsed_s = time.monotonic() - leaf_total_start
+            if leaf_total_start + _elapsed_s >= phase_deadline:
+                _deadline_hit = True
+                failure_reasons.append("leaf_solve_deadline")
+                break
             if (
                 leaf_solve_max_wall_s > 0
                 and canvas_fill is not None
@@ -1066,7 +1233,7 @@ def _solve_leaf_subcircuit(
             round_index = base_offset + len(round_results)
             seed = rng.randint(0, 2**31 - 1)
             round_cfg = dict(local_cfg)
-            if route and not fast_smoke_mode:
+            if (route or cfg.get("placement_route_variants", False)) and not fast_smoke_mode:
                 if local_round_index % 3 == 1:
                     round_cfg["randomize_group_layout"] = True
                     round_cfg["orderedness"] = max(
@@ -1095,12 +1262,55 @@ def _solve_leaf_subcircuit(
                 # shorts or courtyards deserves its full routing budget.
                 and _only_adjacency_failures(failure_reasons)
             )
-            result = _solve_one_round(
-                extraction, round_cfg, seed, round_index, route,
-                place_quality_best_mm=(
-                    _place_quality_best if _gate_allowed else None
-                ),
-            )
+            round_history = (history.child(
+                "placement", f"round {round_index}",
+                {"instance_path": node.definition.id.instance_path,
+                 "experiment_round": experiment_round, "canvas_index": attempt_index,
+                 "canvas_fill": canvas_fill, "round_index": round_index, "seed": seed},
+            ) if history else None)
+            if round_history:
+                round_scopes[round_index] = round_history.scope_id
+            try:
+                result = _solve_one_round(
+                    extraction, round_cfg, seed, round_index, route,
+                    place_quality_best_mm=(
+                        _place_quality_best if _gate_allowed else None
+                    ),
+                    **({"history": round_history} if round_history else {}),
+                )
+            except LocalBypassPlacementError as exc:
+                # Capacity rejection must reach the existing bounded canvas
+                # ladder, not abort before its larger geometry is attempted.
+                # Malformed ownership/pad/net errors remain hard failures.
+                result = SolveRoundResult(
+                    round_index=round_index,
+                    seed=seed,
+                    score=0.0,
+                    placement=PlacementScore(),
+                    components=extraction.local_state.components,
+                    routed=False,
+                    routing={
+                        "enabled": route,
+                        "skipped": True,
+                        "failed": True,
+                        "reason": "local_bypass_capacity",
+                        "validation": {
+                            "accepted": False,
+                            "rejection_stage": "placement_locality",
+                            "rejection_message": str(exc),
+                        },
+                    },
+                    placement_diagnostics={"placement_completed": False},
+                )
+                print(f"  placement capacity rejection: {exc}")
+            except Exception:
+                if round_history:
+                    round_history.end("failed")
+                if history:
+                    history.end("failed", reason="round_exception")
+                raise
+            if round_history:
+                round_history.end("completed" if result.placement_diagnostics.get("placement_completed", True) else "rejected")
             _round_median = result.placement_diagnostics.get("median_pin_mm")
             if _round_median is not None:
                 _place_quality_best = min(_place_quality_best, float(_round_median))
@@ -1112,12 +1322,11 @@ def _solve_leaf_subcircuit(
             validation = routing.get("validation", {}) or {}
 
             # -- Structured round acceptance via leaf_acceptance gates --
-            if not route:
-                # No routing requested -- placement-only round is always accepted
-                accepted = True
+            if validation.get("rejection_stage") == "placement_locality":
+                accepted = False
                 round_acceptance = None
-            elif routing.get("reason") == "no_internal_nets":
-                # Trivial pass -- nothing to route for this leaf
+            elif not route:
+                # No routing requested -- placement-only round is always accepted
                 accepted = True
                 round_acceptance = None
             elif routing.get("failed", False):
@@ -1154,6 +1363,13 @@ def _solve_leaf_subcircuit(
                     "notes": [],
                 }
             )
+            if history:
+                history.decision(
+                    "accept" if accepted else "reject", phase="round_verdict",
+                    reason=None if accepted else str(validation.get("rejection_stage") or routing.get("reason") or "acceptance_gate"),
+                    round_index=round_index, scope_id=round_scopes.get(round_index),
+                    rejection_reasons=(list(round_acceptance.rejection_reasons) if round_acceptance else []),
+                )
 
             # A routed round is a best-effort fallback (used when no round is
             # accepted) -- including one routing marked "failed" for residual
@@ -1187,6 +1403,7 @@ def _solve_leaf_subcircuit(
                         "round_index": result.round_index,
                         "seed": result.seed,
                         "reason": str(reason),
+                        "message": str(validation.get("rejection_message") or ""),
                         "router": str(routing.get("router", "") or ""),
                         "failed": bool(routing.get("failed", False)),
                         "failed_internal_nets": list(
@@ -1241,6 +1458,9 @@ def _solve_leaf_subcircuit(
                 f"(not on room); skipping the seed-bbox rung, which would only "
                 f"lengthen the hauls"
             )
+            if history:
+                history.decision("skip", phase="canvas", reason="unconnected_only_seed_bbox",
+                                 canvas_index=attempt_index + 1)
             break
 
     if best is None and best_routed is not None:
@@ -1251,6 +1471,9 @@ def _solve_leaf_subcircuit(
         # verdict (accepted=False) is still recorded downstream for quality.
         best = best_routed
         best_extraction = best_routed_extraction
+        if history:
+            history.decision("select", phase="best_routed_fallback",
+                             round_index=best.round_index, scope_id=round_scopes.get(best.round_index))
         print(
             f"  WARNING: no accepted round for "
             f"{node.definition.id.instance_path}; composing best-effort from "
@@ -1282,6 +1505,8 @@ def _solve_leaf_subcircuit(
                 # actual leaf-failure reason.
                 pass
         unique_reasons = sorted(set(failure_reasons))
+        if history:
+            history.end("failed", reason="no_accepted_leaf")
         raise RuntimeError(
             "No accepted routed leaf artifact produced for "
             f"{node.definition.id.instance_path} after {len(round_results)} round(s) "
@@ -1293,13 +1518,36 @@ def _solve_leaf_subcircuit(
     # From here on, everything (size reduction, artifacts, metadata) must use
     # the canvas the winning round was actually solved against.
     extraction = best_extraction if best_extraction is not None else extraction
+    if history:
+        history.decision("select", phase="leaf_winner", round_index=best.round_index,
+                         scope_id=round_scopes.get(best.round_index))
+
+    # Later rounds overwrite the shared boards. Materialize the selected
+    # round before reduction measures/preserves them or metadata points at
+    # them, including when the selected result is an honest rejected preview.
+    for snapshot_key, canonical_key in (
+        ("round_board_routed", "routed_board_path"),
+        ("round_board_pre_route", "leaf_placed_board"),
+    ):
+        snapshot = best.routing.get(snapshot_key)
+        canonical = best.routing.get(canonical_key)
+        if snapshot and canonical and Path(snapshot).is_file():
+            shutil.copy2(snapshot, canonical)
 
     size_reduction_start = time.monotonic()
     reduced_extraction, reduced_best, size_reduction = _attempt_leaf_size_reduction(
         extraction,
         best,
         cfg,
+        **({"history": history} if history else {}),
     )
+    # Reduction reroutes overwrite the winning round's PCB snapshot. Keep its
+    # per-round layout and verdict paired with those exact reduced bytes.
+    if reduced_best is not best:
+        for index, round_result in enumerate(round_results):
+            if round_result is best:
+                round_results[index] = reduced_best
+                break
     size_reduction_elapsed_s = round(
         max(0.0, time.monotonic() - size_reduction_start), 3
     )
@@ -1346,6 +1594,8 @@ def _solve_leaf_subcircuit(
         "unique_reasons": sorted(set(failure_reasons)),
         "failures": failure_rows,
     }
+    if history:
+        history.end("completed", selected_round=reduced_best.round_index)
 
     return SolvedLeafSubcircuit(
         node=node,
@@ -1357,6 +1607,8 @@ def _solve_leaf_subcircuit(
         failure_summary=failure_summary,
         experiment_round=experiment_round,
         prior_rounds=prior_all_rounds,
+        history_descriptor=history_descriptor,
+        round_history_scopes=round_scopes,
     )
 
 
@@ -1442,6 +1694,23 @@ def _solved_local_translation(extraction: ExtractedSubcircuitBoard) -> dict[str,
     }
 
 
+def _record_layout_source(solved, layout, round_index):
+    """Capture the rebased layout consumed by composition in its own frame."""
+    descriptor = solved.history_descriptor
+    if descriptor is None:
+        return None
+    writer = descriptor.writer("leaf", "persisted leaf placement model", {
+        "instance_path": solved.instance_path, "round_index": round_index,
+    })
+    writer.placement(layout.components, phase="persisted_layout")
+    scene_seq = writer.seq
+    source_scope = solved.round_history_scopes.get(round_index)
+    writer.decision("reuse", phase="persisted_layout", geometry_source="placement_model",
+                    **({"source_scope_id": source_scope} if source_scope else {}))
+    writer.end("completed")
+    return {"capture_id": descriptor.capture_id, "scope_id": writer.scope_id, "seq": scene_seq}
+
+
 def _persist_solution(
     solved: SolvedLeafSubcircuit,
     cfg: dict[str, Any],
@@ -1454,8 +1723,8 @@ def _persist_solution(
         solved_layout.interface_anchors,
     )
     # Warn about incomplete anchors
-    if not anchor_validation.get("all_required_anchored", True):
-        missing = anchor_validation.get("missing_required", [])
+    if not anchor_validation.get("all_required_ports_anchored", True):
+        missing = anchor_validation.get("missing_required_ports", [])
         print(
             f"  WARNING: leaf {solved.node.definition.id.sheet_name} has "
             f"{len(missing)} unanchored required port(s): {missing}"
@@ -1598,6 +1867,9 @@ def _persist_solution(
     canonical_layout["original_outline"] = original_outline
     canonical_layout["reduced_outline"] = reduced_outline
     canonical_layout["size_reduction"] = size_reduction
+    source_scene = _record_layout_source(solved, solved_layout, solved.best_round.round_index)
+    if source_scene:
+        canonical_layout["layout_history_source"] = source_scene
 
     solved_layout_json: str | None = None
     # Persist the canonical solved_layout.json for any leaf with a routed board,
@@ -1732,9 +2004,55 @@ def _persist_solution(
                     f"score={getattr(round_result, 'score', 0.0):.3f}",
                 ],
             )
-            layout_artifact["validation"] = dict(
-                round_result.routing.get("validation", {})
-            )
+            # A pin may later promote this non-winning board.  Persist the
+            # same per-round gate verdict beside the exact board/layout
+            # snapshot so diagnostic consumers never have to borrow a later
+            # invocation's canonical acceptance record.
+            round_validation = dict(round_result.routing.get("validation", {}))
+            round_acceptance = round_result.routing.get("_round_acceptance")
+            if (
+                isinstance(round_acceptance, dict)
+                and isinstance(round_acceptance.get("accepted"), bool)
+            ):
+                # Per-round search omits the winner-level anchor check.
+                # A pinnable snapshot must carry both verdicts, not promote
+                # a round accepted only by the reduced search-time gate.
+                snapshot_acceptance = evaluate_leaf_acceptance(
+                    validation=round_validation,
+                    anchor_validation=build_anchor_validation(
+                        layout.ports, layout.interface_anchors
+                    ),
+                    config=persist_acceptance_cfg,
+                )
+                snapshot_verdict = copy.deepcopy(round_acceptance)
+                if not snapshot_acceptance.accepted:
+                    snapshot_verdict["accepted"] = False
+                    snapshot_verdict["rejection_reasons"] = list(
+                        snapshot_acceptance.rejection_reasons
+                    )
+                    snapshot_verdict["gate_results"] = dict(
+                        snapshot_acceptance.gate_results
+                    )
+                    snapshot_verdict["anchor_summary"] = dict(
+                        snapshot_acceptance.anchor_summary
+                    )
+                round_validation["leaf_acceptance_result"] = snapshot_verdict
+                round_validation["accepted"] = snapshot_verdict["accepted"]
+            else:
+                # A snapshot without its contemporaneous gate verdict is not
+                # eligible to claim acceptance when manually pinned.
+                round_validation["leaf_acceptance_result"] = {
+                    "accepted": False,
+                    "rejection_reasons": ["round_acceptance_unavailable"],
+                    "gate_results": {},
+                    "drc_summary": {},
+                    "notes": ["round acceptance record unavailable"],
+                }
+                round_validation["accepted"] = False
+            layout_artifact["validation"] = round_validation
+            source_scene = _record_layout_source(solved, layout, round_idx)
+            if source_scene:
+                layout_artifact["layout_history_source"] = source_scene
             (artifact_dir / f"{round_prefix}_solved_layout.json").write_text(
                 json.dumps(layout_artifact, indent=2, sort_keys=True, default=str),
                 encoding="utf-8",
@@ -1778,14 +2096,27 @@ def _persist_solution(
     return metadata.to_dict()
 
 
+def _persisted_results(
+    results: list[SolvedLeafSubcircuit], persisted: list[dict[str, Any]]
+) -> list[tuple[SolvedLeafSubcircuit, dict[str, Any]]]:
+    """Pair persisted artifacts with the leaf that produced each one."""
+    by_path = {item["instance_path"]: item for item in persisted}
+    return [
+        (solved, by_path[solved.instance_path])
+        for solved in results
+        if solved.instance_path in by_path
+    ]
+
+
 def _print_human_summary(
     results: list[SolvedLeafSubcircuit], persisted: list[dict[str, Any]]
 ) -> None:
     print("=== Leaf Subcircuit Solve ===")
-    print(f"leaf_subcircuits : {len(results)}")
+    pairs = _persisted_results(results, persisted)
+    print(f"leaf_subcircuits : {len(pairs)}")
     print()
 
-    for solved, metadata in zip(results, persisted):
+    for solved, metadata in pairs:
         best = solved.best_round
         print(f"- {solved.sheet_name} [{solved.instance_path}]")
         print(f"  best_score    : {best.score:.2f}")
@@ -1809,17 +2140,33 @@ def _print_human_summary(
 
 
 def _json_summary(
-    results: list[SolvedLeafSubcircuit], persisted: list[dict[str, Any]]
+    results: list[SolvedLeafSubcircuit],
+    persisted: list[dict[str, Any]],
+    imported: list[dict[str, Any]] | None = None,
+    decisions: dict[str, Any] | None = None,
+    catalogue: list[dict] | None = None,
 ) -> dict[str, Any]:
+    pairs = _persisted_results(results, persisted)
     return {
-        "leaf_subcircuits": len(results),
+        "leaf_subcircuits": len(pairs) + len(imported or []),
         "results": [
             {
                 "solved": solved.to_dict(),
                 "artifact_metadata": metadata,
             }
-            for solved, metadata in zip(results, persisted)
+            for solved, metadata in pairs
+        ] + [
+            {
+                "solved": {
+                    "sheet_name": metadata["sheet_name"], "instance_path": metadata["instance_path"],
+                    "rounds": [], "qualified_reuse": metadata["qualified_reuse"],
+                },
+                "artifact_metadata": metadata,
+            }
+            for metadata in imported or []
         ],
+        "qualified_reuse": decisions or {},
+        "qualified_catalogue": catalogue or [],
     }
 
 
@@ -1868,6 +2215,11 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         help="Run the autorouter after placement to route internal leaf nets",
     )
     parser.add_argument(
+        "--placement-route-variants",
+        action="store_true",
+        help="Use routed-search placement round variants without enabling routing",
+    )
+    parser.add_argument(
         "--workers",
         type=int,
         default=0,
@@ -1894,9 +2246,9 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
 
 
 def _solve_leaf_worker(
-    args: tuple[HierarchyNode, BoardState, dict[str, Any], int, int, bool, int],
+    args: tuple,
 ) -> tuple[str, SolvedLeafSubcircuit | None, dict[str, Any] | None]:
-    node, full_state, cfg, rounds, base_seed, route, experiment_round = args
+    node, full_state, cfg, rounds, base_seed, route, experiment_round, history_descriptor = args
     try:
         solved = _solve_leaf_subcircuit(
             node=node,
@@ -1906,6 +2258,7 @@ def _solve_leaf_worker(
             base_seed=base_seed,
             route=route,
             experiment_round=experiment_round,
+            history_descriptor=history_descriptor,
         )
         return (node.id.instance_path, solved, None)
     except Exception as exc:
@@ -1945,6 +2298,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         cfg = _load_config(args.config, project_dir=top_schematic.parent)
         cfg["pcb_path"] = str(pcb_path)
+        if args.placement_route_variants:
+            cfg["placement_route_variants"] = True
         if args.fast_smoke:
             cfg["subcircuit_fast_smoke_mode"] = True
             cfg["subcircuit_render_pre_route_board_views"] = False
@@ -1967,13 +2322,63 @@ def main(argv: list[str] | None = None) -> int:
             print("error: no matching leaf subcircuits found", file=sys.stderr)
             return 1
 
+        project_dir = top_schematic.parent
+        library = LeafLibrary.from_env()
+        from kicraft.autoplacer.brain.pins import read_pins, unpin_leaf
+
+        experiments = project_dir / ".experiments"
+        old_pins = read_pins(experiments)["pinned_leaves"]
+        requests, request_error = read_requests(project_dir, pcb_path, top_schematic)
+        if not args.route:
+            requests, request_error = {}, "independent routing not requested"
+        entries, catalogue = discover(library, requests)
+        if catalogue:
+            for item in catalogue:
+                print(f"[qualified-leaf] {item['status']} {item['entry']}: {item['reason']}")
+        imported = []
+        pending = []
+        decisions = {}
+        for node in leaves:
+            path = node.id.instance_path
+            request = requests.get(path, {})
+            decision = {"status": "not_eligible", "reason": request.get("reason") or request_error or
+                        "no checked block contract for this leaf", "local_solve_performed": False}
+            decisions[path] = decision
+            if "contract" in request:
+                decision.update(status="miss", reason="no compatible qualified entry", identity=request["identity"])
+                for leaf, entry in entries.get(request["identity"], ()):
+                    try:
+                        metadata = materialize_qualified_leaf(leaf, entry, request, node, board_state, project_dir, cfg)
+                    except (OSError, ValueError, KeyError, RuntimeError, TypeError, AttributeError) as exc:
+                        reason = f"instance could not preserve qualified layout: {exc}"
+                        catalogue.append({"status": "rejected_instance", "entry": leaf.slug, "reason": reason})
+                        decision["reason"] = reason
+                        continue
+                    imported.append(metadata)
+                    decisions[path] = metadata["qualified_reuse"]
+                    break
+            if decisions[path]["status"] != "reused":
+                pending.append(node)
+                leaf_key = Path(resolve_artifact_paths(project_dir, node.id).artifact_dir).name
+                if str(old_pins.get(leaf_key, {}).get("source", "")).startswith("qualified:"):
+                    unpin_leaf(experiments, leaf_key)
+            print(f"[qualified-leaf] {node.id.sheet_name}: {decisions[path]['status']} "
+                  f"{decisions[path].get('entry') or decisions[path].get('reason', '')}")
+
         # Identical-leaf reuse (docs/plans/identical-leaf-reuse-plan.md): group
         # structurally-identical leaves (repeated channels) so the search runs
         # ONCE per class; each sibling reuses the representative's geometry
         # verbatim (its own refs/nets). Only representatives are solved below;
         # siblings are materialized from the representative's artifacts after
         # persistence. Kill switch: cfg['leaf_replication'].
-        leaf_groups = plan_leaf_replication(leaves, board_state, cfg)
+        # Independently qualify every eligible miss. An identical leaf in this
+        # run may have very different electrical/fab constraints from its sibling;
+        # keep ordinary within-project replication for the remaining blocks.
+        qualified_misses = [n for n in pending if "contract" in requests.get(n.id.instance_path, {})]
+        ordinary = [n for n in pending if "contract" not in requests.get(n.id.instance_path, {})]
+        leaf_groups = [LeafGroup(n) for n in qualified_misses] + plan_leaf_replication(ordinary, board_state, cfg)
+        pending_order = {node.id.instance_path: i for i, node in enumerate(pending)}
+        leaf_groups.sort(key=lambda group: pending_order[group.representative.id.instance_path])
         representatives = [group.representative for group in leaf_groups]
         _sibling_total = sum(len(group.members) for group in leaf_groups)
         if _sibling_total:
@@ -1997,6 +2402,7 @@ def main(argv: list[str] | None = None) -> int:
         rounds = max(1, args.rounds)
 
         experiment_round = int(getattr(args, "experiment_round", 0) or 0)
+        history_descriptor = HistoryDescriptor.from_env()
 
         if worker_count == 1 or len(representatives) <= 1:
             for index, node in enumerate(representatives):
@@ -2009,6 +2415,7 @@ def main(argv: list[str] | None = None) -> int:
                         base_seed=args.seed + index * 1009,
                         route=args.route,
                         experiment_round=experiment_round,
+                        history_descriptor=history_descriptor,
                     )
                     solved_results.append(solved)
                 except Exception as exc:
@@ -2033,6 +2440,7 @@ def main(argv: list[str] | None = None) -> int:
                     args.seed + index * 1009,
                     args.route,
                     experiment_round,
+                    history_descriptor,
                 )
                 for index, node in enumerate(representatives)
             ]
@@ -2090,6 +2498,7 @@ def main(argv: list[str] | None = None) -> int:
                             base_seed=args.seed + index * 1009,
                             route=args.route,
                             experiment_round=experiment_round,
+                            history_descriptor=history_descriptor,
                         )
                         solved_by_path[solved.instance_path] = solved
                     except Exception as exc:
@@ -2152,7 +2561,40 @@ def main(argv: list[str] | None = None) -> int:
         # partially-failed rounds appear as completely empty in the UI.
         for solved in solved_results:
             try:
-                persisted.append(_persist_solution(solved, cfg))
+                metadata = _persist_solution(solved, cfg)
+                path = solved.instance_path
+                decision = decisions[path]
+                decision["local_solve_performed"] = True
+                request = requests.get(path, {})
+                if "contract" in request:
+                    try:
+                        publication = qualify_and_publish(library, request, metadata, solved.best_round.round_index)
+                    except (OSError, ValueError, RuntimeError, KeyError, TypeError, AttributeError, subprocess.SubprocessError) as exc:
+                        decision.update(status="qualification_failed", reason=str(exc))
+                    else:
+                        # Compose the exact published board even for its first
+                        # project, not the pre-normalization search snapshot.
+                        leaf = library.find(publication["entry"])
+                        if leaf is None:
+                            raise RuntimeError("qualified leaf became undiscoverable before its first installation")
+                        metadata = materialize_qualified_leaf(
+                            leaf, validate_entry(leaf), request, solved.node, board_state, project_dir, cfg,
+                            publication=publication,
+                        )
+                        decision = decisions[path] = metadata["qualified_reuse"]
+                        print(f"[qualified-leaf] {solved.sheet_name}: {decision['status']} {decision['entry']}")
+                        persisted.append(metadata)
+                        continue
+                    print(f"[qualified-leaf] {solved.sheet_name}: {decision['status']} "
+                          f"{decision.get('entry') or decision.get('reason', '')}")
+                metadata["qualified_reuse"] = decision
+                metadata_path = Path(metadata["artifact_paths"]["metadata_json"])
+                atomic_write_text(metadata_path, json.dumps(metadata, indent=2, sort_keys=True) + "\n")
+                for snapshot in metadata_path.parent.glob("round_[0-9]*_metadata.json"):
+                    old = json.loads(snapshot.read_text(encoding="utf-8"))
+                    old["qualified_reuse"] = decision
+                    atomic_write_text(snapshot, json.dumps(old, indent=2, sort_keys=True) + "\n")
+                persisted.append(metadata)
             except Exception as exc:
                 failed_by_path[solved.instance_path] = {
                     "sheet_name": solved.sheet_name,
@@ -2189,6 +2631,11 @@ def main(argv: list[str] | None = None) -> int:
                     sib_meta = materialize_sibling(
                         rep_meta, sib_node, ref_map, net_map
                     )
+                    sib_decision = decisions[sib_node.id.instance_path]
+                    sib_decision.update(status="replicated_within_project", local_solve_performed=False)
+                    sib_meta["qualified_reuse"] = sib_decision
+                    atomic_write_text(Path(sib_meta["artifact_paths"]["metadata_json"]),
+                                      json.dumps(sib_meta, indent=2, sort_keys=True) + "\n")
                     persisted.append(sib_meta)
                     solved_results.append(
                         _dataclasses.replace(rep_solved, node=sib_node)
@@ -2216,6 +2663,9 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     if failed_by_path:
+        for path, failure in failed_by_path.items():
+            if path in decisions:
+                decisions[path].update(status="local_solve_failed", reason=failure["error"], local_solve_performed=True)
         failure_lines = [
             f"{item.get('instance_path', path)}:{item.get('error', 'unknown_error')}"
             for path, item in sorted(failed_by_path.items())
@@ -2228,7 +2678,7 @@ def main(argv: list[str] | None = None) -> int:
         # Still emit JSON summary so autoexperiment can ingest partial results.
         if args.json:
             payload = json.dumps(
-                _json_summary(solved_results, persisted), indent=2, default=str
+                _json_summary(solved_results, persisted, imported, decisions, catalogue), indent=2, default=str
             )
             print("===SOLVE_SUBCIRCUITS_JSON_START===")
             print(payload)
@@ -2237,7 +2687,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.json:
         payload = json.dumps(
-            _json_summary(solved_results, persisted), indent=2, default=str
+            _json_summary(solved_results, persisted, imported, decisions, catalogue), indent=2, default=str
         )
         print("===SOLVE_SUBCIRCUITS_JSON_START===")
         print(payload)
@@ -2245,6 +2695,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     _print_human_summary(solved_results, persisted)
+    for metadata in imported:
+        print(f"- {metadata['sheet_name']}: reused {metadata['qualified_reuse']['entry']} (local solve bypassed)")
     return 0
 
 

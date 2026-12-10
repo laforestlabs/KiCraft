@@ -26,6 +26,7 @@ leaf-first composition and routing pipeline.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import os
@@ -40,21 +41,25 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Mapping
 
+from kicraft.pcb_layers import USB_FOUR_LAYER_PROFILE
+from kicraft.proc_tree import kill_tree
 from kicraft.autoplacer.config import (
     CONFIG_SEARCH_SPACE,
     DEFAULT_CONFIG,
     discover_project_config,
     enforce_param_constraints,
+    jsonable_config_value,
     load_project_config,
     normalize_bounds,
 )
 from kicraft.cli._round_scheduler import (  # noqa: F401 (streaks re-exported for tests)
     Finalize,
+    LEAF_PHASE_DEADLINE_ENV,
     RoundPlan,
     RoundScheduler,
-    _RC_LEAF_UNROUTABLE,
+    _RC_LEAF_FAILURE,
     _update_quality_streak,
-    _update_unroutable_streak,
+    _update_terminal_failure_streak,
 )
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -77,6 +82,7 @@ def _detect_project_files(project_dir):
 
 
 DEFAULT_SCHEMATIC, DEFAULT_PCB = _detect_project_files(PROJECT_DIR)
+_RC_LEAF_PHASE_TIMEOUT = 124
 
 
 @dataclass
@@ -112,6 +118,7 @@ class HierarchyRound:
     # parent_routed is uniformly False (e.g. --leaves-only mode), since
     # the parent score is a meaningless 20.0 fallback in that case.
     leaf_score_summary: dict[str, Any] = field(default_factory=dict)
+    routed_tradeoff: dict[str, Any] = field(default_factory=dict)
 
     def to_json(self) -> str:
         return json.dumps(asdict(self), sort_keys=False)
@@ -177,14 +184,18 @@ def _append_jsonl(path: Path, payload: dict[str, Any]) -> None:
         f.write(json.dumps(payload) + "\n")
 
 
-# A leaf solve that already exhausted its full internal ladder (12 rounds x 4
-# canvas fills) and gave up with a STRUCTURAL reason -- the router threw, or the
-# placement could not be made DRC-legal before routing -- will not be rescued by
-# re-running the outer round with mutated placement params. Distinguished from a
-# quality miss (a routed board that failed a DRC/opens gate), which CAN improve
-# across rounds and is left to keep retrying.
-_STRUCTURAL_UNROUTABLE_REASONS = frozenset({
+# Preserve the bounded abort policy for genuine router exceptions and failed
+# pre-route legality repair. Neither an exception nor an exhausted deadline
+# establishes geometric infeasibility; retain the actual cause rather than
+# claiming it.
+_TERMINAL_LEAF_FAILURE_REASONS = frozenset({
     "routing_exception", "leaf_pre_stamp_legality_repair",
+    # NOT here: "routing_timeout". A router KILLED AT ITS DEADLINE is the same
+    # "merely SLOW" signal as "leaf_solve_deadline" (solve_subcircuits raises
+    # the two apart since self-eval 2026-09-15): twelve consecutive 120 s
+    # deadlines used to arrive as "routing_exception", match this set, and
+    # abort the run as an engine failure (rc6) before the verify gate could
+    # report what the board actually was (run_10 r1).
     # NOT here: "leaf_solve_deadline". A deadline expiry means the leaf was
     # merely SLOW, never that it is structurally unroutable -- the ladder jumps
     # to the reserved seed-bbox fallback on deadline (N1) and a later outer
@@ -196,13 +207,13 @@ _LEAF_UNROUTABLE_RE = re.compile(
     r"No accepted routed leaf artifact produced for (\S+) after .*?: "
     r"([a-z_,]+)\s*$"
 )
-def _structural_unroutable_leaves(solve_stderr: str) -> dict[str, list[str]]:
-    """Leaves the solve gave up on for a STRUCTURAL reason, {leaf_path: reasons}.
+def _terminal_leaf_failures(solve_stderr: str) -> dict[str, list[str]]:
+    """Terminal execution/legality failures, {leaf_path: observed reasons}.
 
     Parses solve_subcircuits' terminal "No accepted routed leaf artifact
     produced for <path> after N round(s) across M canvas attempt(s) (...):
     <reasons>" lines and keeps only those whose reason set intersects
-    :data:`_STRUCTURAL_UNROUTABLE_REASONS`.
+    :data:`_TERMINAL_LEAF_FAILURE_REASONS`.
     """
     out: dict[str, list[str]] = {}
     for line in solve_stderr.splitlines():
@@ -210,16 +221,17 @@ def _structural_unroutable_leaves(solve_stderr: str) -> dict[str, list[str]]:
         if not m:
             continue
         reasons = [r for r in m.group(2).split(",") if r]
-        if any(r in _STRUCTURAL_UNROUTABLE_REASONS for r in reasons):
+        if any(r in _TERMINAL_LEAF_FAILURE_REASONS for r in reasons):
             out[m.group(1)] = reasons
     return out
 
 
 def _quality_rejected_leaves(solve_stderr: str) -> dict[str, list[str]]:
-    """Leaves that failed this round for a NON-structural (quality) reason --
-    routed but rejected (illegal_routed_geometry, routed_drc_rejection,
-    unconnected>0). ``{leaf_path: sorted_reasons}``. Distinct from structural
-    failures (router throw / illegal placement), which abort separately; these
+    """Leaves whose routed result failed a bounded-retry gate --
+    illegal_routed_geometry, routed_drc_rejection, unconnected>0, or a router
+    deadline (``routing_timeout``: a deadline is retried, never aborted --
+    see :data:`_TERMINAL_LEAF_FAILURE_REASONS`).
+    ``{leaf_path: sorted_reasons}``. Execution/legality failures abort separately;
     CAN improve across rounds, so they only stop after a non-improving streak.
     """
     out: dict[str, list[str]] = {}
@@ -228,7 +240,7 @@ def _quality_rejected_leaves(solve_stderr: str) -> dict[str, list[str]]:
         if not m:
             continue
         reasons = sorted(r for r in m.group(2).split(",") if r)
-        if reasons and not any(r in _STRUCTURAL_UNROUTABLE_REASONS for r in reasons):
+        if reasons and not any(r in _TERMINAL_LEAF_FAILURE_REASONS for r in reasons):
             out[m.group(1)] = reasons
     return out
 
@@ -237,18 +249,27 @@ def _run_command(
     cmd: list[str],
     *,
     cwd: Path,
-    timeout_s: int | None = None,
+    timeout_s: float | None = None,
     env: dict[str, str] | None = None,
 ) -> tuple[int, str, str]:
-    proc = subprocess.run(
-        cmd,
-        cwd=str(cwd),
-        text=True,
-        capture_output=True,
-        timeout=timeout_s,
-        env=env,
-    )
-    return proc.returncode, proc.stdout, proc.stderr
+    if timeout_s is None:
+        proc = subprocess.run(cmd, cwd=cwd, env=env, text=True, capture_output=True)
+        return proc.returncode, proc.stdout, proc.stderr
+    if timeout_s <= 0:
+        return _RC_LEAF_PHASE_TIMEOUT, "", "warning: leaf phase wall budget expired before launch"
+    with subprocess.Popen(
+        cmd, cwd=cwd, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        start_new_session=True,
+    ) as proc:
+        try:
+            stdout, stderr = proc.communicate(timeout=timeout_s)
+        except subprocess.TimeoutExpired:
+            # A router or pool worker may have detached into a different
+            # process group. Kill the owned tree, not just the Python driver.
+            kill_tree(proc.pid)
+            stdout, stderr = proc.communicate()
+            return _RC_LEAF_PHASE_TIMEOUT, stdout, stderr + "\nwarning: leaf phase wall budget expired"
+        return proc.returncode, stdout, stderr
 
 
 def _discover_artifact_dirs(project_dir: Path) -> list[Path]:
@@ -271,6 +292,68 @@ def _load_json(path: Path) -> dict[str, Any]:
         return json.load(f)
 
 
+def _leaf_acceptance_config_for(solved_layout: dict[str, Any]):
+    """The leaf's own acceptance thresholds, recovered from its artifact.
+
+    ``solved_layout.json`` embeds the solve config as JSON in ``config_hash``
+    (the same recovery ``_auto_pin_best_leaves`` uses), so the gate can be
+    re-evaluated with exactly the thresholds the solve ran under. With no
+    recoverable config the project defaults apply -- which keep the strict
+    ``leaf_acceptance_max_unconnected = 0``; the dataclass bare default is
+    ``None`` (gate skipped), and a missing artifact field must not silently
+    disable the gate.
+    """
+    from kicraft.autoplacer.brain.leaf_acceptance import acceptance_config_from_dict
+
+    raw = solved_layout.get("config_hash")
+    if isinstance(raw, str) and raw.strip():
+        try:
+            cfg = json.loads(raw)
+        except ValueError:
+            cfg = None
+        if isinstance(cfg, dict):
+            return acceptance_config_from_dict(cfg)
+    from kicraft.autoplacer.config import DEFAULT_CONFIG
+
+    return acceptance_config_from_dict(DEFAULT_CONFIG)
+
+
+def _leaf_gate_accepted(
+    validation: dict[str, Any], solved_layout: dict[str, Any] | None = None
+) -> bool:
+    """The leaf acceptance gate's verdict for a persisted validation block.
+
+    ``solved_layout.json``'s ``validation.accepted`` was historically only
+    ``validate_routed_board``'s geometry verdict, which deliberately does not
+    judge unconnected nets. ``solve_subcircuits._persist_solution`` now stores
+    the contemporaneous per-round gate verdict in every pinnable layout
+    snapshot; ``pins.pin_leaf`` carries it into canonical diagnostics.
+
+    Re-deriving remains a fail-safe for retained snapshots created before that
+    custody record existed. It is correct for freshly persisted leaves and
+    avoids treating raw routing validation as a fabrication gate pass.
+    """
+    persisted = validation.get("leaf_acceptance_result")
+    if isinstance(persisted, dict) and "accepted" in persisted:
+        return bool(persisted.get("accepted"))
+    try:
+        from kicraft.autoplacer.brain.leaf_acceptance import (
+            evaluate_leaf_acceptance,
+        )
+
+        anchor = validation.get("anchor_summary")
+        config = _leaf_acceptance_config_for(solved_layout or {})
+        return bool(
+            evaluate_leaf_acceptance(
+                validation, anchor if isinstance(anchor, dict) else {}, config
+            ).accepted
+        )
+    except Exception:
+        # A malformed block must not crash the search; fall back to the
+        # persisted verdict (the pre-existing behaviour).
+        return validation.get("accepted") is True
+
+
 def _accepted_leaf_artifacts(project_dir: Path) -> list[dict[str, Any]]:
     accepted: list[dict[str, Any]] = []
     for artifact_dir in _discover_artifact_dirs(project_dir):
@@ -283,7 +366,16 @@ def _accepted_leaf_artifacts(project_dir: Path) -> list[dict[str, Any]]:
             continue
 
         validation = solved_layout.get("validation", {})
-        if validation.get("accepted") is True:
+        reuse = metadata.get("qualified_reuse") or {}
+        if reuse.get("status") in {"reused", "published", "already_published"}:
+            from kicraft.leaf_library.qualification import verify_installed_instance
+
+            try:
+                verify_installed_instance(artifact_dir, reuse)
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                print(f"  rejected qualified leaf: {artifact_dir.name} ({exc})")
+                continue
+        if _leaf_gate_accepted(validation, solved_layout):
             accepted.append(
                 {
                     "artifact_dir": str(artifact_dir),
@@ -299,6 +391,119 @@ def _accepted_leaf_artifacts(project_dir: Path) -> list[dict[str, Any]]:
                 }
             )
     return accepted
+
+def _convergence_inputs(project_dir: Path, config_path: str | None) -> str:
+    """Fingerprint source and project inputs, never generated experiment outputs."""
+    digest = hashlib.sha256()
+    source_root = PROJECT_DIR / "kicraft"
+    paths = {
+        path for path in source_root.rglob("*")
+        if path.is_file() and "__pycache__" not in path.parts
+        and path.suffix in {".py", ".json", ".yaml", ".yml", ".kicad_mod", ".kicad_sym"}
+    }
+    project_suffixes = {".kicad_sch", ".kicad_pcb", ".kicad_pro", ".kicad_dru", ".kicad_mod", ".kicad_sym"}
+    for root, dirs, files in os.walk(project_dir):
+        dirs[:] = [name for name in dirs if name != ".experiments"]
+        paths.update(Path(root) / name for name in files if Path(name).suffix in project_suffixes)
+    if config_path:
+        paths.add(Path(config_path))
+    for path in sorted(paths):
+        digest.update(str(path).encode())
+        digest.update(b"\0")
+        try:
+            digest.update(hashlib.sha256(path.read_bytes()).digest())
+        except OSError:
+            return ""
+    return digest.hexdigest()
+
+
+def _convergence_unit(artifact: dict[str, Any], round_index: int) -> tuple[str, ...] | None:
+    """Bind a selected accepted PCB/layout/metadata to their exact snapshots."""
+    directory = Path(artifact["artifact_dir"])
+    token = f"round_{round_index:04d}_"
+    try:
+        validation = artifact["solved_layout"]["validation"]
+        verdict = validation["leaf_acceptance_result"]
+        if verdict.get("accepted") is not True:
+            return None
+        hashes = []
+        for filename in ("leaf_routed.kicad_pcb", "metadata.json", "solved_layout.json"):
+            canonical = (directory / filename).read_bytes()
+            snapshot = (directory / (token + filename)).read_bytes()
+            if canonical != snapshot:
+                return None
+            hashes.append(hashlib.sha256(canonical).hexdigest())
+        return (str(directory), str(round_index), *hashes)
+    except (OSError, KeyError, TypeError, AttributeError):
+        return None
+
+
+def _reusable_leaf_paths(
+    project_dir: Path, units: dict[str, tuple[str, ...]]
+) -> set[str]:
+    """Revalidate in-memory units; incomplete or changed custody never reuses."""
+    from kicraft.autoplacer.brain.pins import read_pins
+
+    pins = read_pins(project_dir / ".experiments")["pinned_leaves"]
+    accepted = {a["instance_path"]: a for a in _accepted_leaf_artifacts(project_dir)}
+    reusable = set()
+    for path, unit in units.items():
+        artifact = accepted.get(path)
+        if artifact is None:
+            continue
+        pin = pins.get(Path(unit[0]).name, {})
+        if pin.get("round") != int(unit[1]):
+            continue
+        if _convergence_unit(artifact, int(unit[1])) == unit:
+            reusable.add(path)
+    return reusable
+
+
+def _remember_solved_units(
+    project_dir: Path, payload: dict[str, Any], units: dict[str, tuple[str, ...]],
+    *, prior_snapshots: set[Path] | None = None,
+) -> None:
+    """Remember only a current subprocess's selected, accepted complete units."""
+    from kicraft.autoplacer.brain.pins import read_pins
+
+    pins = read_pins(project_dir / ".experiments")["pinned_leaves"]
+    accepted = {a["instance_path"]: a for a in _accepted_leaf_artifacts(project_dir)}
+    for result in payload.get("results", []):
+        solved = result.get("solved", {}) if isinstance(result, dict) else {}
+        path = solved.get("instance_path")
+        artifact = accepted.get(path)
+        if artifact is None:
+            continue
+        pin = pins.get(Path(artifact["artifact_dir"]).name, {})
+        index = pin.get("round")
+        if not isinstance(index, int) or not any(
+            isinstance(r, dict) and r.get("round_index") == index
+            for r in solved.get("rounds", [])
+        ):
+            continue
+        directory = Path(artifact["artifact_dir"])
+        # A clock comparison is not a custody proof: filesystem mtimes can
+        # lag time.time_ns() at sub-tick resolution. Require all three
+        # snapshot names to be absent before this subprocess instead.
+        if any(
+            directory / f"round_{index:04d}_{name}" in (prior_snapshots or set())
+            for name in ("leaf_routed.kicad_pcb", "metadata.json", "solved_layout.json")
+        ):
+            continue
+        unit = _convergence_unit(artifact, index)
+        if unit is not None:
+            units[path] = unit
+
+
+def _convergence_selectors(
+    planned: set[str], reused: set[str], rescue: list[str]
+) -> tuple[list[str], bool]:
+    unresolved = planned - reused
+    if not unresolved:
+        return [], bool(planned)
+    selected = unresolved & set(rescue) if rescue else unresolved
+    # An empty --only list means ALL leaves to the child, not none.
+    return sorted(selected or unresolved), False
 
 
 def _unpinned_leaf_selectors(
@@ -358,17 +563,17 @@ def _board_only_leaf_dirs(project_dir: Path) -> list[Path]:
     return out
 
 
-def _auto_pin_best_leaves(project_dir: Path) -> None:
+def _auto_pin_best_leaves(project_dir: Path, *, allow_incomplete: bool = False) -> None:
     """Pin each leaf to its best ACCEPTANCE-PASSING round of THIS run.
 
-    Run after ``--leaves-only`` completes. The run-start purge wipes
-    each leaf's ``round_NNNN_*`` snapshot files and ``debug.json``,
-    which leaves stale pin entries pointing at round numbers that no
-    longer exist on disk. The GUI's pin-status check then incorrectly
-    reports leaves as "pinned" when their snapshots are gone, and
-    parent-only fails to load the pinned state. Replacing the pin
-    with the best round of the just-finished leaves-only run gives
-    the user an immediately usable parent-only invocation.
+    Called after ``--leaves-only`` and before each parent compose in a full
+    hierarchical run. The run-start purge wipes each leaf's
+    ``round_NNNN_*`` snapshot files and ``debug.json``, which leaves stale pin
+    entries pointing at round numbers that no longer exist on disk. The GUI's
+    pin-status check then incorrectly reports leaves as "pinned" when their
+    snapshots are gone, and parent-only fails to load the pinned state.
+    Replacing the pin with the best round of the just-finished leaf work gives
+    the user an immediately usable parent compose.
 
     Selection applies the SAME leaf-acceptance gates the solver used to
     choose its winner. A bare ``(routed, score)`` key used to pin
@@ -417,12 +622,20 @@ def _auto_pin_best_leaves(project_dir: Path) -> None:
         if not isinstance(validation, dict):
             return False
         idx = r.get("round_index")
-        snapshot = artifact_dir / f"round_{int(idx):04d}_leaf_routed.kicad_pcb"
+        if not isinstance(idx, int):
+            return False
+        snapshot = artifact_dir / f"round_{idx:04d}_leaf_routed.kicad_pcb"
+        try:
+            layout = _load_json(artifact_dir / f"round_{idx:04d}_solved_layout.json")
+            verdict = layout["validation"].get("leaf_acceptance_result")
+            if not isinstance(verdict, dict):
+                verdict = (r.get("routing") or {}).get("_round_acceptance", {})
+            if verdict.get("accepted") is not True or not snapshot.is_file():
+                return False
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            return False
         graded = dict(validation)
-        if snapshot.is_file():
-            # The stored board_path is the shared canonical file, long since
-            # overwritten -- grade overlap magnitudes on the round's own board.
-            graded["board_path"] = str(snapshot)
+        graded["board_path"] = str(snapshot)
         # anchor_validation={} mirrors the solver's per-round gating; the
         # anchors gate is a winner-level concern.
         return bool(
@@ -430,6 +643,7 @@ def _auto_pin_best_leaves(project_dir: Path) -> None:
         )
 
     experiments_dir = project_dir / ".experiments"
+    current_pins = pins_module.read_pins(experiments_dir)["pinned_leaves"]
     artifacts = _all_leaf_artifacts(project_dir)
 
     pinned = 0
@@ -439,6 +653,30 @@ def _auto_pin_best_leaves(project_dir: Path) -> None:
     for art in artifacts:
         artifact_dir = Path(art["artifact_dir"])
         leaf_key = artifact_dir.name
+        existing_pin = current_pins.get(leaf_key, {})
+        if str(existing_pin.get("source", "")).startswith("qualified:"):
+            # The independently checked import is not a local search round.
+            # Preserve its exact immutable snapshot; never reinterpret it
+            # as an empty round or as a solver pass with a synthetic score.
+            from kicraft.leaf_library.qualification import verify_installed_instance
+
+            try:
+                snapshot = pins_module._round_snapshot_files(artifact_dir, existing_pin.get("round", ""))
+                if not snapshot:
+                    raise ValueError("qualified snapshot is incomplete")
+                reuse = _load_json(snapshot["metadata.json"])["qualified_reuse"]
+                if (reuse["status"] not in {"reused", "published", "already_published"}
+                    or existing_pin["source"] != f"qualified:{reuse['entry']}"):
+                    raise ValueError("qualified pin and snapshot identities differ")
+                verify_installed_instance(artifact_dir, reuse, snapshot_id=existing_pin["round"])
+                verify_installed_instance(artifact_dir, reuse)
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                if pins_module.unpin_leaf(experiments_dir, leaf_key):
+                    cleared += 1
+                print(f"  cleared obsolete or invalid qualified pin: {leaf_key} ({exc})")
+            else:
+                pinned += 1
+                continue
 
         # Some leaves may finish without debug.json -- e.g. when
         # legality repair fails partway and the per-round trace is
@@ -515,7 +753,7 @@ def _auto_pin_best_leaves(project_dir: Path) -> None:
     # this should never happen; fail loudly if it does rather than ship a board
     # silently missing a leaf.
     dropped = [d.name for d in _board_only_leaf_dirs(project_dir)]
-    if dropped:
+    if dropped and not allow_incomplete:
         # Historically blamed on "solver serialization"; both real incidents
         # (2026-06-10, KC-V8YWN8 2026-07-02) were leaves whose solve FAILED
         # every round (routing_exception / all-rounds rejection), so nothing
@@ -534,43 +772,144 @@ def _auto_pin_best_leaves(project_dir: Path) -> None:
     print(f"Auto-pin summary: {pinned} pinned, {cleared} cleared, {skipped} skipped")
 
 
-def _pin_best_parent(project_dir: Path, best_dir: Path, best_round) -> None:
-    """Re-pin the BEST round's routed parent over the canonical parent artifact.
+_PARENT_SNAPSHOT_FILES = (
+    "parent_routed.kicad_pcb", "parent_routed.kicad_pro",
+    "parent_routed.kicad_prl", "parent_routed.kicad_dru",
+    "parent_routed.kicad_pcb.escape_ownership.json",
+    "debug.json", "metadata.json", "solved_layout.json",
+)
 
-    Every parent round overwrites the shared canonical
-    ``subcircuits/<parent>/parent_routed.kicad_pcb``, so at run end that file
-    holds the LAST round's board -- even a discarded, gate-rejected one.
-    Downstream promotion resolves the canonical path by recency
-    (``artifact_paths.resolve_parent_board``), so without this re-pin the
-    build ships whatever was written last instead of the round the search
-    selected. Parent-side twin of ``_auto_pin_best_leaves``.
-    """
-    if best_round is None or not best_round.parent_routed:
-        return
-    best_board = best_dir / "parent_routed.kicad_pcb"
-    if not best_board.is_file():
-        return
-    parent_dir = _discover_latest_parent_artifact_dir(project_dir)
-    if parent_dir is None:
-        return
-    canonical = parent_dir / "parent_routed.kicad_pcb"
+
+def _snapshot_best_parent(parent_dir: Path, best_dir: Path, round_num: int, run_id: str) -> bool:
+    """Capture a round's board and contemporaneous diagnostics as one custody unit."""
+    required = ("parent_routed.kicad_pcb", "debug.json", "metadata.json")
+    manifest_path = best_dir / "parent_custody.json"
+    _safe_unlink(manifest_path)
+    if not all((parent_dir / name).is_file() for name in required):
+        return False
+    files = {}
+    for name in _PARENT_SNAPSHOT_FILES:
+        source = parent_dir / name
+        target = best_dir / name
+        if source.is_file():
+            _copy_if_exists(source, target)
+            files[name] = hashlib.sha256(target.read_bytes()).hexdigest()
+        else:
+            _safe_unlink(target)
+    _write_json(manifest_path, {
+        "run_id": run_id, "round_num": round_num,
+        "parent_dir": parent_dir.name, "files": files,
+    })
+    return True
+
+
+def _routed_parent_metrics(board_path: Path) -> dict[str, float | int | None]:
+    """Measure the entire routed board, never the pre-route child inventory."""
+    from kicraft.autoplacer.routing_board import _kicad_subprocess_env
+
+    unknown = {"board_area_mm2": None, "via_count": None, "copper_length_mm": None}
+    script = """
+import json, pcbnew, sys
+board = pcbnew.LoadBoard(sys.argv[1])
+poly = pcbnew.SHAPE_POLY_SET()
+area = None
+if board.GetBoardPolygonOutlines(poly) and poly.OutlineCount():
+    area = abs(poly.Area()) / float(pcbnew.FromMM(1)) ** 2
+tracks = list(board.GetTracks())
+vias = sum(isinstance(t, pcbnew.PCB_VIA) for t in tracks)
+length = sum(t.GetLength() for t in tracks if not isinstance(t, pcbnew.PCB_VIA))
+print(json.dumps(dict(board_area_mm2=area, via_count=vias,
+                      copper_length_mm=pcbnew.ToMM(length))))
+"""
     try:
-        clobbered = (
-            canonical.is_file()
-            and canonical.read_bytes() != best_board.read_bytes()
+        result = subprocess.run(
+            [sys.executable, "-c", script, str(board_path)],
+            capture_output=True, text=True, env=_kicad_subprocess_env(), timeout=60,
         )
-    except OSError:
-        clobbered = True
-    if clobbered:
-        print(
-            f"  [pin-parent] canonical {canonical} held a non-best round's "
-            f"board; restoring best round {best_round.round_num}"
-        )
-    _copy_if_exists(best_board, canonical)
-    for ext in (".kicad_pro", ".kicad_prl"):
-        _copy_if_exists(
-            best_dir / f"parent_routed{ext}", parent_dir / f"parent_routed{ext}"
-        )
+        if result.returncode:
+            return unknown
+        data = json.loads(result.stdout)
+        for key in unknown:
+            value = data.get(key)
+            if not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
+                data[key] = None
+        if data["board_area_mm2"] == 0:
+            data["board_area_mm2"] = None
+        return {key: data[key] for key in unknown}
+    except (OSError, ValueError, TypeError, AttributeError, subprocess.SubprocessError):
+        return unknown
+
+
+def _routed_pareto_choice(candidates: list[dict[str, Any]]) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """Return the best-scoring non-dominated accepted parent and its receipt.
+
+    Incomplete measurements are incomparable, not zero or a guessed estimate.
+    """
+    keys = ("board_area_mm2", "via_count", "copper_length_mm")
+    receipt = []
+    frontier = []
+    for candidate in candidates:
+        metrics = candidate["metrics"]
+        dominators = []
+        if all(metrics.get(key) is not None for key in keys):
+            for other in candidates:
+                if other is candidate:
+                    continue
+                theirs = other["metrics"]
+                if (all(theirs.get(key) is not None for key in keys)
+                        and all(theirs[key] <= metrics[key] for key in keys)
+                        and any(theirs[key] < metrics[key] for key in keys)):
+                    dominators.append(other["round"].round_num)
+        if not dominators:
+            frontier.append(candidate)
+        receipt.append({
+            "round_num": candidate["round"].round_num,
+            "score": candidate["round"].score,
+            "metrics": dict(metrics),
+            "dominated_by": dominators,
+            "reason": ("dominated" if dominators else
+                       "non_dominated" if all(metrics.get(k) is not None for k in keys)
+                       else "incomparable_missing_measurement"),
+        })
+    winner = max(frontier, key=lambda item: item["round"].score)
+    return winner, receipt
+
+
+def _pin_best_parent(project_dir: Path, best_dir: Path, best_round, run_id: str) -> bool:
+    """Restore only a custody-bound selected board and its own diagnostics."""
+    if best_round is None or not best_round.parent_routed:
+        return False
+    try:
+        custody = _load_json(best_dir / "parent_custody.json")
+        files = custody["files"]
+        if (custody["run_id"] != run_id or custody["round_num"] != best_round.round_num
+                or not isinstance(files, dict)
+                or not {"parent_routed.kicad_pcb", "debug.json", "metadata.json"} <= files.keys()
+                or not set(files) <= set(_PARENT_SNAPSHOT_FILES)):
+            return False
+        if any(hashlib.sha256((best_dir / name).read_bytes()).hexdigest() != digest
+               for name, digest in files.items()):
+            return False
+        parent_dir = project_dir / ".experiments" / "subcircuits" / custody["parent_dir"]
+        if parent_dir.parent != project_dir / ".experiments" / "subcircuits" or not parent_dir.is_dir():
+            return False
+        for name in _PARENT_SNAPSHOT_FILES:
+            if name in files:
+                _copy_if_exists(best_dir / name, parent_dir / name)
+            else:
+                _safe_unlink(parent_dir / name)
+        _copy_if_exists(best_dir / "parent_custody.json", parent_dir / "parent_custody.json")
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+    from kicraft.layout_history import history_from_env
+    history = history_from_env("parent_candidate", "pinned parent", {"round": best_round.round_num})
+    if history:
+        history.decision("reuse", phase="pin_parent", source_round=best_round.round_num,
+                         source_files=sorted(files), source_sha256=files)
+        history.end("completed")
+    return True
+
+
 
 
 def _all_leaf_artifacts(project_dir: Path) -> list[dict[str, Any]]:
@@ -619,6 +958,46 @@ def _all_leaf_artifacts(project_dir: Path) -> list[dict[str, Any]]:
         )
     return artifacts
 
+def _planned_leaf_paths(schematic: Path, parent_selector: str = "/") -> set[str]:
+    """Physical leaf instances below the selected composition parent."""
+    from kicraft.autoplacer.brain.hierarchy_parser import parse_hierarchy
+
+    graph = parse_hierarchy(project_dir=schematic.parent, top_schematic=schematic)
+    selector = parent_selector.strip().lower()
+    parent = next(
+        (
+            node for node in [graph.root, *graph.non_leaf_nodes()]
+            if selector in {
+                node.id.sheet_name.lower(),
+                node.id.sheet_file.lower(),
+                node.id.instance_path.lower(),
+            }
+        ),
+        None,
+    )
+    if parent is None:
+        raise ValueError(f"Unknown parent subcircuit: {parent_selector}")
+    planned = set()
+    pending = list(parent.children)
+    while pending:
+        node = pending.pop()
+        if node.is_leaf:
+            planned.add(node.id.instance_path)
+        else:
+            pending.extend(node.children)
+    return planned
+
+
+def _leaf_progress_counts(
+    planned_paths: set[str],
+    accepted_leafs: list[dict[str, Any]],
+) -> tuple[int, int]:
+    """Count planned physical instances, independently of artifact discovery."""
+    accepted_paths = {
+        item.get("instance_path") or item.get("metadata", {}).get("instance_path")
+        for item in accepted_leafs
+    }
+    return len(planned_paths), len(planned_paths & accepted_paths)
 
 def _read_composer_quality_score(
     parent_output_json: Path,
@@ -675,6 +1054,44 @@ def _read_stamp_drc(parent_output_json: Path) -> tuple[int, int]:
         return (int(sd.get("shorts", 0) or 0), int(sd.get("clearance", 0) or 0))
     except (TypeError, ValueError):
         return (0, 0)
+
+
+def _parent_snapshot_composition(parent_output_json: Path) -> dict[str, Any]:
+    """The composer's composition block, or {} when it never composed.
+
+    ``parent_composed`` must answer "did the leaves compose into a parent
+    board", which is a different question from "did the parent route". The
+    compose subprocess writes the snapshot only after composing, and its
+    ``state.entry_count`` is the number of child leaves it packed; the
+    composition summary is populated at the same time. A killed or rejected
+    compose leaves both empty. Reading them (rather than aliasing
+    ``parent_routed``, which a route failure sets False even though the parent
+    board exists on disk) is what keeps the round record honest.
+    """
+    try:
+        payload = _load_json(parent_output_json)
+    except Exception:
+        return {}
+    if not isinstance(payload, dict):
+        return {}
+    state = payload.get("state")
+    composition = payload.get("composition")
+    entry_count = 0
+    if isinstance(state, dict):
+        try:
+            entry_count = int(state.get("entry_count", 0) or 0)
+        except (TypeError, ValueError):
+            entry_count = 0
+    summary = ""
+    if isinstance(composition, dict):
+        summary = str(composition.get("summary") or "")
+    if entry_count <= 0 and not summary:
+        return {}
+    return {"entry_count": entry_count, "summary": summary}
+
+
+def _parent_was_composed(parent_output_json: Path) -> bool:
+    return bool(_parent_snapshot_composition(parent_output_json))
 
 
 def _routed_dirty_score(
@@ -2161,15 +2578,6 @@ def _mutate_config(
     return mutated
 
 
-def _jsonable_config_value(value: Any) -> Any:
-    if isinstance(value, set):
-        return sorted(value)
-    if isinstance(value, dict):
-        return {key: _jsonable_config_value(item) for key, item in value.items()}
-    if isinstance(value, list):
-        return [_jsonable_config_value(item) for item in value]
-    return value
-
 
 def _config_overlay_from_defaults(config: Mapping[str, Any]) -> dict[str, Any]:
     overlay: dict[str, Any] = {}
@@ -2360,7 +2768,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: list[str] | None = None, *, history=None) -> int:
     args = parse_args(argv or sys.argv[1:])
 
     project_dir = Path(args.pcb).resolve().parent
@@ -2373,6 +2781,9 @@ def main(argv: list[str] | None = None) -> int:
     if not schematic.exists():
         print(f"error: schematic not found: {schematic}", file=sys.stderr)
         return 2
+
+    planned_leaf_paths = _planned_leaf_paths(schematic, args.parent)
+    planned_leaf_total = len(planned_leaf_paths)
 
     work_dir = project_dir / ".experiments"
     work_dir.mkdir(parents=True, exist_ok=True)
@@ -2430,6 +2841,12 @@ def main(argv: list[str] | None = None) -> int:
 
     start_ts = time.monotonic()
     best_round: HierarchyRound | None = None
+    routed_candidates: list[dict[str, Any]] = []
+    # The final status must not collapse to 0/0 just because no round was ever
+    # KEPT (a kept round requires a routed parent, so a routing wall zeroes the
+    # reported leaf counts). Keep the last round's record as the fallback so the
+    # completion status still reports the leaves that were accepted.
+    last_round: HierarchyRound | None = None
     resolved_config_path = args.config
     if not resolved_config_path:
         discovered_config_path = discover_project_config(project_dir)
@@ -2444,6 +2861,11 @@ def main(argv: list[str] | None = None) -> int:
     from kicraft.autoplacer.fab_profile import stamp_fab_floors_for_project
 
     stamp_fab_floors_for_project(project_dir, _initial_config)
+    # Units live only in this invocation: prior runs cannot seed the cache.
+    convergence_units: dict[str, tuple[str, ...]] = {}
+    convergence_input = _convergence_inputs(project_dir, resolved_config_path)
+    leaf_config_path: str | None = None
+    leaf_config_digest = ""
 
     effective_search_space = dict(CONFIG_SEARCH_SPACE)
     param_ranges_path = args.param_ranges
@@ -2517,7 +2939,7 @@ def main(argv: list[str] | None = None) -> int:
         latest_marker="starting hierarchical run",
         start_ts=start_ts,
         current_stage="startup",
-        leaf_total=0,
+        leaf_total=planned_leaf_total,
         leaf_accepted=0,
         parent_routed=False,
         leaf_worker_count=effective_workers,
@@ -2546,6 +2968,7 @@ def main(argv: list[str] | None = None) -> int:
         ),
     )
 
+    leaf_phase_timed_out = False
     while True:
         decision = scheduler.plan_next(
             elapsed_s=time.monotonic() - start_ts,
@@ -2591,6 +3014,12 @@ def main(argv: list[str] | None = None) -> int:
         # because file mtimes are wall-clock, not monotonic.
         round_wall_started_at = time.time()
 
+        def _fresh_for_this_round(p: Path) -> bool:
+            try:
+                return p.stat().st_mtime >= round_wall_started_at
+            except OSError:
+                return False
+
         round_candidate_config = dict(_best_config)
         current_round_config = resolved_config_path
 
@@ -2632,9 +3061,12 @@ def main(argv: list[str] | None = None) -> int:
             _cs["parent_refit"] = False
             _pp["candidate_search"] = _cs
             round_candidate_config["parent_placement"] = _pp
-        # Congestion-growth valve: rounds rejected for unconnected nets grow
-        # the seed so the router gets room (compactness is worthless unrouted).
-        if plan.seed_overhead_scale > 1.0:
+        # Ordinary open counts drive congestion growth, but they say nothing
+        # about a four-layer draft's return corridor or rated copper paths.
+        # Keep that profile's bounded placement search independent of the
+        # ordinary-only backoff; native acceptance ranks the candidates.
+        if (plan.seed_overhead_scale > 1.0
+                and round_candidate_config.get("usb_stack_profile") != USB_FOUR_LAYER_PROFILE):
             _base_overhead = float(
                 round_candidate_config.get("parent_seed_area_overhead", 2.5)
             )
@@ -2671,7 +3103,7 @@ def main(argv: list[str] | None = None) -> int:
         if round_candidate_config != _initial_config:
             round_config_file = round_dir / "round_config.json"
             round_config_overlay = _config_overlay_from_defaults(round_candidate_config)
-            serializable = _jsonable_config_value(round_config_overlay)
+            serializable = jsonable_config_value(round_config_overlay)
             with open(round_config_file, "w", encoding="utf-8") as f:
                 json.dump(serializable, f, indent=2)
                 f.write("\n")
@@ -2694,7 +3126,7 @@ def main(argv: list[str] | None = None) -> int:
             latest_marker=f"round {round_num} started",
             start_ts=start_ts,
             current_stage="solve_leafs",
-            leaf_total=0,
+            leaf_total=planned_leaf_total,
             leaf_accepted=0,
             parent_routed=False,
             leaf_worker_count=effective_workers,
@@ -2746,13 +3178,47 @@ def main(argv: list[str] | None = None) -> int:
                     previous_leaf_timing,
                 )
 
+        # Freeze the leaf solve configuration for this invocation. Parent
+        # search still receives its independently mutated round configuration.
+        # A changed input invalidates every unit and starts a new leaf config.
+        reuse_enabled = not (args.only or args.parents_only)
+        current_input = _convergence_inputs(project_dir, resolved_config_path) if reuse_enabled else ""
+        if reuse_enabled and current_input != convergence_input:
+            convergence_units.clear()
+            convergence_input = current_input
+            leaf_config_path = None
+        if leaf_config_path:
+            try:
+                config_digest = hashlib.sha256(Path(leaf_config_path).read_bytes()).hexdigest()
+            except OSError:
+                config_digest = ""
+            if config_digest != leaf_config_digest:
+                convergence_units.clear()
+                leaf_config_path = None
+        if reuse_enabled and leaf_config_path is None:
+            leaf_config_file = work_dir / "leaf_convergence_config.json"
+            _write_json(leaf_config_file, jsonable_config_value(
+                _config_overlay_from_defaults(round_candidate_config)
+            ))
+            leaf_config_path = str(leaf_config_file)
+            leaf_config_digest = hashlib.sha256(leaf_config_file.read_bytes()).hexdigest()
+        reused = _reusable_leaf_paths(project_dir, convergence_units) if current_input else set()
+        solve_selectors = list(plan.only) or args.only
+        skip_converged_solve = False
+        if reuse_enabled and reused:
+            solve_selectors, skip_converged_solve = _convergence_selectors(
+                planned_leaf_paths, reused, list(plan.only)
+            )
+            print(f"[leaf-convergence] reused {len(reused)} accepted leaf(s); "
+                  f"resolving {len(solve_selectors)} unresolved: {', '.join(solve_selectors)}")
+
         solve_cmd = _build_solve_cmd(
             schematic=schematic,
             pcb=pcb,
             rounds=args.leaf_rounds,
             seed=round_seed,
-            config=current_round_config,
-            only=list(plan.only) or args.only,
+            config=leaf_config_path if reuse_enabled else current_round_config,
+            only=solve_selectors,
             workers=effective_workers,
             fast_smoke=args.fast_smoke,
             leaf_order=previous_leaf_order,
@@ -2771,7 +3237,7 @@ def main(argv: list[str] | None = None) -> int:
             latest_marker=f"round {round_num} leaf solve launched",
             start_ts=start_ts,
             current_stage="solve_leafs",
-            leaf_total=0,
+            leaf_total=planned_leaf_total,
             leaf_accepted=0,
             parent_routed=False,
             leaf_worker_count=effective_workers,
@@ -2792,30 +3258,60 @@ def main(argv: list[str] | None = None) -> int:
         solve_rc: int = 0
         solve_stdout: str = ""
         solve_stderr: str = ""
-        if args.parents_only:
+        prior_snapshots: set[Path] = set()
+        if args.parents_only or skip_converged_solve:
             # Skip the leaf solve subprocess entirely. The composer will
             # use whatever leaf state is already on disk (typically a
             # pinned-leaf set from a prior --leaves-only run).
             print(
-                f"[round {round_num}] --parents-only: skipping leaf solve, "
-                f"using existing leaf artifacts on disk"
+                f"[round {round_num}] "
+                f"{'all leaves accepted' if skip_converged_solve else '--parents-only'}: "
+                f"skipping leaf solve, using existing leaf artifacts on disk"
             )
         else:
             solve_env: dict[str, str] | None = None
+            phase_deadline = start_ts + scheduler.max_wall_s if scheduler.max_wall_s > 0 else None
+            if phase_deadline is not None:
+                solve_env = dict(os.environ)
+                # Let cooperative workers return and persist their results
+                # before the subprocess deadline enforces the hard boundary.
+                reserve = min(5.0, scheduler.max_wall_s * 0.05)
+                solve_env[LEAF_PHASE_DEADLINE_ENV] = str(phase_deadline - reserve)
             if plan.leaf_deadline_s is not None:
                 # Rescue round: clamp the solve's per-leaf deadline to its
                 # budget slice -- the inherited KICRAFT_LEAF_SOLVE_MAX_WALL_S
                 # was sized for a full round and may exceed what is left.
-                solve_env = dict(os.environ)
+                if solve_env is None:
+                    solve_env = dict(os.environ)
                 solve_env["KICRAFT_LEAF_SOLVE_MAX_WALL_S"] = (
                     f"{plan.leaf_deadline_s:.0f}"
+                )
+            if history:
+                solve_env = history.child_env(solve_env)
+            if reuse_enabled:
+                prior_snapshots = set(
+                    (project_dir / ".experiments" / "subcircuits").glob(
+                        "*/round_*"
+                    )
                 )
             solve_start_ts = _timing_now()
             solve_rc, solve_stdout, solve_stderr = _run_command(
                 solve_cmd,
                 cwd=project_dir,
                 env=solve_env,
+                timeout_s=phase_deadline - time.monotonic() if phase_deadline is not None else None,
             )
+            terminal_failures = _terminal_leaf_failures(solve_stderr)
+            solve_evidence_path = round_dir / "solve_execution.json"
+            _write_json(solve_evidence_path, {
+                "schema_version": 1,
+                "stage": "leaf_solve",
+                "exit_code": solve_rc,
+                "command": solve_cmd,
+                "terminal_failures": terminal_failures,
+                "stdout": solve_stdout,
+                "stderr": solve_stderr,
+            })
             solve_elapsed_s = _record_timing(
                 round_timing_breakdown,
                 "solve_subcircuits_total",
@@ -2825,39 +3321,85 @@ def main(argv: list[str] | None = None) -> int:
                 f"[timing] round {round_num} solve_subcircuits_total={solve_elapsed_s:.3f}s"
             )
             if solve_rc != 0:
-                # Per-leaf failures live on the solve subprocess's stderr; until
-                # KC-V8YWN8 they only survived inside rounds/round_NNNN.json
-                # (logs.solve_stderr_tail) while the build log showed a clean
-                # leaf phase right up to the auto-pin safety net. Echo them so
-                # the build log names the failing leaves and their errors.
+                # Save both complete streams before any early-abort path.
+                # The actual router exception is often on stdout, while stderr
+                # contains only the terminal leaf summary.
                 failure_lines = [
-                    line for line in solve_stderr.splitlines()
-                    if line.startswith(("warning: leaf", "error:", "WARNING:"))
+                    line for stream in (solve_stdout, solve_stderr)
+                    for line in stream.splitlines()
+                    if line.lstrip().startswith(("warning:", "error:", "WARNING:"))
                 ]
                 print(f"[round {round_num}] solve_subcircuits rc={solve_rc}:")
+                print(f"  [solve] complete execution evidence: {solve_evidence_path}")
                 for line in failure_lines[-20:] or solve_stderr.splitlines()[-5:]:
                     print(f"  [solve] {line}")
 
-            # Streak policies over the solve outcome: a structural router
-            # throw / illegal placement aborts with an exit code (placement
-            # mutation cannot fix it -- the spiral that used to run to the
-            # 2400s watchdog); a repeated identical quality rejection breaks
-            # to the finalize path with its best-effort board kept (WS2).
-            solve_verdict = scheduler.observe_solve(
-                struct_fail=_structural_unroutable_leaves(solve_stderr),
-                quality_fail=_quality_rejected_leaves(solve_stderr),
-            )
-            if solve_verdict is not None:
-                print(solve_verdict.reason)
-                if solve_verdict.rc_hint is not None:
-                    return solve_verdict.rc_hint
-                break
+            leaf_phase_timed_out = solve_rc == _RC_LEAF_PHASE_TIMEOUT
+            if not leaf_phase_timed_out:
+                # Keep the existing bounded abort and quality-streak policies.
+                solve_verdict = scheduler.observe_solve(
+                    terminal_fail=terminal_failures,
+                    quality_fail=_quality_rejected_leaves(solve_stderr),
+                )
+                if solve_verdict is not None:
+                    print(solve_verdict.reason)
+                    if solve_verdict.rc_hint is not None:
+                        return solve_verdict.rc_hint
+                    break
+
+        if reuse_enabled:
+            try:
+                unchanged_config = (
+                    leaf_config_path is not None
+                    and hashlib.sha256(Path(leaf_config_path).read_bytes()).hexdigest()
+                    == leaf_config_digest
+                )
+            except OSError:
+                unchanged_config = False
+            if (
+                not current_input
+                or _convergence_inputs(project_dir, resolved_config_path) != current_input
+                or not unchanged_config
+            ):
+                print("error: leaf source, project inputs or solve config changed during "
+                      "the cohort; refusing to reuse its artifacts", file=sys.stderr)
+                return _RC_LEAF_FAILURE
+
+        # Pin after each cohort, including --leaves-only: reuse and parent
+        # composition must both consume the selected snapshot, not whichever
+        # board the most recent attempt happened to leave at the shared path.
+        # --parents-only retains its existing pins unchanged.
+        if (not args.parents_only and not leaf_phase_timed_out
+                and (reuse_enabled or not args.leaves_only)):
+            _auto_pin_best_leaves(project_dir, allow_incomplete=reuse_enabled)
+            from kicraft.cli._leaf_replication import finalize_leaf_replication
+
+            finalize_leaf_replication(project_dir)
 
         solve_payload = _extract_solve_json_payload(solve_stdout)
+        if reuse_enabled and current_input and not skip_converged_solve:
+            _remember_solved_units(
+                project_dir, solve_payload, convergence_units,
+                prior_snapshots=prior_snapshots,
+            )
         leaf_timing_summary = _extract_leaf_timing_summary(solve_payload)
+        reuse_decisions = solve_payload.get("qualified_reuse", {})
+        if reuse_decisions:
+            leaf_timing_summary["qualified_reuse"] = reuse_decisions
+            for result in solve_payload.get("results", []):
+                solved = result.get("solved", {})
+                decision = reuse_decisions.get(solved.get("instance_path"), {})
+                if decision:
+                    print(f"  [qualified-leaf] {solved.get('sheet_name')}: {decision['status']} "
+                          f"{decision.get('entry') or decision.get('reason', '')}")
+        if solve_payload.get("qualified_catalogue"):
+            leaf_timing_summary["qualified_catalogue"] = solve_payload["qualified_catalogue"]
 
         all_leafs = _all_leaf_artifacts(project_dir)
         accepted_leafs = _accepted_leaf_artifacts(project_dir)
+        leaf_total, leaf_accepted = _leaf_progress_counts(
+            planned_leaf_paths, accepted_leafs
+        )
 
         leaf_names = [item.get("sheet_name", "") for item in all_leafs]
         accepted_leaf_names = [item.get("sheet_name", "") for item in accepted_leafs]
@@ -2905,6 +3447,7 @@ def main(argv: list[str] | None = None) -> int:
         parent_route_stderr = ""
         parent_route_elapsed_s = 0.0
         parent_routed = False
+        parent_composed = False
         parent_copper_accounting: dict[str, int] = {}
         # Initialize the validation dict here so the --leaves-only branch
         # (which never enters the parent compose block) doesn't trigger an
@@ -2916,7 +3459,14 @@ def main(argv: list[str] | None = None) -> int:
                 f"[round {round_num}] --leaves-only: skipping parent compose; "
                 f"pin leaves and rerun with --parents-only to compose"
             )
-        if not args.leaves_only:
+        incomplete_leafs = bool(
+            reuse_enabled and (
+                leaf_accepted < leaf_total or _board_only_leaf_dirs(project_dir)
+            )
+        )
+        if incomplete_leafs:
+            print(f"[round {round_num}] parent deferred: leaf qualification incomplete")
+        if not (args.leaves_only or incomplete_leafs or leaf_phase_timed_out):
             _write_live_status(
                 status_json_path,
                 status_txt_path,
@@ -2929,13 +3479,13 @@ def main(argv: list[str] | None = None) -> int:
                 latest_marker=f"round {round_num} parent composed",
                 start_ts=start_ts,
                 current_stage="route_parent",
-                leaf_total=len(all_leafs),
-                leaf_accepted=len(accepted_leafs),
+                leaf_total=leaf_total,
+                leaf_accepted=leaf_accepted,
                 parent_routed=False,
                 leaf_worker_count=effective_workers,
                 leaf_workers_active=0,
                 leaf_workers_queued=0,
-                leaf_workers_completed=len(accepted_leafs),
+                leaf_workers_completed=leaf_accepted,
                 current_node=args.parent,
                 current_parent=args.parent,
                 current_leaf=", ".join(accepted_leaf_names[:3])
@@ -2983,13 +3533,13 @@ def main(argv: list[str] | None = None) -> int:
                 latest_marker=f"round {round_num} parent routing launched",
                 start_ts=start_ts,
                 current_stage="route_parent",
-                leaf_total=len(all_leafs),
-                leaf_accepted=len(accepted_leafs),
+                leaf_total=leaf_total,
+                leaf_accepted=leaf_accepted,
                 parent_routed=False,
                 leaf_worker_count=effective_workers,
                 leaf_workers_active=0,
                 leaf_workers_queued=0,
-                leaf_workers_completed=len(accepted_leafs),
+                leaf_workers_completed=leaf_accepted,
                 current_node=args.parent,
                 current_parent=args.parent,
                 current_leaf=", ".join(accepted_leaf_names[:3])
@@ -3007,7 +3557,22 @@ def main(argv: list[str] | None = None) -> int:
             parent_route_rc, parent_route_stdout, parent_route_stderr = _run_command(
                 parent_route_cmd,
                 cwd=project_dir,
+                **({"env": history.child_env()} if history else {}),
             )
+            parent_execution = round_dir / "parent_execution.json"
+            _write_json(parent_execution, {
+                "schema_version": 1,
+                "stage": "parent_compose_route",
+                "exit_code": parent_route_rc,
+                "command": parent_route_cmd,
+                "stdout": parent_route_stdout,
+                "stderr": parent_route_stderr,
+            })
+            if parent_route_rc != 0:
+                detail = parent_route_stderr.strip().splitlines() or parent_route_stdout.strip().splitlines()
+                print(f"  [parent] failed (rc={parent_route_rc}); complete evidence: {parent_execution}")
+                if detail:
+                    print(f"  [parent] {detail[-1]}")
             parent_route_elapsed_s = _record_timing(
                 round_timing_breakdown,
                 "parent_route_total",
@@ -3030,6 +3595,16 @@ def main(argv: list[str] | None = None) -> int:
             except Exception:
                 pass
             parent_routed = parent_route_rc == 0
+            if parent_routed:
+                parent_dir = _discover_latest_parent_artifact_dir(project_dir)
+                routed_board = parent_dir / "parent_routed.kicad_pcb" if parent_dir else None
+                if routed_board is None or not routed_board.is_file() or not _fresh_for_this_round(routed_board):
+                    parent_route_rc = 1
+                    parent_routed = False
+                    parent_route_stderr += "\nerror: parent compose succeeded without a fresh routed board"
+            # Composed ≠ routed: the snapshot proves the leaves packed into a
+            # parent board even when the route (and therefore rc) failed.
+            parent_composed = _parent_was_composed(parent_output_json)
             parent_copper_accounting = _extract_parent_copper_accounting(project_dir)
             parent_board_metrics = _extract_parent_board_metrics(parent_output_json)
             parent_routed_validation = _extract_parent_routed_validation(
@@ -3056,13 +3631,13 @@ def main(argv: list[str] | None = None) -> int:
                 latest_marker=f"round {round_num} parent routing complete",
                 start_ts=start_ts,
                 current_stage="score_round",
-                leaf_total=len(all_leafs),
-                leaf_accepted=len(accepted_leafs),
+                leaf_total=leaf_total,
+                leaf_accepted=leaf_accepted,
                 parent_routed=parent_routed,
                 leaf_worker_count=effective_workers,
                 leaf_workers_active=0,
                 leaf_workers_queued=0,
-                leaf_workers_completed=len(accepted_leafs),
+                leaf_workers_completed=leaf_accepted,
                 current_node=args.parent,
                 current_parent=args.parent,
                 current_leaf=", ".join(accepted_leaf_names[:3])
@@ -3097,11 +3672,7 @@ def main(argv: list[str] | None = None) -> int:
         # round's output. The mtime check is the only correct way to
         # tell "this render came from THIS round" because the file
         # path is the same regardless of which round wrote it.
-        def _fresh_for_this_round(p: Path) -> bool:
-            try:
-                return p.stat().st_mtime >= round_wall_started_at
-            except OSError:
-                return False
+        # The same round-scoped predicate also guards route selection above.
 
         round_previews = _discover_live_preview_paths(project_dir)
         sub_root = project_dir / ".experiments" / "subcircuits"
@@ -3152,8 +3723,8 @@ def main(argv: list[str] | None = None) -> int:
         score_round_start_ts = _timing_now()
 
         score, score_breakdown, score_notes, tier = _score_round(
-            leaf_accepted=len(accepted_leafs),
-            leaf_total=len(all_leafs),
+            leaf_accepted=leaf_accepted,
+            leaf_total=leaf_total,
             parent_routed=parent_routed,
             parent_output_json=parent_output_json,
             parent_routed_validation=parent_routed_validation,
@@ -3181,6 +3752,13 @@ def main(argv: list[str] | None = None) -> int:
         subprocesses_ok = (args.parents_only or solve_rc == 0) and (
             args.leaves_only or parent_route_rc == 0
         )
+        # A routed inspection artifact rejected by its own gate is never a
+        # contender for the accepted-parent winner.
+        if not args.leaves_only:
+            subprocesses_ok = (
+                subprocesses_ok and tier == "functional"
+                and parent_routed_validation.get("accepted") is True
+            )
         is_meaningful_improvement = scheduler.observe_round_end(
             score=score, subprocesses_ok=subprocesses_ok
         )
@@ -3216,9 +3794,9 @@ def main(argv: list[str] | None = None) -> int:
             score=score,
             kept=is_meaningful_improvement,
             duration_s=duration_s,
-            leaf_total=len(all_leafs),
-            leaf_accepted=len(accepted_leafs),
-            parent_composed=parent_routed,
+            leaf_total=leaf_total,
+            leaf_accepted=leaf_accepted,
+            parent_composed=parent_composed,
             parent_routed=parent_routed,
             accepted_trace_count=sum(
                 item.get("trace_count", 0) for item in accepted_leafs
@@ -3227,7 +3805,8 @@ def main(argv: list[str] | None = None) -> int:
             latest_stage="done",
             details=(
                 f"tier={tier}; "
-                f"leafs {len(accepted_leafs)}/{len(all_leafs)} accepted; "
+                f"leafs {leaf_accepted}/{leaf_total} accepted; "
+                f"parent_composed={'yes' if parent_composed else 'no'}; "
                 f"parent_route={'ok' if parent_routed else 'fail'}; "
                 f"score={score:.2f}; "
                 f"improvement_vs_best={improvement_vs_best:+.2f}; "
@@ -3256,6 +3835,23 @@ def main(argv: list[str] | None = None) -> int:
             leaf_timing_summary=leaf_timing_summary,
             leaf_score_summary=_extract_leaf_score_summary(solve_payload),
         )
+        last_round = round_result
+        if not args.leaves_only and subprocesses_ok:
+            parent_dir = _discover_latest_parent_artifact_dir(project_dir)
+            candidate_dir = round_dir / "routed_candidate"
+            candidate_dir.mkdir(parents=True, exist_ok=True)
+            if parent_dir is not None and _snapshot_best_parent(
+                parent_dir, candidate_dir, round_num, run_id
+            ):
+                metrics = _routed_parent_metrics(candidate_dir / "parent_routed.kicad_pcb")
+                round_result.routed_tradeoff = {"metrics": metrics, "eligible": True}
+                routed_candidates.append({
+                    "round": round_result, "metrics": metrics, "directory": candidate_dir,
+                })
+            else:
+                round_result.routed_tradeoff = {
+                    "eligible": False, "reason": "incomplete_parent_custody",
+                }
 
         if round_result.kept:
             # (scheduler already folded score into best_score/kept_count)
@@ -3288,32 +3884,17 @@ def main(argv: list[str] | None = None) -> int:
                 _copy_if_exists(preview, frames_dir / f"frame_{round_num:04d}.png")
                 _copy_if_exists(preview, frames_dir / "frame_latest.png")
 
-            # Promote the best round's parent PCB to a stable fab-ready
-            # path. Without this, even the best parent is one experiment
-            # away from being clobbered by the next round. The destination
-            # mirrors the canonical name in the parent artifact dir so
-            # tooling can open it the same way.
+            # Keep the routed board and the diagnostics from this exact round
+            # together; later compositions overwrite all canonical artifacts.
             best_parent_dir = _discover_latest_parent_artifact_dir(project_dir)
-            if best_parent_dir is not None:
-                best_parent_routed = best_parent_dir / "parent_routed.kicad_pcb"
-                if best_parent_routed.exists():
-                    _copy_if_exists(
-                        best_parent_routed, best_dir / "parent_routed.kicad_pcb"
-                    )
-                    # Pick up the .kicad_pro / .kicad_prl siblings if they
-                    # exist so KiCad opens the promoted board cleanly.
-                    for sibling_ext in (".kicad_pro", ".kicad_prl"):
-                        sibling = best_parent_routed.with_suffix(sibling_ext)
-                        if sibling.exists():
-                            _copy_if_exists(
-                                sibling, best_dir / f"parent_routed{sibling_ext}"
-                            )
-                    # Refresh the project-root fab-ready file the user can
-                    # open straight from the project directory.
-                    _copy_if_exists(
-                        best_parent_routed,
-                        project_dir / f"{project_dir.name}_best.kicad_pcb",
-                    )
+            if (round_result.parent_routed and best_parent_dir is not None
+                    and _snapshot_best_parent(best_parent_dir, best_dir, round_num, run_id)):
+                _copy_if_exists(
+                    best_parent_dir / "parent_routed.kicad_pcb",
+                    project_dir / f"{project_dir.name}_best.kicad_pcb",
+                )
+            else:
+                _safe_unlink(best_dir / "parent_custody.json")
 
         _append_jsonl(log_path, asdict(round_result))
         _write_round_detail(
@@ -3345,13 +3926,13 @@ def main(argv: list[str] | None = None) -> int:
             latest_marker=f"round {round_num} {'kept' if round_result.kept else 'discarded'}",
             start_ts=start_ts,
             current_stage="done",
-            leaf_total=len(all_leafs),
-            leaf_accepted=len(accepted_leafs),
+            leaf_total=leaf_total,
+            leaf_accepted=leaf_accepted,
             parent_routed=parent_routed,
             leaf_worker_count=effective_workers,
             leaf_workers_active=0,
             leaf_workers_queued=0,
-            leaf_workers_completed=len(accepted_leafs),
+            leaf_workers_completed=leaf_accepted,
             current_node=args.parent,
             current_parent=args.parent,
             current_leaf=", ".join(accepted_leaf_names[:3])
@@ -3369,19 +3950,71 @@ def main(argv: list[str] | None = None) -> int:
             f"Round {round_num:3d}/{args.rounds} "
             f"score={score:6.2f} "
             f"tier={tier:14s} "
-            f"leafs={len(accepted_leafs)}/{len(all_leafs)} "
+            f"leafs={leaf_accepted}/{leaf_total} "
             f"parent_route={'ok' if parent_routed else 'fail'} "
             f"[{'KEPT' if round_result.kept else 'discard'}]"
         )
 
+        if leaf_phase_timed_out:
+            break
+
         scheduler.observe_duration(
             max(0.0, time.monotonic() - _round_mono_start)
         )
+        if (
+            args.leaves_only and reuse_enabled and current_input
+            and planned_leaf_paths
+            and planned_leaf_paths <= _reusable_leaf_paths(project_dir, convergence_units)
+        ):
+            print("[leaf-convergence] all required leaves accepted; stopping leaf cohorts")
+            break
 
-    phase = "done"
+    leaf_phase_failed = args.leaves_only and leaf_phase_timed_out
+    phase = "failed" if leaf_phase_failed else "done"
+    terminal_marker = "leaf phase wall budget expired" if leaf_phase_failed else "run complete"
     if _check_stop_request(work_dir):
-        phase = "done"
         _safe_unlink(work_dir / "stop.now")
+    # A failed round can leave a fresh but rejected router output at the
+    # canonical path. Only the selected successful round may be promoted.
+    if not args.leaves_only:
+        if routed_candidates:
+            winner, tradeoffs = _routed_pareto_choice(routed_candidates)
+            best_round = winner["round"]
+            best_round.kept = True
+            scheduler.best_score = best_round.score
+            best_round.routed_tradeoff = {
+                "eligible": True,
+                "metrics": winner["metrics"],
+                "selection_reason": "highest_score_among_non_dominated",
+                "candidates": tradeoffs,
+            }
+            selected_dir = winner["directory"]
+            for name in (*_PARENT_SNAPSHOT_FILES, "parent_custody.json"):
+                source = selected_dir / name
+                if source.is_file():
+                    _copy_if_exists(source, best_dir / name)
+                else:
+                    _safe_unlink(best_dir / name)
+            _copy_if_exists(
+                selected_dir / "parent_routed.kicad_pcb",
+                project_dir / f"{project_dir.name}_best.kicad_pcb",
+            )
+            _write_json(best_dir / "best_hierarchical_round.json", {
+                "round_num": best_round.round_num,
+                "seed": best_round.seed,
+                "score": best_round.score,
+                "tier": best_round.tier,
+                "details": best_round.details,
+                "parent_output_json": best_round.parent_output_json,
+                "routed_tradeoff": best_round.routed_tradeoff,
+            })
+        else:
+            best_round = None
+            _safe_unlink(best_dir / "parent_custody.json")
+    parent_selected = False if args.leaves_only else _pin_best_parent(
+        project_dir, best_dir, best_round, run_id
+    )
+
 
     final_payload = {
         "pipeline": "hierarchical_subcircuits",
@@ -3391,6 +4024,7 @@ def main(argv: list[str] | None = None) -> int:
         "best_score": max(scheduler.best_score, 0.0),
         "kept_count": scheduler.kept_count,
         "best_round": asdict(best_round) if best_round else None,
+        "parent_selected": parent_selected,
         "started_at": start_iso,
         "completed_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
         "run_id": run_id,
@@ -3401,36 +4035,44 @@ def main(argv: list[str] | None = None) -> int:
 
     final_parent_copper_accounting = _extract_parent_copper_accounting(project_dir)
 
+    # Report the kept round when there is one, else the last round actually run:
+    # a routing wall leaves kept_count at 0, and reporting 0/0 there hides the
+    # accepted leaves and the composed parent (the 2026-10-01 handoff's error).
+    _reported = best_round or last_round
     _write_live_status(
         status_json_path,
         status_txt_path,
         phase=phase,
         rounds_total=args.rounds,
-        round_num=best_round.round_num if best_round else 0,
+        round_num=_reported.round_num if _reported else 0,
         best_score=max(scheduler.best_score, 0.0),
         kept_count=scheduler.kept_count,
         latest_score=max(scheduler.best_score, 0.0) if best_round else None,
-        latest_marker="run complete",
+        latest_marker=terminal_marker,
         start_ts=start_ts,
         current_stage="complete",
-        leaf_total=best_round.leaf_total if best_round else 0,
-        leaf_accepted=best_round.leaf_accepted if best_round else 0,
-        parent_routed=best_round.parent_routed if best_round else False,
+        leaf_total=_reported.leaf_total if _reported else 0,
+        leaf_accepted=_reported.leaf_accepted if _reported else 0,
+        parent_routed=parent_selected,
         leaf_worker_count=effective_workers,
         leaf_workers_active=0,
         leaf_workers_queued=0,
-        leaf_workers_completed=best_round.leaf_accepted if best_round else 0,
+        leaf_workers_completed=_reported.leaf_accepted if _reported else 0,
         current_node=args.parent,
         current_parent=args.parent,
-        current_leaf=", ".join(best_round.accepted_leaf_names[:3])
-        if best_round
+        current_leaf=", ".join(_reported.accepted_leaf_names[:3])
+        if _reported
         else None,
         top_level_status=(
-            "ready" if best_round and best_round.parent_routed else "not_ready"
+            "ready" if parent_selected else "not_ready"
         ),
-        composition_status="complete",
+        composition_status=(
+            "complete"
+            if _reported and _reported.parent_composed
+            else ("parent_failed" if _reported else "complete")
+        ),
         copper_accounting=final_parent_copper_accounting,
-        current_action="run complete",
+        current_action=terminal_marker,
         preview_paths=_discover_live_preview_paths(project_dir),
     )
 
@@ -3444,7 +4086,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.leaves_only:
         print()
         print("=== Auto-pinning best round of each leaf ===")
-        _auto_pin_best_leaves(project_dir)
+        _auto_pin_best_leaves(project_dir, allow_incomplete=leaf_phase_timed_out)
         # Refresh replicated siblings from their representative's now-PINNED
         # geometry, so identical leaves ship byte-identical (not whatever round
         # last wrote them). See docs/plans/identical-leaf-reuse-plan.md.
@@ -3456,10 +4098,12 @@ def main(argv: list[str] | None = None) -> int:
                 f"    refreshed {_refreshed} replicated sibling leaf(s) from "
                 f"their pinned representatives"
             )
-    else:
-        # Parent rounds ran: make the canonical parent artifact hold the
-        # SELECTED round's board, not the last-written one.
-        _pin_best_parent(project_dir, best_dir, best_round)
+        if leaf_phase_failed:
+            print(f"error: {terminal_marker}; refusing parent composition", file=sys.stderr)
+            return _RC_LEAF_FAILURE
+    elif not parent_selected:
+        print("error: no selected routed parent could be pinned", file=sys.stderr)
+        return 6
 
     print()
     print("=== Hierarchical Autoexperiment Complete ===")

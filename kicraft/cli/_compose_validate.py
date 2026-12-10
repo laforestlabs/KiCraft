@@ -5,6 +5,7 @@ parent board (pcbnew) + the ``ParentCompositionState``; they call no other
 compose internal. Re-exported from ``compose_subcircuits`` so the external API
 (``_repair_parent_outline`` / ``_validate_parent_geometry``) keeps resolving.
 """
+
 from __future__ import annotations
 
 import math
@@ -34,17 +35,14 @@ def _repair_parent_outline(
     The required extent mirrors the rule enforced by
     :func:`_validate_parent_geometry`:
 
-    * every non-edge-constrained component **body** (courtyard) must fit,
-    * **all** pad copper must fit (edge connectors included),
-    * every stamped trace and via must fit,
+    * every non-edge-constrained component body (courtyard) must fit,
+    * a verified board-normal connector's body must fit even at an edge,
+    * all pad copper and every stamped trace and via must fit.
 
-    with ``margin_mm`` of copper-to-edge breathing room. Edge-constrained
-    component *bodies* are exempt (their housing legitimately mounts past the
-    PCB edge), so such refs contribute only their pads -- which, for a
-    correctly flush-mounted connector, already sit inboard and do not push the
-    edge out. The outline is only ever **grown**, never shrunk, so a
-    constraint-aware outline that already encloses everything (the normal
-    case) is left untouched and flush edge-mounting is preserved.
+    In-plane edge housings may legitimately project beyond the board to mate;
+    a board-normal header cannot use that exemption. Connector sides use the
+    zero-margin geometry floor plus copper clearance rather than the general
+    margin, so in-plane mouths are not unnecessarily buried.
 
     Mutates ``state.composition.board_state.board_outline`` in place when a
     grow is needed; :func:`_stamp_parent_board` then derives ``Edge.Cuts``
@@ -105,20 +103,25 @@ def _repair_parent_outline(
         flr_max_y = max(flr_max_y, p_br.y)
 
     for ref, comp in (composition.board_state.components or {}).items():
-        if ref not in edge_constrained:
-            b_tl, b_br = comp.bbox()
-            _grow(b_tl, b_br)
+        if ref not in edge_constrained or comp.mating_axis == "board_normal":
+            native_rect = state.native_component_rects.get(ref)
+            _grow(*(native_rect if native_rect is not None else comp.bbox()))
         for pad in comp.pads:
             p_tl, p_br = pad.bbox()
             _grow(p_tl, p_br)
 
     for trace in composition.board_state.traces or []:
+        half_width = trace.width_mm / 2.0
         _grow(
-            Point(min(trace.start.x, trace.end.x), min(trace.start.y, trace.end.y)),
-            Point(max(trace.start.x, trace.end.x), max(trace.start.y, trace.end.y)),
+            Point(min(trace.start.x, trace.end.x) - half_width,
+                  min(trace.start.y, trace.end.y) - half_width),
+            Point(max(trace.start.x, trace.end.x) + half_width,
+                  max(trace.start.y, trace.end.y) + half_width),
         )
     for via in composition.board_state.vias or []:
-        _grow(via.pos, via.pos)
+        radius = via.size_mm / 2.0
+        _grow(Point(via.pos.x - radius, via.pos.y - radius),
+              Point(via.pos.x + radius, via.pos.y + radius))
 
     if req_min_x == float("inf"):
         return {"repaired": False, "reason": "no geometry"}
@@ -166,6 +169,7 @@ def _repair_parent_outline(
         # is a breadcrumb for tightening the pure function, not a silent fix.
         if changed:
             import sys as _sys
+
             print(
                 "[outline] verify-only _repair_parent_outline WOULD grow: "
                 f"{[round(br.x - tl.x, 2), round(br.y - tl.y, 2)]} -> "
@@ -317,9 +321,7 @@ def _circumscribe_dims(
     return None
 
 
-def inscribed_rect_bound(
-    req: dict[str, Any] | None, aspect: float
-) -> tuple[float, float] | None:
+def inscribed_rect_bound(req: dict[str, Any] | None, aspect: float) -> tuple[float, float] | None:
     """Largest ``(w, h)`` content rectangle at ``aspect`` (= w/h) whose
     circumscribed requested shape lands AT the ``size_mm`` target per axis.
 
@@ -418,16 +420,20 @@ def _occupied_content_rects(board_state) -> list[tuple[Point, Point]]:
         for i in range(n):
             x0, y0 = t.start.x + dx * (i / n), t.start.y + dy * (i / n)
             x1, y1 = t.start.x + dx * ((i + 1) / n), t.start.y + dy * ((i + 1) / n)
-            rects.append((
-                Point(min(x0, x1) - half, min(y0, y1) - half),
-                Point(max(x0, x1) + half, max(y0, y1) + half),
-            ))
+            rects.append(
+                (
+                    Point(min(x0, x1) - half, min(y0, y1) - half),
+                    Point(max(x0, x1) + half, max(y0, y1) + half),
+                )
+            )
     for v in getattr(board_state, "vias", None) or []:
         half = float(getattr(v, "size_mm", 0.6) or 0.6) / 2.0
-        rects.append((
-            Point(v.pos.x - half, v.pos.y - half),
-            Point(v.pos.x + half, v.pos.y + half),
-        ))
+        rects.append(
+            (
+                Point(v.pos.x - half, v.pos.y - half),
+                Point(v.pos.x + half, v.pos.y + half),
+            )
+        )
     return rects
 
 
@@ -532,9 +538,7 @@ def _fit_requested_shape(state: ParentCompositionState) -> dict[str, Any]:
         poly = circumscribe_polygon(shape, tl, br, content_rects=occupied)
         (minx, miny), (maxx, maxy) = poly.aabb()
         fitted_area = _ring_area(poly.points())
-        guard = _shape_fit_guard(
-            shape, req, content_area, maxx - minx, maxy - miny, fitted_area
-        )
+        guard = _shape_fit_guard(shape, req, content_area, maxx - minx, maxy - miny, fitted_area)
         if guard is not None:
             return guard
         points = [(float(x), float(y)) for x, y in poly.points()]
@@ -547,9 +551,7 @@ def _fit_requested_shape(state: ParentCompositionState) -> dict[str, Any]:
             if f > 1.0 + 1e-9:
                 pcx = (minx + maxx) / 2.0
                 pcy = (miny + maxy) / 2.0
-                points = [
-                    (pcx + (x - pcx) * f, pcy + (y - pcy) * f) for x, y in points
-                ]
+                points = [(pcx + (x - pcx) * f, pcy + (y - pcy) * f) for x, y in points]
                 minx = pcx - (pcx - minx) * f
                 maxx = pcx + (maxx - pcx) * f
                 miny = pcy - (pcy - miny) * f
@@ -575,9 +577,8 @@ def _validate_parent_geometry(
     Two independent checks per component:
 
     * **Body** (``comp.bbox()`` = courtyard) must be inside the board outline,
-      EXCEPT for edge-constrained refs (USB-C, edge connectors) whose
-      housing legitimately extends past the PCB edge to mate with an
-      external host.
+      except edge-constrained in-plane housings that mate past the PCB edge.
+      A verified board-normal header must remain on the board.
     * **Pad copper** (``pad.bbox()`` = full pad extent) must be inside the
       board outline. Always. Overhanging pad copper is unfabricable; no
       exemption.
@@ -622,10 +623,7 @@ def _validate_parent_geometry(
     # shapely-backed PolygonOutline for named/compound auto outlines. Both share
     # the same surface, so the checks below are identical for either.
     shape_spec = None
-    if (
-        state.manual_outline is not None
-        and state.manual_outline.get("shape", "rect") != "rect"
-    ):
+    if state.manual_outline is not None and state.manual_outline.get("shape", "rect") != "rect":
         from kicraft.layout_editor.outline import OutlineSpec
 
         shape_spec = OutlineSpec.from_dict(state.manual_outline)
@@ -644,47 +642,44 @@ def _validate_parent_geometry(
     def _point_outside(px: float, py: float) -> bool:
         if px < min_x or px > max_x or py < min_y or py > max_y:
             return True
-        return shape_spec is not None and not shape_spec.contains_point(
-            px, py, tol=margin
-        )
+        return shape_spec is not None and not shape_spec.contains_point(px, py, tol=margin)
 
     outside_components: list[dict[str, Any]] = []
     outside_pads = 0
     outside_traces = 0
     outside_vias = 0
     edge_constrained = set(state.edge_constrained_refs or ())
+    fabricated_edge_refs = set(getattr(state, "fabricated_edge_refs", ()) or ())
 
     for ref, comp in (composition.board_state.components or {}).items():
         # geometry_union tracks the full physical extent of every component
         # so the diagnostic shows where the actual copper/courtyard lives
         # relative to the board outline, not just the courtyard centerline.
-        phys_tl, phys_br = comp.physical_bbox()
+        native_rect = state.native_component_rects.get(ref)
+        phys_tl, phys_br = native_rect if native_rect is not None else comp.physical_bbox()
         geometry_union_min_x = min(geometry_union_min_x, phys_tl.x)
         geometry_union_min_y = min(geometry_union_min_y, phys_tl.y)
         geometry_union_max_x = max(geometry_union_max_x, phys_br.x)
         geometry_union_max_y = max(geometry_union_max_y, phys_br.y)
 
-        # Body (courtyard) check: a non-edge-constrained component whose
-        # courtyard extends past the board outline is misplaced. Edge-pinned
-        # connectors are exempted because the housing legitimately mounts
-        # past the PCB edge.
-        body_tl, body_br = comp.bbox()
-        if ref in edge_constrained:
+        # Board-normal headers do not have a housing that mates past the edge.
+        # Fabricated edge terminals have their own final geometry contract.
+        body_tl, body_br = native_rect if native_rect is not None else comp.bbox()
+        if (ref in edge_constrained and comp.mating_axis != "board_normal") or ref in fabricated_edge_refs:
             component_outside = False
         else:
-            component_outside = _bbox_outside(
-                body_tl.x, body_tl.y, body_br.x, body_br.y
-            )
+            component_outside = _bbox_outside(body_tl.x, body_tl.y, body_br.x, body_br.y)
 
-        # Pad check: pad COPPER (not just the center) must be inside the
-        # board outline. No edge-constrained exemption -- pad copper that
-        # crosses Edge.Cuts is unfabricable.
+        # Ordinary pad copper must remain inside. Declared fabrication-only edge
+        # terminals intentionally straddle Edge.Cuts and are proven separately
+        # by the final edge-datum/pitch gate.
         pad_outside_count = 0
-        for pad in comp.pads:
-            pad_tl, pad_br = pad.bbox()
-            if _bbox_outside(pad_tl.x, pad_tl.y, pad_br.x, pad_br.y):
-                pad_outside_count += 1
-                outside_pads += 1
+        if ref not in fabricated_edge_refs:
+            for pad in comp.pads:
+                pad_tl, pad_br = pad.bbox()
+                if _bbox_outside(pad_tl.x, pad_tl.y, pad_br.x, pad_br.y):
+                    pad_outside_count += 1
+                    outside_pads += 1
 
         if component_outside or pad_outside_count > 0:
             outside_components.append(
@@ -708,9 +703,7 @@ def _validate_parent_geometry(
         geometry_union_min_y = min(geometry_union_min_y, trace.start.y, trace.end.y)
         geometry_union_max_x = max(geometry_union_max_x, trace.start.x, trace.end.x)
         geometry_union_max_y = max(geometry_union_max_y, trace.start.y, trace.end.y)
-        if _point_outside(trace.start.x, trace.start.y) or _point_outside(
-            trace.end.x, trace.end.y
-        ):
+        if _point_outside(trace.start.x, trace.start.y) or _point_outside(trace.end.x, trace.end.y):
             outside_traces += 1
 
     for via in composition.board_state.vias or []:
@@ -722,9 +715,7 @@ def _validate_parent_geometry(
             outside_vias += 1
 
     validation = {
-        "accepted": not outside_components
-        and outside_traces == 0
-        and outside_vias == 0,
+        "accepted": not outside_components and outside_traces == 0 and outside_vias == 0,
         "geometry_union": {
             "top_left": {
                 "x": 0.0 if geometry_union_min_x == float("inf") else geometry_union_min_x,

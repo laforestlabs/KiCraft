@@ -120,9 +120,8 @@ unconnected, SW1/SW2 stranded 1.21 mm off the bottom edge) and run_10_rp2040-min
 
 **Root cause:** connectivity-first leaf placement (`leaf_grid_assignment`, WS1/`0c48cc7`) is
 ~3-5× slower per round on dense MCU leaves; the WS2 wall budget then cuts the run before the
-heavy leaf ever gets an accepted round. The known TODO "needs assignment-search tuning"
-(`docs/plans/placement-reconsider-connectivity-first-handoff.md`) is now the direct cause of two
-regressions.
+heavy leaf ever gets an accepted round. Assignment-search tuning is now needed to address
+both regressions.
 
 **Fix (both halves):**
 1. **Budget-shape:** when finalizing on wall budget, an *unpinned* leaf must get priority over
@@ -130,8 +129,8 @@ regressions.
    artifacts before any re-rounds. A build should almost never end with an unpinned leaf while
    pinned leaves consumed multiple rounds.
 2. **Speed:** profile `leaf_grid_assignment` on run_09's MCU leaf (the workspace is frozen —
-   replay one leaf solve) and tune the assignment search (candidate pruning / early accept), see
-   the handoff doc. Target: dense-MCU leaf round back under ~250 s.
+   replay one leaf solve) and tune the assignment search (candidate pruning / early accept).
+   Target: dense-MCU leaf round back under ~250 s.
 
 **Verify ($0):** replay run_09 and run_10 workspaces; expect all leaves accepted and the
 connector-stranding to disappear with them (the off-edge SW1/SW2/J2 are symptoms of promoting a
@@ -298,7 +297,7 @@ Verify ($0) by replaying run_06.
 generic 100 nF), run_22 (DRV8833: needs VCP–VM 0.1 µF charge-pump cap per chip, distinct from VM
 decoupling). Each missing companion costs a park round; with N3 fixed these become recoverable,
 but the first BOM pass should be complete. Fix: extend the curated IC-companion rules
-(bom stage prompt/core-defaults — `kicraft/server/stage_driver.py` + `.claude/skills/kicraft/stages/bom.md`)
+(BOM stage prompt/core defaults — `kicraft/server/stage_driver.py` + `.agents/skills/kicraft/stages/bom.md`)
 with per-family support-pin checklists (nRF52 DEC*/DCCH, DRV88xx VCP). Keep it curated data, not
 LLM vibes.
 
