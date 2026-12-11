@@ -80,6 +80,10 @@ jobs:
             tests/test_replay_command.py::test_run_layout_search_uses_only_remaining_combined_budget \
             tests/test_replay_command.py::test_run_layout_does_not_start_parent_after_combined_deadline \
             tests/test_web_render_progress.py
+      - name: Tuning volume source selection
+        run: |
+          bash -n deploy/tuning-i7/entrypoint.sh
+          python .github/pytest_required.py tests/test_tuning_entrypoint.py
 
   native:
     name: KiCad 9

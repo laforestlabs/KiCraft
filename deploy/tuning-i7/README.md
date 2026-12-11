@@ -16,7 +16,8 @@ The patch changes only the Python frontend: it disables whole-pair and
 whole-member fallback in strict mode and permits explicitly bounded terminal
 routing for USB engineering review. It does not qualify a board or approve
 fabrication. The build requests the upstream native release asset separately.
-The image clones KiCraft and runs `kicraft.tuning.cli run`.
+The image defaults to KiCraft's GitHub `main` and runs `kicraft.tuning.cli run`.
+Set `KICRAFT_REPO` and `KICRAFT_BRANCH` explicitly to use a fork or another branch.
 
 ## Prerequisites (unraid 6.12.6)
 - Docker (built in).
@@ -121,10 +122,16 @@ only change that touches production.
 ```sh
 docker stop kicraft-tune && docker rm kicraft-tune   # stop
 # re-run the same `docker run ...` to resume — cached evals are reused, and
-# updating is automatic (the entrypoint pulls the latest main on each start).
+# the entrypoint fast-forwards to the configured source on each start.
 docker run --rm -v /mnt/user/appdata/kicraft-tune:/data kicraft-tune \
   python -m kicraft.tuning.cli resume --out /data/runs/i7
 ```
+
+An existing `/data/KiCraft` must be on the configured branch with a clean worktree.
+Only the exact old Codeberg default on `main` migrates automatically to GitHub,
+and only if it can fast-forward. A mismatched origin or non-fast-forward update
+stops startup. Inspect and reconcile that checkout or choose a new volume; do not
+delete the volume to fix its origin. Run history lives separately under `/data/runs`.
 
 ## Troubleshooting
 - **KRT preflight fails** — rebuild the image; the checkout must remain at
