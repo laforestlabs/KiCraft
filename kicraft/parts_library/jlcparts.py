@@ -125,6 +125,20 @@ def bom_keyword(value: str, footprint: str) -> str | None:
     return terms or None
 
 
+def _compact_passive_units(text: str) -> str:
+    text = text.replace("µ", "u").replace("μ", "u")
+    return re.sub(r"(?<=\d)\s+(?=(?:[pnum]?[fh]|[km]?Ω)\b)", "", text, flags=re.IGNORECASE)
+
+
+def passive_keyword(value: str, footprint: str) -> str | None:
+    """Search only for the passive's nominal value and footprint size."""
+    value = _compact_passive_units(value).lstrip(" \t(,;")
+    if re.match(r"0\s+ohms?\b", value, re.IGNORECASE):
+        return bom_keyword("0R", footprint)
+    token = re.split(r"[\s(),;]+", value, maxsplit=1)[0]
+    return bom_keyword(token, footprint) if token else None
+
+
 def relax_keyword(kw: str) -> str | None:
     """Drop qualifier tokens (voltage, dielectric, tolerance) from a keyword
     that matched nothing, e.g. "0.1uF 25V X7R 0603" -> "0.1uF 0603". Returns
@@ -154,7 +168,7 @@ def is_multi_element_array(cand: dict) -> bool:
     return joints > 2 or bool(_ARRAY_PKG_RE.search(pkg)) or "array" in desc
 
 
-def chip_value_matches(value_token: str, cand: dict) -> bool:
+def chip_value_matches(value_token: str, cand: dict, *, require_evidence: bool = False) -> bool:
     """False when the candidate's text shows the chip-passive *value token*
     ONLY inside another number. ``search()`` ANDs substring LIKEs, so a
     "10k 0603" query also returns 510kΩ rows (the "10k" inside "510kΩ") —
@@ -162,10 +176,13 @@ def chip_value_matches(value_token: str, cand: dict) -> bool:
     evidence of a wrong value: the token occurs somewhere, but never with a
     clean numeric boundary (not preceded by a digit/dot, not followed by a
     digit). A row whose visible fields don't carry the token at all is kept
-    — the candidate dict truncates descriptions, so absence isn't proof."""
+    — the candidate dict truncates descriptions, so absence isn't proof.
+    For a verified alternate, require the catalog description to prove the
+    value rather than inferring it from a truncated field or ordering code.
+    """
     tok = (value_token or "").strip()
     if not tok:
-        return True
+        return not require_evidence
     if tok.casefold() in ("0r", "0", "0ohm", "0ω"):
         # MPNs embed "0R" in both jumper and nonzero resistance codes.
         # Only a standalone zero with an explicit ohm unit in the catalog
@@ -189,6 +206,11 @@ def chip_value_matches(value_token: str, cand: dict) -> bool:
         )
         if values:
             return any(float(value) * scale[prefix] == wanted for value, prefix in values)
+    if require_evidence:
+        description = _compact_passive_units(str(cand.get("description") or ""))
+        return bool(re.search(
+            r"(?<![\w.])" + re.escape(tok) + r"(?![\w.])", description, re.IGNORECASE,
+        ))
     hay = " ".join(str(cand.get(k) or "")
                    for k in ("model", "brand", "description", "package"))
     if tok.lower() not in hay.lower():

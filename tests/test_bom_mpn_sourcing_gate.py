@@ -51,7 +51,7 @@ class _FakeCatalog:
     def dump_age_days(self):
         return self.age
 
-    def search(self, query, limit=10):
+    def search(self, query, limit=10, *, strict=False):
         return self.by_mpn.get(query.upper(), [])
 
     def lookup(self, lcsc_id):
@@ -128,6 +128,59 @@ def _install(monkeypatch, catalog, retail=None):
     monkeypatch.setattr(cli_app, "lcsc_retail", retail or _FakeRetail())
     # No library bundles in play: parts resolve purely by MPN in these tests.
     _install_manifests(monkeypatch)
+
+
+def _install_dry_1206_alternates(monkeypatch, mode):
+    def listing(cid, volts=50, dielectric="X7R", tolerance=10, *, value="10uF",
+                package="1206", stock=1000, model="ALT-CAP", joints=2):
+        return {
+            "lcsc": cid, "model": model, "package": package, "stock": stock, "joints": joints,
+            "description": f"{value} ({volts} V, {dielectric}); +-{tolerance}% {package} MLCC",
+        }
+
+    original = listing("C10", model="OLD-CAP", stock=1000 if mode in ("verified", "none") else 0)
+    candidates = [
+        listing("C11", dielectric="X5R"),
+        listing("C12", volts=25),
+        listing("C13", tolerance=20),
+        listing("C14"),
+        listing("C15", model="ALT-CAP C99"),
+        listing("C16", package="0805"),
+        listing("C17", joints=8),
+        listing("C18", value="110uF"),
+        listing("C19", stock=0),
+        listing("C20"),
+    ]
+    retail = _FakeRetail(on=mode != "off", up=mode != "unverified", by_lcsc={
+        "C10": {"stock": 0},
+        "C14": {"stock": 99},
+        "C15": {"stock": 109 if mode == "none" else 110, "min_buy": 110},
+        "C20": {"stock": 100, "min_buy": 101},
+    })
+    monkeypatch.setenv("KICRAFT_BOM_STOCK_FLOOR", "0" if mode in ("verified", "none") else "100")
+    monkeypatch.setenv("KICRAFT_BOM_RETAIL_STOCK_FLOOR", "100")
+    _install(monkeypatch, _FakeCatalog(by_mpn={
+        "OLD-CAP": [original], "10UF 1206": candidates,
+    }), retail)
+    return "10 µF (50 V; X7R), +-10%, OLD-CAP"
+
+
+@pytest.mark.parametrize("mode", ["verified", "none", "off", "unverified"])
+def test_chip_alternates_require_matching_ratings_and_verified_stock(tmp_path, monkeypatch, mode):
+    part = _part(ref="C1", mpn="OLD-CAP", symbol="Device:C",
+                 footprint="Capacitor_SMD:C_1206_3216Metric")
+    part.value = _install_dry_1206_alternates(monkeypatch, mode)
+    alternates = {}
+    bad, _ = _resolve_bom_mpn_sourcing(_bom(part), tmp_path, alternate_ids=alternates)
+    failure, = bad
+    assert "no orderable variant of 'OLD-CAP'" in failure
+    assert part.mpn == "OLD-CAP" and part.lcsc is None and part.sourcing_note is None
+    if mode == "verified":
+        assert alternates == {"C1": ["C15"]}
+        assert "C15 (ALT-CAP C99" in failure.partition("in-stock alternates")[2]
+    else:
+        assert not alternates
+        assert "in-stock alternates" not in failure
 
 
 def test_real_mpn_is_auto_pinned_into_sourcing_note(tmp_path, monkeypatch):
@@ -706,14 +759,14 @@ def test_mpn_walk_exhausted_suggests_orderable_keyword_alternative(tmp_path, mon
         _FakeCatalog(
             by_mpn={
                 "KEYSTONE 3034": [
-                    {"lcsc": "CDEAD", "model": "KEYSTONE 3034", "stock": 900_000}
+                    {"lcsc": "C901", "model": "KEYSTONE 3034", "stock": 900_000}
                 ],
                 keyword: [
-                    {"lcsc": "CGOOD", "model": "BS-08-B2AA005", "stock": 3_000}
+                    {"lcsc": "C902", "model": "BS-08-B2AA005", "stock": 3_000}
                 ],
             }
         ),
-        _FakeRetail(by_lcsc={"CDEAD": {"stock": 0, "min_buy": 1}}),
+        _FakeRetail(by_lcsc={"C901": {"stock": 0, "min_buy": 1}}),
     )
     holder = _part(
         ref="BT1",
@@ -727,7 +780,7 @@ def test_mpn_walk_exhausted_suggests_orderable_keyword_alternative(tmp_path, mon
 
     assert len(bad) == 1
     assert "in-stock alternates" in bad[0]
-    assert "CGOOD" in bad[0]
+    assert "C902" in bad[0]
 
 
 def test_kw_walk_picks_next_candidate_when_basic_is_retail_dry(tmp_path, monkeypatch):

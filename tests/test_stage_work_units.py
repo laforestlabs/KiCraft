@@ -1465,36 +1465,28 @@ def test_bom_unit_returns_bounded_structured_identity_defect(tmp_path, monkeypat
 
 
 def test_bom_unit_routes_sourcing_failure_and_pins_to_owning_group(tmp_path, monkeypatch):
-    from kicraft.design import cli_app
+    from test_bom_mpn_sourcing_gate import _install_dry_1206_alternates
 
-    monkeypatch.setattr(cli_app, "_unresolved_footprints", lambda bom, project_root: [])
-    monkeypatch.setattr(cli_app, "_unresolved_symbols", lambda bom, project_root: [])
-    monkeypatch.setattr(
-        cli_app,
-        "_symbol_footprint_pin_mismatches",
-        lambda bom, project_root: [],
-    )
     unit = StageWorkUnit("bom-s000", "bom", "A")
-    group = _group("sourceable_ic", "A")
-    lookup = cli_app.PartManifestLookup(tmp_path)
-
-    def reject_sourcing(bom, project_root, *, manifest_lookup):
-        assert manifest_lookup is lookup
-        return ["R1: MPN DRY is not orderable; in-stock alternates: C123, C456"], []
-
-    monkeypatch.setattr(cli_app, "_resolve_bom_mpn_sourcing", reject_sourcing)
+    group = {
+        **_group("input_cap", "A", prefix="C"),
+        "value": _install_dry_1206_alternates(monkeypatch, "verified"),
+        "mpn": "OLD-CAP",
+        "symbol": "Device:C",
+        "footprint": "Capacitor_SMD:C_1206_3216Metric",
+    }
     with pytest.raises(WorkUnitValidationError) as caught:
         validate_unit_candidate(
             unit,
             {"groups": [group]},
             _state(),
             {"_validation_project_root": str(tmp_path)},
-            manifest_lookup=lookup,
         )
     defect = json.loads(caught.value.defects["unresolved-sourcing"][0])
-    assert defect["group_id"] == "sourceable_ic"
+    assert defect["group_id"] == "input_cap"
     assert defect["field"] == "sourcing"
-    assert defect["candidates"] == ["C123", "C456"]
+    assert defect["rejected_identifier"] == "OLD-CAP"
+    assert defect["candidates"] == ["C15"]
 
 
 

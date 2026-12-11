@@ -1618,21 +1618,18 @@ def _validate_bom_unit_sourcing(
             exclude_none=True,
         )
         part = BomPart.model_validate({"ref": f"{group.reference_prefix}1", **shared})
+        alternate_ids: dict[str, list[str]] = {}
         offenders, _warnings = _resolve_bom_mpn_sourcing(
-            BOM(parts=[part]), project_root, manifest_lookup=manifest_lookup
+            BOM(parts=[part]), project_root, manifest_lookup=manifest_lookup, alternate_ids=alternate_ids,
         )
         for detail in offenders[:8]:
-            alternate_detail = str(detail).partition("in-stock alternates")[2]
-            candidate_ids = list(
-                dict.fromkeys(re.findall(r"\bC\d+\b", alternate_detail, flags=re.IGNORECASE))
-            )
             defects.append(
                 json.dumps(
                     {
                         "group_id": group.id,
                         "field": "sourcing",
                         "rejected_identifier": group.mpn or group.value,
-                        "candidates": candidate_ids,
+                        "candidates": alternate_ids.get(part.ref, []),
                         "detail": str(detail)[:600],
                     },
                     sort_keys=True,

@@ -119,6 +119,12 @@ jobs:
             tests/test_stage_driver_retry.py::test_work_units_make_one_initial_call_each_before_one_full_commit \
             tests/test_kicraft_stage_cli.py::test_stage_prep_wiring_fails_loudly_on_unresolved_symbol \
             tests/test_bom_symbol_validation.py
+      - name: Electrically rated and retail-verified BOM hints
+        run: |
+          python .github/pytest_required.py \
+            tests/test_bom_mpn_sourcing_gate.py \
+            tests/test_jlcparts_catalog.py \
+            tests/test_stage_work_units.py::test_bom_unit_routes_sourcing_failure_and_pins_to_owning_group
 
   wheel:
     name: installed wheel

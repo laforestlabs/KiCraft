@@ -145,6 +145,22 @@ def test_chip_value_matches_requires_clean_numeric_boundaries():
     assert jlcparts.chip_value_matches("", {"description": "whatever"})
 
 
+@pytest.mark.parametrize("description, expected", [
+    ("10 µF 1206 MLCC", True),
+    ("110uF 1206 MLCC", False),
+    ("1206 MLCC", False),
+])
+def test_verified_passive_value_comes_from_description(description, expected):
+    keyword = jlcparts.passive_keyword(
+        "10 µF (50 V; X7R), ±10%", "Capacitor_SMD:C_1206_3216Metric",
+    )
+    assert keyword == "10uF 1206"
+    assert jlcparts.chip_value_matches(
+        keyword.split()[0], {"model": "10uF-example", "description": description},
+        require_evidence=True,
+    ) is expected
+
+
 @pytest.mark.parametrize("wanted,description,expected", [
     ("22R", "100mW 22Ω 75V ±1% 0603 Chip Resistor", True),
     ("22R", "100mW 222Ω 75V ±1% 0603 Chip Resistor", False),
