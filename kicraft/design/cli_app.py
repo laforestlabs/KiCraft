@@ -27,6 +27,7 @@ import json
 import os
 import re
 import shutil
+import sqlite3
 import sys
 import time
 import urllib.parse
@@ -47,6 +48,7 @@ from kicraft.parts_library import jlcparts, lcsc_retail
 from kicraft.parts_library.jlcparts import (
     chip_value_matches,
     is_multi_element_array,
+    passive_keyword,
 )
 from kicraft.parts_library.loader import PartManifestLookup
 
@@ -578,6 +580,13 @@ def _assembled_chip_rc(part) -> bool:
             and _is_single_passive_footprint(fp))
 
 
+_CHIP_VOLTS = re.compile(r"(?<![\w.])(\d+(?:\.\d+)?)\s*V\b", re.IGNORECASE)
+_CHIP_POWER = re.compile(r"(?<![\w.])(\d+(?:\.\d+)?)\s*(m?W)\b", re.IGNORECASE)
+_CHIP_DIELECTRIC = re.compile(r"\b(?:X[57]R|C0G|NP0|Y5V)\b", re.IGNORECASE)
+_CHIP_TOLERANCE = re.compile(r"(?<![\d.])(\d+(?:\.\d+)?)\s*%")
+_CATALOG_TOLERANCE = re.compile(r"(?:±|\+\s*-)\s*(\d+(?:\.\d+)?)\s*%")
+
+
 def _generic_chip_compatible(part, candidate: dict) -> bool:
     """Require the catalog package and any explicit value qualifiers."""
     leaf = (part.footprint or "").split(":", 1)[-1]
@@ -585,29 +594,28 @@ def _generic_chip_compatible(part, candidate: dict) -> bool:
     if not size or str(candidate.get("package") or "").strip() != size.group(1):
         return False
     description = str(candidate.get("description") or "")
-    for token in (part.value or "").split()[1:]:
-        voltage = re.fullmatch(r"(\d+(?:\.\d+)?)V", token, re.IGNORECASE)
-        if voltage:
-            ratings = re.findall(r"(?<![\d.])(\d+(?:\.\d+)?)\s*V\b", description,
-                                 re.IGNORECASE)
-            if not ratings or max(map(float, ratings)) < float(voltage.group(1)):
-                return False
-        elif power := re.fullmatch(r"(\d+(?:\.\d+)?)(m?W)", token, re.IGNORECASE):
-            needed = float(power.group(1)) * (0.001 if power.group(2).lower() == "mw" else 1.0)
-            ratings = re.findall(r"(?<![\d.])(\d+(?:\.\d+)?)\s*(m?W)\b",
-                                 description, re.IGNORECASE)
-            watts = [float(n) * (0.001 if unit.lower() == "mw" else 1.0)
-                     for n, unit in ratings]
-            if not watts or max(watts) < needed:
-                return False
-        elif re.fullmatch(r"X[57]R|C0G|NP0|Y5V", token, re.IGNORECASE):
-            if not re.search(r"(?<![A-Za-z0-9])" + re.escape(token)
-                             + r"(?![A-Za-z0-9])", description, re.IGNORECASE):
-                return False
-        elif re.fullmatch(r"±?\d+(?:\.\d+)?%", token):
-            tolerances = re.findall(r"±\s*(\d+(?:\.\d+)?)\s*%", description)
-            if not tolerances or min(map(float, tolerances)) > float(token.lstrip("±")[:-1]):
-                return False
+    requested = part.value or ""
+    if volts := _CHIP_VOLTS.findall(requested):
+        if max(map(float, _CHIP_VOLTS.findall(description)), default=0) < max(map(float, volts)):
+            return False
+    if power := _CHIP_POWER.findall(requested):
+        def watts(ratings):
+            return max(
+                (float(n) * (0.001 if unit.lower() == "mw" else 1.0) for n, unit in ratings),
+                default=0,
+            )
+
+        if watts(_CHIP_POWER.findall(description)) < watts(power):
+            return False
+    if dielectrics := _CHIP_DIELECTRIC.findall(requested):
+        if not {token.upper() for token in dielectrics}.issubset(
+            token.upper() for token in _CHIP_DIELECTRIC.findall(description)
+        ):
+            return False
+    if tolerances := _CHIP_TOLERANCE.findall(requested):
+        offered = min(map(float, _CATALOG_TOLERANCE.findall(description)), default=float("inf"))
+        if offered > min(map(float, tolerances)):
+            return False
     return True
 
 
@@ -910,6 +918,7 @@ def _resolve_bom_mpn_sourcing(
     bom, project_root: Path, receipt: list[dict] | None = None, *,
     named_parts: Iterable[str] = (), brief: str = "",
     manifest_lookup: PartManifestLookup | None = None,
+    alternate_ids: dict[str, list[str]] | None = None,
 ) -> tuple[list[str], list[str]]:
     """§9.26 — every BOM part must be a real part, and the board must still get made.
 
@@ -1026,55 +1035,61 @@ def _resolve_bom_mpn_sourcing(
             }
         )
 
-    def _alternates_note(part, cid: str, floor: int) -> str:
-        """In-stock alternates for a retail-dry pick, embedded in the gate
-        message so the retry starts from concrete candidates instead of a
-        cold lookup_lcsc_id search (self-eval 2026-07-17 T7: run_20 burned
-        ~4x median LLM cost failing to find an OLED alternative unaided).
-        Searches by the part's value/package keyword, then by the dead pick's
-        own catalog description; each candidate is retail-verified before
-        being suggested. Best-effort: empty string when nothing qualifies."""
+    def _alternates_note(part, cid: str) -> str:
+        """Suggest compatible parts verified independently in both inventories."""
+        if not retail_on:
+            return ""
+        footprint = part.footprint or ""
+        value = part.value or ""
+        single = _is_single_passive_footprint(footprint)
+        kw = passive_keyword(value, footprint) if single else jlcparts.bom_keyword(value, footprint)
+        value_token = kw.split(maxsplit=1)[0] if single and kw else ""
+        seen = {cid.upper()}
+
+        def _usable(c: dict) -> bool:
+            candidate_id = str(c.get("lcsc") or "").upper()
+            if (
+                not re.fullmatch(r"C[1-9]\d*", candidate_id)
+                or candidate_id in seen
+                or (c.get("stock") or 0) < max(1, floor)
+                or is_multi_element_array(c)
+                or (single and not (
+                    chip_value_matches(value_token, c, require_evidence=True)
+                    and _generic_chip_compatible(part, c)
+                ))
+                or _lcsc_identity_conflict(part, c) is not None
+            ):
+                return False
+            seen.add(candidate_id)
+            return True
+
         try:
-            seen = {cid}
-            # Chip passives additionally need a value match -- the substring
-            # search happily returns 510k rows for a '10k' query (the same
-            # trap the tier-4 keyword walk filters below).
-            _single = _is_single_passive_footprint(part.footprint or "")
-            _vtok = (part.value or "").strip().split()[0] if part.value else ""
-
-            def _usable(c) -> bool:
-                return (
-                    str(c.get("lcsc")) not in seen
-                    and (c.get("stock") or 0) >= floor
-                    and _lcsc_identity_conflict(part, c) is None
-                    and not is_multi_element_array(c)
-                    and (not _single or not _vtok or chip_value_matches(_vtok, c))
-                )
-
-            kw = jlcparts.bom_keyword(part.value or "", part.footprint or "")
-            cands = [c for c in jlcparts.search(kw, limit=10) if _usable(c)] if kw else []
-            if not cands:
+            if not kw:
+                return ""
+            rows = jlcparts.search(kw, limit=10, strict=True) if single else jlcparts.search(kw, limit=10)
+            cands = [c for c in rows if _usable(c)]
+            if not cands and not single and cid:
                 hit = jlcparts.lookup(cid) or {}
                 probe = " ".join((hit.get("description") or "").split()[:4])
                 if probe:
                     cands = [c for c in jlcparts.search(probe, limit=10) if _usable(c)]
-            good = []
-            for c in cands[:6]:
-                verdict, _ = _retail_verdict(str(c.get("lcsc")), picky=False)
-                if verdict in ("ok", "off", "unverified"):
-                    good.append(c)
-                if len(good) >= 3:
-                    break
-            if not good:
-                return ""
-            return "; in-stock alternates to consider (verify with lookup_lcsc_id): " + ", ".join(
-                f"{c.get('lcsc')} "
-                f"({(c.get('model') or c.get('description') or '?')[:40]}, "
-                f"stock {c.get('stock')})"
-                for c in good
-            )
-        except Exception:
+        except (OSError, sqlite3.Error):
             return ""
+        good = []
+        for c in cands[:6]:
+            verdict, info = _retail_verdict(c["lcsc"], picky=True)
+            if verdict == "ok" and info["stock"] >= max(1, floor):
+                good.append(c)
+                if len(good) == 3:
+                    break
+        if not good:
+            return ""
+        if alternate_ids is not None:
+            alternate_ids[part.ref] = [c["lcsc"] for c in good]
+        return "; in-stock alternates to consider (verify with lookup_lcsc_id): " + ", ".join(
+            f"{c['lcsc']} ({(c.get('model') or c.get('description') or '?')[:40]}, "
+            f"stock {c['stock']})" for c in good
+        )
 
     manifest_lookup = manifest_lookup or PartManifestLookup(project_root)
     bad: list[str] = []
@@ -1493,7 +1508,7 @@ def _resolve_bom_mpn_sourcing(
                 f"likely not a real orderable part; resolve it with "
                 f"lookup_lcsc_id / add_part_from_lcsc, pick a core default, "
                 f"or drop the MPN and record the substitution in "
-                f"bom.substitutions ({{wanted, got, reason}})" + _alternates_note(part, "", floor)
+                f"bom.substitutions ({{wanted, got, reason}})" + _alternates_note(part, "")
             )
         elif best is None:
             dead_cid = next(
@@ -1507,7 +1522,7 @@ def _resolve_bom_mpn_sourcing(
                 "JLCPCB assembly and the lcsc.com retail storefront) and "
                 "record the swap in bom.substitutions "
                 '({"wanted": "' + str(mpn) + '", "got": "<new pick>", '
-                '"reason": "not orderable"})' + _alternates_note(part, dead_cid, floor)
+                '"reason": "not orderable"})' + _alternates_note(part, dead_cid)
             )
         else:
             if not re.fullmatch(r"C[1-9]\d*", str(best["lcsc"])):
