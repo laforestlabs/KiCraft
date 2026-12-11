@@ -126,8 +126,13 @@ pip install -e .
 pip install -e ".[design]"
 
 # With all optional dependencies
-pip install -e ".[scoring,experiment,design,tuning,server,loadtest,dev]"
+pip install -e ".[scoring,experiment,design,tuning,server,loadtest,eval,dev]"
 ```
+
+For the installed evaluation tools and offline load replay, run
+`pip install ".[design,eval,loadtest]"` from the checkout. Run
+`kicraft-stage-reliability --check` to validate the bundled corpus without
+provider calls. The check does not start a reliability campaign.
 
 ### End-user install (pipx)
 
