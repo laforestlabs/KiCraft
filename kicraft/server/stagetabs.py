@@ -538,18 +538,23 @@ class StagePanel:
         work_units=None,
         reused_work_units=None,
         measurements: dict | None = None,
+        review_outcome: _activity.ElectricalReviewOutcome | None = None,
     ) -> None:
         if measurements is not None:
             self._remember_usage(measurements)
         self._status_slot.clear()
         color = _WARN if retryable or warning else _OK if ok else _FAIL
         with self._status_slot:
-            if ok:
+            if review_outcome == "incomplete":
+                ui.icon("warning").style(f"color:{_WARN};font-size:1.1rem")
+                ui.label("incomplete").classes("text-xs").style(f"color:{_WARN}")
+            elif ok:
                 ui.icon("warning" if warning else "check_circle").style(
                     f"color:{color};font-size:1.1rem"
                 )
                 if warning:
-                    ui.label("committed with findings").classes("text-xs").style(f"color:{_WARN}")
+                    ui.label("findings" if review_outcome else "committed with findings") \
+                        .classes("text-xs").style(f"color:{_WARN}")
                 if self._show_cost and isinstance(cost, (int, float)):
                     label = "Settled cost" if self._usage else "Cost/exposure estimate"
                     ui.label(f"{label} ${cost:.4f}") \
@@ -568,17 +573,16 @@ class StagePanel:
             else:
                 ui.icon("cancel").style(f"color:{_FAIL};font-size:1.1rem")
                 ui.label("failed").classes("text-xs").style(f"color:{_FAIL}")
-        if ok:
-            self._outcome.set_text(
-                f"{self.label} committed with findings" if warning
-                else f"{self.label} committed")
+        if review_outcome is not None:
+            text = _activity.ELECTRICAL_REVIEW_MESSAGES[review_outcome]
+        elif ok:
+            text = f"{self.label} committed with findings" if warning else f"{self.label} committed"
         elif retryable and failure_kind == "provider_rate_limited":
-            self._outcome.set_text(f"{self.label}: provider busy — retry")
+            text = f"{self.label}: provider busy — retry"
         else:
-            self._outcome.set_text(f"{self.label} failed")
-        self._outcome.style(f"color:{color}")
-        self._settle_live(self._live_text(done=True, ok=ok, cost=cost),
-                          color)
+            text = f"{self.label} failed"
+        self.set_outcome(text, color)
+        self._settle_live(text if review_outcome else self._live_text(done=True, ok=ok, cost=cost), color)
         # A call that never returned is not still running: say so instead of
         # leaving an eternal spinner behind.
         self._close_open_tool_cards()
@@ -1641,6 +1645,7 @@ class StageTabs:
         # second observer does not churn the DOM).
         self._foreign_state: str | None = None
         self._build_queued = False
+        self._review_settled = False
         # True while the open design is genuinely running (so the follow control
         # is only offered when there is something to follow).
         self._something_live = False
@@ -1822,6 +1827,8 @@ class StageTabs:
         if self._current and self._current != key:
             self.panels[self._current].end_runs()
         self._current = key
+        if key == "electrical_review":
+            self._review_settled = False
         self._set_tab_status(key, "active")
         self.panels[key].mark_running(model)
         if self._auto_follow and not self._replaying:
@@ -1834,8 +1841,12 @@ class StageTabs:
         if k == "stage_start":
             self._set_current(e.get("stage"), e.get("model"))
         elif k == "stage_done":
+            stage = e.get("stage") or self._current
+            if stage == "electrical_review":
+                self._finish_review(_activity.electrical_review_outcome(e), e, cost=e.get("cost"))
+                return
             self._finish(
-                e.get("stage") or self._current,
+                stage,
                 bool(e.get("ok")),
                 e.get("cost"),
                 e.get("attempts"),
@@ -1880,7 +1891,7 @@ class StageTabs:
             if sub and sub != self._current:
                 # The previous build sub-phase completed when the next one logs.
                 if self._current in _BUILD_STAGES:
-                    self._finish(self._current, True, None)
+                    self._finish_build_phase(self._current, True)
                 self._set_current(sub)
                 self._build_queued = False
             elif self._build_queued and self._current == "synthesize":
@@ -1893,8 +1904,9 @@ class StageTabs:
             if e.get("review_required"):
                 self._finish("place_route", True, None, warning=True)
             else:
-                cur = self._current if self._current in _BUILD_STAGES else "fab"
-                self._finish(cur, bool(e.get("ok")), None)
+                stage = e.get("stage") or self._current
+                self._finish_build_phase(stage if stage in _BUILD_STAGES else "fab",
+                                         bool(e.get("ok")))
         elif k == "run_finished":
             self._build_queued = False
             self._on_run_finished(e)
@@ -1933,7 +1945,7 @@ class StageTabs:
         if status == "ok":
             panel.end_runs()
             if stage in _BUILD_STAGES:
-                self._finish(stage, True, None)
+                self._finish_build_phase(stage, True)
             return
         if status == "awaiting_input":
             panel.end_runs()
@@ -1945,10 +1957,30 @@ class StageTabs:
             panel.set_interrupted()
             self._set_tab_status(stage, "interrupted")
             return
+        if stage == "electrical_review":
+            self._finish_build_phase(stage, False)
+            return
         self._finish(
             stage, False, None,
             failure_kind=event.get("failure_kind"),
             retryable=bool(event.get("retryable")))
+
+    def _finish_review(
+        self, outcome: _activity.ElectricalReviewOutcome, result: dict, *, cost=None,
+    ) -> None:
+        panel = self.panels["electrical_review"]
+        panel.end_runs()
+        panel.set_status(outcome != "incomplete", cost=cost, warning=outcome != "clean",
+                         measurements=result, review_outcome=outcome)
+        self._set_tab_status("electrical_review", "done" if outcome == "clean" else "warning")
+        self._review_settled = True
+
+    def _finish_build_phase(self, key: str, ok: bool) -> None:
+        if key != "electrical_review":
+            self._finish(key, ok, None)
+        elif not self._review_settled:
+            # A later log marker or build exit cannot qualify the review.
+            self._finish_review("incomplete", {})
 
     def _finish(
         self,
@@ -2060,20 +2092,35 @@ class StageTabs:
         """The currently selected tab key."""
         return self._shown()
 
-    def set_statuses(self, statuses: dict[str, str], stage_status: dict | None = None) -> None:
+    def set_statuses(
+        self, statuses: dict[str, str], stage_status: dict | None = None, *,
+        electrical_review_complete: bool | None = None,
+    ) -> None:
         """Paint each tab's durable status on a reopened (or edited) project:
         the tab color plus the panel's result pill. `statuses` comes from
         session.derive_stage_statuses; `stage_status` is state.json's persisted
-        per-stage outcome block, read for the done pill's cost/attempts. Live
-        streaming events layered on top afterwards win (mark_running and
-        _finish each repaint the same status slot)."""
+        per-stage outcome block, read for the done pill's cost/attempts. A
+        supplied `electrical_review_complete` also accounts for evidence
+        coverage, which the per-stage outcome alone cannot establish. Live
+        streaming events layered on top afterwards can repaint these outcomes."""
         meta = stage_status or {}
         for key, st in statuses.items():
             p = self.panels.get(key)
             if p is None or st not in _STATUS_COLOR:
                 continue
-            self._set_tab_status(key, st)
+            if key == "electrical_review" and st == "pending":
+                self._review_settled = False
             e = meta.get(key) if isinstance(meta.get(key), dict) else {}
+            if key == "electrical_review" and st in ("done", "warning", "failed"):
+                complete = electrical_review_complete
+                if complete is None:
+                    complete = _activity.electrical_review_outcome(e) in ("clean", "findings")
+                outcome = "incomplete" if not complete else (
+                    "findings" if st == "warning" or e.get("semantic_clean") is False else "clean"
+                )
+                self._finish_review(outcome, e, cost=e.get("cost_usd"))
+                continue
+            self._set_tab_status(key, st)
             if st == "done":
                 p.set_status(
                     True,
@@ -2108,12 +2155,15 @@ class StageTabs:
             return
         p.clear()
         self._set_tab_status(key, "pending")
+        if key == "electrical_review":
+            self._review_settled = False
         if self._current == key:
             self._current = None
 
     def reset(self) -> None:
         self._pending_select = None
         self._build_queued = False
+        self._review_settled = False
         self._current = None
         self._auto_follow = True
         self._replaying = False

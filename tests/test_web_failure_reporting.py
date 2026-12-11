@@ -25,6 +25,7 @@ from __future__ import annotations
 from account_fixtures import seed_project
 
 import json
+from types import SimpleNamespace
 
 import pytest
 
@@ -97,6 +98,88 @@ def test_run_finished_keeps_the_recorded_cause_over_a_raw_dump():
                                          "stage": "wiring"})
     assert act["failure"]["message"] == "Wiring failed"
     assert act["failure"]["stage"] == "wiring"
+
+
+@pytest.mark.parametrize("review_ok", [False, True], ids=["incomplete", "legacy-ok"])
+def test_incomplete_electrical_review_does_not_interrupt_the_live_build(review_ok):
+    project = SimpleNamespace(status="running")
+    act = None
+    for event in (
+        {"kind": "run_started", "run_id": "r"},
+        {"kind": "stage_start", "stage": "electrical_review"},
+        {"kind": "build_log", "stage": "electrical_review",
+         "text": "electrical review incomplete: mandatory evidence omitted: PIN FUNCTIONS"},
+        {"kind": "stage_done", "stage": "electrical_review", "ok": review_ok},
+    ):
+        act = activity.reduce_activity(act, event)
+
+    live = {"running": True, "activity": act}
+    pres = web._project_presentation(project, live=live)
+    assert pres["status"] == "running"
+    assert pres["detail"] == "Electrical review incomplete; continuing the build"
+    assert [(i["severity"], i["code"]) for i in pres["issues"]] == [
+        ("warning", "electrical_review_incomplete")]
+    assert act["failure"] is None
+
+    activity.reduce_activity(act, {"kind": "build_done", "stage": "place_route", "ok": False})
+    pres = web._project_presentation(project, live=live)
+    assert pres["status"] == "failed"
+    assert pres["stage"] == "place_route"
+    assert pres["headline"] == "Build stopped during Place/Route"
+
+
+def test_completed_electrical_review_reports_findings_without_stopping_the_build():
+    act = activity.reduce_activity(None, {"kind": "stage_start", "stage": "electrical_review"})
+    activity.reduce_activity(act, {"kind": "stage_done", "stage": "electrical_review",
+                                   "ok": True, "semantic_clean": False, "cost": 0.02})
+    assert act["last_activity"] == "Electrical review found issues; checking a repair"
+    activity.reduce_activity(act, {"kind": "stage_start", "stage": "electrical_review"})
+    activity.reduce_activity(act, {"kind": "stage_done", "stage": "electrical_review",
+                                   "ok": True, "provider_ok": True, "schema_ok": True,
+                                   "semantic_clean": False})
+    assert act["phase_status"] == "running"
+    assert act["failure"] is None
+    assert act["last_activity"] == "Electrical review complete — findings require review"
+    assert [(i["severity"], i["code"]) for i in act["issues"]] == [
+        ("warning", "electrical_review_findings")]
+
+
+def test_terminal_synthesis_failure_cannot_quote_the_advisory_review():
+    act = activity.reduce_activity(None, {"kind": "stage_start", "stage": "electrical_review"})
+    activity.reduce_activity(act, {"kind": "stage_done", "stage": "electrical_review", "ok": False})
+    activity.reduce_activity(act, {"kind": "run_finished", "stage": "synthesize", "status": "failed",
+                                   "message": "Schematic export refused"})
+    assert act["phase_status"] == "failed"
+    assert act["failure"]["stage"] == "synthesize"
+    assert act["failure"]["message"] == "Schematic export refused"
+
+
+def test_reopen_does_not_attribute_later_failure_to_incomplete_review(tmp_path):
+    review = {"kind": "stage_done", "stage": "electrical_review", "ok": False}
+    events = [
+        {"kind": "run_started", "run_id": "r"},
+        review,
+        {"kind": "run_finished", "stage": "place_route", "status": "failed"},
+    ]
+    transcript = tmp_path / "events.jsonl"
+
+    def write_attempt():
+        transcript.write_text("".join(
+            json.dumps({**event, "run_id": "r", "seq": seq}) + "\n"
+            for seq, event in enumerate(events, 1)
+        ))
+
+    write_attempt()
+    assert web._durable_attempt_outcome(tmp_path) == {"run_id": "r"}
+
+    # Real synthesis failures still supply the stopped-stage cause, even when
+    # the optional review was incomplete in the same attempt.
+    events.insert(2, {"kind": "stage_done", "stage": "synthesize", "ok": False})
+    events[-1]["stage"] = "synthesize"
+    write_attempt()
+    failure = web._durable_attempt_outcome(tmp_path)["failure"]
+    assert failure["stage"] == "synthesize"
+    assert failure["message"] == "Synthesize failed"
 
 
 def test_run_finished_without_a_recorded_cause_lifts_the_dumps_sentences():

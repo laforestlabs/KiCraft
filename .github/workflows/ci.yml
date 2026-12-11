@@ -66,6 +66,13 @@ jobs:
             tests/test_triage_erc_provenance.py \
             tests/test_web_reopen_events.py \
             tests/test_managed_build_output.py
+      - name: Electrical review and manual layout rescue
+        run: |
+          python .github/pytest_required.py \
+            tests/test_layout_ratsnest.py \
+            tests/test_web_failure_reporting.py \
+            tests/test_stagetabs_helpers.py \
+            tests/test_web_layout_editor.py
 
   native:
     name: KiCad 9

@@ -35,6 +35,7 @@ from collections.abc import Iterable, Iterator
 from functools import lru_cache
 from os import SEEK_END
 from pathlib import Path
+from typing import Literal
 
 # --------------------------------------------------------------------------- #
 # Event taxonomy
@@ -378,6 +379,31 @@ _USB_DIAGNOSTIC_CODES = frozenset({
 })
 
 
+ElectricalReviewOutcome = Literal["incomplete", "clean", "findings", "rechecking"]
+ELECTRICAL_REVIEW_MESSAGES = {
+    "incomplete": "Electrical review incomplete",
+    "clean": "Electrical review complete — no findings",
+    "findings": "Electrical review complete — findings require review",
+    "rechecking": "Electrical review found issues; checking a repair",
+}
+
+
+def electrical_review_outcome(result: dict) -> ElectricalReviewOutcome:
+    """Interpret review evidence, not a legacy ``ok`` flag on its own."""
+    if result.get("ok") is not True:
+        return "incomplete"
+    clean = result.get("semantic_clean")
+    if result.get("provider_ok") is True and result.get("schema_ok") is True:
+        if isinstance(clean, bool):
+            return "clean" if clean else "findings"
+    elif (result.get("kind") == "stage_done" and clean is False
+          and "provider_ok" not in result and "schema_ok" not in result):
+        # The first pass reports findings before re-driving the owning stage.
+        # It is not a final verdict for the repaired design's second pass.
+        return "rechecking"
+    return "incomplete"
+
+
 def blank_activity() -> dict:
     """A run's activity before any event has been seen."""
     return {
@@ -449,6 +475,7 @@ def reduce_activity(previous: dict | None, event: dict) -> dict:
     if event.get("run_id") and not act.get("run_id"):
         act["run_id"] = event.get("run_id")
     stage = event.get("stage")
+    prior_stage = act.get("stage")
     if kind == "local_work":
         if key := local_work_key(event):
             active = dict(act.get("local_work") or {})
@@ -471,7 +498,7 @@ def reduce_activity(previous: dict | None, event: dict) -> dict:
                 {key: row for key, row in active.items() if key[0] != (stage or act.get("stage"))}
             )
 
-    if stage and stage != act.get("stage"):
+    if stage and stage != prior_stage:
         act.update(stage=stage, planned_units=set(), completed_units=set())
 
     if kind == "run_finished":
@@ -509,13 +536,22 @@ def reduce_activity(previous: dict | None, event: dict) -> dict:
             # line can be a driver's raw stdout dump, which is not a cause. Only
             # text that may be shown to a person is carried into the fact.
             prior = act.get("failure") or {}
-            message = (human_failure_text(event.get("message"))
-                       if failure_kind == "draft_evidence_unavailable" else
-                       human_failure_text(prior.get("message"))
-                       or human_failure_text(act.get("last_activity")))
+            if failure_kind == "draft_evidence_unavailable":
+                message = human_failure_text(event.get("message"))
+            else:
+                message = human_failure_text(prior.get("message"))
+                if not message:
+                    # An optional review's last activity is not a stopped-run cause.
+                    message = human_failure_text(
+                        event.get("message") if prior_stage == "electrical_review"
+                        else act.get("last_activity"))
+            failed_stage = event.get("stage") or act.get("stage") or prior.get("stage")
+            if failed_stage == "electrical_review" and prior.get("stage") != failed_stage:
+                failed_stage = prior.get("stage")
+                act["stage"] = failed_stage
             act["failure"] = _failure_fact(
                 kind=failure_kind or prior.get("kind"),
-                stage=event.get("stage") or act.get("stage") or prior.get("stage"),
+                stage=failed_stage,
                 retryable=(prior.get("retryable") if event.get("retryable") is None
                            else event.get("retryable")),
                 retry_action=(prior.get("retry_action")
@@ -560,12 +596,27 @@ def reduce_activity(previous: dict | None, event: dict) -> dict:
         act["issues"] = [i for i in act["issues"] if i.get("stage") != stage]
         if (act.get("failure") or {}).get("stage") == stage:
             act["failure"] = None
+        review = electrical_review_outcome(event) if stage == "electrical_review" else None
+        if review == "incomplete":
+            message = ELECTRICAL_REVIEW_MESSAGES[review]
+            act["last_activity"] = f"{message}; continuing the build"
+            _add_issue(act, {"severity": "warning", "stage": stage,
+                             "code": "electrical_review_incomplete",
+                             "message": message, "evidence": []})
+            return act
         diagnostic = event.get("diagnostic")
         raw_severity = str(diagnostic.get("severity") or "").lower() if isinstance(diagnostic, dict) else ""
         severity = ("error" if not ok or raw_severity in ("fab_gate", "error", "blocker")
                     else "info" if raw_severity in ("info", "note") else "warning")
         findings = diagnostic_issues(stage, diagnostic, severity=severity)
-        if ok:
+        if review is not None:
+            message = ELECTRICAL_REVIEW_MESSAGES[review]
+            act["last_activity"] = message
+            if review != "clean" and not findings:
+                findings = [{"severity": "warning", "stage": stage,
+                             "code": "electrical_review_findings",
+                             "message": message, "evidence": []}]
+        elif ok:
             act["last_activity"] = f"{stage_label(stage) or 'Stage'} finished"
             if event.get("warning") and not findings:
                 findings = [{"severity": "warning", "stage": stage,
@@ -695,6 +746,8 @@ def reduce_activity(previous: dict | None, event: dict) -> dict:
                 return act
             message = "Board build failed"
             stage = act.get("stage")
+            if stage == "electrical_review":
+                stage = act["stage"] = None
             if stage:
                 message = f"Build stopped during {stage_label(stage)}"
             act["phase_status"] = "failed"

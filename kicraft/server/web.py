@@ -60,6 +60,7 @@ from .layout_panel import (
     user_may_edit_layout,
 )
 from ..layout_editor import manual_layout_status
+from ..layout_editor.leaves import discover_missing_leaves
 from .rules_panel import PlacementRulesPanel
 from .mailer import send_reset_email, send_verification_email
 from ..parts_library import Tier
@@ -2259,9 +2260,11 @@ def _derived_statuses(ws: Path | None, sj: dict, project_status: str | None,
                                         pcb_ready=False, zip_ok=zip_ok)
     if typed_synth_failure:
         derived.update(synthesize="failed", place_route="pending", fab="pending")
-    if (_electrical_review_state(state) != "complete"
-            and (derived.get("electrical_review") in ("done", "warning", "failed")
-                 or all(derived.get(stage) in ("done", "warning") for stage in DESIGN_STAGES))):
+    if _electrical_review_state(state) == "complete":
+        if state["stage_status"]["electrical_review"]["semantic_clean"] is False:
+            derived["electrical_review"] = "warning"
+    elif (derived.get("electrical_review") in ("done", "warning", "failed")
+          or all(derived.get(stage) in ("done", "warning") for stage in DESIGN_STAGES)):
         derived["electrical_review"] = "warning"
     return derived
 
@@ -2789,7 +2792,8 @@ def _durable_attempt_outcome(root: Path | None) -> dict:
             elif event.get("outcome") == "applied":
                 cause_text = None
                 typed_failure = None
-        elif kind == "stage_done" and event.get("ok") is False:
+        elif (kind == "stage_done" and event.get("ok") is False
+              and event.get("stage") != "electrical_review"):
             stage_statement = f"{_activity.stage_label(event.get('stage')) or 'Stage'} failed"
         elif kind == "build_log":
             text = _gate_cause(event.get("text"))
@@ -8294,7 +8298,9 @@ def index(prompt: str = "", project: str = ""):
                 tabs.set_statuses(
                     _derived_statuses(live_ws, live_sj, p.status,
                                       bool(state.get("zip"))),
-                    live_sj.get("stage_status"))
+                    live_sj.get("stage_status"),
+                    electrical_review_complete=_electrical_review_state(live_sj) == "complete",
+                )
                 _render_earlier_attempts(_activity.group_attempts(
                     state.get("_earlier_events") or []))
                 continue_btn.set_visibility(False)
@@ -8374,8 +8380,11 @@ def index(prompt: str = "", project: str = ""):
                 state["pcb_ready"] = (project_dir / f"{project_dir.name}.kicad_pcb").is_file()
             # Stage icons reflect the persisted progress, not just live events:
             # without this every reopened project showed all-pending tabs.
-            tabs.set_statuses(_derived_statuses(read_root, sj, p.status, zip_ok),
-                              sj.get("stage_status"))
+            tabs.set_statuses(
+                _derived_statuses(read_root, sj, p.status, zip_ok),
+                sj.get("stage_status"),
+                electrical_review_complete=_electrical_review_state(sj) == "complete",
+            )
             # The current attempt's activity (folded from its own events) drives the
             # summary; the durable stage state still shows what a continuation
             # completed earlier.
@@ -8623,8 +8632,12 @@ def index(prompt: str = "", project: str = ""):
             _ensure_workspace(state)  # defensive: editor-open should have made it
             if not state.get("ws") or not state.get("project_dir"):
                 return
-            ml = (Path(state["project_dir"]) / ".experiments" / "manual"
-                  / "manual_layout.json")
+            project_dir = Path(state["project_dir"])
+            if discover_missing_leaves(project_dir):
+                ui.notify("Every circuit block needs a routed board before routing.",
+                          color="warning")
+                return
+            ml = project_dir / ".experiments" / "manual" / "manual_layout.json"
             if not ml.is_file():
                 ui.notify("Save the layout first.", color="warning")
                 return
@@ -9349,8 +9362,11 @@ def index(prompt: str = "", project: str = ""):
                         "awaiting_input"):
                     sj_now = (_read_state_json(Path(state["ws"]))
                               if state.get("ws") else {})
-                    tabs.set_statuses(pres.get("derived") or {},
-                                      sj_now.get("stage_status"))
+                    tabs.set_statuses(
+                        pres.get("derived") or {},
+                        sj_now.get("stage_status"),
+                        electrical_review_complete=_electrical_review_state(sj_now) == "complete",
+                    )
                 tabs.end_replay(
                     _select_stage(pres, pres.get("derived") or {}) if pres else None)
             else:
@@ -9545,12 +9561,8 @@ def index(prompt: str = "", project: str = ""):
                             view["pcb_mtime"] = mt
                             view["pcb_view"].refresh()
 
-                # Rescue path: the parent place/route failed (live this
-                # session, ok=False, or a reopened failed project,
-                # state["failed"]) but the individual circuit blocks
-                # routed; offer the manual layout editor so the user can
-                # finish the board by hand instead of abandoning the
-                # design.
+                # Partial leaf results are inspectable. The editor independently
+                # gates Save and Route on the current schematic hierarchy.
                 if (not view.get("rescue_offered")
                         and not view.get("layout_editor")
                         and not state["running"]
@@ -9563,9 +9575,9 @@ def index(prompt: str = "", project: str = ""):
                         with ui.card().classes("w-full p-3").style(
                                 "border:1px solid #b45309;background:#451a03"):
                             ui.label(
-                                "Automatic board layout failed, but the "
-                                "circuit blocks themselves routed. You can "
-                                "place them on the board yourself."
+                                "Automatic board layout did not finish. You can inspect the "
+                                "available circuit blocks in the layout editor. Saving and "
+                                "routing require every block to have a routed board."
                             ).classes("text-sm").style("color:#fcd34d")
                             _layout_editor_entry_row(
                                 "Rescue: lay out the board manually")

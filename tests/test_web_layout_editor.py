@@ -23,6 +23,7 @@ import pytest
 
 from account_fixtures import seed_project
 
+from kicraft.autoplacer.brain.subcircuit_artifacts import derive_leaf_key
 from kicraft.build_outcome import REVIEW_REQUIRED_RC
 from kicraft.server.accounts import AccountStore
 from kicraft.server.config import LEGAL_VERSION
@@ -38,6 +39,11 @@ pytestmark = pytest.mark.anyio
 EMAIL, PASSWORD = "dev@example.com", "hunter2hunter2"
 WEB = "kicraft.server.web"
 STATE_FIXTURE = Path(__file__).parent / "fixtures" / "bmp280_reader_state.json"
+PROJECT_STEM = "USB_BMP280_READER"  # == STATE_FIXTURE's project_stem
+SHEET_IDS = {
+    "POWER": "426b418a-2f17-4fd4-91ef-fa1594246010",
+    "CONTROLLER": "a35a3025-8ad9-4438-ad6b-584c30726800",
+}
 
 
 @pytest.fixture
@@ -113,8 +119,18 @@ async def harness(tmp_path):
             web._LIVE_RUNS.clear()
 
 
+def _layout_project_dir(store, user_id: int, pid: int) -> Path:
+    return store.projects_dir / str(user_id) / str(pid) / "generated" / PROJECT_STEM
+
+
+def _leaf_dir(project_dir: Path, name: str) -> Path:
+    key = derive_leaf_key(name, f"{name}.kicad_sch", f"/{SHEET_IDS[name]}")
+    return project_dir / ".experiments" / "subcircuits" / key
+
+
 def _persisted_project_with_board(
-    store, user_id: int, *, status: str = "ok", with_pcb: bool = True
+    store, user_id: int, *, status: str = "ok", with_pcb: bool = True,
+    missing_leaf: str | None = None, with_saved_layout: bool = False,
 ) -> int:
     """A finished project whose generated tree carries leaf artifacts
     (dummy files; the editor's leaf discovery falls back to metadata
@@ -123,26 +139,56 @@ def _persisted_project_with_board(
     The stem must match the state fixture's project_stem and the dir
     must hold a .kicad_sch: that's how _discover_generated_dir finds
     the project (and how open_project derives pcb_ready)."""
-    stem = "USB_BMP280_READER"  # == STATE_FIXTURE's project_stem
-    pid = seed_project(store, user_id, f"{stem} brief")
+    pid = seed_project(store, user_id, f"{PROJECT_STEM} brief")
     base = store.projects_dir / str(user_id) / str(pid)
     (base / ".kicraft").mkdir(parents=True)
     (base / "brief.txt").write_text("brief", encoding="utf-8")
     shutil.copy2(STATE_FIXTURE, base / ".kicraft" / "state.json")
 
-    pd = base / "generated" / stem
-    leaf = pd / ".experiments" / "subcircuits" / "leaf__abc123"
-    (leaf / "renders").mkdir(parents=True)
-    (pd / f"{stem}.kicad_sch").write_text("(kicad_sch)", encoding="utf-8")
-    (leaf / "metadata.json").write_text(json.dumps({
-        "instance_path": "/power",
-        "sheet_name": "POWER",
-        "local_board_outline": {"width_mm": 20.0, "height_mm": 12.0},
-    }), encoding="utf-8")
-    (leaf / "leaf_routed.kicad_pcb").write_text("(kicad_pcb)", encoding="utf-8")
+    pd = _layout_project_dir(store, user_id, pid)
+    pd.mkdir(parents=True)
+    sheets = []
+    for name, uuid in SHEET_IDS.items():
+        sheet_file = f"{name}.kicad_sch"
+        sheets.append(
+            f'(sheet (uuid "{uuid}") (property "Sheetname" "{name}") '
+            f'(property "Sheetfile" "{sheet_file}"))'
+        )
+        (pd / sheet_file).write_text("(kicad_sch)", encoding="utf-8")
+        problem = missing_leaf if name == "CONTROLLER" else None
+        if problem == "missing_dir":
+            continue
+        leaf = _leaf_dir(pd, name)
+        leaf.mkdir(parents=True)
+        if problem != "board_only":
+            metadata = [] if problem == "malformed_metadata" else {
+                "instance_path": f"/{uuid}",
+                "sheet_name": name,
+                "local_board_outline": {"width_mm": 20.0, "height_mm": 12.0},
+            }
+            (leaf / "metadata.json").write_text(json.dumps(metadata), encoding="utf-8")
+        if problem != "metadata_only":
+            (leaf / "leaf_routed.kicad_pcb").write_text(
+                "" if problem == "empty_board" else "(kicad_pcb)", encoding="utf-8"
+            )
+    (pd / f"{PROJECT_STEM}.kicad_sch").write_text(
+        "(kicad_sch " + " ".join(sheets) + ")", encoding="utf-8"
+    )
+    if with_saved_layout:
+        manual = pd / ".experiments" / "manual"
+        manual.mkdir(parents=True)
+        (manual / "manual_layout.json").write_text(json.dumps({
+            "schema_version": "manual_layout.v1",
+            "board_outline": {"min": {"x": 0, "y": 0}, "max": {"x": 60, "y": 30}},
+            "placements": [
+                {"instance_path": f"/{uuid}", "origin": {"x": 5 + i * 25, "y": 5},
+                 "rotation": 0}
+                for i, uuid in enumerate(SHEET_IDS.values())
+            ],
+        }), encoding="utf-8")
     if with_pcb:
-        (pd / f"{stem}.kicad_pcb").write_text("(kicad_pcb)", encoding="utf-8")
-    store.finish_project(pid, status, stem=stem, dir_path=str(base))
+        (pd / f"{PROJECT_STEM}.kicad_pcb").write_text("(kicad_pcb)", encoding="utf-8")
+    store.finish_project(pid, status, stem=PROJECT_STEM, dir_path=str(base))
     return pid
 
 
@@ -176,33 +222,79 @@ async def test_pro_user_opens_layout_editor(harness):
     await u.should_see("Edit board layout", retries=30)
 
 
-async def test_missing_leaf_banner_disables_save(harness):
-    """A leaf dir with metadata but no routed board must surface the
-    honesty banner and disable Save -- the composer refuses partial
-    layouts, so letting the user save would die in a raw
-    missing-placements error at stamp time."""
-    u, web, store, acct = harness
-    store.set_tier(EMAIL, "pro")
-    pid = _persisted_project_with_board(store, acct.id)
-    base = store.projects_dir / str(acct.id) / str(pid)
-    broken = (base / "generated" / "USB_BMP280_READER" / ".experiments"
-              / "subcircuits" / "leaf__broken")
-    broken.mkdir(parents=True)
-    (broken / "metadata.json").write_text(json.dumps({
-        "instance_path": "/broken",
-        "sheet_name": "BROKEN SHEET",
-        "local_board_outline": {"width_mm": 15.0, "height_mm": 10.0},
-    }), encoding="utf-8")
+@pytest.mark.parametrize("missing_leaf", [
+    "missing_dir", "metadata_only", "board_only", "malformed_metadata", "empty_board",
+])
+async def test_partial_rescue_cannot_save_or_route_a_previously_saved_layout(harness, missing_leaf):
+    from nicegui import ui
+
+    u, _, store, acct = harness
+    store.set_tier(EMAIL, "max")
+    _persisted_project_with_board(
+        store, acct.id, status="failed", with_pcb=False, missing_leaf=missing_leaf,
+        with_saved_layout=True,
+    )
 
     await _login(u)
-    await u.should_see("Edit board layout")
+    u.find("Rescue: lay out the board manually", kind=ui.button).click()
+    await u.should_see("Missing or incomplete circuit blocks: CONTROLLER", retries=30)
+    await u.should_see("Saving and routing are disabled")
+    await u.should_see("View options")  # The remaining POWER leaf is still drawable.
+    assert not u.find("Save & stamp preview", kind=ui.button).elements.pop().enabled
+    assert not u.find("Route this layout", kind=ui.button).elements.pop().enabled
 
+
+@pytest.mark.parametrize(("action", "lose_during_canvas_read"), [
+    pytest.param("Save & stamp preview", False, id="stale-save"),
+    pytest.param("Route this layout", False, id="stale-route"),
+    pytest.param("Save & stamp preview", True, id="during-save"),
+])
+async def test_manual_layout_callbacks_refuse_a_leaf_lost_after_opening(
+    harness, monkeypatch, action, lose_during_canvas_read,
+):
     from nicegui import ui
-    u.find("Edit board layout", kind=ui.button).click()
-    await u.should_see("Manual layout")
-    await u.should_see("BROKEN SHEET", retries=30)
-    save = u.find("Save & stamp preview", kind=ui.button).elements.pop()
-    assert not save.enabled
+
+    u, _, store, acct = harness
+    store.set_tier(EMAIL, "max")
+    pid = _persisted_project_with_board(
+        store, acct.id, status="failed", with_pcb=False, with_saved_layout=True,
+    )
+    pd = _layout_project_dir(store, acct.id, pid)
+    manual = pd / ".experiments" / "manual"
+    layout = manual / "manual_layout.json"
+    original_layout = layout.read_bytes()
+
+    await _login(u)
+    u.find("Rescue: lay out the board manually", kind=ui.button).click()
+    await u.should_see(action, retries=30)
+    assert u.find(action, kind=ui.button).elements.pop().enabled
+    routed = _leaf_dir(pd, "CONTROLLER") / "leaf_routed.kicad_pcb"
+    if lose_during_canvas_read:
+        run_javascript = ui.run_javascript
+
+        async def canvas_reply():
+            routed.unlink()
+            return original_layout.decode("utf-8")
+
+        def reply_to_canvas_state(script, *args, **kwargs):
+            if ".getState()" in script:
+                return canvas_reply()
+            return run_javascript(script, *args, **kwargs)
+
+        monkeypatch.setattr(ui, "run_javascript", reply_to_canvas_state)
+    else:
+        routed.unlink()
+    u.find(action, kind=ui.button).click()
+    await u.should_see("Missing or incomplete circuit blocks: CONTROLLER", retries=30)
+
+    assert not u.find("Save & stamp preview", kind=ui.button).elements.pop().enabled
+    assert not u.find("Route this layout", kind=ui.button).elements.pop().enabled
+    assert layout.read_bytes() == original_layout
+    events = [
+        json.loads(line)["event"]
+        for line in (manual / "usage.jsonl").read_text(encoding="utf-8").splitlines()
+    ]
+    assert "route_enqueued" not in events
 
 
 async def test_failed_route_attempt_shows_diagnosis_card(harness):
@@ -271,7 +363,7 @@ async def test_failed_project_offers_rescue(harness):
     u, web, store, acct = harness
     store.set_tier(EMAIL, "max")
     _persisted_project_with_board(
-        store, acct.id, status="failed", with_pcb=False
+        store, acct.id, status="failed", with_pcb=False, with_saved_layout=True,
     )
 
     await _login(u)
@@ -282,6 +374,8 @@ async def test_failed_project_offers_rescue(harness):
     u.find("Rescue: lay out the board manually", kind=ui.button).click()
     await u.should_see("Manual layout")
     await u.should_see("Save & stamp preview")
+    assert u.find("Save & stamp preview", kind=ui.button).elements.pop().enabled
+    assert u.find("Route this layout", kind=ui.button).elements.pop().enabled
 
 
 async def test_pro_user_opens_placement_rules_panel(harness):

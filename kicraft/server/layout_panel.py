@@ -35,10 +35,8 @@ from kicraft.layout_editor import (
     run_manual_compose,
     save_manual_layout_json,
 )
-from kicraft.layout_editor.leaves import discover_missing_leaves
 from kicraft.layout_editor.canvas import DEFAULT_ASSET_MOUNT
-from kicraft.layout_editor.leaves import LeafUrlFor
-from kicraft.layout_editor.ratsnest import build_ratsnest
+from kicraft.layout_editor.leaves import LeafUrlFor, discover_missing_leaves
 from kicraft.layout_editor.nicegui_panels import (
     compose_result_panel,
     mounting_hole_panel,
@@ -46,6 +44,7 @@ from kicraft.layout_editor.nicegui_panels import (
     selected_block_controls,
     view_options_panel,
 )
+from kicraft.layout_editor.ratsnest import build_ratsnest
 from kicraft.server.kicanvas import KiCanvasSource, KiCanvasView
 
 # At most this many concurrent stamp subprocesses across every session
@@ -143,7 +142,6 @@ class LayoutEditorPanel:
         self.on_route = on_route
         self.canvas_id = "web-layout-canvas"
         self._body = None
-        self._missing_leaves: list[str] = []
         self._preview_view: KiCanvasView | None = None
         self._preview_slot = None
         self._status = None
@@ -154,7 +152,21 @@ class LayoutEditorPanel:
     def saved_layout_path(self) -> Path:
         return self.experiments_dir / "manual" / "manual_layout.json"
 
-    def _on_route_clicked(self) -> None:
+    async def _ensure_complete_leaves(self) -> bool:
+        missing = await run.io_bound(discover_missing_leaves, self.project_dir)
+        if not missing:
+            return True
+        for button in (self._save_btn, self._route_btn):
+            if button is not None:
+                button.disable()
+        message = "Missing or incomplete circuit blocks: " + ", ".join(missing)
+        self._set_status(message)
+        ui.notify(message + ". Saving and routing are disabled.", color="warning")
+        return False
+
+    async def _on_route_clicked(self) -> None:
+        if not await self._ensure_complete_leaves():
+            return
         if not self.saved_layout_path().is_file():
             ui.notify("Save the layout first.", color="warning")
             return
@@ -226,7 +238,7 @@ class LayoutEditorPanel:
             )
             ratsnest = await run.io_bound(build_ratsnest, leaves)
             missing = await run.io_bound(
-                discover_missing_leaves, self.experiments_dir
+                discover_missing_leaves, self.project_dir
             )
             last_route = await run.io_bound(
                 load_last_route_result, self.experiments_dir
@@ -253,27 +265,19 @@ class LayoutEditorPanel:
 
     def _render_body(self, leaves, initial, ratsnest=None, missing=None,
                      last_route=None, parent_components=None) -> None:
+        if missing:
+            with ui.card().classes("w-full p-2 mb-1").style(
+                    "border:1px solid #b45309;background:#451a03"):
+                ui.label(
+                    "Missing or incomplete circuit blocks: " + ", ".join(missing)
+                    + ". Saving and routing are disabled. Re-run the build "
+                    "so every block has a routed board."
+                ).classes("text-xs").style("color:#fcd34d")
         if not leaves:
             ui.label(
                 "No solved leaves found for this project; run a build first."
             ).classes("text-sm text-amber-300")
             return
-
-        # Honesty gate: the manual composer refuses a layout that does
-        # not place EVERY expected leaf, so when some blocks have no
-        # routed artifact, say which and block Save -- nothing the user
-        # does on the canvas can fix a missing block.
-        self._missing_leaves = list(missing or [])
-        if self._missing_leaves:
-            with ui.card().classes("w-full p-2 mb-1").style(
-                    "border:1px solid #b45309;background:#451a03"):
-                ui.label(
-                    f"{len(leaves)} of {len(leaves) + len(self._missing_leaves)} "
-                    "circuit blocks are available. Missing (their routing "
-                    "failed): " + ", ".join(sorted(self._missing_leaves))
-                    + ". Saving is disabled -- re-run the build (or fix the "
-                    "design) so every block has a routed board."
-                ).classes("text-xs").style("color:#fcd34d")
 
         # Round trip from a failed manual-route job: say WHY it failed and
         # (below, once the canvas has mounted) mark the failure locations,
@@ -337,18 +341,18 @@ class LayoutEditorPanel:
                 "Save & stamp preview", icon="save", color="primary",
                 on_click=self._on_save,
             )
-            if self._missing_leaves:
+            if missing:
                 self._save_btn.disable()
                 self._save_btn.tooltip(
-                    "Some circuit blocks have no routed board; the "
-                    "composer cannot stamp a partial layout."
+                    "The composer cannot stamp a layout with missing or "
+                    "incomplete circuit blocks."
                 )
             if self.on_route is not None:
                 self._route_btn = ui.button(
                     "Route this layout", icon="bolt", color="secondary",
                     on_click=self._on_route_clicked,
                 )
-                if self._missing_leaves or not self.saved_layout_path().is_file():
+                if missing or not self.saved_layout_path().is_file():
                     self._route_btn.disable()
                 self._route_btn.tooltip(
                     "Routes the saved layout with KiCad Routing Tools through the "
@@ -397,9 +401,7 @@ class LayoutEditorPanel:
             ui.notify("A build is running for this project; wait for it "
                       "to finish before editing the layout.", color="warning")
             return
-        if self._missing_leaves:
-            ui.notify("Some circuit blocks have no routed board; saving "
-                      "is disabled.", color="warning")
+        if not await self._ensure_complete_leaves():
             return
 
         self._save_btn.props("loading")
@@ -422,6 +424,10 @@ class LayoutEditorPanel:
                 self.experiments_dir,
                 url_for=_project_render_url_for(self.project_dir, self.token),
             )
+            # The canvas round trip and preview discovery can take time.
+            if not await self._ensure_complete_leaves():
+                self._save_btn.props(remove="loading")
+                return
             ml_path = save_manual_layout_json(
                 self.experiments_dir, payload, leaves
             )
