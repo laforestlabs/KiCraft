@@ -125,6 +125,17 @@ jobs:
             tests/test_bom_mpn_sourcing_gate.py \
             tests/test_jlcparts_catalog.py \
             tests/test_stage_work_units.py::test_bom_unit_routes_sourcing_failure_and_pins_to_owning_group
+      - name: CH340C interface intent, graph and silk
+        run: |
+          python .github/pytest_required.py \
+            tests/test_architecture_intent.py::test_ch340c_usb_bridge_satisfies_external_usb_obligation \
+            tests/test_architecture_intent.py::test_rp2040_serial_bridge_preserves_one_usb_socket_and_independent_recovery \
+            tests/test_design_recipes.py::test_ch340c_supply_modes_follow_physical_v3_topology \
+            tests/test_design_recipes.py::test_usb_bridge_contract_uses_reviewed_connector_esd_and_bridge \
+            tests/test_design_recipes.py::test_usb_uart_recipes_expose_header_and_refuse_unbound_modem_contacts \
+            tests/test_design_recipes.py::test_native_usb_pair_preserves_distinct_polarity_contracts \
+            tests/test_stage_semantics.py::test_usb_controlled_led_strip_does_not_retype_the_led_obligation \
+            tests/test_silk_plan_lint.py::test_ch340c_bridge_labels_are_qualified_by_independent_paths
 
   wheel:
     name: installed wheel

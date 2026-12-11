@@ -205,35 +205,33 @@ def complete_intent_classification(brief: str, candidate: dict) -> dict:
         completed["obligations"] = obligations
 
     # A driver for a named off-board load owns the interface, not the load's LEDs.
-    # Only retype an explicitly described strip class when the brief describes a
-    # driver/interface for that strip and identifies a reviewed interface protocol.
-    from kicraft.design.recipes.registry import registered_recipes
-
-    protocols = {
-        protocol
-        for registered in registered_recipes()
-        for protocol in registered.definition.external_interface_protocols
-        if re.search(rf"\b{re.escape(protocol)}\b", brief, re.I)
-    }
+    # Only the strip's protocol can retype its obligation; a host interface such
+    # as USB describes how the board is controlled, not how it drives the strip.
     external_strip = bool(
         re.search(r"\b(?:driver|interface|controller)\s+(?:board\s+)?for\b[^.;]*\b(?:strip|string)\b", brief, re.I)
         and not re.search(r"\b(?:on[ -]?board|board[ -]?mounted)\b[^.;]*\b(?:leds?|strip|string)\b", brief, re.I)
     )
-    if external_strip and len(protocols) == 1:
-        protocol = next(iter(protocols))
-        completed["obligations"] = [
-            {
-                "kind": "external_interface",
-                "original_obligation_id": row["original_obligation_id"],
-                "protocol": protocol,
-            }
-            if isinstance(row, dict)
-            and row.get("kind") == "physical"
-            and re.search(r"\b(?:strip|string)\b", str(row.get("component_class") or "").replace("-", " "), re.I)
-            and row.get("original_obligation_id")
-            else row
-            for row in completed.get("obligations") or []
+    if external_strip:
+        from kicraft.design.recipes.wave_d_display import WS2812_EXTERNAL_STRIP
+
+        strip_protocols = [
+            protocol for protocol in WS2812_EXTERNAL_STRIP.external_interface_protocols
+            if re.search(rf"\b{re.escape(protocol)}\b", brief, re.I)
         ]
+        if len(strip_protocols) == 1:
+            completed["obligations"] = [
+                {
+                    "kind": "external_interface",
+                    "original_obligation_id": row["original_obligation_id"],
+                    "protocol": strip_protocols[0],
+                }
+                if isinstance(row, dict)
+                and row.get("kind") == "physical"
+                and re.search(r"\b(?:strip|string)\b", str(row.get("component_class") or "").replace("-", " "), re.I)
+                and row.get("original_obligation_id")
+                else row
+                for row in completed.get("obligations") or []
+            ]
     obligations = list(completed.get("obligations") or [])
     jumper_rows = [
         row for row in obligations

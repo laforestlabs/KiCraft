@@ -4328,6 +4328,28 @@ def test_external_load_intent_is_not_an_onboard_led_and_preserves_source_id():
     assert onboard["obligations"][0]["kind"] == "physical"
 
 
+def test_usb_controlled_led_strip_does_not_retype_the_led_obligation():
+    from kicraft.design.stage_semantics import complete_intent_classification
+
+    load = {
+        "kind": "physical",
+        "original_obligation_id": "load",
+        "component_class": "addressable-led-strip",
+    }
+    candidate = {"obligations": [load]}
+    unspecified = complete_intent_classification(
+        "A USB-controlled driver board for an LED strip.", candidate,
+    )
+    assert unspecified["obligations"] == [load]
+
+    specified = complete_intent_classification(
+        "A USB-controlled driver board for a WS2812 addressable LED strip.", candidate,
+    )
+    assert specified["obligations"] == [{
+        "kind": "external_interface", "original_obligation_id": "load", "protocol": "ws2812",
+    }]
+
+
 def test_physical_enable_jumper_retains_physical_and_control_demands():
     from kicraft.design.stage_semantics import complete_intent_classification
 

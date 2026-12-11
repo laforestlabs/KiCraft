@@ -16,6 +16,8 @@ from kicraft.design.recipe_versions import RP2040_RECIPE_IDS
 from kicraft.design.recipes.registry import expand_recipe, get_recipe
 from kicraft.design.recipes.wave_a_mcus import STM32G030F6P6_MINIMAL, STM32G030K6T6_MINIMAL
 from kicraft.design.recipes.wave_b_power import TPS54331_3V3_SHUNT_CONTROLS
+from kicraft.design.recipes.wave_c_interfaces import CH340C_USB_UART
+from kicraft.design.usb_identity import DATA_PORTS, DEVICE_RECIPE, native_usb_pins
 
 from .bench_power import BenchPowerEvidence, reviewed_bench_power
 
@@ -143,12 +145,15 @@ def reviewed_interface_facts(state, project_root=None) -> list[dict]:
     expansions = {}
     no_connects = {(pin.ref, str(pin.pin)) for pin in bom.no_connect_pins}
 
-    def verified(owner, selection, part, definition):
+    def verified(owner, selection, part, definition, *, pins=None):
         key = (selection.recipe, selection.instance)
         if key not in expansions:
-            expansions[key] = expand_recipe(selection)
+            try:
+                expansions[key] = expand_recipe(selection)
+            except ValueError:
+                expansions[key] = None
         canonical = expansions[key]
-        if part.ref not in owner.refs:
+        if canonical is None or part.ref not in owner.refs:
             return False
         owned = {(p.ref, str(p.pin)): p for p in owner.pins}
         for expected_part in canonical.parts:
@@ -157,7 +162,10 @@ def reviewed_interface_facts(state, project_root=None) -> list[dict]:
                 for field in ("symbol", "footprint", "value", "mpn")
             ):
                 continue
-            expected = [p for p in canonical.ownership.pins if p.ref == expected_part.ref]
+            expected = [p for p in canonical.ownership.pins if p.ref == expected_part.ref
+                        and (pins is None or str(p.pin) in pins)]
+            if pins is not None and {str(p.pin) for p in expected} != pins:
+                continue
             if expected and all(
                 (record := owned.get(identity := (part.ref, str(pin.pin)))) is not None
                 and (record.owner, record.owner_id, record.net) == (pin.owner, pin.owner_id, pin.net)
@@ -168,15 +176,19 @@ def reviewed_interface_facts(state, project_root=None) -> list[dict]:
                 return True
         return False
 
-    def verified_roles(owner, selection, definition, roles):
+    def role_parts(owner, selection, role):
+        return [parts[r] for r in owner.refs if r in parts
+                and parts[r].recipe_role == role
+                and parts[r].recipe_id == selection.recipe
+                and parts[r].recipe_instance == selection.instance]
+
+    def verified_roles(owner, selection, definition, roles, *, pins=None):
         for role in roles:
-            matches = [parts[r] for r in owner.refs if r in parts
-                       and parts[r].recipe_role == role
-                       and parts[r].recipe_id == selection.recipe
-                       and parts[r].recipe_instance == selection.instance]
-            if len(matches) != 1 or not verified(owner, selection, matches[0], definition):
+            matches = role_parts(owner, selection, role)
+            if len(matches) != 1 or not verified(owner, selection, matches[0], definition, pins=pins):
                 return False
         return True
+
     def audio_estimate_proven(owner, selection, definition):
         roles = ("amplifier", "speaker_header", "pwm_series", "pwm_shunt",
                  "pwm_filter", "input_coupling", "reference_coupling",
@@ -216,6 +228,56 @@ def reviewed_interface_facts(state, project_root=None) -> list[dict]:
         return False
 
 
+    def verified_usb_5v_sink(owner, selection, connector, definition):
+        ground = selection.port_bindings.get("gnd")
+        if (not ground or arch.rail_voltages.get(ground, 0) != 0
+                or arch.rail_voltages.get(selection.port_bindings.get("vbus")) != 5.0):
+            return False
+        rd_parts = role_parts(owner, selection, "cc_pulldown")
+        cc = {net for pin in ("A5", "B5") for net in actual.get((connector.ref, pin), ())}
+        if len(cc) != 2 or len(rd_parts) != 2:
+            return False
+        termination = {
+            net for rd in rd_parts
+            if verified(owner, selection, rd, definition) and actual.get((rd.ref, "2")) == {ground}
+            for net in actual.get((rd.ref, "1"), ())
+        }
+        return termination == cc
+
+    def verified_usb_data(selection):
+        from .autoplacer import usb_routing_contracts
+
+        # A silk fact is local to one interface. Use the schematic contract
+        # compiler on its selections, but keep the whole BOM so shared nets
+        # and unrelated contacts on this pair are still rejected.
+        members = [selection]
+        requirements = []
+        if selection.recipe == DEVICE_RECIPE:
+            data_nets = {selection.port_bindings[k] for k in DATA_PORTS if k in selection.port_bindings}
+            phys = native_usb_pins()
+            members.extend(s for s in arch.recipe_selections if s.recipe in phys
+                           and data_nets.intersection(s.port_bindings.get(k) for k in DATA_PORTS))
+            requirement_ids = {req_id for s in members for req_id in s.requirement_ids}
+            requirements = [r for r in arch.requirements if r.id in requirement_ids
+                            or data_nets.intersection(r.ports.values())]
+            if arch.requirements and not requirements:
+                return False
+        scoped = arch.model_copy(update={"recipe_selections": members, "requirements": requirements})
+        try:
+            return bool(usb_routing_contracts(scoped, bom))
+        except ValueError:
+            return False
+
+
+    def verified_ch340c_supply(owner, selection, definition):
+        supply = selection.parameters.get("supply_voltage", definition.parameter_defaults["supply_voltage"])
+        return (
+            arch.rail_voltages.get(selection.port_bindings.get("vdd")) == supply
+            and verified_roles(owner, selection, definition, ("decoupling", "v3_cap"))
+            and verified_roles(owner, selection, definition, ("bridge",), pins={"1", "4", "16"})
+        )
+
+
     def pin_map(owner, ref, names):
         owned = {str(p.pin): p.net for p in owner.pins if p.ref == ref and p.net is not None}
         return [{"pin": pin, "text": text, "net": owned[pin]}
@@ -239,9 +301,10 @@ def reviewed_interface_facts(state, project_root=None) -> list[dict]:
             definition = get_recipe(selection.recipe)
         except ValueError:
             continue
-        if not verified(owner, selection, part, definition):
-            continue
         recipe, role = key[0], part.recipe_role
+        uart_header = recipe == CH340C_USB_UART.recipe and role == "program_header"
+        if not verified(owner, selection, part, definition, pins={"1", "3", "4"} if uart_header else None):
+            continue
         kind = None
         lines, names, notes, extra = [], [], [], {}
         if recipe == "ch224k-pd-trigger@2" and role == "connector":
@@ -253,28 +316,38 @@ def reviewed_interface_facts(state, project_root=None) -> list[dict]:
             kind, lines = "pd_power", [f"USB PD {voltage:g}V IN"]
             extra["voltage_v"] = voltage
         elif recipe == "usb-c-5v-sink@1" and role == "connector":
-            returns = selection.port_bindings.get("gnd")
-            cc = {net for pin in ("A5", "B5") for net in actual.get((part.ref, pin), ())}
-            termination = {
-                net for ref in owner.refs if (rd := parts.get(ref)) is not None
-                and rd.recipe_role == "cc_pulldown" and rd.recipe_id == recipe
-                and rd.recipe_instance == selection.instance
-                and verified(owner, selection, rd, definition)
-                and actual.get((ref, "2")) == {returns}
-                for net in actual.get((ref, "1"), ())
-            }
-            rail = selection.port_bindings.get("vbus")
-            if len(cc) != 2 or termination != cc or arch.rail_voltages.get(rail) != 5.0:
+            if not verified_usb_5v_sink(owner, selection, part, definition):
                 continue
             kind, lines = "usb_power", ["USB 5V IN"]
             extra["voltage_v"] = 5.0
-        elif recipe == "usb-c-usb2-device@1" and role == "connector":
-            from .autoplacer import usb_routing_contracts
-            try:
-                contracts = usb_routing_contracts(arch, bom)
-            except ValueError:
+        elif recipe == CH340C_USB_UART.recipe and role == "connector":
+            if (not verified_usb_5v_sink(owner, selection, part, definition)
+                    or not verified_roles(owner, selection, definition, ("esd",))
+                    or not verified_ch340c_supply(owner, selection, definition)
+                    or not verified_usb_data(selection)):
                 continue
-            if not any(contract.id.startswith(f"{selection.instance}:") for contract in contracts):
+            kind, lines = "usb_serial", ["USB SERIAL"]
+        elif uart_header:
+            bindings = selection.port_bindings
+            tx, rx = bindings.get("tx"), bindings.get("rx")
+            if (not tx or not rx or tx == rx
+                    or any(net in (tx, rx) for port, net in bindings.items() if port not in {"tx", "rx"})
+                    or not verified_ch340c_supply(owner, selection, definition)
+                    or not verified_roles(owner, selection, definition, ("bridge",), pins={"2", "3"})):
+                continue
+            kind, lines = "uart", ["UART"]
+            names = [("1", "GND"), ("3", "TXD"), ("4", "RXD")]
+            if verified(owner, selection, part, definition, pins={"2"}):
+                names.insert(1, ("2", "VDD"))
+            for port, header_pin, bridge_pin, text in (
+                ("dtr_n", "5", "13", "DTR#"), ("rts_n", "6", "14", "RTS#"),
+            ):
+                if (port in bindings and verified(owner, selection, part, definition, pins={header_pin})
+                        and verified_roles(owner, selection, definition, ("bridge",), pins={bridge_pin})):
+                    names.append((header_pin, text))
+            notes = ["TXD and RXD are named from the USB-to-serial bridge's perspective."]
+        elif recipe == DEVICE_RECIPE and role == "connector":
+            if not verified_usb_data(selection):
                 continue
             vbus = selection.port_bindings.get("vbus")
             power_ports = {o.port_bindings.get(port) for o in bom.recipe_ownership
