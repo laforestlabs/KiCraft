@@ -45,6 +45,7 @@ def catalog(tmp_path, monkeypatch) -> Path:
     db = tmp_path / "cache.sqlite3"
     con = sqlite3.connect(db)
     con.execute(_SCHEMA)
+    con.execute("CREATE INDEX idx_jlc_mfr ON jlc_components(mfr COLLATE NOCASE)")
     con.executemany("INSERT INTO jlc_components (lcsc, mfr, package, manufacturer, library_type, stock, price, description) VALUES (?,?,?,?,?,?,?,?)", _ROWS)
     con.executemany(
         "UPDATE jlc_components SET attributes=?, datasheet=? WHERE lcsc=?",
@@ -80,6 +81,39 @@ def test_search_exact_mpn_and_candidate_shape(catalog):
 def test_search_substring_orders_in_stock_first(catalog):
     rows = jlcparts.search("VL53L1")
     assert [r["lcsc"] for r in rows] == ["C190004", "C2924337"]  # stock desc
+
+
+@pytest.mark.parametrize(("query", "ordered_ids", "mpn_probes"), [
+    ("RC0805FR-07100KL", ["C25744"], []),
+    ("ZERO47", ["C9401", "C9400"], ["%ZERO47%"]),
+    ("SCOPEZ", ["C9402"], ["%SCOPEZ%", "%SCOPE%"]),
+    ("QNOHIT", [], ["%QNOHIT%", "%QNOHI%", "%QNOH%"]),
+    ("QE3X", ["C9319", "C9318", "C9317"], ["%QE3X%"]),
+])
+def test_only_known_full_term_miss_skips_a_widening_probe(catalog, monkeypatch, query,
+                                                        ordered_ids, mpn_probes):
+    with sqlite3.connect(catalog) as con:
+        con.executemany(
+            "INSERT INTO jlc_components "
+            "(lcsc, mfr, package, manufacturer, library_type, stock, price, description) "
+            "VALUES (?, ?, '0603', 'maker', ?, ?, '', 'fixture')",
+            [(i, f"QE3X-{i}", "base" if i == 9319 else "expand", min(i, 9318))
+             for i in range(9000, 9320)]
+            + [(9400, "ZERO47", "base", 0), (9401, "XXZERO47-ALT", "expand", 50),
+               (9402, "SCOPE55", "base", 40)],
+        )
+    trace = []
+    connect = jlcparts._connect
+
+    def tracing_connect():
+        reader = connect()
+        reader.set_trace_callback(trace.append)
+        return reader
+
+    monkeypatch.setattr(jlcparts, "_connect", tracing_connect)
+    assert [row["lcsc"] for row in jlcparts.search(query, limit=3)] == ordered_ids
+    assert [sql.split("WHERE mfr LIKE '", 1)[1].split("'", 1)[0]
+            for sql in trace if "WHERE mfr LIKE '" in sql] == mpn_probes
 
 
 def test_search_terms_fallback_over_description(catalog):
