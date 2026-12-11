@@ -28,7 +28,7 @@ jobs:
         with:
           python-version: "3.12"
       # The deploy-runtime fixture builds a wheel with --no-build-isolation.
-      - run: python -m pip install ".[dev,design,server,tuning,loadtest]" anyio ruff==0.17.7 "setuptools>=68" wheel
+      - run: python -m pip install -e ".[dev,design,server,tuning,loadtest]" anyio ruff==0.17.7 "setuptools>=68" wheel
       - name: Fatal Python diagnostics
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
@@ -66,7 +66,7 @@ jobs:
             kicad kicad-symbols kicad-footprints python3-venv
           /usr/bin/python3 -m venv --system-site-packages "$RUNNER_TEMP/kicad"
           echo "$RUNNER_TEMP/kicad/bin" >> "$GITHUB_PATH"
-      - run: python -m pip install ".[dev,design,server,loadtest]"
+      - run: python -m pip install -e ".[dev,design,server,loadtest]"
       # Stock KiCad here is not the pinned strict router.
       - name: Require native prerequisites
         run: |
@@ -119,8 +119,10 @@ jobs:
           import sys
           from pathlib import Path
           from kicraft.parts_library import Tier, find_part, loader
+          from kicraft.server import web
 
           assert Path(loader.__file__).resolve().is_relative_to(Path(sys.prefix))
+          assert Path(web.__file__).resolve().is_relative_to(Path(sys.prefix))
           part = find_part("ss14", None)
           assert part is not None and part.tier is Tier.VENDORED
           PY
@@ -151,7 +153,7 @@ jobs:
           if [[ "$base" =~ ^0+$ ]]; then base=HEAD^; fi
           "$RUNNER_TEMP/gitleaks" git --no-banner --redact=100 \
             --log-opts="--first-parent -m $base..HEAD" .
-      - run: python -m pip install ".[dev,design,server,tuning,loadtest]"
+      - run: python -m pip install -e ".[dev,design,server,tuning,loadtest]"
       - run: python .github/pytest_required.py tests/security
 
   advisory:

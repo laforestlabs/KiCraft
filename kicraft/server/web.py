@@ -150,7 +150,9 @@ app.add_static_files(_LAYOUT_ASSET_MOUNT, str(_LAYOUT_STATIC_DIR))
 # Prebuilt sample projects (preview renders + raw KiCad files) for the public
 # landing showcase and the logged-in explorer. Public on purpose: these are
 # curated, finished demos, so serving them costs nothing and needs no auth.
-app.add_static_files("/samples", str(SAMPLES_DIR))
+# Source deployments include the demos; the installed client wheel does not.
+if SAMPLES_DIR.is_dir():
+    app.add_static_files("/samples", str(SAMPLES_DIR))
 
 # Global visual theme: palette + fonts + depth, injected once into every page's
 # head (shared). The single source of truth for the app's look lives in
