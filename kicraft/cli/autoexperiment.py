@@ -2259,6 +2259,36 @@ def _write_live_status(
     os.replace(tmp_status_txt, status_txt_path)
 
 
+def _write_leaf_failure_status(
+    project_dir: Path,
+    status_json_path: Path,
+    reason: str,
+    *,
+    start_ts: float,
+    planned_leaf_paths: set[str],
+) -> None:
+    """Settle the current leaf-phase status without exposing a previous parent."""
+    status = _load_json(status_json_path)
+    hierarchy = status["hierarchy"]
+    leaf_total, leaf_accepted = _leaf_progress_counts(
+        planned_leaf_paths, _accepted_leaf_artifacts(project_dir),
+    )
+    _write_live_status(
+        status_json_path, project_dir / ".experiments" / "run_status.txt",
+        phase="failed", rounds_total=status["total_rounds"], round_num=status["round"],
+        best_score=status["best_score"], kept_count=status["kept_count"], latest_score=None,
+        latest_marker=reason, start_ts=start_ts, current_stage="solve_leafs",
+        leaf_total=leaf_total, leaf_accepted=leaf_accepted, parent_routed=False,
+        leaf_worker_count=hierarchy["leaf_worker_count"], current_node=status["current_node"],
+        current_parent=status["current_parent"], composition_status="leaf_failed",
+        current_action=f"{leaf_accepted} of {leaf_total} circuit blocks accepted",
+        preview_paths={
+            key: value for key, value in _discover_live_preview_paths(project_dir).items()
+            if key.startswith("leaf_")
+        },
+    )
+
+
 def _copy_if_exists(src: Path, dst: Path) -> None:
     if src.exists():
         dst.parent.mkdir(parents=True, exist_ok=True)
@@ -2970,13 +3000,18 @@ def main(argv: list[str] | None = None, *, history=None) -> int:
 
     leaf_phase_timed_out = False
     while True:
+        elapsed_s = time.monotonic() - start_ts
         decision = scheduler.plan_next(
-            elapsed_s=time.monotonic() - start_ts,
+            elapsed_s=elapsed_s,
             stop_requested=_check_stop_request(work_dir),
         )
         if isinstance(decision, Finalize):
             if decision.announce:
                 print(decision.reason)
+            leaf_phase_timed_out = (
+                decision.announce and last_round is None and not args.parents_only
+                and scheduler.max_wall_s > 0 and elapsed_s >= scheduler.max_wall_s
+            )
             break
         plan = decision
         round_num = plan.round_num
@@ -3344,6 +3379,10 @@ def main(argv: list[str] | None = None, *, history=None) -> int:
                 if solve_verdict is not None:
                     print(solve_verdict.reason)
                     if solve_verdict.rc_hint is not None:
+                        _write_leaf_failure_status(
+                            project_dir, status_json_path, solve_verdict.reason, start_ts=start_ts,
+                            planned_leaf_paths=planned_leaf_paths,
+                        )
                         return solve_verdict.rc_hint
                     break
 
@@ -3710,7 +3749,7 @@ def main(argv: list[str] | None = None, *, history=None) -> int:
         # a failed round would pin its number onto someone else's
         # board and the pin layer / score gallery present garbage as
         # if it were this round's output.
-        if not args.leaves_only:
+        if not (args.leaves_only or leaf_phase_timed_out):
             parent_artifact_dir = _discover_latest_parent_artifact_dir(project_dir)
             if parent_artifact_dir is not None:
                 round_prefix = f"round_{round_num:04d}"
@@ -3802,7 +3841,7 @@ def main(argv: list[str] | None = None, *, history=None) -> int:
                 item.get("trace_count", 0) for item in accepted_leafs
             ),
             accepted_via_count=sum(item.get("via_count", 0) for item in accepted_leafs),
-            latest_stage="done",
+            latest_stage="solve_leafs" if leaf_phase_timed_out else "done",
             details=(
                 f"tier={tier}; "
                 f"leafs {leaf_accepted}/{leaf_total} accepted; "
@@ -3914,6 +3953,9 @@ def main(argv: list[str] | None = None, *, history=None) -> int:
         )
         _write_frame_metadata(frames_dir, round_result)
 
+        if leaf_phase_timed_out:
+            break
+
         _write_live_status(
             status_json_path,
             status_txt_path,
@@ -3955,9 +3997,6 @@ def main(argv: list[str] | None = None, *, history=None) -> int:
             f"[{'KEPT' if round_result.kept else 'discard'}]"
         )
 
-        if leaf_phase_timed_out:
-            break
-
         scheduler.observe_duration(
             max(0.0, time.monotonic() - _round_mono_start)
         )
@@ -3969,14 +4008,13 @@ def main(argv: list[str] | None = None, *, history=None) -> int:
             print("[leaf-convergence] all required leaves accepted; stopping leaf cohorts")
             break
 
-    leaf_phase_failed = args.leaves_only and leaf_phase_timed_out
-    phase = "failed" if leaf_phase_failed else "done"
-    terminal_marker = "leaf phase wall budget expired" if leaf_phase_failed else "run complete"
+    phase = "failed" if leaf_phase_timed_out else "done"
+    terminal_marker = "leaf phase wall budget expired" if leaf_phase_timed_out else "run complete"
     if _check_stop_request(work_dir):
         _safe_unlink(work_dir / "stop.now")
     # A failed round can leave a fresh but rejected router output at the
     # canonical path. Only the selected successful round may be promoted.
-    if not args.leaves_only:
+    if not (args.leaves_only or leaf_phase_timed_out):
         if routed_candidates:
             winner, tradeoffs = _routed_pareto_choice(routed_candidates)
             best_round = winner["round"]
@@ -4011,10 +4049,9 @@ def main(argv: list[str] | None = None, *, history=None) -> int:
         else:
             best_round = None
             _safe_unlink(best_dir / "parent_custody.json")
-    parent_selected = False if args.leaves_only else _pin_best_parent(
-        project_dir, best_dir, best_round, run_id
+    parent_selected = not (args.leaves_only or leaf_phase_timed_out) and _pin_best_parent(
+        project_dir, best_dir, best_round, run_id,
     )
-
 
     final_payload = {
         "pipeline": "hierarchical_subcircuits",
@@ -4033,48 +4070,36 @@ def main(argv: list[str] | None = None, *, history=None) -> int:
     _write_json(work_dir / "hierarchical_summary.json", final_payload)
     _archive_run(work_dir, run_id, final_payload)
 
-    final_parent_copper_accounting = _extract_parent_copper_accounting(project_dir)
-
-    # Report the kept round when there is one, else the last round actually run:
-    # a routing wall leaves kept_count at 0, and reporting 0/0 there hides the
-    # accepted leaves and the composed parent (the 2026-10-01 handoff's error).
-    _reported = best_round or last_round
-    _write_live_status(
-        status_json_path,
-        status_txt_path,
-        phase=phase,
-        rounds_total=args.rounds,
-        round_num=_reported.round_num if _reported else 0,
-        best_score=max(scheduler.best_score, 0.0),
-        kept_count=scheduler.kept_count,
-        latest_score=max(scheduler.best_score, 0.0) if best_round else None,
-        latest_marker=terminal_marker,
-        start_ts=start_ts,
-        current_stage="complete",
-        leaf_total=_reported.leaf_total if _reported else 0,
-        leaf_accepted=_reported.leaf_accepted if _reported else 0,
-        parent_routed=parent_selected,
-        leaf_worker_count=effective_workers,
-        leaf_workers_active=0,
-        leaf_workers_queued=0,
-        leaf_workers_completed=_reported.leaf_accepted if _reported else 0,
-        current_node=args.parent,
-        current_parent=args.parent,
-        current_leaf=", ".join(_reported.accepted_leaf_names[:3])
-        if _reported
-        else None,
-        top_level_status=(
-            "ready" if parent_selected else "not_ready"
-        ),
-        composition_status=(
-            "complete"
-            if _reported and _reported.parent_composed
-            else ("parent_failed" if _reported else "complete")
-        ),
-        copper_accounting=final_parent_copper_accounting,
-        current_action=terminal_marker,
-        preview_paths=_discover_live_preview_paths(project_dir),
-    )
+    if not leaf_phase_timed_out:
+        # A routing wall can leave kept_count at 0 without hiding the accepted
+        # leaves or composed parent from the last round that actually ran.
+        reported = best_round or last_round
+        _write_live_status(
+            status_json_path,
+            status_txt_path,
+            phase=phase,
+            rounds_total=args.rounds,
+            round_num=reported.round_num if reported else 0,
+            best_score=max(scheduler.best_score, 0.0),
+            kept_count=scheduler.kept_count,
+            latest_score=max(scheduler.best_score, 0.0) if best_round else None,
+            latest_marker=terminal_marker,
+            start_ts=start_ts,
+            current_stage="complete",
+            leaf_total=reported.leaf_total if reported else 0,
+            leaf_accepted=reported.leaf_accepted if reported else 0,
+            parent_routed=parent_selected,
+            leaf_worker_count=effective_workers,
+            current_node=args.parent,
+            current_parent=args.parent,
+            current_leaf=", ".join(reported.accepted_leaf_names[:3]) if reported else None,
+            composition_status=(
+                "complete" if not reported or reported.parent_composed else "parent_failed"
+            ),
+            copper_accounting=_extract_parent_copper_accounting(project_dir),
+            current_action=terminal_marker,
+            preview_paths=_discover_live_preview_paths(project_dir),
+        )
 
     if args.output:
         output_path = Path(args.output)
@@ -4098,10 +4123,15 @@ def main(argv: list[str] | None = None, *, history=None) -> int:
                 f"    refreshed {_refreshed} replicated sibling leaf(s) from "
                 f"their pinned representatives"
             )
-        if leaf_phase_failed:
-            print(f"error: {terminal_marker}; refusing parent composition", file=sys.stderr)
-            return _RC_LEAF_FAILURE
-    elif not parent_selected:
+
+    if leaf_phase_timed_out:
+        _write_leaf_failure_status(
+            project_dir, status_json_path, terminal_marker, start_ts=start_ts,
+            planned_leaf_paths=planned_leaf_paths,
+        )
+        print(f"error: {terminal_marker}; refusing parent composition", file=sys.stderr)
+        return _RC_LEAF_FAILURE
+    if not args.leaves_only and not parent_selected:
         print("error: no selected routed parent could be pinned", file=sys.stderr)
         return 6
 

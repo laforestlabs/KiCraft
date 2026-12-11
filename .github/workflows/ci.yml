@@ -73,6 +73,13 @@ jobs:
             tests/test_web_failure_reporting.py \
             tests/test_stagetabs_helpers.py \
             tests/test_web_layout_editor.py
+      - name: Terminal leaf progress and combined search deadline
+        run: |
+          python .github/pytest_required.py \
+            tests/test_autoexperiment_leaf_recovery.py \
+            tests/test_replay_command.py::test_run_layout_search_uses_only_remaining_combined_budget \
+            tests/test_replay_command.py::test_run_layout_does_not_start_parent_after_combined_deadline \
+            tests/test_web_render_progress.py
 
   native:
     name: KiCad 9

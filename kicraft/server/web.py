@@ -791,18 +791,24 @@ def _read_run_status(project_dir: Path) -> dict:
         return {}
 
 
-def _latest_render(renders: Path, kind: str) -> Path | None:
-    """Newest `<kind>.png` or `round_*_<kind>.png` in a leaf's renders dir.
-
-    The layout engine writes a stable `<kind>.png` plus a per-round
-    `round_NNNN_<kind>.png`; the newest by mtime is the current preview."""
-    cands = list(renders.glob(f"round_*_{kind}.png"))
-    direct = renders / f"{kind}.png"
-    if direct.is_file():
-        cands.append(direct)
-    if not cands:
+def _artifact_mtime_ns(path: Path) -> int | None:
+    try:
+        info = path.stat()
+    except OSError:
         return None
-    return max(cands, key=lambda p: p.stat().st_mtime)
+    return info.st_mtime_ns if stat.S_ISREG(info.st_mode) else None
+
+
+def _latest_render(renders: Path, kind: str) -> tuple[Path, int] | None:
+    """Newest stable or per-round render, with its cache version."""
+    direct = renders / f"{kind}.png"
+    version = _artifact_mtime_ns(direct)
+    latest = (direct, version) if version is not None else None
+    for path in renders.glob(f"round_*_{kind}.png"):
+        version = _artifact_mtime_ns(path)
+        if version is not None and (latest is None or version > latest[1]):
+            latest = (path, version)
+    return latest
 
 
 def _leaf_meta(leaf_dir: Path) -> tuple[str | None, int | None, int | None]:
@@ -834,17 +840,17 @@ def _leaf_layout_progress(project_dir: Path, token: str) -> list[dict]:
         renders = leaf_dir / "renders"
         if not renders.is_dir():
             continue
-        placement = _latest_render(renders, "pre_route_front_all")
         routed = _latest_render(renders, "routed_front_all")
-        img = routed or placement
-        if img is None:
+        render = routed or _latest_render(renders, "pre_route_front_all")
+        if render is None:
             continue
+        img, version = render
         sheet_name, traces, vias = _leaf_meta(leaf_dir)
         rel = img.relative_to(project_dir).as_posix()
         out.append({
             "sheet_name": sheet_name or leaf_dir.name.split("__")[0][:8],
             "status": "Routed" if routed else "Placed",
-            "url": f"/project/{token}/render/{rel}?v={int(img.stat().st_mtime)}",
+            "url": f"/project/{token}/render/{rel}?v={version}",
             "traces": traces,
             "vias": vias,
         })
@@ -852,42 +858,54 @@ def _leaf_layout_progress(project_dir: Path, token: str) -> list[dict]:
     return out
 
 
-def _live_board_urls(run_status: dict, project_dir: Path, token: str) -> dict:
-    """KiCanvas source URLs for the current leaf and parent boards on disk.
+def _live_board_urls(
+    run_status: dict, project_dir: Path, token: str,
+) -> tuple[tuple[str, str] | None, tuple[str, str] | None]:
+    """Versioned (URL, name) sources for the live leaf and parent board panes."""
+    h = run_status.get("hierarchy") or {}
+    previews = run_status.get("preview_paths") or h.get("preview_paths") or {}
+    project_root = project_dir.resolve()
 
-    Reads ``preview_paths`` from run_status.json (written by the layout engine)
-    and returns a dict with ``leaf`` and ``parent`` keys, each a (url, filename)
-    tuple or None. Prefers routed over stamped boards.
-    """
-    previews = run_status.get("preview_paths") or {}
-    hier = run_status.get("hierarchy") or {}
-    if not previews:
-        previews = hier.get("preview_paths") or {}
-    result = {"leaf": None, "parent": None}
-
-    def _relative(p: str) -> str | None:
+    def source(board: str | Path) -> tuple[int, tuple[str, str]] | None:
         try:
-            return Path(p).resolve().relative_to(project_dir.resolve()).as_posix()
-        except (ValueError, OSError):
+            path = Path(board).resolve()
+        except OSError:
             return None
+        try:
+            rel = path.relative_to(project_root).as_posix()
+        except ValueError:
+            return None
+        version = _artifact_mtime_ns(path)
+        if version is not None:
+            return version, (f"/project/{token}/board/{rel}?m={version}", path.name)
+        return None
 
-    for key in ("leaf_round_routed_board", "leaf_round_pre_route_board"):
-        p = previews.get(key)
-        if p and Path(p).is_file():
-            rel = _relative(p)
-            if rel:
-                result["leaf"] = (f"/project/{token}/board/{rel}", Path(p).name)
-                break
+    def hinted(*keys: str) -> tuple[int, tuple[str, str]] | None:
+        for key in keys:
+            if (path := previews.get(key)) and (board := source(path)):
+                return board
+        return None
 
-    for key in ("parent_routed_board", "parent_placed_board"):
-        p = previews.get(key)
-        if p and Path(p).is_file():
-            rel = _relative(p)
-            if rel:
-                result["parent"] = (f"/project/{token}/board/{rel}", Path(p).name)
-                break
+    leaf = hinted("leaf_round_routed_board", "leaf_round_pre_route_board")
+    leaf_phase = (h.get("current_stage") in {"leaves", "solve_leafs"}
+                  or run_status.get("phase") == "leaf")
+    if leaf_phase:
+        # Round snapshots are advertised after the solver reports back. Show
+        # canonical outputs during a quiet solve, but not from an older run.
+        started_at = run_status.get("timestamp_epoch_s", 0) - run_status.get("elapsed_s", 0)
+        floor_ns = int(started_at * 1_000_000_000)
+        sub = project_root / ".experiments" / "subcircuits"
+        for path in sub.glob("*/leaf_*.kicad_pcb"):
+            if path.name not in {"leaf_placed.kicad_pcb", "leaf_routed.kicad_pcb"}:
+                continue
+            board = source(path)
+            if board and board[0] >= floor_ns and (leaf is None or board[0] > leaf[0]):
+                leaf = board
 
-    return result
+    parent = None
+    if not (leaf_phase and run_status.get("phase") == "failed"):
+        parent = hinted("parent_routed_board", "parent_placed_board")
+    return leaf[1] if leaf else None, parent[1] if parent else None
 
 
 def _nonpower_symbol_count(sch_path: Path) -> int:
@@ -994,10 +1012,23 @@ def _build_place_route_progress(run_status: dict, leaf_prog: list[dict]) -> dict
     eta = run_status.get("eta_s", 0)
     action = h.get("current_action") or run_status.get("current_action") or ""
 
-    if phase_raw == "done" or stage_raw in {"done", "complete"}:
+    leaf_phase = stage_raw in {"leaves", "solve_leafs"} or phase_raw == "leaf"
+    stopped = phase_raw == "failed"
+    finished = phase_raw == "done" or stage_raw in {"done", "complete"}
+    if stopped:
+        phase = "Routing stopped before parent layout" if leaf_phase else "Routing stopped"
+        bar_color = "#f87171"
+        if leaf_phase:
+            accepted = h.get("leaf_accepted")
+            if accepted is None:
+                accepted = (h.get("leaf_workers") or {}).get("completed")
+            total = h.get("leaf_total")
+            if accepted is not None and total is not None:
+                action = f"{accepted} of {total} circuit blocks accepted"
+    elif finished:
         phase = "Routed candidate ready" if h.get("parent_routed") else "Routing run finished"
         bar_color = "#34d399" if h.get("parent_routed") else "#60a5fa"
-    elif stage_raw in {"leaves", "solve_leafs"} or phase_raw == "leaf":
+    elif leaf_phase:
         phase = "Leaf solves"
         bar_color = "#60a5fa"
         total = h.get("leaf_total") or len(leaf_prog)
@@ -1027,7 +1058,7 @@ def _build_place_route_progress(run_status: dict, leaf_prog: list[dict]) -> dict
         chips.append({
             "label": d.get("sheet_name", "?"),
             "done": d.get("status") == "Routed",
-            "active": d.get("status") == "Placed",
+            "active": not (stopped or finished) and d.get("status") == "Placed",
         })
 
     return {
@@ -1043,46 +1074,74 @@ def _build_place_route_progress(run_status: dict, leaf_prog: list[dict]) -> dict
     }
 
 
-def _render_leaf_gallery(prog: list[dict], run_status: dict) -> None:
-    """Render live KiCanvas views of the current leaf and parent boards, plus
-    completed leaf thumbnails below. Built inside the place_route view_slot;
-    the caller clears the slot before each rebuild."""
-    leaf_src = run_status.get("_live_leaf_source")
-    parent_src = run_status.get("_live_parent_source")
-
+def _render_leaf_gallery(
+    prog: list[dict],
+    leaf_src: tuple[str, str] | None,
+    parent_src: tuple[str, str] | None,
+    *,
+    stopped: bool,
+) -> None:
+    """Render the current boards and leaf thumbnails in the gallery's own slot."""
     if leaf_src or parent_src:
-        # Nearly the full artifact band (see _BUILD_VIEW_STYLE), minus room for
-        # the leaf-thumbnail row + progress bar to stay visible below.
+        # Leave room below the board panes for the thumbnails and progress.
         with ui.row().classes("w-full gap-2").style(
                 "height:calc(100vh - 380px);min-height:380px"):
             with ui.column().classes("flex-1 min-w-0 h-full gap-1"):
-                ui.label("Current leaf").classes("text-xs font-medium").style("color:#60a5fa")
+                ui.label("Last leaf board" if stopped else "Current leaf").classes(
+                    "text-xs font-medium").style("color:#60a5fa")
                 if leaf_src:
                     KiCanvasView([KiCanvasSource(leaf_src[0], leaf_src[1])],
                                  height="", style="flex:1;min-height:0")
                 else:
                     ui.label("(waiting for leaf board…)").classes("text-xs italic") \
                         .style("color:#64748b")
-            with ui.column().classes("flex-1 min-w-0 h-full gap-1"):
-                ui.label("Parent board").classes("text-xs font-medium").style("color:#a78bfa")
-                if parent_src:
-                    KiCanvasView([KiCanvasSource(parent_src[0], parent_src[1])],
-                                 height="", style="flex:1;min-height:0")
-                else:
-                    ui.label("(waiting for parent board…)").classes("text-xs italic") \
-                        .style("color:#64748b")
+            if parent_src or not stopped:
+                with ui.column().classes("flex-1 min-w-0 h-full gap-1"):
+                    ui.label("Parent board").classes("text-xs font-medium").style("color:#a78bfa")
+                    if parent_src:
+                        KiCanvasView([KiCanvasSource(parent_src[0], parent_src[1])],
+                                     height="", style="flex:1;min-height:0")
+                    else:
+                        ui.label("(waiting for parent board…)").classes("text-xs italic") \
+                            .style("color:#64748b")
 
     if prog:
         ui.label("Leaves").classes("text-xs font-medium mt-2").style("color:#94a3b8")
         with ui.row().classes("w-full flex-wrap gap-2"):
             for d in prog:
-                chip = "#34d399" if d.get("status") == "Routed" else "#fbbf24"
+                chip = (
+                    "#34d399" if d.get("status") == "Routed" else "#94a3b8" if stopped else "#fbbf24"
+                )
                 with ui.column().classes("gap-0 items-center").style("width:118px"):
                     ui.image(d.get("url", "")).classes("w-full rounded border border-slate-700") \
                         .style("background:var(--kc-bg)")
                     ui.label(d.get("sheet_name", "?")).classes(
                         "text-xs truncate w-full text-center").style("color:#cbd5e1")
                     ui.label(d.get("status", "?")).classes("text-xs").style(f"color:{chip}")
+
+
+def _refresh_leaf_gallery(
+    project_dir: Path, token: str, run_status: dict, tabs: StageTabs, view: dict,
+) -> list[dict]:
+    prog = _leaf_layout_progress(project_dir, token) if run_status else []
+    leaf_src, parent_src = (
+        _live_board_urls(run_status, project_dir, token) if run_status else (None, None)
+    )
+    stopped = run_status.get("phase") == "failed"
+    sig = (leaf_src, parent_src, stopped, prog)
+    if sig != view.get("leaf_progress_sig"):
+        slot = view.get("leaf_gallery_slot")
+        if slot is not None and not slot.is_deleted:
+            slot.clear()
+        elif leaf_src or parent_src or prog:
+            # Refreshing thumbnails must not discard an already offered rescue.
+            with tabs.view_slot("place_route"):
+                slot = view["leaf_gallery_slot"] = ui.column().classes("w-full")
+        if slot is not None and not slot.is_deleted:
+            with slot:
+                _render_leaf_gallery(prog, leaf_src, parent_src, stopped=stopped)
+        view["leaf_progress_sig"] = sig
+    return prog
 
 
 def _mtime(path: Path) -> float | None:
@@ -7665,7 +7724,7 @@ def index(prompt: str = "", project: str = ""):
         view.clear()
         view.update(rendered=0, build_lines=[], fab_done=False,
                     sch_view=None, pcb_view=None, pcb_overlay_url=None,
-                    pcb_mtime=None, state_mtime=None, run_mtime=None,
+                    pcb_mtime=None, state_mtime=None, run_mtime=None, run_status={},
                     leaf_progress_sig=None, questions_rendered=None,
                     prices_rev_seen=0, prices_loaded_ws=None,
                     account_refreshed=False, viewed_marked=False,
@@ -8132,10 +8191,8 @@ def index(prompt: str = "", project: str = ""):
             if view.get("pcb_view") is not None:
                 view["pcb_view"].refresh()
             elif not view.get("layout_editor"):
-                # Mid-build leaf/parent gallery: forget the run_status mtime so
-                # the next render tick rebuilds it (and the inspector's live
-                # board views) with fresh embeds.
-                view["run_mtime"] = None
+                # Recreate the live embeds when the tab is revealed.
+                view["leaf_progress_sig"] = None
         tabs.on_show("place_route", _reveal_place_route)
 
         def build_question_panel():
@@ -8569,7 +8626,6 @@ def index(prompt: str = "", project: str = ""):
                 tabs.view_slot("place_route").clear()
                 view["pcb_view"] = None
                 view["pcb_mtime"] = None
-                view["run_mtime"] = None
                 view["leaf_progress_sig"] = None
                 view["rescue_offered"] = False
 
@@ -9314,7 +9370,8 @@ def index(prompt: str = "", project: str = ""):
             # observers (which cost file stats and a database query) run at 1 s,
             # and the summary text is only rewritten when a fact actually changed.
             now = time.monotonic()
-            if now - view.get("observed_at", 0.0) >= 1.0:
+            observe_disk = now - view.get("observed_at", 0.0) >= 1.0
+            if observe_disk:
                 view["observed_at"] = now
                 pres = _workspace_presentation()
                 view["presentation"] = pres
@@ -9423,8 +9480,9 @@ def index(prompt: str = "", project: str = ""):
                                 Path(state["project_dir"])
                                 if state.get("project_dir") else None
                             )
+                            rs = view["run_status"] if stg == "place_route" else {}
                             tabs.set_inspector(stg, _inspector_spec(
-                                stg, sj, {}, inspector_dir, view["build_lines"]))
+                                stg, sj, rs, inspector_dir, view["build_lines"]))
                         # Live-price any BOM parts in the background (fills in the
                         # cost column + total once the fetch lands; cached parts
                         # are instant).
@@ -9465,8 +9523,9 @@ def index(prompt: str = "", project: str = ""):
                 tabs.history_slot("place_route").clear()
                 view["project_dir_seen"] = current_dir
                 view.update(sch_view=None, pcb_view=None, pcb_mtime=None,
-                            pcb_overlay_url=None, run_mtime=None,
-                            leaf_progress_sig=None)
+                            pcb_overlay_url=None, run_mtime=None, run_status={},
+                            leaf_progress_sig=None, leaf_gallery_slot=None,
+                            place_route_detail=None)
                 if not view.get("layout_editor"):
                     tabs.view_slot("synthesize").clear()
                     tabs.view_slot("place_route").clear()
@@ -9496,32 +9555,32 @@ def index(prompt: str = "", project: str = ""):
                         )
                 if view.get("history_panel") is not None:
                     view["history_panel"].refresh()
-                rmt = _mtime(project_dir / ".experiments" / "run_status.json")
-                if rmt and rmt != view["run_mtime"]:
-                    view["run_mtime"] = rmt
-                    rs = _read_run_status(project_dir)
-                    if rs and state.get("token"):
-                        # Inject live board URLs + leaf progress so the inspector
-                        # and view_slot renderers can use them without re-reading disk.
-                        urls = _live_board_urls(rs, project_dir, state["token"])
-                        rs["_live_leaf_source"] = urls["leaf"]
-                        rs["_live_parent_source"] = urls["parent"]
-                        rs["_leaf_progress"] = _leaf_layout_progress(project_dir, state["token"])
-                    # The MEASURED layout progress, for the summary's activity line
-                    # (never a fabricated overall percentage).
-                    view["place_route_detail"] = _build_place_route_progress(
-                        rs, rs.get("_leaf_progress") or [])
+                rs = view["run_status"]
+                progress_changed = False
+                rmt = _artifact_mtime_ns(project_dir / ".experiments" / "run_status.json")
+                if rmt != view["run_mtime"]:
+                    status = _read_run_status(project_dir) if rmt is not None else {}
+                    # Don't consume a partial write; retry without clearing the UI.
+                    if status or rmt is None:
+                        view["run_mtime"] = rmt
+                        view["run_status"] = rs = status
+                        progress_changed = True
+                if ((rs or progress_changed) and state["token"]
+                        and not state["pcb_ready"] and not view.get("layout_editor")
+                        and (observe_disk or progress_changed or view["leaf_progress_sig"] is None)):
+                    # Solvers can write previews while the status file is quiet.
+                    prog = _refresh_leaf_gallery(project_dir, state["token"], rs, tabs, view)
+                    if rs and prog != rs.get("_leaf_progress", []):
+                        rs["_leaf_progress"] = prog
+                        progress_changed = True
+                if progress_changed:
+                    # The measured layout phase, never a fabricated overall percentage.
+                    view["place_route_detail"] = (
+                        _build_place_route_progress(rs, rs.get("_leaf_progress") or [])
+                        if rs else None
+                    )
                     tabs.set_inspector("place_route", _inspector_spec(
                         "place_route", {}, rs, project_dir, view["build_lines"]))
-                    if (not state["pcb_ready"] and state["token"]
-                            and not view.get("layout_editor")):
-                        prog = rs.get("_leaf_progress") or []
-                        # Rebuild whenever run_status changes (leaf completion,
-                        # phase transitions, board URLs update).
-                        slot = tabs.view_slot("place_route")
-                        slot.clear()
-                        with slot:
-                            _render_leaf_gallery(prog, rs)
                 if state["pcb_ready"] and not view.get("layout_editor"):
                     pcb_name = f"{state['stem']}.kicad_pcb"
                     pcb_path = project_dir / pcb_name
@@ -9601,7 +9660,7 @@ def index(prompt: str = "", project: str = ""):
                     if not view["fab_done"]:
                         view["fab_done"] = True
                         sj = _read_state_json(read_root) if read_root else {}
-                        rs = _read_run_status(project_dir) if project_dir else {}
+                        rs = view["run_status"]
                         # Non-blocking fab warnings (e.g. a minor courtyard clip):
                         # the project IS ready + 3D-rendered, but we flag the gap
                         # in yellow rather than a plain green "Done".

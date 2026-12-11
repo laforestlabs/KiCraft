@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from pathlib import Path
 import json
+import signal
 import sys
 
 import pytest
@@ -21,6 +22,32 @@ import pytest
 from kicraft.cli import autoexperiment
 
 from kicraft.cli.autoexperiment import _board_only_leaf_dirs
+
+@pytest.fixture
+def preserve_sigterm_handler():
+    handler = signal.getsignal(signal.SIGTERM)
+    yield
+    signal.signal(signal.SIGTERM, handler)
+
+
+def _assert_stopped_leaf_status(work: Path, *, accepted: int, total: int, reason: str) -> None:
+    report = json.loads((work / "run_status.json").read_text())
+    assert report["phase"] == "failed"
+    assert reason in report["latest_marker"]
+    assert report["current_action"] == f"{accepted} of {total} circuit blocks accepted"
+    assert report["current_command"] is None
+    assert report["workers"]["in_flight"] == 0
+    assert not report["eta_s"]
+    hierarchy = report["hierarchy"]
+    assert hierarchy["current_stage"] == "solve_leafs"
+    assert hierarchy["parent_routed"] is False
+    assert hierarchy["current_command"] is None
+    assert hierarchy["leaf_accepted"] == hierarchy["leaf_workers"]["completed"] == accepted
+    assert hierarchy["leaf_total"] == total
+    assert hierarchy["leaf_workers"]["active"] == hierarchy["leaf_workers"]["queued"] == 0
+    text = (work / "run_status.txt").read_text()
+    assert reason in text
+    assert f"leafs: accepted={accepted} total={total}" in text
 
 
 @pytest.mark.skipif(not Path("/proc/self/stat").is_file(), reason="Linux process-tree custody")
@@ -39,7 +66,7 @@ def test_expired_leaf_phase_kills_detached_router_and_retains_output(tmp_path):
     stat = Path("/proc") / str(int(stdout.strip())) / "stat"
     try:
         state = stat.read_text().rsplit(")", 1)[1].split()[0]
-    except FileNotFoundError:
+    except (FileNotFoundError, ProcessLookupError):
         return
     assert state in {"Z", "X"}, "detached route must not continue after the leaf phase"
 
@@ -158,7 +185,7 @@ def test_convergence_input_fingerprint_tracks_source_and_config(tmp_path: Path, 
 
 @pytest.mark.parametrize(("budget", "expires"), [(None, False), (20, False), (20, True)])
 def test_leaves_only_retries_unresolved_and_keeps_qualified_snapshot(
-    tmp_path, monkeypatch, budget, expires,
+    tmp_path, monkeypatch, preserve_sigterm_handler, budget, expires,
 ):
     """Exercise the production two-phase leaf CLI, not just cache helpers."""
     from types import SimpleNamespace
@@ -182,6 +209,7 @@ def test_leaves_only_retries_unresolved_and_keeps_qualified_snapshot(
     saved_a = []
 
     def solve(cmd, **kwargs):
+        assert Path(cmd[1]).name == "solve_subcircuits.py"
         if budget:
             assert 0 < kwargs["timeout_s"] <= budget
             assert autoexperiment.LEAF_PHASE_DEADLINE_ENV in kwargs["env"]
@@ -240,13 +268,17 @@ def test_leaves_only_retries_unresolved_and_keeps_qualified_snapshot(
     rc = autoexperiment.main(argv)
     if expires:
         work = tmp_path / ".experiments"
-        report = json.loads((work / "run_status.json").read_text())
-        assert rc == 3 and report["phase"] == "failed"
-        assert "leaf phase wall budget expired" in report["latest_marker"]
+        assert rc == 3
+        _assert_stopped_leaf_status(work, accepted=1, total=2, reason="leaf phase wall budget expired")
+        evidence = json.loads(
+            (work / "hierarchical_autoexperiment/round_0001/solve_execution.json").read_text()
+        )
+        assert evidence["exit_code"] == 124 and evidence["stdout"] == "partial worker output"
         assert len(commands) == 1
         pins = json.loads((work / "pins.json").read_text())["pinned_leaves"]
         assert pins["a"]["round"] == 0
         assert "b" not in pins
+        assert (work / "subcircuits/a/leaf_routed.kicad_pcb").read_text() == "board-a-0"
         return
     assert rc == 0
     assert len(commands) == 2
@@ -258,3 +290,67 @@ def test_leaves_only_retries_unresolved_and_keeps_qualified_snapshot(
     pins = json.loads((tmp_path / ".experiments/pins.json").read_text())["pinned_leaves"]
     assert pins["a"]["round"] == 0
     assert pins["b"]["round"] == 1
+
+
+def test_terminal_leaf_abort_stops_live_status_without_selecting_parent(
+    tmp_path, monkeypatch, preserve_sigterm_handler,
+):
+    from kicraft.autoplacer import fab_profile
+
+    pcb = tmp_path / "project.kicad_pcb"
+    schematic = tmp_path / "project.kicad_sch"
+    pcb.write_text("input board")
+    schematic.write_text("input schematic")
+    monkeypatch.setattr(autoexperiment, "_planned_leaf_paths", lambda *_: {"/good", "/broken"})
+    monkeypatch.setattr(autoexperiment, "_convergence_inputs", lambda *_: "same-source")
+    monkeypatch.setattr(fab_profile, "stamp_fab_floors_for_project", lambda *_: None)
+    _accepted_unit(tmp_path, "outside-hierarchy")
+
+    def solve(cmd, **kwargs):
+        assert Path(cmd[1]).name == "solve_subcircuits.py"
+        payload = {"results": [_accepted_unit(tmp_path, "good")]}
+        return (
+            1, json.dumps(payload),
+            "error: No accepted routed leaf artifact produced for /broken after 4 round(s): routing_exception",
+        )
+
+    monkeypatch.setattr(autoexperiment, "_run_command", solve)
+    rc = autoexperiment.main([
+        str(pcb), "--schematic", str(schematic), "--rounds", "3",
+        "--leaf-rounds", "1", "--workers", "1", "--unroutable-abort-rounds", "1",
+    ])
+    assert rc == 3
+    _assert_stopped_leaf_status(
+        tmp_path / ".experiments", accepted=1, total=2,
+        reason="[abort] leaf /broken has a terminal routing failure",
+    )
+
+
+def test_leaf_deadline_can_expire_before_first_cohort(
+    tmp_path, monkeypatch, preserve_sigterm_handler,
+):
+    from kicraft.autoplacer import fab_profile
+
+    pcb = tmp_path / "project.kicad_pcb"
+    schematic = tmp_path / "project.kicad_sch"
+    pcb.touch()
+    schematic.touch()
+    clock = [autoexperiment.time.monotonic()]
+    monkeypatch.setattr(autoexperiment.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(autoexperiment, "_planned_leaf_paths", lambda *_: {"/only"})
+
+    def slow_setup(*args):
+        clock[0] += 2
+
+    monkeypatch.setattr(fab_profile, "stamp_fab_floors_for_project", slow_setup)
+    monkeypatch.setattr(autoexperiment, "_convergence_inputs", lambda *_: "same-source")
+    monkeypatch.setattr(
+        autoexperiment, "_run_command",
+        lambda *args, **kwargs: pytest.fail("a solver started after the leaf deadline"),
+    )
+    assert autoexperiment.main([
+        str(pcb), "--schematic", str(schematic), "--leaves-only", "--max-wall-s", "1",
+    ]) == 3
+    _assert_stopped_leaf_status(
+        tmp_path / ".experiments", accepted=0, total=1, reason="leaf phase wall budget expired",
+    )

@@ -51,7 +51,15 @@ def _read_status(path: Path) -> dict | None:
 def _render(status: dict, path: Path, age_s: float) -> str:
     workers = status.get("workers", {}) if isinstance(status.get("workers"), dict) else {}
     phase = status.get("phase", "unknown")
-    health = "MAYBE STUCK" if status.get("maybe_stuck") else "active"
+    stopped = phase in {"done", "failed"}
+    health = "stopped" if stopped else ("MAYBE STUCK" if status.get("maybe_stuck") else "active")
+    hierarchy = status.get("hierarchy")
+    leaf_counts = (hierarchy.get("leaf_accepted"), hierarchy.get("leaf_total")) if isinstance(hierarchy, dict) else (None, None)
+    leaf_progress = (
+        [f"leaves:    {leaf_counts[0]}/{leaf_counts[1]} accepted"]
+        if all(count is not None for count in leaf_counts)
+        else []
+    )
     now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
     lines = [
@@ -62,6 +70,7 @@ def _render(status: dict, path: Path, age_s: float) -> str:
         "",
         f"phase:     {phase}",
         f"progress:  {status.get('round', 'n/a')}/{status.get('total_rounds', 'n/a')} ({_num(status.get('progress_percent'), 1)}%)",
+        *leaf_progress,
         f"workers:   total={workers.get('total', 'n/a')} in_flight={workers.get('in_flight', 'n/a')} idle={workers.get('idle', 'n/a')}",
         "",
         f"best:      {_num(status.get('best_score'))}",
@@ -70,7 +79,7 @@ def _render(status: dict, path: Path, age_s: float) -> str:
         f"stagnant:  {status.get('minor_stagnant', 'n/a')}",
         "",
         f"elapsed:   {_format_mmss(status.get('elapsed_s'))}",
-        f"eta:       {_format_mmss(status.get('eta_s'))}",
+        f"eta:       {_format_mmss(None if stopped else status.get('eta_s'))}",
         f"avg round: {_num(status.get('avg_round_s'), 1)}s",
         f"speed:     {_num(status.get('throughput_rounds_per_min'))} rounds/min",
         "",

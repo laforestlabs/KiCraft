@@ -5250,7 +5250,11 @@ def _run_layout(
         if route:
             argv.append("--route")
         return _solve_hierarchy_main(argv, **({"history": history} if history else {}))
-    from kicraft.cli.autoexperiment import main as _autoexperiment_main
+    from kicraft.cli.autoexperiment import (
+        _planned_leaf_paths,
+        _write_leaf_failure_status,
+        main as _autoexperiment_main,
+    )
 
     if not route:
         print(
@@ -5303,7 +5307,13 @@ def _run_layout(
     if _build_budget_s > 0:
         _remaining = _build_budget_s * 0.95 - (time.monotonic() - _search_started)
         if _remaining <= 0:
-            print("[build]   search deadline exhausted before parent composition", file=sys.stderr)
+            reason = "search deadline exhausted before parent composition"
+            project_dir = pcb.resolve().parent
+            _write_leaf_failure_status(
+                project_dir, project_dir / ".experiments" / "run_status.json", reason,
+                start_ts=_search_started, planned_leaf_paths=_planned_leaf_paths(root_sch.resolve()),
+            )
+            print(f"[build]   {reason}", file=sys.stderr)
             return 1
         parent_wall_args = ["--max-wall-s", str(_remaining)]
     print(f"[build]   parent phase: {preset['parent_rounds']} round(s) from pinned leaves ...")
