@@ -180,6 +180,10 @@ No prior schematic is required.
   defaults anything the design can absorb (recording and analysing each default), and stops
   only on a failure it cannot repair. Both modes keep the same audit trail under
   `.kicraft/debug/`.
+- The optional [kicraft-surprise-improve](.agents/skills/kicraft-surprise-improve/SKILL.md)
+  skill freezes and compares cohorts and records the evidence for a fix.
+  It defaults to offline review; any live campaign needs explicit operator
+  settings, authorization, funding, and a cutoff.
 - The deterministic synthesis/build step is the `kicraft` CLI.
 
 ### Run it
@@ -245,6 +249,7 @@ Copy the standards-compliant skill directories into the target project's
 mkdir -p your-project/.agents/skills
 cp -r /path/to/KiCraft/.agents/skills/kicraft your-project/.agents/skills/
 cp -r /path/to/KiCraft/.agents/skills/kicraft-debug your-project/.agents/skills/
+cp -r /path/to/KiCraft/.agents/skills/kicraft-surprise-improve your-project/.agents/skills/
 ```
 
 OMP users should also copy the small discovery bridge:
