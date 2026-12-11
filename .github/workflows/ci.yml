@@ -137,15 +137,33 @@ jobs:
           "$RUNNER_TEMP/client/bin/kicraft" artifacts --help
           "$RUNNER_TEMP/client/bin/kicraft-leaf" --help
           "$RUNNER_TEMP/client/bin/python" - <<'PY'
+          import os
+          import shutil
           import sys
           from pathlib import Path
-          from kicraft.parts_library import Tier, find_part, loader
+          from tempfile import TemporaryDirectory
+          from kicraft.parts_library import (
+              Tier, compute_content_hash, find_part, loader, verify_content_hash,
+          )
           from kicraft.server import web
 
           assert Path(loader.__file__).resolve().is_relative_to(Path(sys.prefix))
           assert Path(web.__file__).resolve().is_relative_to(Path(sys.prefix))
           part = find_part("ss14", None)
           assert part is not None and part.tier is Tier.VENDORED
+
+          part = find_part("wra2412s-3wr2", None)
+          assert part is not None and part.tier is Tier.VENDORED
+          assert part.manifest.mpn == "WRA2412S-3WR2"
+          assert part.manifest.sourcing["lcsc"] == "C20617261"
+          source = Path(os.environ["GITHUB_WORKSPACE"]) / "kicraft" / "parts_library" / part.dir.name
+          assert compute_content_hash(source) == part.manifest.content_hash
+          with TemporaryDirectory() as scratch:
+              bundle = Path(scratch) / part.dir.name
+              shutil.copytree(part.dir, bundle)
+              with (bundle / "engineering_evidence.json").open("ab") as sidecar:
+                  sidecar.write(b"\n")
+              assert not verify_content_hash(bundle, part.manifest)
           PY
 
   security:
