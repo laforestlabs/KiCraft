@@ -8,6 +8,8 @@ next compactor/serializer change breaks a test here instead of the skill.
 """
 from __future__ import annotations
 
+from datetime import datetime, timezone
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -42,6 +44,79 @@ def make_parent_round(exp: Path, n: int, state: dict) -> Path:
         exp / "hierarchical_autoexperiment" / f"round_{n:04d}" / "parent_pipeline.json",
         {"state": state},
     )
+
+
+def _cli_json(capsys, command, run):
+    assert triage.main([command, str(run), "--json"]) == 0
+    return json.loads(capsys.readouterr().out)
+
+
+def _at(path, timestamp):
+    os.utime(path, (timestamp, timestamp))
+    return path
+
+
+def _text(path, content, *, at):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(content)
+    return _at(path, at)
+
+
+def _event(run_id, seq, timestamp, kind, **fields):
+    return {
+        "kind": kind, "run_id": run_id, "seq": seq, "event_id": f"{run_id}:{seq}",
+        "ts": datetime.fromtimestamp(timestamp, timezone.utc).isoformat(), **fields,
+    }
+
+
+def _events(path, *rows):
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+
+
+def _managed_project(run, generation, *, started):
+    project = run / "generated" / f"attempt-{generation}" / "BOARD"
+    _text(project / "BOARD.kicad_sch", "(kicad_sch)", at=started + 1)
+    _write(run / ".kicraft" / "state.json", {
+        "project_stem": "BOARD", "artifacts": {"project_dir": str(project.relative_to(run))},
+    })
+    return project
+
+
+def _erc_evidence(run, project, started, *, error=None):
+    report = f"BOARD.{started}_erc.rpt"
+    violations = [] if error is None else [{"severity": "error", "type": error}]
+    _at(_write(project / report, {"sheets": [{"violations": violations}]}), started + 2)
+    _at(_write(run / ".kicraft" / "synthesis_check.json", {
+        "project_stem": "BOARD", "status": "failed" if error else "ok",
+        "checked_at": datetime.fromtimestamp(started + 3, timezone.utc).strftime("%Y%m%dT%H%M%SZ"),
+        "checks": [{"name": "9.12 ERC", "report_path": report}],
+    }), started + 3)
+    return project / report
+
+
+def _promoted_evidence(run, project, started, *, draft=False):
+    content = f"(kicad_pcb (generated at {started}))"
+    pcb = _text(project / "BOARD.kicad_pcb", content, at=started + 3)
+    _at(_write(project / "BOARD.provenance.json", {
+        "schema_version": "promote-provenance-v1", "source_kind": "routed", "fresh": True,
+        "run_id": f"native-{started}", "run_started_at": started + 1, "promoted_at": started + 4,
+        "md5": hashlib.md5(content.encode()).hexdigest(),
+    }), started + 4)
+    _at(_write(run / ".kicraft" / "build_gate.json", {
+        "ok": True, "physical_ok": True, "fab_acceptable": not draft,
+        "review_required": draft, "board_sha256": hashlib.sha256(content.encode()).hexdigest(),
+    }), started + 5)
+    return pcb
+
+
+def _historical_layout(run, project, started):
+    _promoted_evidence(run, project, started)
+    exp = project / ".experiments"
+    _at(make_parent_round(exp, 1, {"routed_validation": {"accepted": True}}), started + 2)
+    _text(exp / "subcircuits" / "parent" / "parent_routed.kicad_pcb", "(kicad_pcb)", at=started + 2)
+    _at(_write(exp / "subcircuits" / "leaf" / "debug.json", {
+        "replicated_from": "/LEAF", "sheet_name": "OLD",
+    }), started + 2)
 
 
 # ---------------------------------------------------------------------------
@@ -85,7 +160,7 @@ def test_scan_home_fetched_buckets(tmp_path, monkeypatch):
     buckets, keyed by slug with the run tags that emitted them."""
     run, _sd, exp = make_run(tmp_path)
     make_parent_round(exp, 1, {"routed_validation": {}})
-    monkeypatch.setattr(triage, "collect_library_provenance", lambda _r: {
+    monkeypatch.setattr(triage, "collect_library_provenance", lambda _r, *, scope: {
         "rows": [], "tiers": {}, "flagged": [
             ("J1", "home-fetched", "pj-320d"),
             ("U7", "missing-lib", "tl074x"),
@@ -108,7 +183,7 @@ def test_scan_home_fetched_ranked_by_designs_then_latest(tmp_path, monkeypatch):
                {"state": {"routed_validation": {}}})
         os.utime(run, (mtime, mtime))
 
-    def fake_prov(run: Path):
+    def fake_prov(run: Path, *, scope):
         if run.name == "998":
             return {"rows": [], "tiers": {}, "flagged": [
                 ("J1", "home-fetched", "older-slug"),
@@ -185,6 +260,255 @@ def test_build_done_ok_wins_over_dirty_round(tmp_path):
     (run / "events.jsonl").write_text(json.dumps({"kind": "build_done", "ok": True}) + "\n")
     data = triage.collect_run(run)
     assert "fab-ready" in data["verdict"]
+
+
+@pytest.mark.parametrize("journal_only", [False, True])
+def test_triage_json_does_not_reuse_prior_success_for_unfinished_attempt(tmp_path, capsys, journal_only):
+    run = tmp_path / "1" / "999"
+    project = _managed_project(run, 1, started=100)
+    _historical_layout(run, project, 100)
+    erc = _erc_evidence(run, project, 100, error="old-erc")
+    _at(_write(run / ".kicraft" / "build_meta.json", {"git_sha": "old"}), 101)
+    _at(_write(run / "eval" / "report.json", {"final": "ok", "grade": "old"}), 110)
+    historical = [
+        _event("old", 1, 99, "run_started", mode="build"),
+        _event("old", 2, 100, "build_start", job_id=1),
+        _event("old", 3, 106, "build_done", ok=True),
+    ]
+    current = [
+        _event("current", 1, 199, "run_started", mode="build"),
+        _event("current", 2, 200, "build_start", job_id=2),
+    ]
+    if journal_only:
+        _events(run / "events.jsonl", *historical)
+        _events(run / "provenance.jsonl", *current)
+        # A copied check and report cannot make the old synthesis current.
+        _at(erc, 201)
+        _at(run / ".kicraft" / "synthesis_check.json", 202)
+    else:
+        _events(run / "events.jsonl", *historical, *current)
+
+    report = _cli_json(capsys, "run", run)
+    assert report["pipeline"]["build_start"]["job_id"] == 2
+    assert report["pipeline"]["build_done"] is None
+    assert "unfinished" in report["verdict"]
+    assert report["synthesis_check"] is None
+    assert report["build_meta"] is None
+    assert report["erc"] == {"present": False}
+    assert not report["parent"]["present"] and not report["promotion"]["present"]
+    assert not report["leaves"] and not report["promotion"]["routed_board"]
+    scan = _cli_json(capsys, "scan", tmp_path)
+    assert scan["tiers"] == {"unfinished (no current terminal build verdict)": 1}
+    assert not scan["erc_types"] and not scan["sha"]
+    audits = _cli_json(capsys, "audits", run)
+    assert audits["intent_adherence"]["board"] is None
+    assert audits["eval_report"] is None
+
+
+@pytest.mark.parametrize("current_fails", [False, True])
+def test_triage_json_resets_same_attempt_build_and_deduplicates_events(tmp_path, capsys, current_fails):
+    run = tmp_path / "1" / "999"
+    project = _managed_project(run, 1, started=100)
+    _historical_layout(run, project, 100)
+    prefix = [
+        _event("same", 1, 90, "run_started", mode="design"),
+        _event("same", 2, 95, "stage_done", stage="wiring", ok=True),
+        _event("same", 3, 100, "build_start", job_id=1),
+        _event("same", 4, 110, "build_log", text="verify: earlier job"),
+        _event("same", 5, 120, "build_done", ok=True, job_id=1),
+    ]
+    latest = [
+        _event("same", 6, 200, "build_start", job_id=2),
+        _event("same", 7, 210, "build_log", text="current untagged output"),
+        _event("same", 8, 220, "build_log", text="old job late log", job_id=1),
+        _event("same", 9, 230, "build_done", ok=True, job_id=1),
+    ]
+    if current_fails:
+        latest.append(_event("same", 10, 240, "build_done", ok=False, rc=7, job_id=2))
+    _events(run / "events.jsonl", *prefix)
+    _events(run / "provenance.jsonl", *prefix, *latest)
+
+    report = _cli_json(capsys, "run", run)
+    assert report["pipeline"]["stages"] == [["wiring", "ok"]]
+    assert report["pipeline"]["build_log_tail"] == ["current untagged output"]
+    assert report["pipeline"]["build_done"] == (latest[-1] if current_fails else None)
+    assert not report["parent"]["present"] and not report["promotion"]["present"]
+    tier = ("dirty (routed, not fab-ready, rc7 family)" if current_fails
+            else "unfinished (no current terminal build verdict)")
+    assert _cli_json(capsys, "scan", run)["tiers"] == {tier: 1}
+
+
+@pytest.mark.parametrize("manual_rc", [0, 6])
+def test_triage_json_reuses_synthesis_but_not_old_parent_for_manual_route(tmp_path, capsys, manual_rc):
+    run = tmp_path / "1" / "999"
+    project = _managed_project(run, 1, started=100)
+    _historical_layout(run, project, 100)
+    erc = _erc_evidence(run, project, 100)
+    _events(
+        run / "provenance.jsonl",
+        _event("rebuild", 1, 99, "run_started", mode="build"),
+        _event("rebuild", 2, 100, "build_start", job_id=1),
+        _event("rebuild", 3, 110, "build_done", ok=True),
+        _event("manual", 1, 199, "run_started", mode="manual_route"),
+        _event("manual", 2, 200, "build_start", job_id=2),
+    )
+    pending = _cli_json(capsys, "run", run)
+    assert "unfinished" in pending["verdict"]
+    assert pending["erc"]["path"] == str(erc)
+    assert not pending["promotion"]["present"] and not pending["parent"]["present"]
+
+    if manual_rc == 0:
+        pcb = _promoted_evidence(run, project, 200)
+    else:
+        pcb = None
+        _at(_write(project / ".experiments/manual/last_route_result.json", {
+            "rc": manual_rc, "stage": "route", "verify": None,
+            "finished_at": datetime.fromtimestamp(206, timezone.utc).isoformat(),
+        }), 206)
+    report = _cli_json(capsys, "run", run)
+    assert report["erc"]["path"] == str(erc)
+    assert report["pipeline"]["build_done"] is None
+    if manual_rc == 0:
+        assert report["promotion"]["provenance"]["run_id"] == "native-200"
+        assert "matches build gate" in report["verdict"]
+        tier = "clean (fab-ready)"
+    else:
+        assert not report["promotion"]["present"]
+        assert report["verdict"] == "manual route rc=6"
+        tier = "route_fail (no routed parent, rc6 family)"
+    assert not report["parent"]["present"] and not report["promotion"]["routed_board"]
+    assert _cli_json(capsys, "scan", run)["tiers"] == {tier: 1}
+    assert _cli_json(capsys, "audits", run)["intent_adherence"]["board"] == (str(pcb) if pcb else None)
+
+
+@pytest.mark.parametrize("pointer", ["empty", "malformed", "missing", "outside", "symlink"])
+def test_triage_json_invalid_managed_pointer_never_falls_back(tmp_path, capsys, pointer):
+    run, legacy, _ = make_run(tmp_path)
+    _text(legacy / "BOARD.kicad_sch", "legacy", at=101)
+    _historical_layout(run, legacy, 100)
+    current = _managed_project(run, 4, started=150)
+    _historical_layout(run, current, 150)
+    alias = run / "generated" / "ALIAS"
+    alias.symlink_to(current, target_is_directory=True)
+    recorded = {
+        "empty": "", "malformed": {"path": str(current)}, "missing": "generated/attempt-9/BOARD",
+        "outside": str(tmp_path), "symlink": str(alias),
+    }[pointer]
+    _write(run / ".kicraft" / "state.json", {
+        "project_stem": "BOARD", "artifacts": {"project_dir": recorded},
+    })
+    report = _cli_json(capsys, "run", run)
+    assert "fab-ready" not in report["verdict"]
+    assert not report["parent"]["present"] and not report["promotion"]["present"]
+    assert report["erc"] == {"present": False}
+    assert _cli_json(capsys, "scan", tmp_path)["tiers"] == {}
+    assert _cli_json(capsys, "audits", run)["intent_adherence"]["board"] is None
+
+
+def test_triage_json_reads_genuine_legacy_directory_not_archived_layout(tmp_path, capsys):
+    run, project, exp = make_run(tmp_path)
+    archive = exp / "runs" / "old"
+    _text(archive / "subcircuits" / "parent" / "parent_routed.kicad_pcb", "archived", at=101)
+    make_parent_round(archive, 1, {"routed_validation": {"accepted": True}})
+    assert _cli_json(capsys, "scan", tmp_path)["run_count"] == 0
+    pcb = _text(project / "BOARD.kicad_pcb", "(kicad_pcb)", at=102)
+    report = _write(project / "BOARD_erc.rpt", {"sheets": [{"violations": []}]})
+    canonical = _text(exp / "subcircuits" / "parent" / "parent_routed.kicad_pcb", "actual", at=103)
+    make_parent_round(exp, 1, {"routed_validation": {"accepted": True}})
+    data = _cli_json(capsys, "run", run)
+    assert data["erc"]["path"] == str(report)
+    assert data["promotion"]["routed_board"] == str(canonical)
+    assert "legacy rc0" in data["verdict"]
+    assert _cli_json(capsys, "scan", run)["tiers"] == {"clean (fab-ready)": 1}
+    assert _cli_json(capsys, "audits", run)["intent_adherence"]["board"] == str(pcb)
+
+
+@pytest.mark.parametrize("terminal", [
+    {"rc": 0}, {"ok": True}, {"rc": 9}, {"ok": False, "review_required": True},
+    {"rc": 7, "ok": False},
+])
+def test_triage_json_uses_current_build_done_over_parent_gate(tmp_path, capsys, terminal):
+    run = tmp_path / "1" / "999"
+    project = _managed_project(run, 4, started=100)
+    exp = project / ".experiments"
+    _at(make_parent_round(exp, 1, {"routed_validation": {"accepted": False}}), 102)
+    pcb = _promoted_evidence(run, project, 100)
+    erc = _erc_evidence(run, project, 100)
+    _events(
+        run / "provenance.jsonl",
+        _event("current", 1, 99, "run_started", mode="build"),
+        _event("current", 2, 100, "build_start", job_id=4),
+        _event("current", 3, 106, "build_done", job_id=4, **terminal),
+    )
+    data = _cli_json(capsys, "run", run)
+    assert data["parent"]["routed_validation"]["accepted"] is False
+    assert data["erc"]["path"] == str(erc)
+    if terminal.get("rc") == 9 or terminal.get("review_required"):
+        assert "engineering-review draft" in data["verdict"]
+        tier = "draft (engineering review, rc9 family)"
+    elif terminal.get("rc") == 7:
+        assert data["verdict"] == "build_done rc=7"
+        tier = "dirty (routed, not fab-ready, rc7 family)"
+    else:
+        assert "fab-ready" in data["verdict"]
+        tier = "clean (fab-ready)"
+    assert _cli_json(capsys, "scan", tmp_path)["tiers"] == {tier: 1}
+    assert _cli_json(capsys, "audits", run)["intent_adherence"]["board"] == str(pcb)
+
+
+@pytest.mark.parametrize("evidence", [
+    "matching", "draft", "changed-board", "different-gate-hash", "old-gate", "old-provenance", "no-gate",
+])
+def test_triage_json_requires_current_hash_bound_gate_without_build_done(tmp_path, capsys, evidence):
+    run = tmp_path / "1" / "999"
+    project = _managed_project(run, 4, started=100)
+    _historical_layout(run, project, 100)
+    _events(run / "provenance.jsonl",
+            _event("current", 1, 99, "run_started", mode="build"),
+            _event("current", 2, 100, "build_start", job_id=4))
+    gate = run / ".kicraft" / "build_gate.json"
+    if evidence == "draft":
+        _promoted_evidence(run, project, 100, draft=True)
+    elif evidence == "changed-board":
+        _text(project / "BOARD.kicad_pcb", "changed", at=106)
+    elif evidence == "different-gate-hash":
+        _at(_write(gate, {**json.loads(gate.read_text()), "board_sha256": "mismatch"}), 106)
+    elif evidence == "old-gate":
+        # Even identical bytes cannot reuse an earlier verification.
+        _at(gate, 104)
+    elif evidence == "old-provenance":
+        provenance = project / "BOARD.provenance.json"
+        _at(_write(provenance, {**json.loads(provenance.read_text()), "run_started_at": 99}), 106)
+    elif evidence == "no-gate":
+        gate.unlink()
+    report = _cli_json(capsys, "run", run)
+    assert report["parent"]["routed_validation"]["accepted"]
+    assert ("fab-ready" in report["verdict"]) is (evidence == "matching")
+    tier = {
+        "matching": "clean (fab-ready)", "draft": "draft (engineering review, rc9 family)",
+    }.get(evidence, "unfinished (no current terminal build verdict)")
+    assert _cli_json(capsys, "scan", tmp_path)["tiers"] == {tier: 1}
+
+
+def test_triage_json_current_partial_promote_reports_stale_preview_without_auditing_it(tmp_path, capsys):
+    run = tmp_path / "1" / "999"
+    project = _managed_project(run, 4, started=100)
+    _historical_layout(run, project, 100)
+    provenance = project / "BOARD.provenance.json"
+    _at(_write(provenance, {
+        **json.loads(provenance.read_text()), "source_kind": "partial", "fresh": False,
+    }), 104)
+    _events(
+        run / "provenance.jsonl",
+        _event("current", 1, 99, "run_started", mode="build"),
+        _event("current", 2, 100, "build_start", job_id=4),
+        _event("current", 3, 106, "build_done", ok=False),
+    )
+    report = _cli_json(capsys, "run", run)
+    assert report["promotion"]["provenance"]["fresh"] is False
+    assert "partial" in report["verdict"]
+    assert _cli_json(capsys, "scan", run)["tiers"] == {"route_fail (no routed parent, rc6 family)": 1}
+    assert _cli_json(capsys, "audits", run)["intent_adherence"]["board"] is None
 
 
 # ---------------------------------------------------------------------------

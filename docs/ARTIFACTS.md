@@ -12,6 +12,12 @@ kicraft artifacts --project <synthesized-project-dir> --kind all      # human
 kicraft artifacts --project <dir> --kind placed --json                # machine
 ```
 
+For a build verdict, run `python -m kicraft.cli.triage run <workspace> --json`.
+`run`, `scan`, and `audits` use the current generated project. An invalid
+managed artifact pointer does not fall back to an earlier board. Starting a
+new build clears the prior terminal verdict, even when both builds belong to
+one attempt.
+
 USB builds without manufacturer confirmation use calculated provisional geometry
 and continue placement/routing. When physical checks pass they return `9` and
 persist `artifacts.status: review_required`, `routed_pcb`, and a separate
