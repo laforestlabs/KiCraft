@@ -96,28 +96,38 @@ def test_edge_fallback_when_metadata_outline_missing(tmp_path: Path):
     assert anchors["/a"]["x"] == 11.0 and anchors["/a"]["y"] == 21.0
 
 
-def test_discover_missing_leaves(tmp_path: Path):
+def test_discover_missing_leaves_requires_current_child_instance(tmp_path: Path):
+    from kicraft.autoplacer.brain.subcircuit_artifacts import derive_leaf_key
     from kicraft.layout_editor.leaves import discover_missing_leaves
 
-    sub = tmp_path / "subcircuits"
-    # A routed leaf: not missing.
-    ok = sub / "leaf_ok"
-    ok.mkdir(parents=True)
-    (ok / "metadata.json").write_text(json.dumps({
-        "instance_path": "/ok", "sheet_name": "OK",
-        "local_board_outline": {"width_mm": 10.0, "height_mm": 10.0},
-    }))
-    (ok / "leaf_routed.kicad_pcb").write_text("(kicad_pcb)")
-    # Metadata but no routed board: missing.
-    broken = sub / "leaf_broken"
-    broken.mkdir()
-    (broken / "metadata.json").write_text(json.dumps({
-        "instance_path": "/broken", "sheet_name": "BROKEN",
-        "local_board_outline": {"width_mm": 10.0, "height_mm": 10.0},
-    }))
-    # The parent's own compose dir has no instance_path: never counted.
-    parent = sub / "subcircuit__deadbeef"
-    parent.mkdir()
-    (parent / "metadata.json").write_text(json.dumps({"notes": []}))
+    # Two instances of the same sheet file are independently required.
+    (tmp_path / f"{tmp_path.name}.kicad_sch").write_text(
+        '(kicad_sch'
+        ' (sheet (uuid "a") (property "Sheetname" "A") (property "Sheetfile" "leaf.kicad_sch"))'
+        ' (sheet (uuid "b") (property "Sheetname" "B") (property "Sheetfile" "leaf.kicad_sch")))'
+    )
+    (tmp_path / "leaf.kicad_sch").write_text("(kicad_sch)")
+    sub = tmp_path / ".experiments" / "subcircuits"
 
-    assert discover_missing_leaves(tmp_path) == ["BROKEN"]
+    def write_leaf(leaf: Path, instance_path: str) -> None:
+        leaf.mkdir(parents=True)
+        (leaf / "metadata.json").write_text(json.dumps({
+            "instance_path": "/donor",
+            "subcircuit_id": {"instance_path": instance_path},
+            "local_board_outline": {"width_mm": 10.0, "height_mm": 10.0},
+        }))
+        (leaf / "leaf_routed.kicad_pcb").write_text("(kicad_pcb)")
+
+    write_leaf(sub / derive_leaf_key("A", "leaf.kicad_sch", "/a"), "/a")
+    write_leaf(sub / "superseded", "/b")
+    write_leaf(sub / "parent", "/")
+    current = sub / derive_leaf_key("B", "leaf.kicad_sch", "/b")
+    write_leaf(current, "/replaced")
+
+    assert discover_missing_leaves(tmp_path) == ["B"]
+
+    (current / "metadata.json").write_text(json.dumps({
+        "instance_path": "/b",
+        "local_board_outline": {"width_mm": 10.0, "height_mm": 10.0},
+    }))
+    assert discover_missing_leaves(tmp_path) == []

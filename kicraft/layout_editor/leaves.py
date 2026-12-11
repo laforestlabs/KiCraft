@@ -11,10 +11,18 @@ app serves renders through per-project HMAC token routes.
 from __future__ import annotations
 
 import json
+import math
+import stat
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
+from kicraft.autoplacer.brain.hierarchy_parser import parse_hierarchy
+from kicraft.autoplacer.brain.subcircuit_artifacts import (
+    artifact_root_dir,
+    slugify_subcircuit_id,
+)
+from kicraft.autoplacer.brain.types import SubCircuitId
 from kicraft.layout_editor.render import render_leaf_canvas
 from kicraft.render.edge_cuts import parse_edge_cuts_aabb
 
@@ -162,41 +170,73 @@ def _canvas_render_for(
     return (url_for(out_png), extent)
 
 
-def discover_missing_leaves(experiments_dir: Path) -> list[str]:
-    """Sheet names of leaves the editor CANNOT place: artifact dirs that
-    carry leaf metadata (an instance_path + a positive board outline)
-    but no routed board. The manual composer refuses a layout that
-    doesn't place every expected leaf, so the editor should say which
-    blocks are missing and block Save instead of letting the stamp die
-    in a raw missing-placements error. The parent's own compose dir has
-    no instance_path in its metadata and is not counted.
+def _current_child_dirs(project_dir: Path) -> dict[Path, SubCircuitId] | None:
+    """The root composer's direct children, keyed by canonical artifact dir."""
+    try:
+        hierarchy = parse_hierarchy(project_dir=project_dir)
+    except (OSError, ValueError, RecursionError):
+        return None
+    root = artifact_root_dir(project_dir)
+    return {
+        root / slugify_subcircuit_id(child): child
+        for child in hierarchy.root.definition.child_ids
+    }
+
+
+def _routed_board(leaf_dir: Path) -> Path | None:
+    routed = leaf_dir / "leaf_routed.kicad_pcb"
+    try:
+        info = routed.stat()
+    except OSError:
+        return None
+    return routed if stat.S_ISREG(info.st_mode) and info.st_size > 0 else None
+
+
+def _leaf_metadata(leaf_dir: Path) -> tuple[str, str, float, float] | None:
+    try:
+        meta = json.loads((leaf_dir / "metadata.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return None
+    if not isinstance(meta, dict):
+        return None
+    identity = meta.get("subcircuit_id", {})
+    outline = meta.get("local_board_outline")
+    if not isinstance(identity, dict) or not isinstance(outline, dict):
+        return None
+    # The composer uses the scoped identity first; installed library
+    # snapshots can retain the donor path in the legacy top-level field.
+    instance_path = identity.get("instance_path", meta.get("instance_path"))
+    if not isinstance(instance_path, str) or not instance_path.startswith("/") or instance_path == "/":
+        return None
+    try:
+        w, h = float(outline["width_mm"]), float(outline["height_mm"])
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return None
+    if not (math.isfinite(w) and math.isfinite(h) and w > 0 and h > 0):
+        return None
+    name = identity.get("sheet_name", meta.get("sheet_name"))
+    sheet_name = name if isinstance(name, str) and name else leaf_dir.name
+    return instance_path, sheet_name, w, h
+
+
+def discover_missing_leaves(project_dir: Path) -> list[str]:
+    """Name required blocks without usable metadata and a routed board.
+
+    Use the current schematic's instance paths, not a count of artifact
+    directories. Neither stale leaves nor the root compose output can
+    stand in for a required child's canonical board.
     """
-    sub_root = experiments_dir / "subcircuits"
-    if not sub_root.is_dir():
-        return []
-    missing: list[str] = []
-    for leaf_dir in sorted(sub_root.iterdir()):
-        if not leaf_dir.is_dir():
-            continue
-        meta_path = leaf_dir / "metadata.json"
-        if not meta_path.exists() or (leaf_dir / "leaf_routed.kicad_pcb").exists():
-            continue
-        try:
-            meta = json.loads(meta_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            continue
-        if not meta.get("instance_path"):
-            continue
-        outline = meta.get("local_board_outline") or {}
-        try:
-            w = float(outline.get("width_mm", 0.0))
-            h = float(outline.get("height_mm", 0.0))
-        except (TypeError, ValueError):
-            continue
-        if w <= 0 or h <= 0:
-            continue
-        missing.append(str(meta.get("sheet_name", leaf_dir.name)))
-    return missing
+    children = _current_child_dirs(project_dir)
+    if children is None:
+        return ["current schematic hierarchy"]
+    if not children:
+        return ["child sheets in the current schematic"]
+    missing = []
+    for leaf_dir, child in children.items():
+        metadata = _leaf_metadata(leaf_dir) if _routed_board(leaf_dir) else None
+        if metadata is None or metadata[0] != child.instance_path:
+            missing.append(child.sheet_name or child.instance_path)
+    return sorted(missing)
 
 
 def prerender_leaf_canvases(experiments_dir: Path) -> int:
@@ -226,11 +266,11 @@ def prerender_leaf_canvases(experiments_dir: Path) -> int:
 def discover_leaves(
     experiments_dir: Path, *, url_for: LeafUrlFor | None = None
 ) -> list[LeafInfo]:
-    """Scan .experiments/subcircuits/ for solved leaves.
+    """Draw available boards independently of whether the layout can stamp.
 
-    Each subdir with a ``metadata.json`` and a ``leaf_routed.kicad_pcb``
-    is considered a placeable leaf. The order is stable (sorted by
-    sheet_name) so leaf colours stay consistent across renders.
+    Use the current child instances when the hierarchy is readable. If it
+    isn't, existing leaf artifacts can still be inspected, but cannot be
+    saved or routed. The order is stable so leaf colours stay consistent.
     ``url_for`` maps each rendered PNG to a browser URL; defaults to
     the offline GUI's ``/experiments`` mount scheme.
     """
@@ -239,27 +279,23 @@ def discover_leaves(
     sub_root = experiments_dir / "subcircuits"
     if not sub_root.is_dir():
         return []
+    children = _current_child_dirs(experiments_dir.parent)
 
     leaves: list[LeafInfo] = []
-    for leaf_dir in sorted(sub_root.iterdir()):
-        if not leaf_dir.is_dir():
+    dirs = children if children is not None else sorted(sub_root.iterdir())
+    for leaf_dir in dirs:
+        routed = _routed_board(leaf_dir)
+        if routed is None:
             continue
-        meta_path = leaf_dir / "metadata.json"
-        routed = leaf_dir / "leaf_routed.kicad_pcb"
-        if not meta_path.exists() or not routed.exists():
+        metadata = _leaf_metadata(leaf_dir)
+        if metadata is None:
             continue
-        try:
-            meta = json.loads(meta_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            continue
-        outline = meta.get("local_board_outline") or {}
-        try:
-            w = float(outline.get("width_mm", 0.0))
-            h = float(outline.get("height_mm", 0.0))
-        except (TypeError, ValueError):
-            continue
-        if w <= 0 or h <= 0:
-            continue
+        instance_path, sheet_name, w, h = metadata
+        if children is not None:
+            child = children[leaf_dir]
+            if instance_path != child.instance_path:
+                continue
+            sheet_name = child.sheet_name or sheet_name
         render_url, extent = _canvas_render_for(leaf_dir, url_for)
         if extent is None:
             image_x, image_y, image_w, image_h = 0.0, 0.0, w, h
@@ -281,7 +317,7 @@ def discover_leaves(
         # Falls back to the metadata's local_board_outline (which is
         # what the leaf solver was told to fit into) when Edge.Cuts
         # is missing from the PCB file -- conservative default.
-        edge_bbox = parse_edge_cuts_aabb(leaf_dir / "leaf_routed.kicad_pcb")
+        edge_bbox = parse_edge_cuts_aabb(routed)
         if edge_bbox is None:
             edge_min_x, edge_min_y, edge_max_x, edge_max_y = 0.0, 0.0, w, h
         else:
@@ -289,15 +325,14 @@ def discover_leaves(
 
         leaves.append(
             LeafInfo(
-                instance_path=str(meta.get("instance_path", "")),
-                sheet_name=str(meta.get("sheet_name", leaf_dir.name)),
+                instance_path=instance_path,
+                sheet_name=sheet_name,
                 width_mm=w,
                 height_mm=h,
                 artifact_dir=leaf_dir,
                 render_url=render_url,
                 silk_min_x=silk_min_x,
                 silk_min_y=silk_min_y,
-                silk_max_x=silk_max_x,
                 silk_max_y=silk_max_y,
                 image_x_mm=image_x,
                 image_y_mm=image_y,

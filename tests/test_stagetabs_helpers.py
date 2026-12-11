@@ -593,6 +593,98 @@ async def test_corrected_stage_is_not_blocked_by_historical_diagnostics():
         await u.should_not_see("failed")
 
 
+_VERIFIED_REVIEW = {"ok": True, "provider_ok": True, "schema_ok": True, "semantic_clean": True}
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("result, expected, status", [
+    pytest.param(None, "Electrical review incomplete", "warning", id="log-only"),
+    pytest.param({"ok": False}, "Electrical review incomplete", "warning", id="failed-pass"),
+    pytest.param({"ok": True}, "Electrical review incomplete", "warning", id="legacy-ok"),
+    pytest.param({**_VERIFIED_REVIEW, "provider_ok": False, "semantic_clean": False},
+                 "Electrical review incomplete", "warning", id="provider-incomplete"),
+    pytest.param({**_VERIFIED_REVIEW, "schema_ok": None},
+                 "Electrical review incomplete", "warning", id="schema-unknown"),
+    pytest.param({**_VERIFIED_REVIEW, "semantic_clean": None},
+                 "Electrical review incomplete", "warning", id="semantic-unknown"),
+    pytest.param({"ok": True, "semantic_clean": False, "cost": 0.02},
+                 "Electrical review found issues; checking a repair", "warning", id="before-recheck"),
+    pytest.param({**_VERIFIED_REVIEW, "semantic_clean": False},
+                 "Electrical review complete — findings require review", "warning", id="findings"),
+    pytest.param(_VERIFIED_REVIEW, "Electrical review complete — no findings", "done", id="clean"),
+])
+async def test_live_electrical_review_tab_distinguishes_evidence_from_build_outcome(result, expected, status):
+    holder = {}
+
+    def root():
+        holder["tabs"] = StageTabs()
+
+    async with user_simulation(root=root) as u:
+        await u.open("/")
+        tabs = holder["tabs"]
+        with u:
+            tabs.push({"kind": "stage_start", "stage": "electrical_review"})
+            if result is not None:
+                tabs.push({"kind": "stage_done", "stage": "electrical_review", **result})
+            tabs.push({"kind": "build_log", "text": "[build] 1/5 synthesize"})
+            tabs.select("electrical_review")
+        await u.should_see(expected)
+        await u.should_not_see("Elec Review failed")
+        await u.should_not_see("committed with findings")
+        assert tabs._tab_el["electrical_review"]._props["aria-label"] == f"Elec Review: {status}"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("derived, result, complete, expected", [
+    pytest.param("failed", {"ok": False}, False, "Electrical review incomplete", id="incomplete"),
+    pytest.param("done", _VERIFIED_REVIEW, False, "Electrical review incomplete", id="coverage-incomplete"),
+    pytest.param("done", {"ok": True}, None, "Electrical review incomplete", id="legacy-ok"),
+    pytest.param("done", {**_VERIFIED_REVIEW, "semantic_clean": False}, True,
+                 "Electrical review complete — findings require review", id="verified-findings"),
+])
+async def test_durable_electrical_review_tab_uses_authoritative_completeness(derived, result, complete, expected):
+    holder = {}
+
+    def root():
+        holder["tabs"] = StageTabs()
+
+    async with user_simulation(root=root) as u:
+        await u.open("/")
+        tabs = holder["tabs"]
+        with u:
+            tabs.begin_replay()
+            tabs.push({"kind": "stage_start", "stage": "electrical_review"})
+            tabs.push({"kind": "stage_done", "stage": "electrical_review", **_VERIFIED_REVIEW})
+            tabs.set_statuses({"electrical_review": derived}, {"electrical_review": result},
+                              electrical_review_complete=complete)
+            tabs.end_replay("electrical_review")
+        await u.should_see(expected)
+        await u.should_not_see("Elec Review failed")
+        await u.should_not_see("committed with findings")
+        await u.should_not_see("Electrical review complete — no findings")
+        assert tabs._tab_el["electrical_review"]._props["aria-label"] == "Elec Review: warning"
+
+
+@pytest.mark.anyio
+async def test_build_failure_tab_honors_native_owner_after_incomplete_review():
+    holder = {}
+
+    def root():
+        holder["tabs"] = StageTabs()
+
+    async with user_simulation(root=root) as u:
+        await u.open("/")
+        tabs = holder["tabs"]
+        with u:
+            tabs.push({"kind": "stage_start", "stage": "electrical_review"})
+            tabs.push({"kind": "stage_done", "stage": "electrical_review", "ok": False})
+            tabs.push({"kind": "build_done", "stage": "place_route", "ok": False})
+            tabs.select("place_route")
+        await u.should_see("Place/Route failed")
+        assert tabs._tab_el["place_route"]._props["aria-label"] == "Place/Route: failed"
+        assert tabs._tab_el["electrical_review"]._props["aria-label"] == "Elec Review: warning"
+
+
 @pytest.mark.anyio
 async def test_awaiting_input_is_not_shown_as_running():
     holder = {}
