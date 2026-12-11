@@ -1582,7 +1582,7 @@ def _bom_unit_identity_defects(
                 group.footprint,
                 detail,
             )
-        for detail in _unresolved_symbols(bom):
+        for detail in _unresolved_symbols(bom, project_root):
             append_defect(
                 "unresolved-symbol",
                 group,
@@ -2887,6 +2887,7 @@ def aggregate_stage_work_units(
     prompt_state: dict,
     *,
     unit_sources: dict[str, str],
+    project_root: Path | None = None,
 ) -> tuple[
     dict,
     dict[str, str],
@@ -2933,16 +2934,9 @@ def aggregate_stage_work_units(
             # Known factory topology is part of BOM realization, not a promise
             # deferred until wiring. Leave model-owned pins for their own stage.
             wiring_state = {**prompt_state, "bom": normalized}
-            extras = _deterministic_wiring_extras({
-                "parts": [
-                    part for part in normalized["parts"]
-                    if part.get("recipe_id")
-                    or (
-                        part.get("resolution_source") == "lowerer"
-                        and part.get("lowering_requirement_id")
-                    )
-                ]
-            })
+            # Verify sheet endpoints against every real part, not just the
+            # lowerer-owned pins emitted in this pass.
+            extras = _deterministic_wiring_extras(normalized, project_root=project_root)
             assignments = []
             for wiring_unit in plan_stage_work_units("wiring", wiring_state, extras):
                 if not wiring_unit.lowerer_ids:
@@ -2979,7 +2973,7 @@ def aggregate_stage_work_units(
     return normalized, {}, pin_to_unit, ref_to_unit_ids, expanded_component_count
 
 
-def _deterministic_wiring_extras(bom: dict) -> dict:
+def _deterministic_wiring_extras(bom: dict, *, project_root: Path | None) -> dict:
     """Build the same exact per-reference pin inventory as wiring stage preparation."""
     from kicraft.design.synthesis.symbol_pinout import SymbolNotFoundError, lookup_pins
 
@@ -2992,7 +2986,7 @@ def _deterministic_wiring_extras(bom: dict) -> dict:
         symbol = str(part.get("symbol") or "")
         if symbol not in by_symbol:
             try:
-                info = lookup_pins(symbol, all_units=True)
+                info = lookup_pins(symbol, project_root=project_root, all_units=True)
             except (SymbolNotFoundError, ValueError) as exc:
                 requirement_id = part.get("lowering_requirement_id")
                 detail = f"{ref}: symbol {symbol!r} did not resolve ({exc})"
@@ -3033,7 +3027,9 @@ def _attributed_deterministic_error(
     return WorkUnitValidationError(unit.unit_id, defects)
 
 
-def probe_architecture_construction(prompt_state: dict) -> dict | None:
+def probe_architecture_construction(
+    prompt_state: dict, *, project_root: Path | None = None,
+) -> dict | None:
     """Compile all deterministic architecture work without state, files, or providers.
 
     ``None`` means at least one unit is genuinely model-owned. Deterministic
@@ -3065,10 +3061,11 @@ def probe_architecture_construction(prompt_state: dict) -> dict | None:
         bom_candidates,
         prompt_state,
         unit_sources=bom_sources,
+        project_root=project_root,
     )
 
     wiring_state = {**prompt_state, "bom": bom}
-    wiring_extras = _deterministic_wiring_extras(bom)
+    wiring_extras = _deterministic_wiring_extras(bom, project_root=project_root)
     wiring_units = plan_stage_work_units("wiring", wiring_state, wiring_extras)
     wiring_candidates: dict[str, dict] = {}
     wiring_sources: dict[str, str] = {}

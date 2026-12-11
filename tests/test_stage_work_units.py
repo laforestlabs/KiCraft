@@ -1429,7 +1429,7 @@ def test_bom_unit_returns_bounded_structured_identity_defect(tmp_path, monkeypat
             " -- real options: Package_SO:SOIC-8, Package_DIP:DIP-8"
         ],
     )
-    monkeypatch.setattr(cli_app, "_unresolved_symbols", lambda bom: [])
+    monkeypatch.setattr(cli_app, "_unresolved_symbols", lambda bom, project_root: [])
     monkeypatch.setattr(
         cli_app,
         "_symbol_footprint_pin_mismatches",
@@ -1468,7 +1468,7 @@ def test_bom_unit_routes_sourcing_failure_and_pins_to_owning_group(tmp_path, mon
     from kicraft.design import cli_app
 
     monkeypatch.setattr(cli_app, "_unresolved_footprints", lambda bom, project_root: [])
-    monkeypatch.setattr(cli_app, "_unresolved_symbols", lambda bom: [])
+    monkeypatch.setattr(cli_app, "_unresolved_symbols", lambda bom, project_root: [])
     monkeypatch.setattr(
         cli_app,
         "_symbol_footprint_pin_mismatches",
@@ -4315,6 +4315,121 @@ def test_validated_header_retains_canonical_pin_graph_through_bom_aggregation(co
     bom.connections[0].net_name = "WRONG_NET"
     assert _invalid_lowerer_ownership(architecture, bom) == [
         f"{bom.parts[0].ref}.{i}" for i in range(1, contacts + 1)]
+
+
+@pytest.mark.parametrize("case", ["mixed-sheet", "wrong-sheet", "project-local"])
+def test_hall_bom_inventory_preserves_model_owned_wiring(case, tmp_path, monkeypatch, capsys):
+    from shutil import copyfile
+    from types import SimpleNamespace
+
+    from kicraft.design.cli_app import _cmd_stage_prep, _unresolved_symbols
+    from kicraft.design.models import Architecture, BOM
+    from kicraft.design.synthesis.symbol_library import DEFAULT_KICAD_SYMBOL_DIR
+    from kicraft.design.synthesis.validation import check_inter_sheet_nets_realized
+
+    project = tmp_path / "project"
+    metadata = project / ".kicraft"
+    metadata.mkdir(parents=True)
+    elsewhere = tmp_path / "process-cwd"
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)
+    library = "Amplifier_Operational"
+    if case == "project-local":
+        library = "hall-local"
+        bundle = metadata / "parts" / library
+        bundle.mkdir(parents=True)
+        copyfile(
+            DEFAULT_KICAD_SYMBOL_DIR / "Amplifier_Operational.kicad_sym",
+            bundle / f"{library}.kicad_sym",
+        )
+
+    state = _state()
+    state["architecture"].update(
+        sheets=[
+            {"name": "A", "stem": "A", "function": "Hall amplifier and trim"},
+            {"name": "B", "stem": "B", "function": "Hall input header"},
+        ],
+        power_nets=["+3V3", "GND"],
+        inter_sheet_nets=[{
+            "name": "HALL_IN",
+            "endpoints": [{"sheet": "B", "direction": "output"},
+                          {"sheet": "A", "direction": "input"}],
+        }],
+        requirements=[
+            {
+                "id": "trim", "sheet": "A", "role": "user_io",
+                "family": "trim-potentiometer", "exact_part": "3296W-1-103LF",
+                "ports": {"end_a": "HALL_OUT", "wiper": "FEEDBACK"},
+            },
+            {
+                "id": "header", "sheet": "B", "role": "connector", "family": "pin-header",
+                "parameters": {"rows": 1, "gender": "male"},
+                "ports": {"pin1": "HALL_IN", "pin2": "GND"},
+            },
+            {
+                "id": "amp", "sheet": "B" if case == "wrong-sheet" else "A",
+                "role": "analog_block", "family": "op-amp", "exact_part": "TLV9062IDR",
+                "ports": {"input_noninv": "HALL_IN", "input_inv": "FEEDBACK", "output": "HALL_OUT"},
+            },
+        ],
+    )
+    units = plan_stage_work_units("bom", state, {})
+    candidates, sources = {}, {}
+    for unit in units:
+        draft = deterministic_bom_candidate(unit, state)
+        sources[unit.unit_id] = "lowerer" if draft is not None else "llm"
+        if draft is None:
+            draft = {"groups": [{
+                **_group("amp", unit.sheet, prefix="U"),
+                "mpn": "TLV9062IDR", "value": "TLV9062IDR",
+                "symbol": f"{library}:TLV9062",
+                "footprint": "Package_SO:SOIC-8_3.9x4.9mm_P1.27mm",
+            }]}
+        candidates[unit.unit_id] = validate_unit_candidate(unit, draft, state, {})
+
+    if case == "wrong-sheet":
+        with pytest.raises(ValueError, match="deterministic_endpoint_unrealizable.*A:HALL_IN"):
+            aggregate_stage_work_units(
+                "bom", units, candidates, state, unit_sources=sources, project_root=project,
+            )
+        return
+
+    bom, *_ = aggregate_stage_work_units(
+        "bom", units, candidates, state, unit_sources=sources, project_root=project,
+    )
+    trimmer = next(part["ref"] for part in bom["parts"] if part["mpn"] == "3296W-1-103LF")
+    amp = next(part["ref"] for part in bom["parts"] if part["mpn"] == "TLV9062IDR")
+    locked = {(row["ref"], row["pin"]): row.get("net") for row in bom["lowerer_ownership"]}
+    assert {pin: net for (ref, pin), net in locked.items() if ref == trimmer} == {
+        "1": "HALL_OUT", "2": "FEEDBACK", "3": None,
+    }
+    assert not _unresolved_symbols(BOM.model_validate(bom), project)
+    assert all(ref != amp for ref, _ in locked)
+
+    wiring_state = {**state, "bom": bom}
+    state_path = metadata / "state.json"
+    state_path.write_text(json.dumps(wiring_state))
+    assert _cmd_stage_prep(SimpleNamespace(stage="wiring", state=state_path)) == 0
+    extras = json.loads(capsys.readouterr().out)["extras"]
+    (unit,) = plan_stage_work_units("wiring", wiring_state, extras)
+    assert set(unit.expected_pins) == {(amp, str(pin)) for pin in range(1, 9)}
+    nets = ("HALL_OUT", "FEEDBACK", "HALL_IN", "GND", "GND", "LOOP_B", "LOOP_B", "+3V3")
+    pins = [{"ref": amp, "pin": str(pin), "net": net} for pin, net in enumerate(nets, 1)]
+    candidate = validate_unit_candidate(unit, {"pins": pins}, wiring_state, extras)
+    wiring, *_ = aggregate_stage_work_units(
+        "wiring", (unit,), {unit.unit_id: candidate}, wiring_state,
+        unit_sources={unit.unit_id: "llm"}, project_root=project,
+    )
+    realized = BOM.model_validate({**bom, **wiring})
+    architecture = Architecture.model_validate(state["architecture"])
+    assert check_inter_sheet_nets_realized(architecture, realized).ok
+    realized.connections = [
+        conn for conn in realized.connections if (conn.sheet, conn.net_name) != ("A", "HALL_IN")
+    ]
+    result = check_inter_sheet_nets_realized(architecture, realized)
+    assert not result.ok
+    assert result.name.startswith("9.14")
+    assert any("'HALL_IN' crosses into sheet 'A'" in offender for offender in result.offenders)
 
 
 def test_lowerer_bom_ownership_drives_wiring_normalization_and_locks():
