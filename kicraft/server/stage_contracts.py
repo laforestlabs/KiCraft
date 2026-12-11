@@ -1708,10 +1708,11 @@ def _validate_constructed_architecture(
         unit_defect_diagnostic,
     )
 
+    root = Path(project_root)
     try:
         constructed = probe_architecture_construction({
             **prompt_state, "architecture": architecture,
-        })
+        }, project_root=root)
     except USBContractError as exc:
         raise StageSchemaError(
             str(exc), diagnostic=exc.diagnostic.model_dump(exclude_none=True),
@@ -1738,9 +1739,9 @@ def _validate_constructed_architecture(
         *check_composed_wiring(arch, bom),
     ]
     for gate, offenders in (
-        ("footprint_inventory", _unresolved_footprints(bom, Path(project_root))),
-        ("symbol_inventory", _unresolved_symbols(bom)),
-        ("9.27", _symbol_footprint_pin_mismatches(bom, Path(project_root))),
+        ("footprint_inventory", _unresolved_footprints(bom, root)),
+        ("symbol_inventory", _unresolved_symbols(bom, root)),
+        ("9.27", _symbol_footprint_pin_mismatches(bom, root)),
     ):
         checks.append(CheckResult(
             name=gate, ok=not offenders, message="constructed component inventory",

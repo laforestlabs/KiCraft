@@ -109,6 +109,16 @@ jobs:
             tests/test_design_recipes.py::test_me6211_enable_binding_or_default_tracks_pin_three \
             tests/test_design_recipes.py::test_ads1115_address_strap_is_selectable_per_instance \
             tests/test_design_recipes.py::test_ads1115_record_and_recipe_agree_on_the_address_straps
+      - name: BOM and wiring ownership
+        run: |
+          python .github/pytest_required.py \
+            tests/test_stage_work_units.py::test_hall_bom_inventory_preserves_model_owned_wiring \
+            tests/test_stage_work_units.py::test_bom_only_lowerer_pins_remain_model_owned_for_wiring \
+            tests/test_stage_work_units.py::test_lowerer_bom_ownership_drives_wiring_normalization_and_locks \
+            tests/test_stage_work_units.py::test_probe_architecture_construction_handles_repeated_lowerer_instances_in_isolation \
+            tests/test_stage_driver_retry.py::test_work_units_make_one_initial_call_each_before_one_full_commit \
+            tests/test_kicraft_stage_cli.py::test_stage_prep_wiring_fails_loudly_on_unresolved_symbol \
+            tests/test_bom_symbol_validation.py
 
   wheel:
     name: installed wheel

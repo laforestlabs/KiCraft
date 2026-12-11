@@ -2382,7 +2382,8 @@ def _drive_work_unit_stage(
     candidates: dict[str, dict] = {}
     unit_sources: dict[str, str] = {}
     validation_root = extras.get("_validation_project_root") if stage == "bom" else None
-    manifest_lookup = PartManifestLookup(Path(str(validation_root))) if validation_root else None
+    project_root = Path(validation_root) if validation_root else None
+    manifest_lookup = PartManifestLookup(project_root) if project_root else None
 
     def work_source():
         meter = current_stage_meter()
@@ -2411,6 +2412,7 @@ def _drive_work_unit_stage(
         with local_work(progress, stage, "unit_aggregation"):
             return aggregate_stage_work_units(
                 stage, units, candidates, prompt_state, unit_sources=unit_sources,
+                project_root=project_root,
             )
 
     contracts_by_unit = {

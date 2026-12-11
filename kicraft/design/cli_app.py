@@ -335,7 +335,7 @@ def _unresolved_footprints(bom, project_root: Path) -> list[str]:
     return bad
 
 
-def _unresolved_symbols(bom) -> list[str]:
+def _unresolved_symbols(bom, project_root: Path | None = None) -> list[str]:
     """Return BOM parts whose ``symbol`` does not resolve to a real pin inventory.
 
     Runs the SAME check the wiring stage-prep runs (``lookup_pins`` over each
@@ -352,7 +352,7 @@ def _unresolved_symbols(bom) -> list[str]:
             continue
         seen.add(sym)
         try:
-            info = lookup_pins(sym)
+            info = lookup_pins(sym, project_root=project_root)
         except (SymbolNotFoundError, ValueError) as e:
             bad.append(
                 f"{part.ref}: symbol {sym!r} did not resolve ({e})"
@@ -4006,6 +4006,7 @@ def _cmd_stage_prep(args: argparse.Namespace) -> int:
                 file=sys.stderr,
             )
             return 4
+        project_root = state_path.resolve().parent.parent
         symbol_pinouts: dict[str, dict] = {}
         pinouts: dict[str, dict] = {}
         unresolved: list[str] = []
@@ -4020,7 +4021,7 @@ def _cmd_stage_prep(args: argparse.Namespace) -> int:
                     # validated against the partial list, and the board shipped
                     # with a dead second channel (live board 637; 2026-07-19
                     # review §6.1).
-                    info = lookup_pins(sym, all_units=True)
+                    info = lookup_pins(sym, project_root=project_root, all_units=True)
                 except (SymbolNotFoundError, ValueError) as e:
                     unresolved.append(f"{sym}: {e}")
                     continue
@@ -4760,7 +4761,7 @@ def _cmd_stage_commit(args: argparse.Namespace) -> int:
             bad_fps = _unresolved_footprints(state.bom, project_root)
             if bad_fps:
                 failures.append(("footprint(s) do not resolve to a real .kicad_mod", bad_fps))
-            bad_syms = _unresolved_symbols(state.bom)
+            bad_syms = _unresolved_symbols(state.bom, project_root)
             if bad_syms:
                 failures.append(
                     (
