@@ -87,6 +87,22 @@ jobs:
             tests/test_fab_export_3d.py::test_two_ounce_export_rejects_actual_narrow_native_track
       - name: Offline load regressions (including the native replay)
         run: python .github/pytest_required.py tests/loadtest
+      - name: DAQ converter and ADC electrical gates
+        run: |
+          python .github/pytest_required.py \
+            tests/test_electrical_invariants.py::test_multi_adc_reference_still_composes_and_passes_both_new_gates \
+            tests/test_electrical_invariants.py::test_repeated_address_strap_on_one_bus_is_a_named_collision \
+            tests/test_electrical_invariants.py::test_more_devices_than_address_straps_on_one_bus_is_named_capacity \
+            tests/test_electrical_invariants.py::test_direct_five_volt_input_on_a_three_volt_adc_is_a_named_overvoltage \
+            tests/test_electrical_invariants.py::test_analog_input_limit_is_the_device_supply_plus_its_reviewed_margin \
+            tests/test_electrical_invariants.py::test_four_converters_with_four_distinct_straps_are_not_refused \
+            tests/test_electrical_invariants.py::test_architecture_commit_probe_refuses_each_mutated_payload \
+            tests/test_electrical_invariants.py::test_original_daq_converter_is_refused_before_adc_gates \
+            tests/test_electrical_invariants.py::test_addressable_device_without_reviewed_address_data_is_named_not_refused \
+            tests/test_electrical_invariants.py::test_analog_input_device_without_reviewed_range_data_is_named_not_refused \
+            tests/test_design_recipes.py::test_me6211_enable_binding_or_default_tracks_pin_three \
+            tests/test_design_recipes.py::test_ads1115_address_strap_is_selectable_per_instance \
+            tests/test_design_recipes.py::test_ads1115_record_and_recipe_agree_on_the_address_straps
 
   wheel:
     name: installed wheel
