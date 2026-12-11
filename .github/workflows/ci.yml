@@ -5,56 +5,196 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  KICRAFT_LCSC_RETAIL: "0"
+  PYTHONUNBUFFERED: "1"
 
 jobs:
-  test:
-    runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        python-version: ["3.10", "3.12", "3.13"]
-
+  portable:
+    name: portable
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
         with:
-          python-version: ${{ matrix.python-version }}
-
-      - name: Install package with dev dependencies
-        run: pip install -e ".[dev]"
-
-      - name: Lint with ruff
-        run: ruff check kicraft/
-
-      - name: Run tests
-        run: pytest -v
-
-  security:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
-
-      # Full extras so the abuse tests (server/design-backed) actually run rather
-      # than skip; bandit + pip-audit come from the dev extra.
-      - name: Install package with dev + runtime extras
-        run: pip install -e ".[dev,design,server,tuning,loadtest]"
-
-      - name: SAST + dependency CVEs (advisory)
-        # Advisory for now (existing findings are being triaged via /admin/security);
-        # flip to gating once the backlog is clean. Never fails the build today.
-        run: python -m kicraft.security.scans || true
-
-      - name: Secret scan (gitleaks)
-        uses: gitleaks/gitleaks-action@v2
-        continue-on-error: true
+      # The deploy-runtime fixture builds a wheel with --no-build-isolation.
+      - run: python -m pip install -e ".[dev,design,server,tuning,loadtest]" anyio ruff==0.17.7 "setuptools>=68" wheel
+      - name: Fatal Python diagnostics
         env:
-          GITLEAKS_ENABLE_UPLOAD_ARTIFACT: "false"
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          ruff check --select E9,F63,F7,F82 kicraft .github/pytest_required.py
+          base="${BASE_SHA:-HEAD^}"
+          if [[ "$base" =~ ^0+$ ]]; then base=HEAD^; fi
+          git diff --diff-filter=A --name-only -z "$base" HEAD -- '*.py' |
+            xargs -0 -r ruff check --select E9,F63,F7,F82 --
+      - name: Offline portable regressions
+        run: |
+          python .github/pytest_required.py \
+            tests/test_import.py \
+            tests/test_cli_help.py::TestCLIHelpNoPcbnew \
+            tests/test_build_queue.py \
+            tests/test_deployment_idle.py \
+            tests/test_deploy_runtime.py \
+            tests/test_service_control.py \
+            tests/test_release_package.py \
+            tests/test_web_projects_page.py::test_workspace_links_to_projects_page_not_inline_list
 
-      - name: Abuse / vulnerability tests
-        run: pytest tests/security tests/loadtest -v
+  native:
+    name: KiCad 9
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          persist-credentials: false
+      - name: Install distro KiCad 9 and libraries
+        run: |
+          sudo add-apt-repository -y ppa:kicad/kicad-9.0-releases
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            kicad kicad-symbols kicad-footprints python3-venv
+          /usr/bin/python3 -m venv --system-site-packages "$RUNNER_TEMP/kicad"
+          echo "$RUNNER_TEMP/kicad/bin" >> "$GITHUB_PATH"
+      - run: python -m pip install -e ".[dev,design,server,loadtest]"
+      # Stock KiCad here is not the pinned strict router.
+      - name: Require native prerequisites
+        run: |
+          kicad-cli version | grep -E '^9\.'
+          python -c 'import pcbnew; v = pcbnew.GetBuildVersion(); print(v); assert v.startswith("9.")'
+          test -s /usr/share/kicad/symbols/Device.kicad_sym
+          test -s /usr/share/kicad/footprints/Resistor_SMD.pretty/R_0805_2012Metric.kicad_mod
+      - name: Schematic, model staging and fab regressions
+        run: |
+          python .github/pytest_required.py \
+            tests/test_cli_help.py::TestCLIHelpMayNeedPcbnew::test_solve_subcircuits_help \
+            tests/test_schematic_layout_erc.py::test_clustered_sheet_is_erc_clean \
+            tests/test_3dmodels_staging.py::test_board_embeds_stanza_and_staged_file_matches \
+            tests/test_fab_export_3d.py::test_two_ounce_export_rejects_actual_narrow_native_track
+      - name: Offline load regressions (including the native replay)
+        run: python .github/pytest_required.py tests/loadtest
+
+  wheel:
+    name: installed wheel
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.10"
+      - name: Build once and check bare Python 3.10
+        run: |
+          python -m pip wheel --no-deps --wheel-dir "$RUNNER_TEMP/wheels" .
+          python -m venv "$RUNNER_TEMP/floor"
+          cd "$RUNNER_TEMP"
+          unset PYTHONPATH
+          "$RUNNER_TEMP/floor/bin/python" -m pip install --no-deps wheels/kicraft-*.whl
+          "$RUNNER_TEMP/floor/bin/clean-experiments" --help
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.13"
+      - name: Check installed client without dev dependencies
+        run: |
+          python -m venv "$RUNNER_TEMP/client"
+          cd "$RUNNER_TEMP"
+          unset PYTHONPATH
+          wheel=(wheels/kicraft-*.whl)
+          "$RUNNER_TEMP/client/bin/python" -m pip install "${wheel[0]}[design,server]"
+          "$RUNNER_TEMP/client/bin/python" -m pip check
+          "$RUNNER_TEMP/client/bin/kicraft" artifacts --help
+          "$RUNNER_TEMP/client/bin/kicraft-leaf" --help
+          "$RUNNER_TEMP/client/bin/python" - <<'PY'
+          import sys
+          from pathlib import Path
+          from kicraft.parts_library import Tier, find_part, loader
+          from kicraft.server import web
+
+          assert Path(loader.__file__).resolve().is_relative_to(Path(sys.prefix))
+          assert Path(web.__file__).resolve().is_relative_to(Path(sys.prefix))
+          part = find_part("ss14", None)
+          assert part is not None and part.tier is Tier.VENDORED
+          PY
+
+  security:
+    name: offline security
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - name: Scan changes for secrets (redacted)
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          archive="$RUNNER_TEMP/gitleaks_8.30.0_linux_x64.tar.gz"
+          curl --fail --silent --show-error --location -o "$archive" \
+            https://github.com/gitleaks/gitleaks/releases/download/v8.30.0/gitleaks_8.30.0_linux_x64.tar.gz
+          printf '%s  %s\n' 79a3ab579b53f71efd634f3aaf7e04a0fa0cf206b7ed434638d1547a2470a66e \
+            "$archive" | sha256sum --check --strict
+          tar -xzf "$archive" -C "$RUNNER_TEMP" gitleaks
+          base="${BASE_SHA:-HEAD^}"
+          if [[ "$base" =~ ^0+$ ]]; then base=HEAD^; fi
+          "$RUNNER_TEMP/gitleaks" git --no-banner --redact=100 \
+            --log-opts="--first-parent -m $base..HEAD" .
+      - run: python -m pip install -e ".[dev,design,server,tuning,loadtest]"
+      - run: python .github/pytest_required.py tests/security
+
+  advisory:
+    name: advisory audits
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - run: python -m pip install ".[dev,design,server,tuning,loadtest]" ruff==0.17.7
+      - name: Configured Ruff
+        continue-on-error: true
+        run: ruff check kicraft/
+      - name: Bandit findings
+        run: python -m kicraft.security.scans --tool bandit --store "$RUNNER_TEMP/security.db"
+      - name: Dependency vulnerabilities
+        continue-on-error: true
+        run: pip-audit --progress-spinner off
+
+  required:
+    name: required
+    if: ${{ always() }}
+    needs: [portable, native, wheel, security]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Require success from every mandatory lane
+        env:
+          PORTABLE: ${{ needs.portable.result }}
+          NATIVE: ${{ needs.native.result }}
+          WHEEL: ${{ needs.wheel.result }}
+          SECURITY: ${{ needs.security.result }}
+        run: |
+          printf 'portable=%s native=%s wheel=%s security=%s\n' "$PORTABLE" "$NATIVE" "$WHEEL" "$SECURITY"
+          [[ "$PORTABLE" == success && "$NATIVE" == success && "$WHEEL" == success && "$SECURITY" == success ]]

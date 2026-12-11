@@ -42,27 +42,18 @@ class TestCLIHelpNoPcbnew:
 
     def test_clean_experiments_help(self):
         result = _run_cli_help("kicraft.cli.clean_experiments")
-        _skip_if_pcbnew_import_error(result, "clean-experiments")
         assert result.returncode == 0
         assert "clean" in result.stdout.lower() or "experiment" in result.stdout.lower()
 
     def test_inspect_subcircuits_help(self):
         result = _run_cli_help("kicraft.cli.inspect_subcircuits")
-        _skip_if_pcbnew_import_error(result, "inspect-subcircuits")
         assert result.returncode == 0
         assert "schematic" in result.stdout.lower() or "subcircuit" in result.stdout.lower()
 
     def test_render_pcb_help(self):
         result = _run_cli_help("kicraft.cli.render_pcb")
-        _skip_if_pcbnew_import_error(result, "render-pcb")
         assert result.returncode == 0
         assert "pcb" in result.stdout.lower() or "render" in result.stdout.lower()
-
-    def test_solve_subcircuits_help(self):
-        result = _run_cli_help("kicraft.cli.solve_subcircuits")
-        _skip_if_pcbnew_import_error(result, "solve-subcircuits")
-        assert result.returncode == 0
-        assert "schematic" in result.stdout.lower() or "subcircuit" in result.stdout.lower()
 
 
 # ---------------------------------------------------------------------------
@@ -71,6 +62,12 @@ class TestCLIHelpNoPcbnew:
 
 class TestCLIHelpMayNeedPcbnew:
     """CLI commands that may need pcbnew; skipped gracefully if unavailable."""
+
+    def test_solve_subcircuits_help(self):
+        result = _run_cli_help("kicraft.cli.solve_subcircuits")
+        _skip_if_pcbnew_import_error(result, "solve-subcircuits")
+        assert result.returncode == 0
+        assert "schematic" in result.stdout.lower() or "subcircuit" in result.stdout.lower()
 
     def test_score_layout_help(self):
         result = _run_cli_help("kicraft.cli.score_layout")

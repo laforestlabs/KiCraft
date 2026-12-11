@@ -137,6 +137,26 @@ def test_registered_remote_load_prevents_restart_until_finished(instrumented_hos
     assert (repo / "actual-restart").read_text() == "launched"
 
 
+def test_loadtest_cli_refuses_new_lease_during_drain(instrumented_host, capsys):
+    _, _, activity = instrumented_host
+    assert idle.main(["begin-loadtest"]) == 0
+    started = capsys.readouterr()
+    token = started.out.strip()
+    assert started.err == ""
+    assert {path.name for path in activity.remote.iterdir()} == {token}
+
+    with activity.admission_lock.open("rb") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        assert idle.main(["begin-loadtest"]) == 1
+        refused = capsys.readouterr()
+        assert refused.out == ""
+        assert refused.err == "Serving host is pausing new load tests for deployment.\n"
+        assert {path.name for path in activity.remote.iterdir()} == {token}
+
+    assert idle.main(["finish-loadtest", token]) == 0
+    assert not list(activity.remote.iterdir())
+
+
 def test_drain_blocks_new_admissions_but_waits_for_admitted_work(instrumented_host):
     repo, database, activity = instrumented_host
     _script(repo / "deploy/deploy-production.sh", """
