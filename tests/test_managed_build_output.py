@@ -1,6 +1,8 @@
 import json
 from pathlib import Path
 
+import pytest
+
 from kicraft.server.build_worker import JOB_KIND_COMMANDS, job_command
 from kicraft.server.storage import _discover_generated_dir, _persisted_generated_dir
 
@@ -40,3 +42,50 @@ def test_current_artifact_controls_discovery_and_manual_route(tmp_path):
     (metadata / "state.json").write_text(json.dumps(state))
     assert _discover_generated_dir(tmp_path) is None
     assert (old / "BOARD.kicad_sch").read_text() == "old"
+
+
+@pytest.mark.parametrize("recorded", [None, "", " ", [], {}, 42, "nul\x00byte",
+                                      "generated/..", "generated/attempt-4"])
+def test_recorded_invalid_managed_pointer_cannot_reopen_legacy_project(tmp_path, recorded):
+    legacy = tmp_path / "generated" / "BOARD"
+    legacy.mkdir(parents=True)
+    (legacy / "BOARD.kicad_sch").touch()
+    managed = tmp_path / "generated" / "attempt-4"
+    managed.mkdir()
+    (managed / "BOARD.kicad_sch").touch()
+    metadata = tmp_path / ".kicraft"
+    metadata.mkdir()
+    (metadata / "state.json").write_text(json.dumps({
+        "project_stem": "BOARD", "artifacts": {"project_dir": recorded},
+    }))
+    assert _persisted_generated_dir(tmp_path, "BOARD") is None
+
+
+def test_legacy_discovery_ignores_unpointed_managed_and_symlink_dirs(tmp_path):
+    generated = tmp_path / "generated"
+    managed = generated / "attempt-4"
+    managed.mkdir(parents=True)
+    (managed / "board.kicad_sch").touch()
+    (generated / "ALIAS").symlink_to(managed, target_is_directory=True)
+    assert _discover_generated_dir(tmp_path) is None
+    legacy = generated / "BOARD"
+    legacy.mkdir()
+    (legacy / "BOARD.kicad_sch").touch()
+    assert _discover_generated_dir(tmp_path) == legacy
+
+
+def test_managed_pointer_cannot_traverse_symlink_inside_generated(tmp_path):
+    generated = tmp_path / "generated"
+    legacy = generated / "BOARD"
+    legacy.mkdir(parents=True)
+    (legacy / "BOARD.kicad_sch").touch()
+    managed_project = tmp_path / "archive" / "BOARD"
+    managed_project.mkdir(parents=True)
+    (managed_project / "BOARD.kicad_sch").touch()
+    (generated / "attempt-4").symlink_to(managed_project.parent, target_is_directory=True)
+    metadata = tmp_path / ".kicraft"
+    metadata.mkdir()
+    (metadata / "state.json").write_text(json.dumps({
+        "project_stem": "BOARD", "artifacts": {"project_dir": "generated/attempt-4/BOARD"},
+    }))
+    assert _discover_generated_dir(tmp_path) is None

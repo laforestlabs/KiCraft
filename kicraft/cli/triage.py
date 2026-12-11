@@ -12,8 +12,8 @@ path incl. self-eval ``run_NN_*`` dirs, or nothing = the most recent run):
     run     — unified per-run verdict: pipeline stages, ERC, leaves, parent,
               unconnected-net classification, repair records, KiCad Routing Tools
               failure fingerprints, promote provenance
-    scan    — cross-run failure-mode ranking (systematic vs per-design), over
-              every run with a layout artifact AND every run with an event stream
+    scan    — cross-run failure-mode ranking from current build/synthesis
+              evidence plus attempts that stopped before generating files
     audits  — design-quality audits: part-library provenance, BOM realness +
               substitution ledger, LLM wheel-spin, intent adherence
 
@@ -31,14 +31,20 @@ from __future__ import annotations
 import argparse
 import collections
 import datetime as _dt
+import hashlib
 import json
 import os
 import re
 import sqlite3
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 
+from kicraft.build_outcome import REVIEW_REQUIRED_RC
+from kicraft.cli import artifact_paths
 from kicraft.cli.web_cost_report import STAGE_METRIC_FIELDS
+from kicraft.server.activity import current_attempt, current_build_events, load_attempts
+from kicraft.server.storage import _generated_scope
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -105,26 +111,85 @@ def _jdict(path: Path | None) -> dict:
     return d if isinstance(d, dict) else {}
 
 
-def stem_dir(run: Path) -> Path | None:
-    gen = run / "generated"
-    if not gen.is_dir():
+def state_path(run: Path) -> Path:
+    return run / ".kicraft" / "state.json"
+
+
+def _mtime(path: Path) -> float | None:
+    try:
+        return path.stat().st_mtime if path.is_file() else None
+    except OSError:
         return None
-    return next((p for p in sorted(gen.iterdir()) if p.is_dir()), None)
 
 
-def experiments_dir(run: Path) -> Path | None:
-    sd = stem_dir(run)
-    if sd is None:
+def _timestamp(value) -> float | None:
+    if type(value) in (float, int):
+        return float(value)
+    if isinstance(value, str):
+        try:
+            parsed = _dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+            return parsed.timestamp() if parsed.tzinfo is not None else None
+        except ValueError:
+            pass
+    return None
+
+
+def _local_file(path: Path, root: Path) -> bool:
+    """Do not follow symlinks from a selected workspace into archived artifacts."""
+    try:
+        return path.is_file() and path.resolve() == root.resolve() / path.relative_to(root)
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
+@dataclass(frozen=True)
+class _ArtifactScope:
+    root: Path
+    project: Path | None
+    legacy: bool
+    scoped: bool
+    since: float | None
+    manual: bool
+
+    def includes(self, path: Path, *, synthesis: bool = False) -> bool:
+        if not _local_file(path, self.root):
+            return False
+        if not self.scoped or (synthesis and self.manual):
+            return True
+        mtime = _mtime(path)
+        return self.since is not None and mtime is not None and mtime > self.since
+
+    def synthesis_project(self) -> Path | None:
+        if self.project is None or not self.scoped or self.manual:
+            return self.project
+        sch = self.project / f"{self.project.name}.kicad_sch"
+        return self.project if self.includes(sch, synthesis=True) else None
+
+
+def _artifact_scope(run: Path, attempt: dict | None, build_events: list[dict]) -> _ArtifactScope:
+    project, legacy = _generated_scope(run, require_legacy_schematic=False)
+    rows = attempt["events"] if attempt else []
+    start = next((e for e in rows if e.get("kind") == "run_started"), {})
+    build_start = next((e for e in build_events if e.get("kind") == "build_start"), None)
+    manual = start.get("mode") == "manual_route"
+    scoped = bool(build_start is not None or start or (attempt and not attempt["legacy"]))
+    if scoped:
+        since = _timestamp(build_start.get("ts")) if build_start is not None else (
+            _timestamp(start.get("ts") or attempt["started_at"]))
+    else:
+        # A direct CLI build has no web events. Its stamp is written before
+        # synthesis and invalidates older results in a reused directory.
+        meta = run / ".kicraft" / "build_meta.json"
+        since = _mtime(meta) if _local_file(meta, run) else None
+        scoped = since is not None
+    return _ArtifactScope(run, project, legacy, scoped, since, manual)
+
+
+def _artifact_experiments(project: Path | None) -> Path | None:
+    if project is None:
         return None
-    exp = sd / ".experiments"
-    return exp if exp.is_dir() else None
-
-
-def state_path(run: Path) -> Path | None:
-    p = run / ".kicraft" / "state.json"
-    if p.is_file():
-        return p
-    return next(run.rglob("state.json"), None)
+    exp = project / ".experiments"
+    return exp if exp.is_dir() and not exp.is_symlink() else None
 
 
 def _classify_subcircuit_debug(payload: dict) -> str:
@@ -137,27 +202,10 @@ def _classify_subcircuit_debug(payload: dict) -> str:
     return "leaf"
 
 
-def iter_stage_events(run: Path):
-    """(stage, event) for every events.jsonl line attributable to an LLM stage.
-
-    Events that name their own stage (retry / stage_done / stage_diagnostic /
-    work_unit_* / budget_refused) are attributed exactly. The streaming kinds
-    that do not (reasoning_delta, answer_delta, tool, tool_result) fall back to
-    the enclosing stage_start window. Yields nothing for a missing/unreadable
-    events.jsonl — a triage must never crash on the artifact it is diagnosing.
-    """
-    ev = run / "events.jsonl"
-    if not ev.is_file():
-        return
+def _iter_stage_events(events: list[dict]):
+    """Yield the stage and event from the selected attempt, not its history."""
     window = None
-    for line in ev.read_text(encoding="utf-8", errors="replace").splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            e = json.loads(line)
-        except ValueError:
-            continue
+    for e in events:
         kind = e.get("kind")
         if kind == "stage_start":
             window = e.get("stage")
@@ -173,10 +221,12 @@ def iter_stage_events(run: Path):
             yield stage, e
 
 
-def iter_subcircuit_debugs(exp: Path):
+def iter_subcircuit_debugs(exp: Path, *, scope: _ArtifactScope | None = None):
     from kicraft.autoplacer.brain import pins
 
     for dbg in sorted(exp.glob("subcircuits/*/debug.json")):
+        if scope is not None and not scope.includes(dbg):
+            continue
         payload = _jdict(dbg)
         if not payload:
             continue
@@ -189,10 +239,12 @@ def iter_subcircuit_debugs(exp: Path):
         yield dbg, _classify_subcircuit_debug(payload), payload
 
 
-def parent_rounds(exp: Path) -> list[tuple[Path, dict]]:
+def parent_rounds(exp: Path, *, scope: _ArtifactScope | None = None) -> list[tuple[Path, dict]]:
     """(path, state) per hierarchical round, in round order."""
     out = []
     for pp in sorted(exp.glob("hierarchical_autoexperiment/round_*/parent_pipeline.json")):
+        if scope is not None and not scope.includes(pp):
+            continue
         st = _jdict(pp).get("state")
         if isinstance(st, dict):
             out.append((pp, st))
@@ -322,35 +374,29 @@ def cmd_locate(args) -> int:
 # run — the unified per-run verdict
 # --------------------------------------------------------------------------
 
-def collect_pipeline(run: Path) -> dict:
-    ev = run / "events.jsonl"
-    out: dict = {"present": ev.is_file(), "stages": [], "build_done": None, "build_log_tail": []}
-    if not ev.is_file():
-        return out
-    for line in ev.read_text(errors="replace").splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            e = json.loads(line)
-        except ValueError:
-            continue
-        kind = e.get("kind")
-        if kind == "stage_done":
-            out["stages"].append((e.get("stage"), "ok" if e.get("ok") else "FAIL"))
-        elif kind == "build_done":
-            out["build_done"] = e
-        elif kind == "build_log":
-            out["build_log_tail"].append(e.get("text"))
-    out["build_log_tail"] = out["build_log_tail"][-12:]
-    return out
+def _collect_pipeline(attempt: dict | None, build_events: list[dict]) -> dict:
+    rows = attempt["events"] if attempt else []
+    return {
+        "present": attempt is not None,
+        "run_id": attempt["run_id"] if attempt else None,
+        "stages": [(e.get("stage"), "ok" if e.get("ok") else "FAIL")
+                   for e in rows if e.get("kind") == "stage_done"],
+        "build_start": next((e for e in build_events if e.get("kind") == "build_start"), None),
+        "build_done": next((e for e in reversed(build_events) if e.get("kind") == "build_done"), None),
+        "build_log_tail": [e.get("text") for e in build_events if e.get("kind") == "build_log"][-12:],
+        "run_end": next((e for e in reversed(build_events)
+                         if e.get("kind") in {"run_error", "run_finished"}), None),
+    }
 
 
-def collect_build_meta(run: Path) -> dict | None:
-    """.kicraft/build_meta.json — code SHA/branch/quality stamp (absent on
-    runs built before the stamp shipped)."""
-    meta = _load(run / ".kicraft" / "build_meta.json")
-    return meta if isinstance(meta, dict) else None
+def _collect_build_meta(scope: _ArtifactScope) -> dict | None:
+    """The code SHA/branch/quality stamp for this build, not its predecessor."""
+    path = scope.root / ".kicraft" / "build_meta.json"
+    if not scope.manual and (scope.includes(path) or (
+        scope.since is not None and _mtime(path) == scope.since and _local_file(path, scope.root)
+    )):
+        return _jdict(path) or None
+    return None
 
 
 # --------------------------------------------------------------------------
@@ -366,6 +412,18 @@ _STAGE_EVENT_KINDS = frozenset({
     "work_unit_attempt", "work_unit_done", "budget_refused",
     "stage_usage",
 })
+_PIPELINE_EVENT_KINDS = _STAGE_EVENT_KINDS | {
+    "run_started", "run_finished", "run_error", "build_start", "build_done", "build_log",
+}
+
+
+def _load_current_attempt(run: Path, *, kinds: frozenset[str] = _PIPELINE_EVENT_KINDS) -> dict | None:
+    return current_attempt(load_attempts(run, kinds=kinds))
+
+
+def _load_artifact_scope(run: Path) -> _ArtifactScope:
+    attempt = _load_current_attempt(run)
+    return _artifact_scope(run, attempt, current_build_events(attempt))
 
 # failure_kind families: the taxonomy the runtime already assigns. Only
 # ``invalid_schema`` is unreliable — see _CONTRACT_CODES.
@@ -746,6 +804,10 @@ def _stage_usage_text(row: dict) -> str:
 
 
 def collect_stages(run: Path) -> dict:
+    return _collect_stages(run, _load_current_attempt(run))
+
+
+def _collect_stages(run: Path, attempt: dict | None) -> dict:
     """The LLM design stages: what committed, what failed, and why.
 
     ``state.json:stage_status`` is authoritative for the FINAL per-stage status
@@ -757,7 +819,7 @@ def collect_stages(run: Path) -> dict:
     status = st.get("stage_status")
     status = status if isinstance(status, dict) else {}
     per: dict[str, list[dict]] = {}
-    for stage, e in iter_stage_events(run):
+    for stage, e in _iter_stage_events(attempt["events"] if attempt else []):
         if e.get("kind") in _STAGE_EVENT_KINDS:
             per.setdefault(str(stage), []).append(e)
 
@@ -925,26 +987,78 @@ def cmd_stages(args) -> int:
     return 0
 
 
-def collect_erc(run: Path) -> dict:
-    check = _jdict(next(run.rglob("synthesis_check.json"), None))
-    erc = next(
-        (row for row in (check.get("checks") or [])
-         if isinstance(row, dict) and row.get("name") == "9.12 ERC"),
-        None,
-    )
+def _erc_check(check: dict) -> dict | None:
+    rows = check.get("checks")
+    if isinstance(rows, list):
+        return next((row for row in rows
+                     if isinstance(row, dict) and row.get("name") == "9.12 ERC"), None)
+    return None
+
+
+def _erc_report_path(project: Path, name) -> Path | None:
+    if isinstance(name, str) and name.endswith("_erc.rpt") and Path(name).name == name:
+        return project / name
+    return None
+
+
+_SYNTHESIS_CHECK = Path(".kicraft/synthesis_check.json")
+
+
+def _synthesis_check(scope: _ArtifactScope) -> dict:
+    path = scope.root / _SYNTHESIS_CHECK
+    if not scope.includes(path, synthesis=True):
+        return {}
+    check = _jdict(path)
+    stem = check.get("project_stem")
+    if not scope.manual and scope.since is not None and (stamp := check.get("checked_at")):
+        # The producer's UTC stamp has second resolution; its containing
+        # second must overlap the current invocation even if the file was copied.
+        try:
+            checked = _dt.datetime.strptime(stamp, "%Y%m%dT%H%M%SZ").replace(tzinfo=_dt.timezone.utc)
+        except (TypeError, ValueError):
+            return {}
+        if checked.timestamp() + 1 <= scope.since:
+            return {}
+    if stem and scope.project is not None and scope.project.name != stem:
+        return {}
+    if scope.manual:
+        # Manual route consumes the selected synthesis, which predates its
+        # routing boundary; only a check tied to that synthesis can carry over.
+        erc = _erc_check(check)
+        if scope.project is None or erc is None:
+            return {}
+        if "report_path" in erc:
+            report = _erc_report_path(scope.project, erc["report_path"])
+            if report is None or not scope.includes(report, synthesis=True):
+                return {}
+        elif not scope.legacy:
+            return {}
+    return check
+
+
+def _collect_erc(scope: _ArtifactScope, check: dict) -> dict:
+    project = scope.project
+    if project is None:
+        return {"present": False}
+    erc = _erc_check(check)
     if erc is not None and "report_path" in erc:
         # The producer records the unique report for this invocation, or null
         # when none was produced. Never substitute a stale canonical report.
-        name = erc["report_path"]
-        if not isinstance(name, str) or not name or Path(name).name != name:
+        rpt = _erc_report_path(project, erc["report_path"])
+    elif scope.legacy:
+        check_path = scope.root / _SYNTHESIS_CHECK
+        if erc is None and (check_path.exists() or check_path.is_symlink()):
             return {"present": False}
-        rpt = next((p for p in run.rglob("*_erc.rpt") if p.name == name), None)
+        # Before the unique report pointer, only the neighbouring canonical
+        # report belonged to the selected direct-layout project.
+        rpt = project / f"{project.name}_erc.rpt"
     else:
-        # Legacy synthesis checks did not carry report provenance.
-        rpt = next(run.rglob("*_erc.rpt"), None)
-    if rpt is None:
+        return {"present": False}
+    if rpt is None or not scope.includes(rpt, synthesis=True):
         return {"present": False}
     d = _jdict(rpt)
+    if not isinstance(d.get("sheets"), list):
+        return {"present": False}
     errs = []
     for sheet in d.get("sheets", []) or []:
         for v in sheet.get("violations", []) or []:
@@ -964,9 +1078,9 @@ def collect_erc(run: Path) -> dict:
     return {"present": True, "path": str(rpt), "errors": errs}
 
 
-def collect_leaves(exp: Path) -> list[dict]:
+def collect_leaves(exp: Path, *, scope: _ArtifactScope | None = None) -> list[dict]:
     leaves = []
-    for dbg, kind, payload in iter_subcircuit_debugs(exp):
+    for dbg, kind, payload in iter_subcircuit_debugs(exp, scope=scope):
         if kind == "parent":
             continue
         if kind == "replica":
@@ -1041,8 +1155,8 @@ def classify_unconnected(nets, interconnect_names) -> dict:
     }
 
 
-def collect_parent(exp: Path) -> dict:
-    rounds = parent_rounds(exp)
+def collect_parent(exp: Path, *, scope: _ArtifactScope | None = None) -> dict:
+    rounds = parent_rounds(exp, scope=scope)
     pp, st, how = pick_parent_round(rounds)
     if pp is None:
         return {"present": False, "rounds": 0}
@@ -1099,73 +1213,183 @@ def collect_parent(exp: Path) -> dict:
     return out
 
 
-def collect_promotion(run: Path) -> dict:
-    sd = stem_dir(run)
-    if sd is None:
-        return {"present": False}
-    from kicraft.cli.artifact_paths import read_provenance
-    pcb = sd / f"{sd.name}.kicad_pcb"
-    prov = read_provenance(pcb) if pcb.is_file() else None
-    routed = sorted((sd / ".experiments").glob("**/parent_routed.kicad_pcb")) \
-        if (sd / ".experiments").is_dir() else []
+def _promoted_board(scope: _ArtifactScope) -> tuple[Path | None, dict | None]:
+    project = scope.project
+    if project is None:
+        return None, None
+    pcb = project / f"{project.name}.kicad_pcb"
+    if not scope.includes(pcb):
+        return None, None
+    sidecar = artifact_paths.provenance_path(pcb)
+    prov = artifact_paths.read_provenance(pcb) if scope.includes(sidecar) else None
+    if scope.scoped:
+        # The subprocess can mint its own run ID, independent of the journal.
+        # A copied/retouched sidecar is not fresh: its producer must also have
+        # started after the boundary and the promoted PCB hash must still match.
+        started = _timestamp((prov or {}).get("run_started_at"))
+        promoted = _timestamp((prov or {}).get("promoted_at"))
+        if not (prov and prov["hash_matches"] and started is not None and promoted is not None
+                and (prov["fresh"] or prov.get("source_kind") == "partial")
+                and scope.since is not None and promoted >= started > scope.since):
+            return None, None
+    return pcb, prov
+
+
+def _collect_promotion(scope: _ArtifactScope, exp: Path | None) -> tuple[dict, dict]:
+    pcb, prov = _promoted_board(scope)
+    layout_pcb = None
+    if exp is not None:
+        # Only live parent locations, never .experiments/runs snapshots.
+        name = artifact_paths.PARENT_ROUTED
+        patterns = (f"subcircuits/*/{name}", f"hierarchical_autoexperiment/round_*/{name}", name)
+        candidates = (p for pattern in patterns for p in exp.glob(pattern) if scope.includes(p))
+        layout_pcb = max(candidates, key=lambda p: _mtime(p) or 0, default=None)
+    verification = _verified_gate(scope, pcb, prov) if pcb is not None and prov else {}
     return {
-        "present": pcb.is_file(),
-        "promoted_pcb": str(pcb) if pcb.is_file() else None,
+        "present": pcb is not None,
+        "promoted_pcb": str(pcb) if pcb is not None else None,
         "provenance": {k: prov.get(k) for k in
                        ("source_kind", "fresh", "run_id", "promoted_at")} if prov else None,
-        "routed_board": str(routed[-1]) if routed else None,
-    }
+        "routed_board": str(layout_pcb) if layout_pcb is not None else None,
+    }, verification
 
 
-def _run_family(exp, parent, promotion, pipeline, stages) -> str:
-    """Best-effort build outcome. Precedence: the build's own verdict
-    (build_done / the [build] verify line) over per-round artifacts — a round
-    can end dirty and still be healed/superseded before the promote verify."""
-    bd = pipeline.get("build_done") or {}
-    rc = bd.get("rc")
-    if isinstance(rc, int):
-        return f"build_done rc={rc}"
-    verify = next((t for t in reversed(pipeline.get("build_log_tail") or [])
-                   if isinstance(t, str) and "verify:" in t), None)
-    if bd.get("ok") is True:
-        return "fab-ready (build_done ok)" + (f" — {verify.strip()}" if verify else "")
-    # An uncommitted LLM stage means the build never started: report the stage,
-    # never the rc<=5 schematic family (there is no schematic to investigate).
-    if stages.get("terminal_stage"):
+def _verified_gate(scope: _ArtifactScope, pcb: Path, prov: dict) -> dict:
+    if prov["fresh"] is not True or prov.get("source_kind") != "routed":
+        return {}
+    promoted = _timestamp(prov.get("promoted_at"))
+    path = scope.root / ".kicraft" / "build_gate.json"
+    written = _mtime(path) if scope.includes(path) else None
+    if promoted is None or written is None or written <= promoted:
+        return {}
+    gate = _jdict(path)
+    if not gate.get("board_sha256"):
+        return {}
+    sha = hashlib.sha256()
+    try:
+        with pcb.open("rb") as f:
+            for chunk in iter(lambda: f.read(1 << 20), b""):
+                sha.update(chunk)
+    except OSError:
+        return {}
+    return gate if gate["board_sha256"] == sha.hexdigest() else {}
+
+
+def _manual_failure(scope: _ArtifactScope) -> int | None:
+    """Manual route can settle before promotion or its terminal event."""
+    if not scope.manual or scope.project is None:
+        return None
+    path = scope.project / ".experiments" / "manual" / "last_route_result.json"
+    if not scope.includes(path):
+        return None
+    result = _jdict(path)
+    finished = _timestamp(result.get("finished_at"))
+    rc = result.get("rc")
+    if (finished is not None and scope.since is not None and finished > scope.since
+            and type(rc) is int and rc not in (0, REVIEW_REQUIRED_RC)):
+        return rc
+    return None
+
+
+_CLEAN = "clean (fab-ready)"
+_DRAFT = "draft (engineering review, rc9 family)"
+_DIRTY = "dirty (routed, not fab-ready, rc7 family)"
+_ROUTE_FAIL = "route_fail (no routed parent, rc6 family)"
+_SYNTH_FAIL = "no layout (rc<=5 family: synth/ERC)"
+_BUILD_FAIL = "failed (current build)"
+_UNFINISHED = "unfinished (no current terminal build verdict)"
+
+
+def _build_outcome(scope: _ArtifactScope, data: dict, gate: dict) -> tuple[str, str | None]:
+    pipeline = data["pipeline"]
+    stages = data["stages"]
+    promotion = data["promotion"]
+    kind = (promotion["provenance"] or {}).get("source_kind")
+    preview = kind in {"partial", "placed"}
+    rv = data["parent"].get("routed_validation") or {}
+    done = pipeline["build_done"] or {}
+    rc = done.get("rc")
+    # A current explicit failure wins over everything left on disk. An
+    # engineering-review completion is never a fabrication success.
+    if rc == REVIEW_REQUIRED_RC or done.get("review_required") is True:
+        return "engineering-review draft (build_done rc=9; not for fabrication)", _DRAFT
+    if type(rc) is int and rc != 0:
+        tier = {6: _ROUTE_FAIL, 7: _DIRTY}.get(rc, _SYNTH_FAIL if 2 <= rc <= 5 else _BUILD_FAIL)
+        return f"build_done rc={rc}", tier
+    if done.get("ok") is False:
+        if (data["synthesis_check"] or {}).get("status") == "failed" and not scope.manual:
+            return "build_done failed (synthesis/ERC)", _SYNTH_FAIL
+        if preview:
+            return f"build_done failed — the promoted preview is a {kind} board", _ROUTE_FAIL
+        if rv.get("accepted") is False:
+            return "build_done failed (routed but DRC-dirty)", _DIRTY
+        return "build_done failed", _BUILD_FAIL
+    end = pipeline["run_end"] or {}
+    if end.get("kind") == "run_error" or end.get("status") in {"failed", "interrupted"}:
+        if pipeline["build_start"] is not None or done:
+            return "current build failed or was interrupted", _BUILD_FAIL
+    if gate.get("review_required") is True and gate.get("fab_acceptable") is False:
+        return "engineering-review draft (verified current board; not for fabrication)", _DRAFT
+    if (type(rc) is int and rc == 0) or done.get("ok") is True:
+        if preview:
+            return f"build_done succeeded, but promoted only a {kind} preview", _ROUTE_FAIL
+        if scope.project is None and not scope.legacy:
+            return "build_done succeeded, but the current artifact pointer is unavailable", _UNFINISHED
+        verify = next((t for t in reversed(pipeline["build_log_tail"])
+                       if isinstance(t, str) and "verify:" in t), None)
+        return "fab-ready (build_done ok)" + (f" — {verify.strip()}" if verify else ""), _CLEAN
+
+    if stages.get("terminal_stage") and pipeline["build_start"] is None:
         kind = stages.get("terminal_failure_kind") or "?"
         return (f"LLM STAGE FAILURE at {stages['terminal_stage']} "
                 f"(failure_kind={kind}, family={stages.get('terminal_family')}) — the build "
-                "never ran: triage stages / §1b")
-    if exp is None:
-        return "no layout evidence or terminal build verdict recorded"
+                "never ran: triage stages / §1b"), None
+    manual_rc = _manual_failure(scope)
+    if manual_rc is not None:
+        return f"manual route rc={manual_rc}", {6: _ROUTE_FAIL, 7: _DIRTY}.get(manual_rc, _BUILD_FAIL)
+    if gate.get("ok") is True and gate.get("fab_acceptable") is True:
+        return "fab-ready (current promoted board matches build gate)", _CLEAN
+    if pipeline["build_start"] is not None:
+        return "current build unfinished — no terminal build verdict recorded", _UNFINISHED
+    if preview:
+        return f"no routed parent board (rc6 family) — the promoted preview is a {kind} board", _ROUTE_FAIL
+    if promotion["routed_board"] or kind == "routed":
+        if rv.get("accepted") is False:
+            return "routed but DRC-dirty (rc7 family)", _DIRTY
+        if (scope.legacy and not scope.scoped and promotion["provenance"] is None
+                and promotion["routed_board"] and rv.get("accepted") is True):
+            return "routed + accepted (legacy rc0 family)", _CLEAN
+        return "routed board observed — no current verification verdict recorded", _UNFINISHED
+    if data["parent"]["present"] or data["leaves"]:
+        return "no routed parent board (rc6 family)", _ROUTE_FAIL
+    return "no layout evidence or terminal build verdict recorded", None
 
-    rv = (parent.get("routed_validation") or {}) if parent.get("present") else {}
-    kind = (promotion.get("provenance") or {}).get("source_kind")
-    if promotion.get("routed_board") or kind == "routed":
-        if rv.get("accepted"):
-            return "routed + accepted (rc0 family)"
-        return "routed but DRC-dirty (rc7 family)"
-    return ("no routed parent board (rc6 family) — the promoted preview is a "
-            f"{kind or 'partial'} board, NOT a routed one")
+
+def _collect_current_run(run: Path, attempt: dict | None) -> tuple[dict, _ArtifactScope]:
+    build_events = current_build_events(attempt)
+    scope = _artifact_scope(run, attempt, build_events)
+    exp = _artifact_experiments(scope.project)
+    check = _synthesis_check(scope)
+    promotion, gate = _collect_promotion(scope, exp)
+    data = {
+        "run": str(run),
+        "pipeline": _collect_pipeline(attempt, build_events),
+        "stages": _collect_stages(run, attempt),
+        "build_meta": _collect_build_meta(scope),
+        "synthesis_check": check or None,
+        "erc": _collect_erc(scope, check),
+        "leaves": collect_leaves(exp, scope=scope) if exp else [],
+        "parent": collect_parent(exp, scope=scope) if exp else {"present": False},
+        "promotion": promotion,
+    }
+    verdict, tier = _build_outcome(scope, data, gate)
+    data["verdict"] = verdict
+    data["tier"] = tier or (_SYNTH_FAIL if data["erc"]["present"] or check else None)
+    return data, scope
 
 
 def collect_run(run: Path) -> dict:
-    exp = experiments_dir(run)
-    pipeline = collect_pipeline(run)
-    stages = collect_stages(run)
-    data = {
-        "run": str(run),
-        "pipeline": pipeline,
-        "stages": stages,
-        "build_meta": collect_build_meta(run),
-        "synthesis_check": _jdict(next(run.rglob("synthesis_check.json"), None)) or None,
-        "erc": collect_erc(run),
-        "leaves": collect_leaves(exp) if exp else [],
-        "parent": collect_parent(exp) if exp else {"present": False},
-        "promotion": collect_promotion(run),
-    }
-    data["verdict"] = _run_family(exp, data["parent"], data["promotion"], pipeline, stages)
-    return data
+    return _collect_current_run(run, _load_current_attempt(run))[0]
 
 
 def print_run(d: dict) -> None:
@@ -1178,9 +1402,9 @@ def print_run(d: dict) -> None:
         for t in pl["build_log_tail"]:
             print("   build_log:", t)
     else:
-        print("no events.jsonl (run may not have started the pipeline)")
+        print("no recorded pipeline events")
     stg = d.get("stages") or {}
-    if stg.get("terminal_stage"):
+    if stg.get("terminal_stage") and pl["build_start"] is None and pl["build_done"] is None:
         term = next((s for s in stg["stages"] if s["stage"] == stg["terminal_stage"]), {})
         print(f"\nLLM STAGE FAILURE: {stg['terminal_stage']} "
               f"(failure_kind={stg.get('terminal_failure_kind')!r}, "
@@ -1344,23 +1568,21 @@ def default_scan_roots() -> list[Path]:
 _LIB_FLAG_BUCKETS = {"home-fetched": "home_fetched", "missing-lib": "missing_libs"}
 
 
-def collect_scan(roots: list[Path]) -> dict:
-    run_dirs: set[Path] = set()
-    pipeline_runs: set[Path] = set()
+def _scan_workspaces(roots: list[Path]) -> list[Path]:
+    workspaces = set()
     for root in roots:
-        if not root.is_dir():
-            continue
-        for exp in root.rglob(".experiments"):
-            run_dirs.add(exp.parent.parent.parent)
-        # runs that died before layout still have an ERC report
-        for erc in root.rglob("*_erc.rpt"):
-            run_dirs.add(erc.parent.parent.parent)
-        # and runs that died before ERC (an uncommitted LLM stage) have only
-        # their event stream + state — the dominant failure class
-        for ev in root.rglob("events.jsonl"):
-            pipeline_runs.add(ev.parent)
-    runs = sorted(run_dirs)
-    stage_runs = sorted(pipeline_runs | run_dirs)
+        for directory, dirs, files in os.walk(root):
+            run = Path(directory)
+            if ("generated" in dirs or "events.jsonl" in files or "provenance.jsonl" in files
+                    or (".kicraft" in dirs and state_path(run).is_file())):
+                workspaces.add(run)
+                # No archived project or attempt container is another run.
+                dirs.clear()
+    return sorted(workspaces)
+
+
+def collect_scan(roots: list[Path]) -> dict:
+    run_count = pipeline_run_count = stage_fail_runs = 0
     tier = collections.Counter()
     when: dict[str, str] = {}
     sha: dict[str, str] = {}
@@ -1370,81 +1592,56 @@ def collect_scan(roots: list[Path]) -> dict:
                 "home_fetched", "missing_libs")}
     stage_buckets = {k: collections.defaultdict(set) for k in
                      ("stage_kinds", "stage_diag", "stage_sigs")}
-    for run in runs:
+    for run in _scan_workspaces(roots):
+        data, scope = _collect_current_run(run, _load_current_attempt(run))
+        if data["tier"] is None and not data["pipeline"]["present"] and not data["stages"]["present"]:
+            continue
+        pipeline_run_count += 1
         tag = f"{run.parent.name}/{run.name}"
         try:
             when[tag] = _dt.date.fromtimestamp(run.stat().st_mtime).isoformat()
         except OSError:
             when[tag] = "?"
-        meta = collect_build_meta(run)
+        meta = data["build_meta"]
         if meta and meta.get("git_sha"):
             sha[tag] = str(meta["git_sha"])[:9]
-        erc = collect_erc(run)
-        for e in erc.get("errors") or []:
+        if data["tier"] is not None:
+            run_count += 1
+            tier[data["tier"]] += 1
+        for e in data["erc"].get("errors") or []:
             buckets["erc_types"][e["type"]].add(tag)
         # Library-coverage worklist: the same tier resolution the audits
         # block [A] uses, tallied across every run. A slug vendored after
         # the run drops out of home_fetched (curated tier now shadows the
         # home cache), so a stale hit is distinguishable via latest=/sha=.
-        prov = collect_library_provenance(run)
+        prov = collect_library_provenance(run, scope=scope)
         for _ref, kind, slug in prov.get("flagged") or []:
             bucket = _LIB_FLAG_BUCKETS.get(kind)
             if bucket and slug:
                 buckets[bucket][slug].add(tag)
-        exp = experiments_dir(run)
-        if exp is None:
-            tier["no layout (rc<=5 family: synth/ERC)"] += 1
-            continue
-
-        rounds = parent_rounds(exp)
-        _pp, st, _how = pick_parent_round(rounds)
-        rv = st.get("routed_validation") or {}
-        routed_board = bool(list(exp.glob("**/parent_routed.kicad_pcb")))
-        if not routed_board or not rv:
-            tier["route_fail (no routed parent, rc6 family)"] += 1
-        elif rv.get("accepted") is False:
-            tier["dirty (routed, not fab-ready, rc7 family)"] += 1
-        elif rv.get("accepted"):
-            tier["clean (fab-ready)"] += 1
-        else:
-            tier["unknown"] += 1
+        rv = data["parent"].get("routed_validation") or {}
         if rv:
             for r in rv.get("rejection_reasons") or []:
                 buckets["reject"][norm_reason(r)].add(tag)
-            drc = rv.get("drc") or {}
+            drc = rv["drc_counts"]
             for k in DRC_COUNT_KEYS:
                 if (drc.get(k) or 0) > 0:
                     buckets["drc"][k].add(tag)
             for ref in drc.get("clearance_footprint_refs") or []:
                 buckets["fp_refs"][ref].add(tag)
-            cls = classify_unconnected(drc.get("unconnected_nets"),
-                                       st.get("interconnect_net_names"))
+            cls = rv["unconnected_classified"]
             for net in cls["cross_leaf"] or []:
                 buckets["nets_cross_leaf"][net].add(tag)
             for net in cls["leaf_internal"] or []:
                 buckets["nets_leaf_internal"][net].add(tag)
             for net in cls["unclassified"]:
                 buckets["nets_unclassified"][net].add(tag)
-        for lf in collect_leaves(exp):
+        for lf in data["leaves"]:
             if lf.get("kind") != "leaf":
                 continue
             for r in lf.get("round_reasons") or []:
                 buckets["leaf_reasons"][norm_reason(r)].add(tag)
-    # LLM-stage failures: every run with an event stream, INCLUDING the runs
-    # that died before any board or ERC report existed (the layout scan above
-    # cannot see them at all — they are absent from run_dirs by construction).
-    stage_fail_runs = 0
-    for run in stage_runs:
-        tag = f"{run.parent.name}/{run.name}"
-        if tag not in when:
-            try:
-                when[tag] = _dt.date.fromtimestamp(run.stat().st_mtime).isoformat()
-            except OSError:
-                when[tag] = "?"
-            meta = collect_build_meta(run)
-            if meta and meta.get("git_sha"):
-                sha[tag] = str(meta["git_sha"])[:9]
-        stages = collect_stages(run)
+        stages = data["stages"]
         if not stages.get("terminal_stage"):
             continue
         stage_fail_runs += 1
@@ -1474,15 +1671,15 @@ def collect_scan(roots: list[Path]) -> dict:
         )
         buckets[key] = {k: v for k, v in
                         sorted(ranked, key=lambda kv: -len(kv[1]))}
-    return {"run_count": len(runs), "tiers": dict(tier), "when": when, "sha": sha,
-            "pipeline_run_count": len(stage_runs),
+    return {"run_count": run_count, "tiers": dict(tier), "when": when, "sha": sha,
+            "pipeline_run_count": pipeline_run_count,
             "stage_fail_run_count": stage_fail_runs,
             **{k: {kk: sorted(vv) for kk, vv in v.items()} for k, v in buckets.items()},
             **{k: {kk: sorted(vv) for kk, vv in v.items()} for k, v in stage_buckets.items()}}
 
 
 def print_scan(d: dict) -> None:
-    print(f"=== CROSS-RUN SCAN: {d['run_count']} runs with layout or ERC artifacts ===")
+    print(f"=== CROSS-RUN SCAN: {d['run_count']} runs with current build or synthesis evidence ===")
     print("tiers:", d["tiers"])
     when, sha = d["when"], d["sha"]
 
@@ -1542,12 +1739,12 @@ def cmd_scan(args) -> int:
 # audits — design-quality (run on EVERY investigation, pass or fail)
 # --------------------------------------------------------------------------
 
-def collect_library_provenance(run: Path) -> dict:
+def collect_library_provenance(run: Path, *, scope: _ArtifactScope | None = None) -> dict:
     """Which tier does each BOM part's symbol/footprint library resolve at:
     project → curated(vendored) → home-fetched → extra → stock-KiCad."""
     st = _jdict(state_path(run))
     parts = (st.get("bom") or {}).get("parts") or []
-    sd = stem_dir(run)
+    sd = (scope if scope is not None else _load_artifact_scope(run)).synthesis_project()
     home = Path.home()
     extra = [Path(p) for p in
              os.environ.get("KICRAFT_EXTRA_PARTS_DIRS", "").split(os.pathsep) if p]
@@ -1613,7 +1810,7 @@ def _cnum_of(part: dict) -> str | None:
     return extract_lcsc_pin(part.get("sourcing_note") or "")
 
 
-def collect_bom_realness(run: Path) -> dict:
+def collect_bom_realness(run: Path, *, scope: _ArtifactScope | None = None) -> dict:
     """Pass A: bom_prices.json resolved C#s vs the offline catalog.
     Pass B: explicit-LCSC BOM parts, catalog MPN vs BOM mpn (wrong-part review).
     Pass C: orphan parts (never priced, no C#, library manifest LCSC check).
@@ -1627,7 +1824,7 @@ def collect_bom_realness(run: Path) -> dict:
                  "catalog_age_days": jlcparts.dump_age_days() if catalog else None}
     manifest_by_name = {}
     lib_loaded = False
-    sd = stem_dir(run)
+    sd = (scope if scope is not None else _load_artifact_scope(run)).synthesis_project()
     try:
         from kicraft.design.library import _load_library_parts
         # project tier resolves under <stem_dir>/.kicraft/parts — pass the
@@ -1786,12 +1983,12 @@ def collect_bom_realness(run: Path) -> dict:
     return out
 
 
-def collect_wheel_spin(run: Path) -> dict:
+def _collect_wheel_spin(run: Path, attempt: dict | None) -> dict:
     """Per-stage convergence: actual repairs, rounds, tool loops and recurring errors."""
     st = _jdict(state_path(run))
     ss = st.get("stage_status") or {}
     buckets: dict[str, list] = {s: [] for s in _STAGES}
-    for stage, e in iter_stage_events(run):
+    for stage, e in _iter_stage_events(attempt["events"] if attempt else []):
         if stage in buckets:
             buckets[stage].append(e)
     stages, stuck = [], []
@@ -1844,6 +2041,18 @@ _FF_MECH = ["stacking", "stackable", "form factor", "form-factor", "mounting hol
 
 
 def collect_intent_adherence(run: Path) -> dict:
+    pcb = _audit_board(_load_artifact_scope(run))
+    return _collect_intent_adherence(run, pcb)
+
+
+def _audit_board(scope: _ArtifactScope) -> Path | None:
+    pcb, prov = _promoted_board(scope)
+    # A current promotion can deliberately copy an old board for inspection.
+    # Report its provenance without auditing stale copper.
+    return None if scope.scoped and prov and not prov["fresh"] else pcb
+
+
+def _collect_intent_adherence(run: Path, pcb: Path | None) -> dict:
     """Does the delivered board honor the brief's mechanical contract?
     Both gates (form-factor + outline-shape) now EXIST at promote — the verdict
     distinguishes: standard not captured / captured but enforcement off
@@ -1867,12 +2076,6 @@ def collect_intent_adherence(run: Path) -> dict:
         "mech_signals": hit_mech, "explicit_dims": dims,
         "captured_shape": ff_shape, "captured_standard": ff_standard,
     }
-    sd = stem_dir(run)
-    pcb = None
-    if sd:
-        cand = sd / f"{sd.name}.kicad_pcb"
-        if cand.is_file():
-            pcb = cand
     out["board"] = str(pcb) if pcb else None
 
     conformance = None
@@ -1914,6 +2117,8 @@ def collect_intent_adherence(run: Path) -> dict:
     elif template is None and ff_standard is None:
         verdict = ("GAP: brief carries a mechanical signal but no standard was "
                    "captured/matched (detection gap)")
+    elif pcb is None:
+        verdict = "No current board to check against the mechanical constraint"
     elif conf_ok is False and enforce:
         verdict = ("GAP (gate regression): standard enforced but the delivered "
                    "board is NON-CONFORMANT — the promote gate should have rc7'd this")
@@ -1928,10 +2133,11 @@ def collect_intent_adherence(run: Path) -> dict:
     return out
 
 
-def collect_eval_report(run: Path) -> dict | None:
+def _collect_eval_report(scope: _ArtifactScope) -> dict | None:
     """Self-eval runs persist eval/report.json — read its gate list AND the
     observer-screened entries before believing any historical 'gate fired'."""
-    rep = _jdict(run / "eval" / "report.json")
+    path = scope.root / "eval" / "report.json"
+    rep = _jdict(path) if scope.includes(path) else {}
     if not rep:
         return None
     gates = rep.get("gates")
@@ -1943,13 +2149,16 @@ def collect_eval_report(run: Path) -> dict | None:
 
 
 def collect_audits(run: Path) -> dict:
+    attempt = _load_current_attempt(run, kinds=_PIPELINE_EVENT_KINDS | {"tool"})
+    scope = _artifact_scope(run, attempt, current_build_events(attempt))
+    pcb = _audit_board(scope)
     return {
         "run": str(run),
-        "library_provenance": collect_library_provenance(run),
-        "bom_realness": collect_bom_realness(run),
-        "wheel_spin": collect_wheel_spin(run),
-        "intent_adherence": collect_intent_adherence(run),
-        "eval_report": collect_eval_report(run),
+        "library_provenance": collect_library_provenance(run, scope=scope),
+        "bom_realness": collect_bom_realness(run, scope=scope),
+        "wheel_spin": _collect_wheel_spin(run, attempt),
+        "intent_adherence": _collect_intent_adherence(run, pcb),
+        "eval_report": _collect_eval_report(scope),
     }
 
 

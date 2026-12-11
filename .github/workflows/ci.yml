@@ -59,6 +59,13 @@ jobs:
             tests/test_stage_reliability.py::test_committed_corpus_has_full_stage_denominators \
             tests/test_design_acceptance.py::test_reference_row_defers_board_obligations_exactly \
             tests/test_design_acceptance.py::test_every_reference_row_ships_the_inputs_its_boundary_needs
+      - name: Current-generation triage and reopen evidence
+        run: |
+          python .github/pytest_required.py \
+            tests/test_triage_cli.py \
+            tests/test_triage_erc_provenance.py \
+            tests/test_web_reopen_events.py \
+            tests/test_managed_build_output.py
 
   native:
     name: KiCad 9

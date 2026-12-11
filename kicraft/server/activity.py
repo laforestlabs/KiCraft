@@ -1,4 +1,4 @@
-"""Shared presentation contract for pipeline activity (no NiceGUI, no I/O).
+"""Shared event history and presentation contract for pipeline activity (no NiceGUI).
 
 Three surfaces read the same event stream and the same durable facts and must
 agree on what they say: the My-projects list, the live/reopened workspace
@@ -15,8 +15,9 @@ summary, and the per-stage tabs. This module owns the vocabulary they share.
   (:func:`project_title`),
 * what technical text may be persisted or shown to a user
   (:func:`sanitize_activity_event`),
-* how a flat event history splits back into attempts
-  (:func:`group_attempts`).
+* how the transcript and crash journal merge into ordered attempts
+  (:func:`load_attempts`), and which events belong to the current build
+  (:func:`current_build_events`).
 
 Nothing here changes execution semantics. The database statuses
 (``running`` / ``awaiting_input`` / ``ok`` / ``failed`` / ``interrupted``),
@@ -30,7 +31,10 @@ import ast
 import datetime as dt
 import json
 import re
+from collections.abc import Iterable, Iterator
 from functools import lru_cache
+from os import SEEK_END
+from pathlib import Path
 
 # --------------------------------------------------------------------------- #
 # Event taxonomy
@@ -413,6 +417,9 @@ def reduce_activity(previous: dict | None, event: dict) -> dict:
     """
     act = blank_activity() if previous is None else previous
     kind = event.get("kind")
+    if (kind != "build_start" and (build := act.get("build_attempt")) is not None
+            and _other_build_job(event, build["job_id"])):
+        return act
     ts = event.get("ts")
     if ts:
         act["last_event_at"] = ts
@@ -645,7 +652,7 @@ def reduce_activity(previous: dict | None, event: dict) -> dict:
 
     if kind == "build_start":
         _clear_build_failure(act)
-        act["phase_status"] = "running"
+        act.update(phase_status="running", finished_at=None, failure=None, queue=None)
         act["build_attempt"] = {
             "job_id": event.get("job_id"),
             "log_offset": event.get("log_offset"),
@@ -1134,17 +1141,17 @@ def _tool_result(act: dict, event: dict) -> str | None:
 
 
 # --------------------------------------------------------------------------- #
-# Attempt grouping
+# Attempt history
 # --------------------------------------------------------------------------- #
 
-def _event_sort_key(event: dict, index: int):
+def _event_seq(event: dict) -> int | None:
     seq = event.get("seq")
-    if isinstance(seq, int):
-        return (0, seq, index)
-    derived = seq_from_event_id(event.get("event_id"))
-    if derived is not None:
-        return (0, derived, index)
-    return (1, 0, index)
+    return seq if isinstance(seq, int) else seq_from_event_id(event.get("event_id"))
+
+
+def _event_sort_key(event: dict) -> tuple[int, int]:
+    seq = _event_seq(event)
+    return (1, 0) if seq is None else (0, seq)
 
 
 def seq_from_event_id(event_id) -> int | None:
@@ -1157,74 +1164,170 @@ def seq_from_event_id(event_id) -> int | None:
         return None
 
 
-def _first_ts(events: list[dict]) -> str:
-    for event in events:
-        ts = event.get("ts")
-        if isinstance(ts, str) and ts:
-            return ts
-    return ""
-
-
-def group_attempts(events) -> list[dict]:
-    """Split a flat, ordered event history into attempts.
+def group_attempts(events, *, kinds: frozenset[str] | None = None) -> list[dict]:
+    """Split a flat event history into attempts, optionally retaining selected kinds.
 
     Returns ``[{"run_id", "legacy", "events", "started_at"}]``, oldest attempt
     first, metadata-free legacy rows as one labeled group ahead of them. Each
-    attempt's events are ordered by numeric ``seq`` (timestamp fallback for the
-    older provenance rows that predate ``seq``). The current attempt is the last
-    group; everything before it is history and must not be able to overwrite the
-    current outcome.
+    attempt's events are ordered by sequence (including an event ID's numeric
+    suffix), then by input order when sequence is unknown. Filtering preserves
+    the attempt identities and start times, even when no selected rows remain.
     """
     buckets: dict[str, list[dict]] = {}
-    order: list[str] = []
-    for event in events or []:
+    starts: dict[str, tuple[tuple[int, int], str]] = {}
+    for event in events or ():
         if not isinstance(event, dict):
             continue
         run_id = event.get("run_id")
         key = str(run_id) if run_id else ""
-        if key not in buckets:
-            buckets[key] = []
-            order.append(key)
-        buckets[key].append(event)
+        rows = buckets.get(key)
+        if rows is None:
+            rows = buckets[key] = []
+        if kinds is None or (isinstance(kind := event.get("kind"), str) and kind in kinds):
+            rows.append(event)
+        ts = event.get("ts")
+        if key and isinstance(ts, str) and ts:
+            rank = _event_sort_key(event)
+            prior = starts.get(key)
+            if prior is None or rank < prior[0]:
+                starts[key] = (rank, ts)
 
     groups: list[dict] = []
-    for key in order:
-        rows = buckets[key]
-        if not key:
-            groups.append(
-                {
-                    "run_id": None,
-                    "legacy": True,
-                    "events": list(rows),
-                    "started_at": "",
-                }
-            )
-            continue
-        ordered = sorted(
-            enumerate(rows), key=lambda pair: _event_sort_key(pair[1], pair[0])
+    legacy = buckets.pop("", None)
+    if legacy is not None:
+        groups.append({"run_id": None, "legacy": True, "events": legacy, "started_at": ""})
+    versioned = []
+    for key, rows in buckets.items():
+        rows.sort(key=_event_sort_key)
+        started_at = starts[key][1] if key in starts else ""
+        versioned.append(
+            {"run_id": key, "legacy": False, "events": rows, "started_at": started_at}
         )
-        events_out = [event for _i, event in ordered]
-        groups.append(
-            {
-                "run_id": key,
-                "legacy": False,
-                "events": events_out,
-                "started_at": _first_ts(events_out),
-            }
-        )
-
-    # Legacy history first (it predates the versioned attempts), then attempts
-    # oldest-first. A versioned group that carries no timestamp keeps its
-    # discovery order rather than jumping the queue.
-    legacy = [g for g in groups if g["legacy"]]
-    versioned = [g for g in groups if not g["legacy"]]
-    versioned.sort(key=lambda g: (g["started_at"] == "", g["started_at"]))
-    return legacy + versioned
+    # Sort attempts with clocks against one another; an older transcript with
+    # no timestamp must not displace a newly discovered journal-only attempt.
+    timed = iter(sorted((g for g in versioned if g["started_at"]),
+                        key=lambda g: g["started_at"]))
+    groups.extend(next(timed) if g["started_at"] else g for g in versioned)
+    return groups
 
 
 def current_attempt(groups: list[dict]) -> dict | None:
     """The attempt the UI shows by default (the latest one)."""
     return groups[-1] if groups else None
+
+
+def _parse_event_lines(lines: Iterable[bytes]) -> Iterator[dict]:
+    for line in lines:
+        if not line.strip():
+            continue
+        try:
+            event = json.loads(line)
+        except (ValueError, RecursionError):
+            continue
+        if isinstance(event, dict):
+            yield event
+
+
+def iter_event_jsonl(path: Path) -> Iterator[dict]:
+    """Read complete event objects, ignoring junk and interrupted writes."""
+    try:
+        with path.open("rb") as stream:
+            yield from _parse_event_lines(stream)
+    except OSError:
+        return
+
+
+def _merge_event_sources(*sources: Iterable[dict]) -> Iterator[dict]:
+    seen: set[str] = set()
+    for source in sources:
+        run_id = None
+        for event in source:
+            if (event_id := event.get("event_id")) is not None:
+                key = str(event_id)
+                if key in seen:
+                    continue
+                seen.add(key)
+            # Transitional writers announced the run ID once, then wrote
+            # sequenced rows without it. Metadata-free history stays separate,
+            # and an announcement never supplies identity across files.
+            if event.get("kind") == "run_started":
+                run_id = event.get("run_id")
+            elif run_id:
+                if not event.get("run_id") and _event_seq(event) is not None:
+                    event["run_id"] = run_id
+                elif event.get("run_id") not in (None, run_id):
+                    run_id = None
+            yield event
+
+
+def load_attempts(run: Path | str | None, *, kinds: frozenset[str] | None = None) -> list[dict]:
+    """Merge the transcript and crash journal in attempt order.
+
+    The first copy of an event ID wins, with the transcript preferred to the
+    journal. Untagged legacy rows keep their order and are not deduplicated.
+    """
+    if not run:
+        return []
+    root = Path(run)
+    return group_attempts(_merge_event_sources(
+        iter_event_jsonl(root / "events.jsonl"),
+        iter_event_jsonl(root / "provenance.jsonl"),
+    ), kinds=kinds)
+
+
+def _read_event_tail(path: Path, limit_bytes: int) -> tuple[list[dict], bool]:
+    try:
+        with path.open("rb") as stream:
+            start = max(0, stream.seek(0, SEEK_END) - limit_bytes)
+            stream.seek(start)
+            chunk = stream.read(limit_bytes)
+    except OSError:
+        return [], False
+    if start:
+        chunk = chunk.partition(b"\n")[2]  # first line may be partial
+    return list(_parse_event_lines(chunk.split(b"\n"))), bool(start)
+
+
+def load_attempt_tail(run: Path, *, limit_bytes: int = 65536) -> dict | None:
+    """Read the newest attempt for a poll without scanning either full file."""
+    transcript, _ = _read_event_tail(run / "events.jsonl", limit_bytes)
+    journal, truncated = _read_event_tail(run / "provenance.jsonl", limit_bytes)
+    if truncated and journal:
+        # If the journal has moved past the snapshot, a new build_start could
+        # be in the unread gap. Don't revive that older snapshot's verdict.
+        first = journal[0]
+        run_id, seq = first.get("run_id"), _event_seq(first)
+        if run_id and seq is not None:
+            transcript = [
+                event for event in transcript
+                if event.get("run_id") != run_id
+                or ((number := _event_seq(event)) is not None and number >= seq)
+            ]
+    return current_attempt(group_attempts(_merge_event_sources(transcript, journal)))
+
+
+def _other_build_job(event: dict, job_id) -> bool:
+    owner = event.get("job_id")
+    return owner is not None and (job_id is None or str(owner) != str(job_id))
+
+
+def current_build_events(attempt: dict | None) -> list[dict]:
+    """Return the latest build's suffix, excluding outcomes of other jobs.
+
+    A new build_start invalidates earlier build evidence even within the same
+    attempt. Jobs predating explicit identity still own untagged suffix rows.
+    With no build_start, leave the whole attempt available to the caller.
+    """
+    if attempt is None:
+        return []
+    events = attempt["events"]
+    for index in range(len(events) - 1, -1, -1):
+        event = events[index]
+        if event.get("kind") == "build_start":
+            job_id = event.get("job_id")
+            return [events[i] for i in range(index, len(events))
+                    if not _other_build_job(events[i], job_id)]
+    return events
 
 
 # --------------------------------------------------------------------------- #

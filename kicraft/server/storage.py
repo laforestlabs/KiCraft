@@ -13,6 +13,7 @@ orchestration is extracted.
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import tempfile
 import time
@@ -74,35 +75,75 @@ def _read_project_stem(ws: Path) -> str | None:
     return None
 
 
-def _discover_generated_dir(ws: Path | None, *, stem: str | None = None) -> Path | None:
-    """Resolve the current artifact directory, falling back only for legacy state."""
-    if ws is None:
-        return None
+_MANAGED_ATTEMPT = re.compile(r"attempt-\d+")
+
+
+def _generated_scope(
+    ws: Path, *, stem: str | None = None, require_legacy_schematic: bool = True,
+) -> tuple[Path | None, bool]:
+    """Resolve the artifact directory and whether the layout is genuinely legacy.
+
+    A recorded but unusable pointer is not permission to rediscover a board.
+    Only unrecorded, direct legacy directories participate in fallback.
+    """
     gen = ws / "generated"
-    if not gen.is_dir():
-        return None
+    state_path = _state_path(ws)
+    if state_path.is_symlink() or state_path.parent.is_symlink():
+        return None, False
     try:
-        state = json.loads(_state_path(ws).read_text(encoding="utf-8"))
-        artifacts = state.get("artifacts") or {}
-        recorded = artifacts.get("project_dir") if isinstance(artifacts, dict) else None
-    except (OSError, ValueError, AttributeError):
-        recorded = None
-    if recorded:
+        state = json.loads(state_path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        state = {}
+    except (OSError, ValueError):
+        return None, False
+    if not isinstance(state, dict):
+        return None, False
+    artifacts = state.get("artifacts")
+    if artifacts is not None and not isinstance(artifacts, dict):
+        return None, False
+    managed = artifacts is not None and "project_dir" in artifacts
+    if gen.is_symlink() or not gen.is_dir():
+        return None, not managed
+
+    def has_schematic(project: Path) -> bool:
+        return any(p.is_file() and not p.is_symlink() for p in project.glob("*.kicad_sch"))
+
+    if managed:
+        recorded = artifacts["project_dir"]
+        if not isinstance(recorded, str) or not recorded.strip() or "\x00" in recorded:
+            return None, False
         project = Path(recorded)
         if not project.is_absolute():
             project = ws / project
         try:
-            project.resolve().relative_to(gen.resolve())
+            parts = project.absolute().relative_to(gen.absolute()).parts
         except ValueError:
-            return None
-        return project if project.is_dir() and any(project.glob("*.kicad_sch")) else None
-    stem = stem or _read_project_stem(ws)
-    if stem and any((gen / stem).glob("*.kicad_sch")):
-        return gen / stem
-    for d in sorted(gen.iterdir()):
-        if d.is_dir() and any(d.glob("*.kicad_sch")):
-            return d
-    return None
+            return None, False
+        if (".." in parts or not parts or _MANAGED_ATTEMPT.fullmatch(parts[-1])
+                or (len(parts) != 1 and (len(parts) != 2 or not _MANAGED_ATTEMPT.fullmatch(parts[0])))):
+            return None, False
+        current = gen
+        for part in parts:
+            current /= part
+            if current.is_symlink() or not current.is_dir():
+                return None, False
+        return (current if has_schematic(current) else None), False
+
+    stem = stem or state.get("project_stem")
+    candidates = (
+        p for p in gen.iterdir()
+        if p.is_dir() and not p.is_symlink() and not _MANAGED_ATTEMPT.fullmatch(p.name)
+        and (has_schematic(p) or (not require_legacy_schematic and (
+            (p / ".experiments").is_dir() or (p / f"{p.name}.kicad_pcb").is_file()
+            or any(p.glob("*_erc.rpt"))
+        )))
+    )
+    return min(candidates, key=lambda p: (p.name != stem, p.name), default=None), True
+
+
+def _discover_generated_dir(ws: Path | None, *, stem: str | None = None) -> Path | None:
+    """Select the current generated KiCad project for the UI and build worker."""
+    return _generated_scope(ws, stem=stem)[0] if ws is not None else None
 
 
 def _persisted_generated_dir(dir_path, stem) -> Path | None:

@@ -208,7 +208,8 @@ def _begin_project_attempt(state: dict) -> None:
             state["attempt_generation"] = _store().begin_project_attempt(pid)
 
 
-def _drain_build_log(path: Path, offset: int, remainder: str, progress) -> tuple[int, str]:
+def _drain_build_log(path: Path, offset: int, remainder: str, progress, *,
+                     job_id: int | None = None) -> tuple[int, str]:
     """Incrementally stream a worker-written build log into the event feed.
     Returns the new (byte offset, partial-line remainder)."""
     try:
@@ -221,7 +222,10 @@ def _drain_build_log(path: Path, offset: int, remainder: str, progress) -> tuple
         return offset, remainder
     lines = (remainder + chunk.decode("utf-8", "replace")).split("\n")
     for line in lines[:-1]:
-        progress({"kind": "build_log", "text": line.rstrip()[:500]})
+        event: dict = {"kind": "build_log", "text": line.rstrip()[:500]}
+        if job_id is not None:
+            event["job_id"] = job_id
+        progress(event)
     return offset + len(chunk), lines[-1]
 
 
@@ -2162,7 +2166,7 @@ def _persist_project_locked(state: dict) -> None:
         events = list(state.get("_earlier_events") or []) + list(state.get("events") or [])
         if events or not (base / "events.jsonl").exists():
             merged = _merge_event_history(
-                _read_event_jsonl(base / "events.jsonl"), events)
+                _activity.iter_event_jsonl(base / "events.jsonl"), events)
             atomic_write_text(base / "events.jsonl",
                               _serialize_events(merged, workspace=str(base)))
         # Build-in-place: this project's .kicraft/, generated/ and kicraft_project.zip
@@ -2545,14 +2549,9 @@ def _record_reconciliation(state: dict, *, status: str, message: str) -> None:
     attempt, and continues that run's sequence so the new record sorts after
     everything already on disk. Written through the ordinary journal path and
     merged into the transcript by :func:`_persist_project`."""
-    history = _load_events(state.get("dir_path"))
-    run_id = None
+    attempt = _activity.current_attempt(_activity.load_attempts(state.get("dir_path"))) or {}
     seq = 0
-    for event in history:
-        if not isinstance(event, dict):
-            continue
-        if event.get("run_id"):
-            run_id = event["run_id"]
+    for event in attempt.get("events", ()):
         raw = event.get("seq")
         if isinstance(raw, int) and raw > seq:
             seq = raw
@@ -2560,7 +2559,7 @@ def _record_reconciliation(state: dict, *, status: str, message: str) -> None:
             derived = _activity.seq_from_event_id(event.get("event_id"))
             if derived is not None and derived > seq:
                 seq = derived
-    if run_id:
+    if run_id := attempt.get("run_id"):
         state["run_id"] = run_id
     state["_event_seq"] = seq
     _record_progress_event(
@@ -2621,62 +2620,21 @@ def _serialize_events(events, *, workspace: str | None) -> str:
     return "".join(lines)
 
 
-def _read_event_jsonl(path: Path) -> list[dict]:
-    try:
-        lines = path.read_text(encoding="utf-8").splitlines()
-    except OSError:
-        return []
-    out: list[dict] = []
-    for line in lines:
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            event = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if isinstance(event, dict):
-            out.append(event)
-    return out
-
-
-def _load_events(dir_path) -> list[dict]:
-    """Restore the project's full event history in deterministic attempt order.
-
-    The transcript (the complete record, written at finalize) and the crash
-    journal (written as the run went) are merged and deduplicated by
-    ``event_id``, then grouped back into attempts: metadata-free legacy rows as
-    one older-history group first, then every versioned attempt oldest-first,
-    each attempt ordered by its numeric ``seq`` (timestamp fallback for the older
-    provenance rows that predate ``seq``). A journal-only event therefore lands
-    inside its own attempt instead of being appended after the newest one, so an
-    old failure can never masquerade as the current outcome.
-    """
-    if not dir_path:
-        return []
-    root = Path(dir_path)
-    events = _read_event_jsonl(root / "events.jsonl")
-    seen = {
-        str(event["event_id"])
-        for event in events
-        if event.get("event_id") is not None
-    }
-    for event in _read_event_jsonl(root / "provenance.jsonl"):
-        event_id = event.get("event_id")
-        if event_id is not None and str(event_id) in seen:
-            continue
-        events.append(event)
-        if event_id is not None:
-            seen.add(str(event_id))
-    out: list[dict] = []
-    for group in _activity.group_attempts(events):
-        out.extend(group["events"])
-    return out
-
-
-def _load_attempts(dir_path) -> list[dict]:
-    """`_load_events` grouped into attempts (see :func:`activity.group_attempts`)."""
-    return _activity.group_attempts(_load_events(dir_path))
+def _replay_attempt_events(attempt: dict | None) -> list[dict]:
+    """Keep synthesis history but replay only the current build's evidence."""
+    current = _activity.current_build_events(attempt)
+    if attempt is None or current is attempt["events"]:
+        return current
+    prefix = []
+    for event in attempt["events"]:
+        if event is current[0]:
+            break
+        if event.get("job_id") is None and event.get("kind") not in (
+                "build_start", "build_log", "build_done", "queue",
+                "run_finished", "run_error", "recovery_action"):
+            prefix.append(event)
+    prefix.extend(current)
+    return prefix
 
 
 def _reduce_attempt_activity(events) -> dict | None:
@@ -2785,40 +2743,6 @@ def _gate_cause(text) -> str | None:
     return sentence if sentence and _GATE_ID_RE.search(sentence) else None
 
 
-def _read_event_tail(path: Path, limit_bytes: int = 65536) -> list[dict]:
-    """The parseable tail of an event transcript, bounded.
-
-    Only the end of the file is needed (a run's terminal record is its last
-    event) and a project's transcript can be tens of MB, so the read is capped to
-    the last few dozen events -- enough for a terminal `run_finished`, the
-    `stage_done` before it and the driver's output line -- and the first
-    (possibly partial) line is dropped. This runs on a cache miss while a run is
-    live, so the bound is what keeps the poll cheap."""
-    try:
-        with path.open("rb") as f:
-            f.seek(0, os.SEEK_END)
-            size = f.tell()
-            f.seek(max(0, size - limit_bytes))
-            chunk = f.read()
-    except OSError:
-        return []
-    lines = chunk.decode("utf-8", "replace").splitlines()
-    if size > limit_bytes and lines:
-        lines = lines[1:]
-    out: list[dict] = []
-    for line in lines:
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            event = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if isinstance(event, dict):
-            out.append(event)
-    return out
-
-
 def _durable_attempt_outcome(root: Path | None) -> dict:
     """Read only the newest attempt's bounded transcript/journal tail.
 
@@ -2827,19 +2751,7 @@ def _durable_attempt_outcome(root: Path | None) -> dict:
     """
     if root is None:
         return {}
-    events = _read_event_tail(root / "events.jsonl")
-    seen = {event.get("event_id") for event in events if event.get("event_id")}
-    events.extend(event for event in _read_event_tail(root / "provenance.jsonl")
-                  if event.get("event_id") and event["event_id"] not in seen)
-    # Older writers announced the attempt ID once, then wrote ID-less rows.
-    # Associate only the rows following that announcement, never pre-run history.
-    run_id = None
-    for index, event in enumerate(events):
-        if event.get("kind") == "run_started":
-            run_id = event.get("run_id")
-        elif not event.get("run_id") and run_id:
-            events[index] = {**event, "run_id": run_id}
-    attempt = _activity.current_attempt(_activity.group_attempts(events))
+    attempt = _activity.load_attempt_tail(root)
     if not attempt:
         # CLI-only native runs have no owner journal. Require both published
         # digests so a legacy or superseded check cannot disable recovery.
@@ -2860,7 +2772,7 @@ def _durable_attempt_outcome(root: Path | None) -> dict:
     cause_text: str | None = None
     stage_statement: str | None = None
     typed_failure = None
-    for event in attempt["events"]:
+    for event in _activity.current_build_events(attempt):
         kind = event.get("kind")
         if kind == "run_started":
             outcome, cause_text, stage_statement = {}, None, None
@@ -4576,7 +4488,7 @@ def _execute_claimed_job_local(ws: Path, state: dict, job_id: int, progress,
     threading.Thread(target=_watchdog, daemon=True).start()
     for line in proc.stdout or []:
         text = line.rstrip()
-        progress({"kind": "build_log", "text": text[:500]})
+        progress({"kind": "build_log", "job_id": job_id, "text": text[:500]})
         if ACQUIRED_MARKER in text:
             wd["deadline"] = time.monotonic() + timeout_s
     rc = proc.wait()
@@ -4586,9 +4498,10 @@ def _execute_claimed_job_local(ws: Path, state: dict, job_id: int, progress,
         generation=state.get("attempt_generation"), build_rc=rc,
     )
     if wd["killed"]:
-        progress({"kind": "build_log", "text": "[build exceeded 30m, killed]"})
+        progress({"kind": "build_log", "job_id": job_id,
+                  "text": "[build exceeded 30m, killed]"})
     _store().finish_build(job_id, rc=rc)
-    progress({"kind": "build_done", "ok": rc == 0,
+    progress({"kind": "build_done", "job_id": job_id, "rc": rc, "ok": rc == 0,
               "review_required": rc == REVIEW_REQUIRED_RC})
     return rc
 
@@ -4631,13 +4544,13 @@ def _drive_build_queue(ws: Path, state: dict, progress, *,
         while True:
             job = store.get_build_job(job_id)
             if job is None:
-                progress({"kind": "build_done", "ok": False})
+                progress({"kind": "build_done", "job_id": job_id, "rc": 1, "ok": False})
                 return 1
             offset, tail_buf = _drain_build_log(
-                log_path, offset, tail_buf, progress)
+                log_path, offset, tail_buf, progress, job_id=job_id)
             if job.status in ("done", "failed"):
                 rc = job.rc if job.rc is not None else 1
-                progress({"kind": "build_done", "ok": rc == 0,
+                progress({"kind": "build_done", "job_id": job_id, "rc": rc, "ok": rc == 0,
                           "review_required": rc == REVIEW_REQUIRED_RC})
                 return rc
             if job.status == "queued":
@@ -4651,8 +4564,7 @@ def _drive_build_queue(ws: Path, state: dict, progress, *,
                 if ahead != last_pos:
                     last_pos = ahead
                     avg = store.avg_build_seconds()
-                    progress({"kind": "queue", "position": ahead,
-                              "depth": depth,
+                    progress({"kind": "queue", "job_id": job_id, "position": ahead, "depth": depth,
                               "eta_s": (avg * (ahead + 1)) if avg else None})
             else:
                 last_pos = None  # re-announce position if requeued later
@@ -8436,9 +8348,9 @@ def index(prompt: str = "", project: str = ""):
             # attempt is replayed in order into the tabs (display-only: tabs.push
             # paints), with the current attempt in the live cursor and the earlier
             # ones in a collapsed list.
-            attempts = _load_attempts(read_root)
+            attempts = _activity.load_attempts(read_root)
             current = _activity.current_attempt(attempts)
-            state["events"] = list(current.get("events") or []) if current else []
+            state["events"] = _replay_attempt_events(current)
             terminal = next((e for e in reversed(state["events"])
                              if e.get("kind") == "run_finished"), {})
             if current:
@@ -8935,7 +8847,7 @@ def index(prompt: str = "", project: str = ""):
             with earlier_box:
                 for group in groups:
                     events = group.get("events") or []
-                    act = _reduce_attempt_activity(events) or {}
+                    act = _reduce_attempt_activity(_replay_attempt_events(group)) or {}
                     headline = act.get("last_activity") or (
                         "No saved activity is available for this run.")
                     when = _relative_age(group.get("started_at") or None)
