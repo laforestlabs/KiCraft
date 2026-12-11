@@ -1097,8 +1097,9 @@ kicraft/
 
 - Python 3.10+
 - KiCad 9 with pcbnew Python bindings (on system PATH)
-- KiCad Routing Tools source `0.20.2` at commit
-  `3ceb773722bea67aa3685e7ee430c0c0d17ef38d` with native router `0.20.1`
+- KiCad Routing Tools source `0.20.2`, native router `0.20.1`. Upstream
+  `3ceb773722bea67aa3685e7ee430c0c0d17ef38d` is only the bootstrap:
+  use the [bundled runtime `f6fa9312` and strict frontend patch](docs/kicad-routing-tools-experiment.md).
 
 ## License
 

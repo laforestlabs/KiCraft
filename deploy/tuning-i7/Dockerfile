@@ -27,7 +27,7 @@ RUN git clone https://github.com/drandyhaas/KiCadRoutingTools.git /opt/KiCadRout
 COPY entrypoint.sh /usr/local/bin/entrypoint.sh
 RUN chmod +x /usr/local/bin/entrypoint.sh
 
-ENV KICRAFT_REPO=https://codeberg.org/LaForestLabs/KiCraft.git \
+ENV KICRAFT_REPO=https://github.com/LaForestLabs/KiCraft.git \
     KICRAFT_BRANCH=main \
     KICRAFT_DATA=/data \
     KICRAFT_KICAD_ROUTING_TOOLS_PATH=/opt/KiCadRoutingTools \

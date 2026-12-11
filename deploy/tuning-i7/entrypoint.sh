@@ -7,21 +7,61 @@ set -euo pipefail
 DATA="${KICRAFT_DATA:-/data}"
 REPO="$DATA/KiCraft"
 VENV="$DATA/venv"
-URL="${KICRAFT_REPO:-https://codeberg.org/LaForestLabs/KiCraft.git}"
+CANONICAL_URL=https://github.com/LaForestLabs/KiCraft.git
+LEGACY_URL=https://codeberg.org/LaForestLabs/KiCraft.git
+URL="${KICRAFT_REPO:-$CANONICAL_URL}"
 BRANCH="${KICRAFT_BRANCH:-main}"
 
 mkdir -p "$DATA"
 
-echo "[entrypoint] repo: $URL @ $BRANCH"
+refuse_checkout() {
+    printf '[entrypoint] %s: %s\n' "$1" "$REPO" >&2
+    printf '[entrypoint] Inspect and reconcile the checkout, or use a separate data volume. Run history was not moved.\n' >&2
+    exit 1
+}
+
+git check-ref-format "refs/heads/$BRANCH"
+echo "[entrypoint] syncing KiCraft branch: $BRANCH"
 if [ -d "$REPO/.git" ]; then
-    if ! git -C "$REPO" diff --quiet || ! git -C "$REPO" diff --cached --quiet; then
-        echo "[entrypoint] refusing to reset a checkout with tracked changes: $REPO" >&2
-        exit 1
+    head_branch=$(git -C "$REPO" symbolic-ref --quiet HEAD) ||
+        refuse_checkout "detached HEAD; expected branch $BRANCH"
+    [ "$head_branch" = "refs/heads/$BRANCH" ] ||
+        refuse_checkout "checked-out branch does not match KICRAFT_BRANCH=$BRANCH"
+    changes=$(git -C "$REPO" status --porcelain --untracked-files=normal) ||
+        refuse_checkout "could not verify checkout cleanliness"
+    [ -z "$changes" ] || refuse_checkout "checkout has staged, unstaged or untracked changes"
+    current_url=$(git -C "$REPO" config --local --get-all remote.origin.url) ||
+        refuse_checkout "checkout has no configured origin"
+    remote=origin
+    migrate=false
+    if [ "$current_url" != "$URL" ]; then
+        if [ "$current_url" = "$LEGACY_URL" ] && [ "$URL" = "$CANONICAL_URL" ] && [ "$BRANCH" = main ]; then
+            migrate=true
+            remote=$CANONICAL_URL
+        else
+            refuse_checkout "origin does not match KICRAFT_REPO"
+        fi
     fi
-    git -C "$REPO" fetch origin "$BRANCH"
-    git -C "$REPO" merge --ff-only FETCH_HEAD
+
+    # Earlier images cloned at depth 1. Recover ancestry before deciding
+    # whether a newer tip is a fast-forward; never reset a populated checkout.
+    fetch_args=(--no-tags)
+    if [ "$(git -C "$REPO" rev-parse --is-shallow-repository)" = true ]; then
+        fetch_args+=(--unshallow)
+    fi
+    git -C "$REPO" fetch "${fetch_args[@]}" -- "$remote" "refs/heads/$BRANCH"
+    tip=$(git -C "$REPO" rev-parse --verify 'FETCH_HEAD^{commit}')
+    git -C "$REPO" merge-base --is-ancestor HEAD "$tip" ||
+        refuse_checkout "local HEAD is not an ancestor of the selected branch"
+    git -C "$REPO" merge --ff-only --no-overwrite-ignore "$tip" ||
+        refuse_checkout "could not safely update the checkout"
+    if "$migrate"; then
+        git -C "$REPO" remote set-url origin "$CANONICAL_URL"
+        git -C "$REPO" update-ref "refs/remotes/origin/$BRANCH" "$tip"
+        echo "[entrypoint] migrated the legacy default origin to GitHub"
+    fi
 else
-    git clone --depth 1 --branch "$BRANCH" "$URL" "$REPO"
+    git clone --branch="$BRANCH" -- "$URL" "$REPO"
 fi
 
 if [ ! -x "$VENV/bin/python" ]; then
