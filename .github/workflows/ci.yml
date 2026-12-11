@@ -53,6 +53,12 @@ jobs:
             tests/test_service_control.py \
             tests/test_release_package.py \
             tests/test_web_projects_page.py::test_workspace_links_to_projects_page_not_inline_list
+      - name: Offline evaluation corpus and reference inputs
+        run: |
+          python .github/pytest_required.py \
+            tests/test_stage_reliability.py::test_committed_corpus_has_full_stage_denominators \
+            tests/test_design_acceptance.py::test_reference_row_defers_board_obligations_exactly \
+            tests/test_design_acceptance.py::test_every_reference_row_ships_the_inputs_its_boundary_needs
 
   native:
     name: KiCad 9
@@ -164,6 +170,32 @@ jobs:
               with (bundle / "engineering_evidence.json").open("ab") as sidecar:
                   sidecar.write(b"\n")
               assert not verify_content_hash(bundle, part.manifest)
+          PY
+      - name: Check installed offline evaluation and replay resources
+        run: |
+          python -m venv "$RUNNER_TEMP/offline"
+          cd "$RUNNER_TEMP"
+          unset PYTHONPATH
+          wheel=(wheels/kicraft-*.whl)
+          "$RUNNER_TEMP/offline/bin/python" -m pip install "${wheel[0]}[design,eval,loadtest]"
+          "$RUNNER_TEMP/offline/bin/python" -m pip check
+          "$RUNNER_TEMP/offline/bin/kicraft-stage-reliability" --check
+          "$RUNNER_TEMP/offline/bin/python" - <<'PY'
+          import sys
+          from pathlib import Path
+          from kicraft.eval import design_acceptance
+          from kicraft.loadtest import mockllm
+          from kicraft.loadtest.scenarios import DEFAULT_TRANSCRIPT
+
+          assert all(
+              Path(module.__file__).resolve().is_relative_to(Path(sys.prefix))
+              for module in (design_acceptance, mockllm)
+          )
+          evidence = design_acceptance.load_reference_evidence()
+          assert evidence["original_corpus_version"] == "benchmark-original-v1"
+          assert evidence["approved_corpus_version"] == "benchmark-approved-5v-device-v1"
+          stages = mockllm.load_transcript(DEFAULT_TRANSCRIPT)["stages"]
+          assert set(stages) == {"intent", "functional_spec", "architecture", "bom", "wiring"}
           PY
 
   security:
