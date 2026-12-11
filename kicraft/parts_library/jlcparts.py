@@ -293,12 +293,13 @@ def search(query: str, limit: int = 10, *, strict: bool = False) -> list[dict]:
     try:
         rows = con.execute(f"{sel} WHERE mfr = ? COLLATE NOCASE {order}",
                            (q, limit)).fetchall()
-        def _widen(seen: set) -> list:
+        def _widen(seen: set, *, full_term_missed: bool = False) -> list:
             # A bare family name (e.g. "VL53L1X") often isn't a substring of
             # the orderable MPN (VL53L1CXV0FY/1): widen with progressively
             # shortened prefixes until in-stock rows appear; bounded to keep
             # worst-case scans cheap.
-            for probe in (q[:n] for n in range(len(q), len(q) - 4, -1)):
+            start = len(q) - int(full_term_missed)
+            for probe in (q[:n] for n in range(start, len(q) - 4, -1)):
                 if len(probe) < 4:
                     break
                 extra = con.execute(f"{sel} WHERE mfr LIKE ? {order}",
@@ -331,7 +332,7 @@ def search(query: str, limit: int = 10, *, strict: bool = False) -> list[dict]:
         if not rows and " " not in q and len(q) >= 5:
             # MPN-ish single token with no hit anywhere (a pruned catalog has
             # no placeholder rows to trigger the zero-stock path above).
-            rows = _widen(set())
+            rows = _widen(set(), full_term_missed=True)
     finally:
         con.close()
     return [_candidate(r) for r in rows]
