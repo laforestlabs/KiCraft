@@ -441,6 +441,100 @@ def test_recipe_and_lowered_interfaces_supply_required_physical_labels():
     assert "required silk J30: interface function not verified" in required_silk_defects(state)
 
 
+@pytest.mark.parametrize(("supply", "cut", "blocked"), [
+    pytest.param(3.3, None, (), id="positive"),
+    pytest.param(5.0, None, (), id="5v-with-handshake"),
+    pytest.param(3.3, ("connector", "A6"), ("connector",), id="a6-cut"),
+    pytest.param(3.3, ("connector", "A4B9"), ("connector",), id="vbus-cut"),
+    pytest.param(3.3, ("connector", "A1B12"), ("connector",), id="connector-return-cut"),
+    pytest.param(3.3, ("cc_pulldown", "2"), ("connector",), id="rd-return-cut"),
+    pytest.param(3.3, ("esd", "5"), ("connector",), id="esd-5-cut"),
+    pytest.param(3.3, ("esd", "2"), ("connector",), id="esd-return-cut"),
+    pytest.param(3.3, ("esd", "4"), ("connector",), id="esd-device-dp-cut"),
+    pytest.param(3.3, ("bridge", "16"), ("connector", "program_header"), id="bridge-vcc-cut"),
+    pytest.param(5.0, ("bridge", "4"), ("connector", "program_header"), id="bridge-v3-cut"),
+    pytest.param(3.3, ("bridge", "2"), ("program_header",), id="tx-cut"),
+    pytest.param(3.3, "tx-rx-short", ("program_header",), id="tx-rx-short"),
+    pytest.param(3.3, ("native_connector", "A6"), ("native_connector",), id="unrelated-native-a6-cut"),
+])
+def test_ch340c_bridge_labels_are_qualified_by_independent_paths(supply, cut, blocked):
+    from kicraft.design.models import RecipeSelection, SilkPlan
+    from kicraft.design.recipes import expand_selections
+    from kicraft.design.synthesis.silk_plan import required_labels, required_silk_defects
+
+    bindings = {"vbus": "BRIDGE_5V", "vdd": "+3V3" if supply == 3.3 else "BRIDGE_5V",
+                "gnd": "GND", "tx": "BRIDGE_TX", "rx": "BRIDGE_RX"}
+    if supply == 5.0:
+        bindings.update(dtr_n="BRIDGE_DTR_N", rts_n="BRIDGE_RTS_N")
+    native_usb = {"usb_dp": "PROGRAM_DP", "usb_dm": "PROGRAM_DM", "gnd": "GND"}
+    bridge, socket, core = expand_selections([
+        RecipeSelection(
+            recipe="ch340c-usb-uart@1", instance="bridge", sheets={"interface": "BOARD"},
+            port_bindings=bindings, parameters={"supply_voltage": supply},
+        ),
+        RecipeSelection(
+            recipe="usb-c-usb2-device@1", instance="socket", sheets={"power": "BOARD"},
+            port_bindings={**native_usb, "vbus": "PROGRAM_5V"},
+            parameters={"series_resistors": False},
+        ),
+        RecipeSelection(
+            recipe="rp2040-minimal@5", instance="core", sheets={"mcu": "BOARD", "io": "BOARD"},
+            port_bindings={**native_usb, "vdd": "+3V3"},
+        ),
+    ])
+    expansions = (bridge, socket, core)
+    rails = {"BRIDGE_5V": 5.0, "PROGRAM_5V": 5.0, "+3V3": 3.3, "GND": 0.0}
+    state = ConversationState(
+        architecture=Architecture(
+            sheets=[Sheet(name="BOARD", stem="BOARD", function="USB serial and native programming")],
+            recipe_selections=[row.selection for row in expansions],
+            rail_voltages=rails, power_nets=list(rails), inter_sheet_nets=[],
+        ),
+        bom=BOM(
+            parts=[part for row in expansions for part in row.parts],
+            connections=[net for row in expansions for net in row.connections],
+            no_connect_pins=[pin for row in expansions for pin in row.no_connect_pins],
+            recipe_ownership=[row.ownership for row in expansions],
+        ),
+    )
+    refs = {part.recipe_role: part.ref for part in bridge.parts}
+    refs["native_connector"] = next(p.ref for p in socket.parts if p.recipe_role == "connector")
+    state.silk_plan = SilkPlan(labels=required_labels(state))
+
+    if cut == "tx-rx-short":
+        tx = next(net for net in state.bom.connections if net.net_name == bindings["tx"])
+        rx = next(net for net in state.bom.connections if net.net_name == bindings["rx"])
+        tx.endpoints.extend(rx.endpoints)
+        state.bom.connections.remove(rx)
+    elif cut:
+        role, pin = cut
+        endpoint = PinEndpoint(ref=refs[role], pin=pin)
+        net = next(net for net in state.bom.connections if endpoint in net.endpoints)
+        net.endpoints.remove(endpoint)
+
+    expected = {
+        "connector": "USB SERIAL", "program_header": "UART",
+        "native_connector": "USB PROGRAM\nBOARD POWER SEPARATE",
+    }
+    target_refs = {refs[role] for role in expected}
+    labels = [label for label in required_labels(state) if label.anchor.ref in target_refs]
+    assert {label.anchor.ref: label.text for label in labels if label.kind == "io"} == {
+        refs[role]: text for role, text in expected.items() if role not in blocked
+    }
+    expected_pins = {}
+    if "program_header" not in blocked:
+        expected_pins = {"1": "GND", "2": "VDD", "3": "TXD", "4": "RXD"}
+        if supply == 5.0:
+            expected_pins.update({"5": "DTR#", "6": "RTS#"})
+    assert {(label.anchor.ref, pin.pin): pin.text for label in labels for pin in label.pins} == {
+        (refs["program_header"], pin): text for pin, text in expected_pins.items()
+    }
+    defects = required_silk_defects(state)
+    assert {
+        role for role in expected if f"required silk {refs[role]}: interface function not verified" in defects
+    } == set(blocked)
+
+
 def test_reviewed_dc_inlet_requires_proven_center_positive_contacts(tmp_path):
     from kicraft.design.models import CircuitRequirement, SilkPlan
     from kicraft.design.synthesis.fab_export import _write_operating_sheet

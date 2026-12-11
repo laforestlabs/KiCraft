@@ -4931,6 +4931,49 @@ def test_external_interface_requires_reviewed_construction_and_bound_ports(
     assert any(row.code == "external_interface_unrealized" for row in exc.value.diagnostics)
 
 
+def test_ch340c_usb_bridge_satisfies_external_usb_obligation():
+    from kicraft.design.models import BOM
+    from kicraft.design.recipes import apply_architecture_recipe_resolution
+    from kicraft.design.stage_reference import reviewed_class_options_block
+    from kicraft.design.synthesis.validation import check_requirement_physical_realization
+    from kicraft.server.stage_work_units import probe_architecture_construction
+
+    intent = _one_part_intent({
+        "id": "bridge", "role": "bus_interface", "family": "usb-uart-bridge",
+        "exact_part": "CH340C", "ties": {"vdd": "+5V", "gnd": "GND"},
+        "obligation_ids": ["usb_port"],
+    }, signals=[
+        {"name": "BRIDGE_TX", "from": "bridge.tx", "to": "input.pin3"},
+        {"name": "BRIDGE_RX", "from": "input.pin4", "to": "bridge.rx"},
+    ])
+    intent["power"]["rails"]["USB5V"] = {"voltage": 5.0, "from": "bridge.vbus"}
+    intent["obligations"] = [{
+        "kind": "external_interface", "original_obligation_id": "usb_port", "protocol": "usb",
+    }]
+    assert (
+        "assign obligation usb_port to family usb-uart-bridge (ch340c-usb-uart@1)"
+        in reviewed_class_options_block(intent)
+    )
+
+    architecture = apply_architecture_recipe_resolution(derive_architecture(intent))
+    selection, = [s for s in architecture.recipe_selections if "bridge" in s.requirement_ids]
+    assert selection.port_bindings == {
+        "vbus": "USB5V", "vdd": "+5V", "gnd": "GND", "tx": "BRIDGE_TX", "rx": "BRIDGE_RX",
+    }
+    bom = BOM.model_validate(probe_architecture_construction({
+        "architecture": architecture.model_dump(mode="json"),
+    }))
+    assert check_requirement_physical_realization(architecture, bom).ok
+
+    connector = next(p.ref for p in bom.parts
+                     if p.recipe_id == selection.recipe and p.recipe_role == "connector")
+    data = next(c for c in bom.connections
+                if any(ep.ref == connector and ep.pin == "A6" for ep in c.endpoints))
+    data.endpoints = [ep for ep in data.endpoints if (ep.ref, ep.pin) != (connector, "A6")]
+    refused = check_requirement_physical_realization(architecture, bom)
+    assert any("E_EXTERNAL_INTERFACE 'bridge'" in row for row in refused.offenders)
+
+
 def test_dc_power_screw_terminal_needs_a_reviewed_wired_pair():
     from kicraft.design.models import BOM
     from kicraft.design.recipes import apply_architecture_recipe_resolution
