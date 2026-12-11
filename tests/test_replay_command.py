@@ -18,8 +18,10 @@ from __future__ import annotations
 
 import contextlib
 import glob
+import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -383,26 +385,132 @@ def test_run_layout_search_uses_only_remaining_combined_budget(
     assert clock[0] <= 1620 * 0.95
 
 
-def test_run_layout_does_not_start_parent_after_combined_deadline(tmp_path, monkeypatch):
+@pytest.mark.parametrize("entrypoint", ["layout", "build"])
+def test_run_layout_does_not_start_parent_after_combined_deadline(
+    tmp_path, monkeypatch, capsys, entrypoint,
+):
     import kicraft.cli.autoexperiment as experiment
+    from kicraft.autoplacer import fab_profile
+    from kicraft.autoplacer.brain import leaf_acceptance
+    from kicraft.cli import artifact_paths
 
     project = _stub_workspace(tmp_path)
-    clock = [0.0]
-    monkeypatch.setenv("KICRAFT_BUILD_MAX_WALL_S", "1620")
-    monkeypatch.setenv("KICRAFT_LEAF_SOLVE_MAX_WALL_S", "351")
+    root = project / "DEMO.kicad_sch"
+    root.write_text(
+        '(kicad_sch (uuid "root") (sheet (uuid "a") (property "Sheetname" "LEAF A")'
+        ' (property "Sheetfile" "LEAF_A.kicad_sch")))'
+    )
+    pcb = project / "DEMO.kicad_pcb"
+    seed = pcb.read_bytes()
+    work = project / ".experiments"
+    stale_parent = work / "subcircuits" / "old-parent" / artifact_paths.PARENT_ROUTED
+    stale_parent.parent.mkdir(parents=True)
+    stale_parent.write_text("old parent copper")
+    started = cli_app.time.time()
+    os.utime(stale_parent, (started - 120, started - 120))
+    (stale_parent.parent / "metadata.json").write_text(json.dumps({
+        "run_id": "old", "parent_composition": True,
+    }))
+
+    clock = [cli_app.time.monotonic()]
+    monkeypatch.setenv("KICRAFT_BUILD_MAX_WALL_S", "100")
+    monkeypatch.setenv("KICRAFT_LEAF_SOLVE_MAX_WALL_S", "20")
+    monkeypatch.delenv("KICRAFT_QUALITY_PRESETS", raising=False)
     monkeypatch.setattr(cli_app.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(fab_profile, "stamp_fab_floors_for_project", lambda *_: None)
+    monkeypatch.setattr(experiment, "_convergence_inputs", lambda *_: "same-source")
+    monkeypatch.setattr(
+        leaf_acceptance, "evaluate_leaf_acceptance",
+        lambda validation, *args, **kwargs: SimpleNamespace(accepted=validation["accepted"]),
+    )
 
-    def exhausted_leaf_search(argv):
-        args = experiment.parse_args(argv)
-        if not args.leaves_only:
-            pytest.fail("a parent search started after the shared deadline")
-        clock[0] += 1620 * 0.95
-        return 0
+    def solve(cmd, *, cwd, **kwargs):
+        assert Path(cmd[1]).name == "solve_subcircuits.py"
+        leaf = cwd / ".experiments" / "subcircuits" / "leaf-a"
+        leaf.mkdir()
+        metadata = {"instance_path": "/a", "sheet_name": "LEAF A"}
+        validation = {"accepted": True, "leaf_acceptance_result": {"accepted": True}}
+        record = {
+            "round_index": 0, "score": 10, "routed": True, "routing": {"validation": validation},
+        }
+        (leaf / "debug.json").write_text(json.dumps({"extra": {"all_rounds": [record]}}))
+        for name, text in {
+            "leaf_routed.kicad_pcb": "accepted leaf copper",
+            "metadata.json": json.dumps(metadata),
+            "solved_layout.json": json.dumps({**metadata, "validation": validation}),
+        }.items():
+            (leaf / name).write_text(text)
+            (leaf / f"round_0000_{name}").write_text(text)
+        return 0, json.dumps({"results": [{"solved": {**metadata, "rounds": [record]}}]}), ""
 
-    monkeypatch.setattr(experiment, "main", exhausted_leaf_search)
-    assert cli_app._run_layout(
-        "good", project / "DEMO.kicad_sch", project / "DEMO.kicad_pcb",
-    ) != 0
+    archive = experiment._archive_run
+
+    def slow_leaf_finalization(*args):
+        result = archive(*args)
+        clock[0] += 96  # The solver succeeded; post-solve I/O used the remaining build budget.
+        return result
+
+    monkeypatch.setattr(experiment, "_run_command", solve)
+    monkeypatch.setattr(experiment, "_archive_run", slow_leaf_finalization)
+    sigterm_handler = signal.getsignal(signal.SIGTERM)
+    try:
+        if entrypoint == "layout":
+            assert cli_app._run_layout("good", root, pcb) == 1
+        else:
+            from kicraft import build_slots, layout_editor
+            from kicraft.design.models import ArtifactPaths, ConversationState
+
+            state_path = tmp_path / ".kicraft" / "state.json"
+            state_path.parent.mkdir()
+            state = ConversationState(
+                project_stem="DEMO", wiring_complete=True,
+                architecture={"sheets": [{"name": "LEAF A", "stem": "LEAF_A", "function": "load"}],
+                              "power_nets": [], "inter_sheet_nets": []},
+                bom={"parts": [{"ref": "R1", "sheet": "LEAF A", "value": "1k",
+                                "symbol": "Device:R", "footprint": "Resistor_SMD:R_0805_2012Metric"}],
+                     "no_connect_pins": [{"ref": "R1", "pin": "1"}]},
+            )
+            state_path.write_text(state.model_dump_json())
+            artifacts = ArtifactPaths(
+                project_dir=project, project_stem="DEMO", root_sch=root,
+                leaf_schs=[project / "LEAF_A.kicad_sch"], kicad_pro=project / "DEMO.kicad_pro",
+                autoplacer_json=project / "DEMO_autoplacer.json",
+            )
+            monkeypatch.setattr(cli_app, "run_synth", lambda *args, **kwargs: (artifacts, []))
+            monkeypatch.setattr(cli_app, "_preflight_project_router", lambda *_: {})
+            monkeypatch.setattr(cli_app, "_pin_deterministic_placement_env", lambda: None)
+            monkeypatch.setattr(build_slots, "build_slot", lambda **kwargs: contextlib.nullcontext())
+            monkeypatch.setattr(layout_editor, "prerender_leaf_canvases", lambda *_: 0)
+            monkeypatch.setenv(artifact_paths.ENV_RUN_ID, "current")
+            monkeypatch.setenv(artifact_paths.ENV_RUN_STARTED_AT, str(started))
+            monkeypatch.setenv("KICRAFT_LAYOUT_HISTORY", "0")
+            monkeypatch.setenv("KICRAFT_BUILD_LOG", "external")
+            monkeypatch.setenv("PYTHONUNBUFFERED", "1")
+
+            assert cli_app.main(["build", str(state_path), str(project)]) == 6
+            saved = ConversationState.model_validate_json(state_path.read_text())
+            assert saved.artifacts.status == "failed"
+            assert saved.artifacts.fab_zip is None and saved.artifacts.review_zip is None
+    finally:
+        signal.signal(signal.SIGTERM, sigterm_handler)
+
+    captured = capsys.readouterr()
+    reason = "search deadline exhausted before parent composition"
+    assert reason in captured.err
+    assert "parent phase:" not in captured.out
+    assert pcb.read_bytes() == seed
+    assert artifact_paths.read_provenance(pcb) is None
+    assert stale_parent.read_text() == "old parent copper"
+    assert json.loads((work / "pins.json").read_text())["pinned_leaves"]["leaf-a"]["round"] == 0
+    status = json.loads((work / "run_status.json").read_text())
+    assert status["phase"] == "failed" and status["latest_marker"] == reason
+    assert status["current_command"] is None and status["workers"]["in_flight"] == 0
+    assert not status["eta_s"]
+    hierarchy = status["hierarchy"]
+    assert hierarchy["current_stage"] == "solve_leafs" and hierarchy["parent_routed"] is False
+    assert hierarchy["leaf_accepted"] == hierarchy["leaf_total"] == 1
+    assert hierarchy["leaf_workers"]["active"] == hierarchy["leaf_workers"]["queued"] == 0
+    assert not any(key.startswith("parent_") for key in status["preview_paths"])
 
 
 # ---- end-to-end determinism (opt-in; slow; spawns layout subprocesses) -------
