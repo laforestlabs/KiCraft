@@ -1682,34 +1682,45 @@ def test_usb_powered_buck_enable_bias_does_not_rely_on_typical_pullup_current(
 
 # ---------- preregistered negative boundaries: I2C addresses, analog inputs ----------
 #
-# The held-out briefs are multi-ADS1115 boards, so the daq-8ch reference is the
-# positive control for these gates: it must keep constructing and passing, and
-# each mutated copy below must be refused with the diagnostic that names the
-# address/input defect rather than a generic failure.
+# Use a rated copy of the historical DAQ reference so these cases reach the
+# address/input gates. Keep the original converter refusal as a separate control.
 
-def _compose_daq8ch(mutate=None):
-    """Construct the daq-8ch reference exactly as the architecture commit probe does."""
-    from kicraft.design import models
+def _daq8ch_candidate(mutate=None, *, historical_converter=False):
+    """Normalize a DAQ test payload without changing the stored reference."""
     from kicraft.eval.design_acceptance import load_reference_rows
     from kicraft.server.stage_contracts import _normalize_stage_response
-    from kicraft.server.stage_work_units import probe_architecture_construction
 
     row = next(
         row for _name, row in load_reference_rows()
         if (row.get("acceptance") or {}).get("slug") == "daq-8ch"
     )
     compiler_input = copy.deepcopy(row["compiler_input"])
+    if not historical_converter:
+        architecture = compiler_input["architecture"]
+        regulator = next(row for row in architecture["requirements"] if row["id"] == "ldo")
+        regulator.update(exact_part="ME6211C33M5G-N", family="me6211-3v3")
+        architecture["assumptions"] = [
+            "The reviewed ME6211C33M5G-N LDO sources +3V3 from 5 V USB VBUS (defaulted)."
+            if "TPS54331DDAR" in assumption else assumption
+            for assumption in architecture["assumptions"]
+        ]
     if mutate is not None:
         mutate(compiler_input)
     prompt_state = {
         "intent": compiler_input.get("intent") or {},
         "functional_spec": compiler_input.get("functional_spec") or {},
     }
-    architecture = _normalize_stage_response(
+    architecture, _ = _normalize_stage_response(
         "architecture", compiler_input["architecture"], prompt_state,
     )
-    if isinstance(architecture, tuple):
-        architecture = architecture[0]
+    return architecture, prompt_state
+
+
+def _compose_daq8ch(mutate=None):
+    from kicraft.design import models
+    from kicraft.server.stage_work_units import probe_architecture_construction
+
+    architecture, prompt_state = _daq8ch_candidate(mutate)
     built = probe_architecture_construction({**prompt_state, "architecture": architecture})
     assert built is not None
     return models.Architecture.model_validate(architecture), models.BOM.model_validate(built)
@@ -1717,6 +1728,10 @@ def _compose_daq8ch(mutate=None):
 
 def test_multi_adc_reference_still_composes_and_passes_both_new_gates():
     architecture, bom = _compose_daq8ch()
+    assert any(
+        part.mpn == "ME6211C33M5G-N" and part.recipe_id == "me6211-3v3@2"
+        for part in bom.parts
+    )
     gates = {
         check.name: check for check in validation.check_composed_wiring(architecture, bom)
     }
@@ -1816,37 +1831,20 @@ def test_four_converters_with_four_distinct_straps_are_not_refused():
     assert validation.check_reviewed_i2c_address_assignments(architecture, bom).ok
 
 
-@pytest.mark.parametrize(("mutate", "gate", "code"), [
-    (_duplicate_second_address_strap, "9.43", "E_I2C_ADDRESS_COLLISION"),
-    (_append_three_more_converters, "9.43", "E_I2C_ADDRESS_CAPACITY"),
-    (_type_five_volts_on_the_first_analog_input, "9.44", "E_ANALOG_INPUT_RANGE"),
+@pytest.mark.parametrize(("mutate", "gate", "code", "owners"), [
+    (_duplicate_second_address_strap, "9.43", "E_I2C_ADDRESS_COLLISION", {"ads1115a", "ads1115b"}),
+    (_append_three_more_converters, "9.43", "E_I2C_ADDRESS_CAPACITY",
+     {f"ads1115{suffix}" for suffix in "abcde"}),
+    (_type_five_volts_on_the_first_analog_input, "9.44", "E_ANALOG_INPUT_RANGE", {"ads1115a"}),
 ])
-def test_architecture_commit_probe_refuses_each_mutated_payload(mutate, gate, code):
-    """The commit probe reaches the gate and attributes it to the owning requirement."""
-    from kicraft.design import models
-    from kicraft.eval.design_acceptance import load_reference_rows
+def test_architecture_commit_probe_refuses_each_mutated_payload(mutate, gate, code, owners):
+    """The commit probe reaches the gate and attributes it to the owning requirements."""
     from kicraft.server.stage_contracts import (
         StageSchemaError,
-        _normalize_stage_response,
         _validate_constructed_architecture,
     )
 
-    row = next(
-        row for _name, row in load_reference_rows()
-        if (row.get("acceptance") or {}).get("slug") == "daq-8ch"
-    )
-    compiler_input = copy.deepcopy(row["compiler_input"])
-    mutate(compiler_input)
-    prompt_state = {
-        "intent": compiler_input.get("intent") or {},
-        "functional_spec": compiler_input.get("functional_spec") or {},
-    }
-    architecture = _normalize_stage_response(
-        "architecture", compiler_input["architecture"], prompt_state,
-    )
-    if isinstance(architecture, tuple):
-        architecture = architecture[0]
-    committed = models.Architecture.model_validate(architecture).model_dump(exclude_none=True)
+    committed, prompt_state = _daq8ch_candidate(mutate)
 
     with pytest.raises(StageSchemaError) as raised:
         _validate_constructed_architecture(
@@ -1859,7 +1857,19 @@ def test_architecture_commit_probe_refuses_each_mutated_payload(mutate, gate, co
     findings = {finding["gate_codes"][0]: finding for finding in diagnostic["findings"]}
     assert gate in findings
     assert any(code in evidence for evidence in findings[gate]["evidence"])
-    assert findings[gate]["candidate_requirement_ids"][gate]
+    assert set(findings[gate]["candidate_requirement_ids"][gate]) == owners
+
+
+def test_original_daq_converter_is_refused_before_adc_gates():
+    from kicraft.server.stage_contracts import StageSchemaError
+
+    with pytest.raises(StageSchemaError) as raised:
+        _daq8ch_candidate(historical_converter=True)
+    diagnostic = raised.value.diagnostic
+    assert diagnostic["code"] == "incompatible_converter"
+    assert diagnostic["requirement_id"] == "ldo"
+    assert diagnostic["recipe"] == "tps54331-adjustable@4"
+    assert "input 5 V outside (7.0, 28.0) V" in diagnostic["evidence"]
 
 
 def test_addressable_device_without_reviewed_address_data_is_named_not_refused(monkeypatch):
