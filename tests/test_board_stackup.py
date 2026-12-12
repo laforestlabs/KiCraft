@@ -242,9 +242,42 @@ def test_nominal_usb_stamp_preserves_an_explicit_thermal_stack(tmp_path):
     assert has_two_ounce_outer_stackup(path)
 
 
+def test_four_layer_two_ounce_preserves_native_materials_and_plot_layers(tmp_path):
+    pcbnew = pytest.importorskip("pcbnew")
+    from kicraft.pcb_layers import (
+        _block, _children, _stack_properties, set_two_ounce_outer_stackup,
+    )
+
+    path = _board(tmp_path, "four-heavy.kicad_pcb", 4)
+    set_two_ounce_outer_stackup(path)
+    board = pcbnew.LoadBoard(str(path))
+    board.Save(str(path))
+    set_two_ounce_outer_stackup(path)
+    assert board.GetCopperLayerCount() == 4
+    stack = _block(_block(path.read_text(), "setup"), "stackup")
+    rows = [_stack_properties(stack[start:end]) for start, end in _children(stack)]
+    assert [float(r["thickness"]) for r in rows if r.get("type") == "copper"] == [
+        0.070, 0.0152, 0.0152, 0.070,
+    ]
+    assert sum(float(r.get("thickness", 0)) for r in rows) == pytest.approx(1.6)
+    assert fab_stack_layers(str(path)).split(",")[:4] == ["F.Cu", "In1.Cu", "In2.Cu", "B.Cu"]
+
+
+def test_four_layer_two_ounce_does_not_overwrite_the_qualified_usb_stack(tmp_path):
+    from kicraft.pcb_layers import (
+        require_usb_four_layer_stack, set_two_ounce_outer_stackup, stamp_usb_four_layer_stack,
+    )
+
+    path = _board(tmp_path, "four-usb.kicad_pcb", 4)
+    stamp_usb_four_layer_stack(path)
+    with pytest.raises(ValueError, match="different explicit native stackup"):
+        set_two_ounce_outer_stackup(path)
+    assert require_usb_four_layer_stack(path)["board_thickness_mm"] == 1.6
+
+
 def test_two_ounce_stackup_refuses_unsupported_multilayer_board(tmp_path):
     from kicraft.pcb_layers import set_two_ounce_outer_stackup
 
-    path = _board(tmp_path, "four-ounce.kicad_pcb", 4)
-    with pytest.raises(ValueError, match="two-layer"):
+    path = _board(tmp_path, "six-heavy.kicad_pcb", 6)
+    with pytest.raises(ValueError, match="supported two- or four-layer"):
         set_two_ounce_outer_stackup(path)
