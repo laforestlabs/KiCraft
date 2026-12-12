@@ -181,9 +181,15 @@ No prior schematic is required.
   only on a failure it cannot repair. Both modes keep the same audit trail under
   `.kicraft/debug/`.
 - The optional [kicraft-surprise-improve](.agents/skills/kicraft-surprise-improve/SKILL.md)
-  skill freezes and compares cohorts and records the evidence for a fix.
-  It defaults to offline review; any live campaign needs explicit operator
-  settings, authorization, funding, and a cutoff.
+  skill freezes and compares whole cohorts. `Use kicraft-surprise-improve` (or
+  `Use kicraft-surprise-improve live for 5 briefs`) starts a bounded live
+  campaign: one baseline and up to ten guarded replays. No settings file is
+  required for the dedicated drive account; serving identity, credentials,
+  quota and funding must still pass preflight.
+  Use `Use kicraft-surprise-improve offline` for local review, or
+  `Use kicraft-surprise-improve resume <campaign-directory>` to continue that
+  exact campaign. A new live start can optionally add `with operator settings
+  at <path>` to select a complete custom profile.
 - The deterministic synthesis/build step is the `kicraft` CLI.
 
 ### Run it

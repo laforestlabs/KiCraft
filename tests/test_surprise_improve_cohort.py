@@ -191,7 +191,7 @@ def test_credentials_refuse_unsafe_files(operator_file, tmp_path, monkeypatch, k
         if kind == "mode":
             path.chmod(0o640)
         else:
-            monkeypatch.setattr(cohort.os, "getuid", lambda: path.stat().st_uid + 1)
+            monkeypatch.setattr(cohort.os, "geteuid", lambda: path.stat().st_uid + 1)
     with pytest.raises(ValueError, match="private credential|regular file"):
         cohort.load_operator_credentials(operator)
 

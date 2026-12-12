@@ -1,6 +1,6 @@
 ---
 name: kicraft-debug
-description: Inspect, debug, or walk through KiCraft's real provider-backed LLM design stages with explicit review before commit, and run the unattended live cohort (five `Surprise me` briefs through kicraft.io, repair the pipeline gaps they expose, then rerun all five so a fix is tested against every brief and not only the one it targets). Activate only when the user explicitly asks to debug, inspect, review, or step through KiCraft LLM stage decisions, or to drive the live cohort; ordinary PCB design requests use the kicraft skill.
+description: Inspect, debug, or walk through KiCraft's real provider-backed LLM design stages with explicit review before commit. Also supports the legacy live cohort when explicitly requested under kicraft-debug. An unqualified live Surprise me improvement uses kicraft-surprise-improve; ordinary PCB design requests use kicraft.
 compatibility: Requires the KiCraft server and design extras, OpenRouter configuration, and an agent capable of reading files, writing temporary files, and running local commands. Cohort mode additionally needs the production box (its live accounts database, spend ledger and web log), a browser session that can sign in to https://kicraft.io, and permission to restart the production services and spend provider budget.
 ---
 
@@ -44,9 +44,11 @@ The owner reads every report. The pipeline's internal vocabulary is not an expla
 
 ## Modes
 
-Three ways to run. The owner's words choose; never assume. Naming the live product -- "kicraft.io",
-"Surprise me", "the live cohort", "five briefs", "run them, fix it, run them again" -- means **cohort**
-mode. Naming a stage, a project, or a workspace means **interactive** or **loop**.
+Three ways to run. The owner's words choose; never assume. A live Surprise me improvement that
+does not explicitly request `kicraft-debug` belongs to
+[kicraft-surprise-improve](../kicraft-surprise-improve/SKILL.md). Under an explicit
+`kicraft-debug` request, driving the live briefs means the legacy **cohort** mode; naming a stage,
+project or workspace means **interactive** or **loop**.
 
 - **Interactive** (the default): the owner is watching. Prepare each step, draft, show the review
   one piece at a time, and save a step only on an explicit "accept", "approve" or "commit".

@@ -1,6 +1,7 @@
 """Offline selection, admission arithmetic and evidence joins for the surprise skill."""
 from __future__ import annotations
 
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 from ipaddress import ip_address
@@ -171,7 +172,8 @@ def _unique_fields(pairs):
     return result
 
 
-def _read_private_json(path, label):
+@contextmanager
+def _open_private_file(path, label):
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except (OSError, ValueError):
@@ -179,15 +181,20 @@ def _read_private_json(path, label):
     try:
         info = os.fstat(fd)
         if (not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o600
-                or info.st_uid != os.getuid()):
+                or info.st_uid != os.geteuid()):
             raise ValueError(f"{label} file must be a UID-owned regular file with mode 0600")
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def _read_private_json(path, label):
+    with _open_private_file(path, label) as fd:
         try:
             with os.fdopen(fd, encoding="utf-8", closefd=False) as handle:
                 return json.load(handle, object_pairs_hook=_unique_fields)
         except (OSError, ValueError):
             raise ValueError(f"invalid JSON in private {label} file") from None
-    finally:
-        os.close(fd)
 
 
 def load_operator_settings(path) -> dict:
@@ -216,6 +223,21 @@ def live_dispatch_issues(operator, *, frozen=None, now=None) -> list[str]:
     if now >= stop:
         return ["live dispatch cutoff has passed"]
     return []
+
+
+def check_operator_credential_path(operator) -> None:
+    """Check the selected descriptor without reading credentials outside the browser driver."""
+    _operator_window(operator)
+    path = operator["credential_path"]
+    try:
+        with _open_private_file(path, "credential"):
+            pass
+    except (OSError, ValueError):
+        raise ValueError(
+            f"credential at {path} must be a regular, non-symlink file owned by the service "
+            "user with mode 0600; provision the dedicated account credential there once "
+            "or securely correct its ownership and mode"
+        ) from None
 
 
 def load_operator_credentials(operator) -> dict:
