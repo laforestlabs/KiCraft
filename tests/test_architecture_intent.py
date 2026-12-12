@@ -791,6 +791,64 @@ def _high_voltage_enable_intent() -> dict:
     }
 
 
+def _rated_regulator_intent():
+    payload = _high_voltage_enable_intent()
+    payload["obligations"] = [
+        {"kind": "conversion", "original_obligation_id": "conversion",
+         "input_kind": "18 V DC", "output_kind": "12 V DC", "behavior": "Regulate the output"},
+        {"kind": "quantitative", "original_obligation_id": "output-rating",
+         "quantity": "rated output current", "unit": "mA", "relation": "minimum", "value": 650},
+    ]
+    next(row for row in payload["requirements"] if row["id"] == "buck")["obligation_ids"] = [
+        "conversion", "output-rating",
+    ]
+    return payload
+
+
+@pytest.mark.parametrize("authored", [False, True], ids=["derived-terminal", "existing-terminal"])
+def test_rated_regulator_has_one_accessible_output_in_the_generated_bom(authored):
+    from kicraft.design.models import Architecture, BOM, ConversationState
+    from kicraft.design.synthesis.interface_facts import reviewed_interface_facts
+    from kicraft.design.synthesis.validation import check_composed_wiring
+    from kicraft.server.stage_contracts import _normalize_stage_response
+    from kicraft.server.stage_work_units import probe_architecture_construction
+
+    payload = _rated_regulator_intent()
+    if not authored:
+        payload["requirements"] = [r for r in payload["requirements"] if r["id"] != "output"]
+    upstream = {"intent": {"obligations": payload["obligations"]}}
+    normalized, _ = _normalize_stage_response("architecture", payload, upstream)
+    architecture = Architecture.model_validate(normalized)
+    bom = BOM.model_validate(probe_architecture_construction({**upstream, "architecture": normalized}))
+    assert not [result for result in check_composed_wiring(architecture, bom) if not result.ok]
+    (terminal,) = [part for part in bom.parts if part.lowering_requirement_id in {"buck_dc_out", "output"}]
+    assert terminal.mpn == "WJ126V-5.0-02P-14-00A"
+    assert terminal.lowering_requirement_id == ("output" if authored else "buck_dc_out")
+    pins = {ep.pin: con.net_name for con in bom.connections for ep in con.endpoints
+            if ep.ref == terminal.ref}
+    assert pins == {"1": "VOUT12", "2": "GND"}
+    facts = reviewed_interface_facts(ConversationState(architecture=architecture, bom=bom))
+    (fact,) = [row for row in facts if row["ref"] == terminal.ref]
+    assert {pin["net"] for pin in fact["pins"]} == {"VOUT12", "GND"}
+
+
+@pytest.mark.parametrize("fault", ["unrated", "ambiguous-rail", "above-rating"])
+def test_rated_regulator_completion_never_guesses_a_load_connection(fault):
+    from kicraft.design.architecture_intent import complete_architecture_payload
+
+    payload = _rated_regulator_intent()
+    payload["requirements"] = [row for row in payload["requirements"] if row["id"] != "output"]
+    if fault == "unrated":
+        payload["obligations"].pop()
+        next(row for row in payload["requirements"] if row["id"] == "buck")["obligation_ids"] = ["conversion"]
+    elif fault == "ambiguous-rail":
+        payload["power"]["rails"]["OTHER12"] = {"voltage": 12.0, "from": "buck.output"}
+    else:
+        payload["obligations"][-1]["value"] = 8_000
+    completed = complete_architecture_payload(payload, intent={"obligations": payload["obligations"]})
+    assert {row["id"] for row in completed["requirements"] if row["family"] == "screw-terminal"} == {"input"}
+
+
 def test_high_voltage_enable_uses_converter_bias_and_ground_shunt():
     from kicraft.design.architecture_intent import complete_architecture_payload
     from kicraft.design.recipes import apply_architecture_recipe_resolution, expand_recipe

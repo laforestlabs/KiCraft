@@ -2111,30 +2111,105 @@ def _complete_ordinary_buttons(payload: dict, intent: object | None) -> None:
             )
 
 
+def _complete_rated_regulator_output(payload: dict, intent: object | None) -> None:
+    """Expose one explicitly rated conversion without choosing between ambiguous rails."""
+    from .part_identity import reviewed_part
+    from .recipes.resolver import _output_current_demands, converter_recipe_facts
+    from .stage_semantics import _typed_output_voltage
+
+    if not isinstance(intent, dict):
+        return
+    obligations = {row["original_obligation_id"]: row for row in intent.get("obligations") or ()
+                   if isinstance(row, dict) and row.get("original_obligation_id")}
+    requirements = [row for row in payload.get("requirements") or () if isinstance(row, dict)]
+    rails = (payload.get("power") or {}).get("rails") or {}
+    plans = []
+    for row in requirements:
+        if row.get("role") != "regulator":
+            continue
+        owned = [obligations[key] for key in row.get("obligation_ids") or () if key in obligations]
+        volts = {_typed_output_voltage(obligation) for obligation in owned
+                 if obligation.get("kind") == "conversion"}
+        quantities = (QuantitativeObligation.model_validate(obligation) for obligation in owned
+                      if obligation.get("kind") == "quantitative")
+        amps = max((current for _, _, current in _output_current_demands(quantities)), default=0)
+        if len(volts) != 1 or None in volts or amps <= 0:
+            continue
+        plans.append((row, volts.pop(), amps))
+    if len(plans) != 1:
+        return
+    source, voltage, amps = plans[0]
+    source_ref = f"{source['id']}.output"
+    owners = [name for name, rail in rails.items()
+              if isinstance(rail, dict) and rail.get("from") == source_ref]
+    if len(owners) != 1 or rails[owners[0]].get("voltage") != voltage:
+        return
+    rail = owners[0]
+    catalog = _catalog(IntentRequirement.model_validate(source), tuple(registered_recipes()), {})
+    if catalog is None or catalog.recipe is None:
+        return
+    facts = converter_recipe_facts(catalog.recipe.definition)
+    mpn = "WJ126V-5.0-02P-14-00A"
+    terminal = reviewed_part(mpn)
+    # The reviewed terminal asset is rated 250 V / 18 A; this is not a PCB
+    # current-rating assertion. The converter must also cover the stated load.
+    if (facts is None or voltage not in facts["output_voltages_v"]
+            or not 0 < amps <= min(facts["output_current_ceiling_a"] or 0, 18)
+            or not 0 < voltage <= 250 or terminal is None or len(terminal.contacts) != 2):
+        return
+    signals = [signal for signal in payload.get("signals") or () if isinstance(signal, dict)]
+    reference = {value for key in ("ties", "reference_bindings")
+                 if (value := (source.get(key) or {}).get("gnd")) is not None}
+    if any(f"{source['id']}.gnd" in _signal_references(signal) for signal in signals):
+        return
+    if len(reference) > 1:
+        return
+    ground = next(iter(reference), GND_NET)
+    if ground != GND_NET and (rails.get(ground) or {}).get("voltage") != 0:
+        return
+    connectors = {row["id"] for row in requirements if row.get("role") == "connector"}
+    if any(
+        row["id"] in connectors and (row.get("supply") == rail or any(
+            rail in (row.get(key) or {}).values() for key in ("ties", "supply_bindings")
+        )) for row in requirements
+    ) or any(
+        (signal.get("name") == rail or source_ref in _signal_references(signal))
+        and any(isinstance(ref, str) and (ref.startswith("edge:") or
+                ref.partition(".")[0] in connectors) for ref in _signal_references(signal))
+        for signal in signals
+    ):
+        return
+    base = f"{source['id'][:48]}_dc_out"
+    used = {row["id"] for row in requirements}
+    identifier = base
+    for index in range(1, len(used) + 1):
+        if identifier not in used:
+            break
+        identifier = f"{base}_{index}"
+    payload["requirements"].append({
+        "id": identifier, "sheet": source["sheet"], "role": "connector",
+        "family": "screw-terminal", "exact_part": mpn,
+        "ties": {"positive": rail, "negative": ground},
+    })
+    payload.setdefault("assumptions", []).append(
+        f"{identifier}: rated {voltage:g} V output exposed on a reviewed two-position "
+        f"terminal between {rail} and {ground} (derived)"
+    )
+
+
 def complete_architecture_payload(
     payload: dict, *, intent: object | None = None, functional_spec: object | None = None,
 ) -> dict:
-    """Drop the duplicate power statements the deterministic contracts can only refuse.
+    """Complete reviewed support and remove duplicate power declarations."""
 
-    The writer states one supply twice -- a port's `supply` (or a declared rail) *and* a signal
-    to the same pin -- or sets a tie field on a port a signal already names. The compiler
-    refuses both (`conflicting_port_binding`, `declared_signal_port_tied`), and a refusal at
-    decode costs a whole ladder round: three of the four rejections across the 2026-09-25
-    seed-37 architecture drafts were these two shapes, and one of those drafts failed outright.
-
-    Neither correction changes the design. A port a rail owns keeps that net and the ground net
-    is implicit on every part, so a signal to such a pin is the duplicate and is dropped; the
-    net a tie field would name is already named by the signal, so the field goes. Everything
-    else -- the rails, the parts, the nets the writer meant -- is left exactly as written.
-    """
     if not isinstance(payload, dict):
         return payload
     payload = copy.deepcopy(payload)
     from .board_measurements import prune_board_measurement_requirements
 
     prune_board_measurement_requirements(payload, intent=intent, functional_spec=functional_spec)
-    # Requirement production precedes family/interface repairs so the same contracts see generated
-    # and authored controls. The producer acts only on one unowned, unambiguous safe jumper fact.
+    # Deterministic support requirements precede the same family/interface
+    # checks that apply to authored components.
     _complete_explicit_input_sources(payload)
     _complete_driver_logic_supplies(payload)
     _adopt_recipe_reset(payload)
@@ -2144,6 +2219,7 @@ def complete_architecture_payload(
     _complete_ordinary_buttons(payload, intent)
     _adopt_carrier_families(payload)
     _complete_terminal_returns(payload)
+    _complete_rated_regulator_output(payload, intent)
     requirements = [row for row in payload.get("requirements") or [] if isinstance(row, dict)]
     signals = [row for row in payload.get("signals") or [] if isinstance(row, dict)]
     if not requirements or not signals:
