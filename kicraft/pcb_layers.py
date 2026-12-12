@@ -235,36 +235,62 @@ def preserve_usb_review_stamp(source, output, config):
 
 def stamp_usb_two_layer_stack(pcb_path: str | Path) -> None:
     """Make the new two-layer seed's nominal stack explicit; this is not fab approval."""
-    _set_two_layer_stackup(pcb_path, copper_mm=0.035, replace=False)
+    _set_nominal_outer_stackup(pcb_path, copper_mm=0.035, replace=False)
 
 
 def set_two_ounce_outer_stackup(pcb_path: str | Path) -> None:
-    """Declare a 1.6 mm two-layer board with 0.070 mm finished outer copper."""
-    _set_two_layer_stackup(pcb_path, copper_mm=0.070, replace=True)
+    """Declare 0.070 mm finished outer copper on a nominal 1.6 mm seed."""
+    _set_nominal_outer_stackup(pcb_path, copper_mm=0.070, replace=True)
 
 
-def _set_two_layer_stackup(pcb_path: str | Path, *, copper_mm: float, replace: bool) -> None:
+def _set_nominal_outer_stackup(pcb_path: str | Path, *, copper_mm: float, replace: bool) -> None:
     """KiCad's Python bindings don't expose stackup item setters."""
     path = Path(pcb_path)
     text = path.read_text(encoding="utf-8")
-    if tuple(name for name, _ in _layer_table(text)) != OUTER_COPPER_LAYERS:
-        raise ValueError("outer copper stackup requires a two-layer board")
+    layers = tuple(name for name, _ in _layer_table(text))
+    four_layer = copper_mm == 0.070 and layers == ("F.Cu", "In1.Cu", "In2.Cu", "B.Cu")
+    if layers != OUTER_COPPER_LAYERS and not four_layer:
+        raise ValueError("outer copper stackup requires a supported two- or four-layer board")
+    if four_layer and float(_stack_properties(_block(text, "general")).get("thickness", 0)) != 1.6:
+        raise ValueError("four-layer 2 oz stackup requires 1.6 mm nominal board thickness")
     setup = _child(text, "setup")
     if setup is None:
         raise ValueError("PCB has no setup block")
     block = text[slice(*setup)]
     existing = _child(block, "stackup")
-    if existing is not None and not replace:
-        return
+    if existing is not None:
+        if four_layer and not _has_two_ounce_outer_layers(block[slice(*existing)]):
+            raise ValueError("four-layer 2 oz cannot replace a different explicit native stackup")
+        if four_layer or not replace:
+            return
     core_mm = 1.6 - 2 * (0.01 + copper_mm)
+    front_inner = back_inner = ""
+    core_number = 1
+    if four_layer:
+        # Nominal non-impedance FR4 stack, not a named laminate or impedance approval.
+        # JLCPCB publishes four layers with 2 oz outer / 0.5 oz inner as a supported capability.
+        # https://jlcpcb.com/features/4-layer-pcb
+        prepreg, inner_mm = 0.2104, 0.0152
+        core_mm -= 2 * (prepreg + inner_mm)
+        core_number = 2
+        front_inner = (
+            f'  (layer "dielectric 1" (type "prepreg") (thickness {prepreg:g}) (material "FR4"))\n'
+            f'  (layer "In1.Cu" (type "copper") (thickness {inner_mm:g}))\n'
+        )
+        back_inner = (
+            f'  (layer "In2.Cu" (type "copper") (thickness {inner_mm:g}))\n'
+            f'  (layer "dielectric 3" (type "prepreg") (thickness {prepreg:g}) (material "FR4"))\n'
+        )
     stack = (
         '(stackup\n'
         '  (layer "F.SilkS" (type "Top Silk Screen"))\n'
         '  (layer "F.Paste" (type "Top Solder Paste"))\n'
         '  (layer "F.Mask" (type "Top Solder Mask") (thickness 0.01))\n'
         f'  (layer "F.Cu" (type "copper") (thickness {copper_mm:g}))\n'
-        f'  (layer "dielectric 1" (type "core") (thickness {core_mm:g}) '
+        f'{front_inner}'
+        f'  (layer "dielectric {core_number}" (type "core") (thickness {core_mm:g}) '
         '(material "FR4") (epsilon_r 4.5) (loss_tangent 0.02))\n'
+        f'{back_inner}'
         f'  (layer "B.Cu" (type "copper") (thickness {copper_mm:g}))\n'
         '  (layer "B.Mask" (type "Bottom Solder Mask") (thickness 0.01))\n'
         '  (layer "B.Paste" (type "Bottom Solder Paste"))\n'
@@ -284,7 +310,10 @@ def has_two_ounce_outer_stackup(pcb_path: str | Path) -> bool:
     match = re.search(r"\(stackup\s", text)
     if not match:
         return False
-    block = text[match.start():_sexpr_end(text, match.start())]
+    return _has_two_ounce_outer_layers(text[match.start():_sexpr_end(text, match.start())])
+
+
+def _has_two_ounce_outer_layers(block: str) -> bool:
     return all(re.search(
         rf'\(layer\s+"{re.escape(layer)}"\s+\(type\s+"copper"\)\s+'
         r'\(thickness\s+0\.0*7(?:0*)\s*\)', block
