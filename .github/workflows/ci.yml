@@ -85,7 +85,10 @@ jobs:
           bash -n deploy/tuning-i7/entrypoint.sh
           python .github/pytest_required.py tests/test_tuning_entrypoint.py
       - name: Offline Surprise Improve cohort and authority regressions
-        run: python .github/pytest_required.py tests/test_surprise_improve_cohort.py
+        run: |
+          python .github/pytest_required.py \
+            tests/test_surprise_improve_cohort.py \
+            tests/test_surprise_improve_start.py
 
   native:
     name: KiCad 9
