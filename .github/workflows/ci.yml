@@ -157,6 +157,7 @@ jobs:
         run: |
           python .github/pytest_required.py \
             tests/test_bom_mpn_sourcing_gate.py \
+            tests/test_enable_jumper_architecture.py \
             tests/test_jlcparts_catalog.py \
             tests/test_stage_work_units.py::test_bom_unit_routes_sourcing_failure_and_pins_to_owning_group
       - name: CH340C interface intent, graph and silk

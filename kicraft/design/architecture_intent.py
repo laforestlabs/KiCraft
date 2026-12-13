@@ -5096,19 +5096,29 @@ def derive_architecture(
             or bound.get("gnd") != bindings[target_id].get("gnd")
             or peers != {(requirement_id, "signal"), (target_id, "enable")}
         ):
-            _fail(
-                "unsafe_enable_jumper_control",
-                (
-                    f"jumper {requirement_id!r} must drive {target_id!r}.enable high from a "
-                    "sourced rail within that recipe's reviewed EN limits, with a common "
-                    "return and no other drivers"
-                ) if not self_powered else (
+            if recipe == "al8860-3w-power-led@1" and envelope is None:
+                message = (
+                    "AL8860 CTRL controls only the power LED, not the controller. "
+                    "This recipe has no reviewed direct-drive jumper range. For LED-only "
+                    "control, use a reviewed open-drain circuit; for controller enable, "
+                    "use a reviewed circuit that switches or inhibits the controller."
+                )
+            elif self_powered:
+                message = (
                     f"jumper {requirement_id!r} drives {target_id!r}.enable from "
                     f"{control_rail!r}, sourced by {control_source}. The converter cannot "
                     "start from its own switched output. Use an independent unswitched rail "
                     "within the reviewed EN limits or a reviewed input-biased enable circuit; "
                     "do not connect a high-voltage input directly to EN."
-                ),
+                )
+            else:
+                message = (
+                    f"jumper {requirement_id!r} must drive {target_id!r}.enable high from a "
+                    "sourced rail within that recipe's reviewed EN limits, with a common "
+                    "return and no other drivers"
+                )
+            _fail(
+                "unsafe_enable_jumper_control", message,
                 requirement_id=requirement_id,
                 sheet=requirement.sheet,
                 evidence=[
