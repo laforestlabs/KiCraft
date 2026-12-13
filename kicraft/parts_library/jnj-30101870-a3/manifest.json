@@ -1,5 +1,5 @@
 {
-  "content_hash": "sha256:54c960034f3d5c753c54a98dd964e34720f56a1f896336966cde745eb86eac5d",
+  "content_hash": "sha256:164556dbf661123fca26a0884626c5be153b6b1af5236ddf2e32f8e6cfa6e7ca",
   "datasheet_url": "https://datasheet.lcsc.com/datasheet/pdf/c1d2b2f90b1e65ef0143496a1f7d230a.pdf?productCode=C19185884",
   "description": "Exact JNJ item 30101870 A3 3535 power LED. Drawing-derived solder lands only; isolated pad 3 is the non-polar thermal contact.",
   "footprint_name": "LED-3535-JNJ-30101870-A3",

@@ -237,6 +237,12 @@ jobs:
               with (bundle / "engineering_evidence.json").open("ab") as sidecar:
                   sidecar.write(b"\n")
               assert not verify_content_hash(bundle, part.manifest)
+
+          for name in ("jnj-30101870-a3", "tpsm63606rdlr"):
+              reference = find_part(name, None)
+              assert reference is not None and reference.tier is Tier.VENDORED
+              assert (reference.dir / "engineering_evidence.json").is_file()
+              assert verify_content_hash(reference.dir, reference.manifest)
           PY
       - name: Check installed offline evaluation and replay resources
         run: |
