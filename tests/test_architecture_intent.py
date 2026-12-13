@@ -488,59 +488,6 @@ def test_spi_header_exposes_the_verified_controllers_reference():
         derive_architecture(intent)
 
 
-@pytest.mark.parametrize("fault", [None, "missing_contact", "mixed_peripheral"])
-def test_typed_rp2040_spi_header_proves_one_physical_peripheral(fault):
-    from kicraft.design.models import BOM
-    from kicraft.design.recipes import apply_architecture_recipe_resolution, get_recipe
-    from kicraft.design.synthesis.validation import check_requirement_physical_realization
-    from kicraft.server.stage_work_units import probe_architecture_construction
-
-    intent = _one_part_intent({
-        "id": "core", "role": "mcu_core", "family": "rp2040", "supply": "VLOGIC",
-        "interfaces": ["spi_controller"],
-    })
-    intent["power"]["rails"] = {"VLOGIC": {"voltage": 3.3, "from": "input.pin1"}}
-    intent["requirements"][0]["ties"]["pin1"] = "VLOGIC"
-    intent["mcu_present"] = True
-    intent["sheets"].append({
-        "name": "SPI", "stem": "SPI", "role": "interface", "function": "External SPI.",
-    })
-    intent["requirements"].append({
-        "id": "spi", "sheet": "SPI", "role": "connector", "family": "pin-header",
-        "obligation_ids": ["spi_bus"],
-    })
-    intent["obligations"] = [{
-        "kind": "external_interface", "original_obligation_id": "spi_bus", "protocol": "spi",
-    }]
-    intent["signals"] = [
-        {"name": key.upper(), "from": f"core.{key}", "to": f"spi.pin{number}"}
-        for number, key in enumerate(("spi_sck", "spi_mosi", "spi_miso", "spi_cs0"), 1)
-    ]
-    architecture = apply_architecture_recipe_resolution(derive_architecture(intent))
-    assert _requirement(architecture, "spi").ports["pin5"] == "GND"
-    if fault == "mixed_peripheral":
-        selection, = [row for row in architecture.recipe_selections if "core" in row.requirement_ids]
-        definition = get_recipe(selection.recipe)
-        clock, = [row for row in selection.pin_allocations if row.capability == "spi-sclk"]
-        original = next(pad for pad in definition.allocatable_pins if pad.pin == clock.pin)
-        clock.pin = next(pad.pin for pad in definition.allocatable_pins
-                         if "spi-sclk" in pad.capabilities and pad.gpio // 8 % 2 != original.gpio // 8 % 2)
-    bom = BOM.model_validate(probe_architecture_construction({
-        "architecture": architecture.model_dump(mode="json"),
-    }))
-    if fault == "missing_contact":
-        header, = [part for part in bom.parts if part.lowering_requirement_id == "spi"]
-        ground, = [net for net in bom.connections if any(
-            ep.ref == header.ref and ep.pin == "5" for ep in net.endpoints
-        )]
-        ground.endpoints = [ep for ep in ground.endpoints if ep.ref != header.ref]
-    result = check_requirement_physical_realization(architecture, bom)
-    if fault is None:
-        assert result.ok, result.offenders
-    else:
-        assert any("E_EXTERNAL_INTERFACE 'spi'" in row for row in result.offenders)
-
-
 @pytest.mark.parametrize("family", ["push-button", "switch-input"])
 def test_ordinary_button_uses_committed_interface_and_reviewed_default(family):
     from kicraft.design.architecture_intent import complete_architecture_payload

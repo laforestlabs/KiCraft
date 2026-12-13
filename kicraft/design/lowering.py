@@ -23,7 +23,6 @@ from kicraft.design.qwiic import (
 )
 
 POWER_OUTPUT_HEADER_PROTOCOL = "5v-gnd-output-header"
-SPI_HEADER_PROTOCOL = "spi"
 DEFAULT_MOMENTARY_BUTTON = "KMR232NGULCLFS"
 _SCREW_TERMINAL_DC_OUTPUT_PROTOCOL = "screw-terminal-dc-power-output"
 
@@ -4468,7 +4467,7 @@ for _lowerer in (
             ("rows", (1, 2)), ("gender", ("male", "female")), ("pitch_mm", (_PIN_HEADER_PITCH_MM,)),
         ),
         port_patterns=((r"pin[1-9][0-9]*", "bidirectional"),),
-        external_interface_protocols=(POWER_OUTPUT_HEADER_PROTOCOL, I2C_HEADER_PROTOCOL, SPI_HEADER_PROTOCOL),
+        external_interface_protocols=(POWER_OUTPUT_HEADER_PROTOCOL, I2C_HEADER_PROTOCOL),
         parameter_constraints=(
             "A retained equal contact count fixes the physical width; a minimum is a lower "
             "bound. A reviewed exact part fixes its own width. Otherwise the highest bound "
