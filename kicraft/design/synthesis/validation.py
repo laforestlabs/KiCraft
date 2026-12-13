@@ -5019,10 +5019,83 @@ def verified_power_output_header(architecture, bom, requirement) -> bool:
     return False
 
 
+def _verified_spi_header(architecture, requirement, bom) -> bool:
+    """Prove actual numbered contacts and real controller pads, not the interface label."""
+    from kicraft.design.lowering import verified_lowering
+    from kicraft.design.recipes.pin_allocator import FIXED_INTERFACES
+    from kicraft.design.recipes.registry import get_recipe
+
+    if requirement.role != "connector" or requirement.standard_stacking_role:
+        return False
+    checked = verified_lowering(requirement, bom)
+    if checked is None or checked[0].lowerer_id != "pin-header@1":
+        return False
+    contacts = Counter(pin.net for pin in checked[0].pins if pin.role == "connector")
+    spi_ports = FIXED_INTERFACES["spi_controller"]
+    controllers = []
+    for owner in architecture.requirements:
+        if owner.role != "mcu_core" or "spi_controller" not in owner.interfaces:
+            continue
+        ground = owner.ports.get("gnd")
+        if not ground or contacts[ground] != 1:
+            continue
+        signals = {}
+        for aliases, capability in spi_ports:
+            nets = {owner.ports[key] for key in aliases if key in owner.ports}
+            if len(nets) != 1:
+                break
+            net, = nets
+            if (contacts[net] != 1 or net == ground or net in signals
+                    or net in architecture.power_nets or net in architecture.rail_voltages
+                    or is_power_or_ground_name(net)):
+                break
+            signals[net] = capability
+        if len(signals) == len(spi_ports):
+            controllers.append((owner, ground, signals))
+    if len(controllers) != 1:
+        return False
+
+    owner, ground, signals = controllers[0]
+    for manifest in bom.recipe_ownership:
+        if owner.id not in manifest.requirement_ids or manifest.port_bindings.get("gnd") != ground:
+            continue
+        try:
+            definition = get_recipe(manifest.recipe)
+        except (KeyError, ValueError):
+            continue
+        if definition.family != owner.family or (
+            owner.exact_part and (definition.exact_part or "").casefold() != owner.exact_part.casefold()
+        ):
+            continue
+        legal = {pin.pin: pin for pin in definition.allocatable_pins if not pin.reserved}
+        spi_allocations = [row for row in manifest.pin_allocations if row.net in signals]
+        if len(spi_allocations) != len(signals):
+            continue
+        pins = {}
+        for allocation in spi_allocations:
+            if signals.get(allocation.net) != allocation.capability:
+                continue
+            pad = legal.get(allocation.pin)
+            if pad is not None and allocation.capability in pad.capabilities:
+                pins[allocation.net] = pad
+        if pins.keys() != signals.keys() or len({pad.pin for pad in pins.values()}) != len(signals):
+            continue
+        # RP2040 datasheet Table 279: SPI0 on GP0–7/16–23, SPI1 on GP8–15/24–29.
+        if definition.family == "rp2040" and (
+            any(pad.gpio is None for pad in pins.values())
+            or len({pad.gpio // 8 % 2 for pad in pins.values()}) != 1
+        ):
+            continue
+        if _has_trusted_recipe_topology_witness(owner, bom, None, manifest=manifest):
+            return True
+    return False
+
+
 def _external_interface_has_construction_witness(architecture, requirement, bom, protocol: str) -> bool:
     """Prove an external interface from a complete reviewed construction."""
     from kicraft.design.lowering import (
         POWER_OUTPUT_HEADER_PROTOCOL,
+        SPI_HEADER_PROTOCOL,
         lower_requirement,
         lowerer_supports_external_interface,
     )
@@ -5031,6 +5104,8 @@ def _external_interface_has_construction_witness(architecture, requirement, bom,
 
     if protocol == POWER_OUTPUT_HEADER_PROTOCOL:
         return verified_power_output_header(architecture, bom, requirement)
+    if protocol == SPI_HEADER_PROTOCOL:
+        return _verified_spi_header(architecture, requirement, bom)
     if protocol == I2C_HEADER_PROTOCOL:
         return any(
             requirement.id in row.connector_requirements for row in architecture.i2c_bus_contracts
