@@ -1,0 +1,14 @@
+{
+  "copper_layers": 2,
+  "example_sha256": "c017a046fd24fac3efc608c15dcbb3e0899cab0dba12f3b073d2f2899a195c16",
+  "files": {
+    "BLOCK.kicad_sch": "0cecb3a4244397c4aae3e8d57369b922c4e9295b0809cb49a535340ff8fb50e4",
+    "BOUNDARY.kicad_sch": "005c2d69b7266ab94970cc8a4670cfba1a5c2bcfc045ddd3f7d7326c41522616",
+    "reference.kicad_pcb": "f24a6fd2f8f62c95517b3c63f24215381ca11b9e5a06cfd85d9ac26f0cbdf63b",
+    "reference.kicad_pro": "a86f2ad6f2f2889cc97c8f2a90cdb906e79c792400156b9dde7ad233ea8c9428",
+    "reference.kicad_sch": "d11e08f41a36aa5f28d8cef0ac65613c8059fe635e8bec5b89f14f7c16907d68"
+  },
+  "height_mm": 24.762475,
+  "recipe": "led-matrix-hub75-interface@1",
+  "width_mm": 45.351575
+}

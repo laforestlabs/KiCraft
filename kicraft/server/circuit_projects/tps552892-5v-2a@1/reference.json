@@ -1,0 +1,13 @@
+{
+  "copper_layers": 2,
+  "example_sha256": "574ccc1edd8a0eb65d5e3d3405962d32ca7d96e0b84657d5caa1ea9004a7b3a0",
+  "files": {
+    "BLOCK.kicad_sch": "02c553bda509bd62f31cfdbc5f4a753315517357964fc09bb451327c12beb889",
+    "reference.kicad_pcb": "34aa11a66c228f1d5a00e785bae4c1820748de3a94a6b540bda5dbfac181ad99",
+    "reference.kicad_pro": "b8e1aabfec4a649063d2a68e3d59a99e7ffb3a375ab62f0f93d04f3459b76ace",
+    "reference.kicad_sch": "db14ce67e802fc65cffb5ffb7daaf855f3190c049b2a1023a178ac78f83b71da"
+  },
+  "height_mm": 32.420002,
+  "recipe": "tps552892-5v-2a@1",
+  "width_mm": 30.443126
+}

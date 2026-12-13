@@ -45,7 +45,7 @@ from .wave_c_interfaces import (
     expand_ch340c_usb_uart,
     expand_ws2812_output,
 )
-from .wave_d_display import WAVE_D_DISPLAY_RECIPES, expand_max7219_four_digit
+from .wave_d_display import MAX7219_FOUR_DIGIT, WAVE_D_DISPLAY_RECIPES, expand_max7219_four_digit
 from .wave_e_usb_bridge import WAVE_E_USB_BRIDGE_RECIPES, expand_cp2102n_usb_uart
 from .wave_f_sensing import WAVE_F_SENSING_RECIPES, expand_ah49entr_g1_analog_hall
 from .actuator_interfaces import WAVE_F_ACTUATOR_RECIPES
@@ -93,7 +93,7 @@ for definition in WAVE_D_DISPLAY_RECIPES:
     register_recipe(
         definition,
         expand_max7219_four_digit
-        if definition.recipe == "max7219-four-digit-seven-segment@1"
+        if definition.recipe == MAX7219_FOUR_DIGIT.recipe
         else None,
     )
 for definition in WAVE_E_USB_BRIDGE_RECIPES:

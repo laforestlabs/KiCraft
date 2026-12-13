@@ -83,8 +83,12 @@ class _Interface:
         )
 
 
-def canonicalize_usb_identity(architecture: Architecture) -> Architecture:
-    """Rename only a uniquely owned public receptacle↔native-PHY pair, before expansion."""
+def canonicalize_usb_identity(architecture: Architecture, *, draft: bool = False) -> Architecture:
+    """Canonicalize a uniquely owned receptacle↔PHY pair before expansion.
+
+    A provider draft may still need recipe resolution to identify the MCU
+    and bind its ports. Never complete a partially specified data pair.
+    """
     from .recipes.registry import _scope_internal_net, registered_recipes
     from .recipes.resolver import _family_recipes, _recipe_for_exact, _recipe_for_unique_family_prefix
 
@@ -190,6 +194,10 @@ def canonicalize_usb_identity(architecture: Architecture) -> Architecture:
         if p == n or not all(_SAFE_NET.fullmatch(net) for net in old):
             raise connector.error("shorted USB data pair or unsafe net selector")
         matches = [row for row in phys if set(old).intersection(row.ports.get(key) for key in DATA_PORTS)]
+        if not matches and draft:
+            # Leave both aliases intact for the resolver's sheet-local port lookup.
+            # The resolved architecture must still pass the strict check.
+            continue
         if len(matches) != 1:
             raise connector.error("expected exactly one reviewed native PHY on this USB pair")
         phy = matches[0]

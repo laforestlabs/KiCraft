@@ -1,0 +1,14 @@
+{
+  "copper_layers": 2,
+  "example_sha256": "a2967deaf130a1bceb040e6a4583555dcb4dff61bc4381321b7e328d8631c44c",
+  "files": {
+    "BLOCK.kicad_sch": "15140a953e4435c530068052e136d73ab7079afc53174feb0af02c09aed0a98c",
+    "BOUNDARY.kicad_sch": "e8113da1e7d22c47e945c843fe44d16dd434dd5fbf5f4384778915594ed92327",
+    "reference.kicad_pcb": "a771e758363f4a52151c6b15b6ea156e3cf1384c5ac1c512c5b4e659da2375c4",
+    "reference.kicad_pro": "3134264e4b7a973dd8e91e6e621d6a3e5d1221b7179ed2c22d85cbae8aeaab86",
+    "reference.kicad_sch": "ce6a73afa8533a81089e63e34896a6edc111d77ea5473c8968a8191e13bc21e9"
+  },
+  "height_mm": 20.812001,
+  "recipe": "al8860-3w-power-led@1",
+  "width_mm": 21.548
+}

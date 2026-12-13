@@ -1,0 +1,14 @@
+{
+  "copper_layers": 4,
+  "example_sha256": "e555f651ce1a9bae5cbf47fd544a8656caf3caf17a4ad20d36e91f897e717103",
+  "files": {
+    "BLOCK.kicad_sch": "26eedfb7d0a3a0e6c23b5ecefa41d70f954e437b91c547cd83bd376290dd2225",
+    "BOUNDARY.kicad_sch": "d9b0d81d44754539c7a71de41f139d3d365a6966358b1c3b25c18c291783f8b2",
+    "reference.kicad_pcb": "e8600bbbda76a909cbbbdc286a84d22f5d0c213f6e746f721c6ea4624add799f",
+    "reference.kicad_pro": "a082ff20392d3533ca72102e5a1f1811cfc3c604082cff5610b02c951563334b",
+    "reference.kicad_sch": "edf6a0942ab84fe0ad9017f38c9ebd738b7f2a55cdc6bc40842084e8923926b6"
+  },
+  "height_mm": 35.41,
+  "recipe": "ch340c-usb-uart@1",
+  "width_mm": 22.55
+}

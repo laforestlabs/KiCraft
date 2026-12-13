@@ -137,7 +137,13 @@ include = ["kicraft*"]
 "kicraft.eval" = ["rubric.yaml", "corpora/*/*.json", "stage_reliability_corpus.json", "acceptance_reference_evidence.json"]
 "kicraft.layout_editor" = ["static/*.js"]
 "kicraft.loadtest" = ["fixtures/transcript_rc_lowpass.json"]
-"kicraft.server" = ["static/*"]
+"kicraft.server" = [
+    "static/*",
+    "circuit_projects/*/*.kicad_sch",
+    "circuit_projects/*/*.kicad_pcb",
+    "circuit_projects/*/*.kicad_pro",
+    "circuit_projects/*/reference.json",
+]
 "kicraft.parts_library" = ["core_blocks.json", "*/manifest.json", "*/engineering_evidence.json", "*/*.kicad_sym", "*/*.pretty/*.kicad_mod", "*/3d/*.[sS][tT][eE][pP]", "*/3d/*.[sS][tT][pP]", "*/3d/*.[wW][rR][lL]", "*/3d/LICENSE.txt"]
 
 [tool.ruff]

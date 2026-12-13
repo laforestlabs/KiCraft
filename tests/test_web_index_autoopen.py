@@ -58,7 +58,11 @@ async def test_signup_client_ip_uses_only_trusted_proxy_processing():
 
 
 @pytest.fixture
-async def harness(tmp_path):
+async def harness(tmp_path, monkeypatch):
+    # NiceGUI removes every parent of a page module, but leaves other imported
+    # children cached. Restore the package objects for subsequent library tests.
+    for package in ("kicraft", "kicraft.server"):
+        monkeypatch.setitem(sys.modules, package, sys.modules[package])
     async with user_simulation() as u:
         mod = sys.modules.get(WEB)
         web = importlib.reload(mod) if mod else importlib.import_module(WEB)
@@ -135,6 +139,102 @@ async def _login(u):
     # find("Sign in").click() would hit the "Sign in to design..." LABEL first.
     u.find("Password").type(PASSWORD).trigger("keydown.enter")
     await u.should_see("design a PCB from a sentence")  # the workspace header
+
+
+_HALL = "ah49entr-g1-analog-hall@1"
+_PREVIEWS = ("BLOCK.kicad_sch", "reference.kicad_pcb")
+
+
+async def test_circuit_auth_and_consent(harness):
+    u, _, store, acct = harness
+    for redirect in ("/login", "/consent"):
+        if redirect == "/consent":
+            await _login(u)
+            store.record_consent(acct.id, "obsolete")
+        for path in ("/circuits", f"/circuits/{_HALL}"):
+            response = await u.http_client.get(path, follow_redirects=False)
+            assert response.is_redirect and response.headers["location"] == redirect
+        for name in _PREVIEWS:
+            response = await u.http_client.get(f"/circuit-preview/{_HALL}/{name}")
+            assert response.status_code == 404 and response.text == "not found"
+
+
+async def test_circuit_library_navigation(harness):
+    from kicraft.server.circuit_catalog import circuit_catalog
+
+    u, _, _, _ = harness
+    await _login(u)
+    u.find("Circuit library").click()
+    total = len(circuit_catalog())
+    await u.should_see(f"{total} of {total} circuits")
+    u.find("Search circuits").type("AH49ENTR 100nf")
+    u.find("Sheet role").click()
+    u.find("Power").click()
+    await u.should_see("No circuits match these filters.")
+    u.find("Sheet role").click()
+    u.find("Sensor").click()
+    await u.should_see(f"1 of {total} circuits")
+    u.find(_HALL).click()
+    await u.should_see("Routed reference layout. Not fabrication approval.")
+    for text in ("Bill of materials", "U1", "C1", "100nF", "Supply voltage: 3.3 V", "Specifications"):
+        await u.should_see(text)
+    for name, prefix in zip(_PREVIEWS, ("(kicad_sch", "(kicad_pcb"), strict=True):
+        response = await u.http_client.get(f"/circuit-preview/{_HALL}/{name}")
+        assert response.status_code == 200 and response.text.startswith(prefix)
+        assert response.headers["cache-control"] == "private, no-store"
+        assert response.headers["content-type"].startswith("text/plain")
+    u.find("Back to library").click()
+    await u.should_see(f"{total} of {total} circuits")
+    u.find("Back to workspace").click()
+    await u.should_see("design a PCB from a sentence")
+    u.find("Part library").click()
+    await u.should_see("part library")
+    u.find("Back to workspace").click()
+    await u.should_see("design a PCB from a sentence")
+
+
+async def test_circuit_unknown_and_corrupt(harness, tmp_path, monkeypatch):
+    from kicraft.server import circuit_catalog as catalog
+
+    u, _, _, _ = harness
+    await _login(u)
+    for recipe in ("missing@1", "rp2040-minimal@4"):
+        await u.open(f"/circuits/{recipe}")
+        await u.should_see("Circuit not found")
+        assert (await u.http_client.get(f"/circuit-preview/{recipe}/{_PREVIEWS[0]}")).status_code == 404
+    for name in ("reference.kicad_sch", "reference.json", "BOUNDARY.kicad_sch",
+                 "reference.kicad_pro", "..%2Freference.json"):
+        assert (await u.http_client.get(f"/circuit-preview/{_HALL}/{name}")).status_code == 404
+    folder = tmp_path / _HALL
+    shutil.copytree(catalog.PROJECTS / _HALL, folder)
+    monkeypatch.setattr(catalog, "PROJECTS", tmp_path)
+    (folder / _PREVIEWS[1]).write_text("damaged")
+    await u.open(f"/circuits/{_HALL}")
+    await u.should_see("Reference files unavailable")
+    await u.should_see("100nF")
+    await u.should_not_see("Routed reference layout.")
+    for name in _PREVIEWS:
+        assert (await u.http_client.get(f"/circuit-preview/{_HALL}/{name}")).status_code == 404
+
+
+async def test_circuit_empty_index_and_current_labels(harness, monkeypatch):
+    from kicraft.server import circuit_catalog as catalog
+
+    u, _, _, _ = harness
+    await _login(u)
+    await u.open("/circuits/pam8302a-pwm-speaker@1")
+    await u.should_see("Budget reservation (vdd): 0.6 A")
+    await u.should_not_see("Rated output current")
+    await u.open("/circuits/dual-source-battery-power@1")
+    await u.should_see("Rated output current: 0.5 A")
+    await u.open("/circuits/ams1117-3v3@2")
+    await u.should_see("Output voltage: 3.3 V")
+    await u.open("/circuits/usb-c-pd-receptacle@2")
+    await u.should_see("1 component")
+    await u.should_not_see("1 components")
+    monkeypatch.setattr(catalog, "circuit_catalog", lambda: ())
+    await u.open("/circuits")
+    await u.should_see("No circuits are available right now.")
 
 
 async def test_returning_to_index_attaches_to_live_run(harness):

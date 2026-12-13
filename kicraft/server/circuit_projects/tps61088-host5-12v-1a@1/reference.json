@@ -1,0 +1,13 @@
+{
+  "copper_layers": 2,
+  "example_sha256": "1e9e80cadbcddca4b4934f5e2e157478019da5dee9195a797da1470a7eadc5f6",
+  "files": {
+    "BLOCK.kicad_sch": "5364de47f326d93234337868f740e56784ccfd5e1d9be9412836368ef2fdf882",
+    "reference.kicad_pcb": "6b62997212c8309a35292cc022b4e7b9396e57eb96d8c4a262147b18a260d3a9",
+    "reference.kicad_pro": "b8e1aabfec4a649063d2a68e3d59a99e7ffb3a375ab62f0f93d04f3459b76ace",
+    "reference.kicad_sch": "06c40b02fae3699cd5b05ef55f021cea25f7d85c3658223dacfc50470545d9d2"
+  },
+  "height_mm": 31.1,
+  "recipe": "tps61088-host5-12v-1a@1",
+  "width_mm": 38.1
+}

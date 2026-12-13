@@ -3,11 +3,21 @@
 RP2040_PINNED_RECIPE = "rp2040-minimal@4"
 RP2040_ACTIVE_RECIPE = "rp2040-minimal@5"
 RP2040_RECIPE_IDS = frozenset({RP2040_PINNED_RECIPE, RP2040_ACTIVE_RECIPE})
+MCU_OWNED_USB_SERIES_RECIPES = frozenset({
+    "esp32-s3-mini-1-minimal@1",
+    "esp32-s3-mini-1u-n4r2-minimal@1",
+    "esp32-s3-wroom-1-minimal@1",
+    "esp32-s3-wroom-1-n16r8-minimal@1",
+    "esp32-c3-mini-1-minimal@2",
+    "esp32-c3-mini-1-h4x-minimal@2",
+    *RP2040_RECIPE_IDS,
+})
 K7803M_PRODUCTION_RECIPE = "ylptec-k7803m-1000r3@2"
 K7803M_REVERSE_BLOCKED_RECIPE = "k7803m-3v3-reverse-blocked@2"
 
 
 _LEGACY_RECIPE_REPLACEMENTS = {
+    "max7219-four-digit-seven-segment@1": "max7219-four-digit-seven-segment@2",
     "hub75-sn74hct245-interface@1": "hub75-sn74hct245-interface@2",
     "usb-c-pd-receptacle@1": "usb-c-pd-receptacle@2",
     "ch224k-pd-trigger@1": "ch224k-pd-trigger@2",

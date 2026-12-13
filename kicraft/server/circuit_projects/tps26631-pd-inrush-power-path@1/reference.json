@@ -1,0 +1,13 @@
+{
+  "copper_layers": 2,
+  "example_sha256": "278c8dea1bdb32bb53358496b8f2ea268127a6341a5a8e57ca4256462f738f43",
+  "files": {
+    "BLOCK.kicad_sch": "d5591fabe1851bd63b32eecfe6584dba4fbe1c3f384a52690cf9b04f36945831",
+    "reference.kicad_pcb": "6203d898e3869feb29968e642c52ced0618802526b349b7dfd3a75e4430b822b",
+    "reference.kicad_pro": "26ec539836abea659a64d6d12226d97b50e73cc5fea32584c7bb8e6a06365497",
+    "reference.kicad_sch": "9b0f682bc0e510a412e4fe0590a467561cb28e284adffb9a96359f5515d06f52"
+  },
+  "height_mm": 21.1,
+  "recipe": "tps26631-pd-inrush-power-path@1",
+  "width_mm": 22.1
+}

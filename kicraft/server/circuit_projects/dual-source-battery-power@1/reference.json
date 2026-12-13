@@ -1,0 +1,13 @@
+{
+  "copper_layers": 2,
+  "example_sha256": "6e028a53f2397b7ce66bbd7e8d1970847f162bffbf17da531a5b3e5673ea9a74",
+  "files": {
+    "BLOCK.kicad_sch": "a1647af9dd1753b53c37d1f885221dcf6355bd5a2fa88ff983546e01e39ca70d",
+    "reference.kicad_pcb": "df98d30699c5753eef0a939c502ad8945db2cf0a33e6dd1412ab20ec8bb31b55",
+    "reference.kicad_pro": "be2f8cc09d21b9fe8f730861434371ce48cc4eadcb9373a10e431f1e36db596e",
+    "reference.kicad_sch": "f4d503e0928ff9e9701c209c5aa595cb23acc041be8d82fac4e7512128afc68a"
+  },
+  "height_mm": 33.0,
+  "recipe": "dual-source-battery-power@1",
+  "width_mm": 42.1
+}

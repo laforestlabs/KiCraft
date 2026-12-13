@@ -1,7 +1,7 @@
 """Production display and external-LED circuit recipes.
 
-Defaults are intentionally finite: the four-digit display is four common-cathode
-CA56-12EWA digits driven by one MAX7219; the matrix interface is a 1/32-scan
+Defaults are intentionally finite: one common-cathode CC56-12EWA module
+is driven by one MAX7219; the matrix interface is a 1/32-scan
 HUB75 output.  Firmware scan rate, optical brightness, external-strip current,
 and heatsink performance remain board-integration/physical-validation concerns.
 """
@@ -129,24 +129,27 @@ POWER_LED_AL8860 = _recipe(
 
 
 _SEGMENTS = (("A", "14"), ("B", "16"), ("C", "20"), ("D", "23"), ("E", "21"), ("F", "15"), ("G", "17"), ("DP", "22"))
-# CA/CC56 pin ordering from the Kingbright drawing: E,D,CC,C,DP,B,A,CC,F,G.
-_DIGIT_PINS = (("E", "1"), ("D", "2"), ("C", "4"), ("DP", "5"), ("B", "6"), ("A", "7"), ("F", "9"), ("G", "10"))
+# CC56-12EWA: shared segment anodes A..G, DP and four independent cathodes.
+_DISPLAY_SEGMENTS = ("11", "7", "4", "2", "1", "10", "5", "3")
+_DISPLAY_CATHODES = ("12", "9", "8", "6")
 MAX7219_FOUR_DIGIT = _recipe(
-    recipe="max7219-four-digit-seven-segment@1", family="four-digit-seven-segment", exact="MAX7219-4DIGIT-CC",
+    recipe="max7219-four-digit-seven-segment@2", family="four-digit-seven-segment", exact="MAX7219-4DIGIT-CC",
     aliases=("4-digit 7-segment display",),
     ports=(Port(name="vdd_5v", direction="power"), Port(name="gnd", direction="power"), Port(name="din", direction="input"), Port(name="clk", direction="input"), Port(name="load", direction="input"), Port(name="dout", direction="output", required=False)),
     internal=tuple([f"seg_{name.lower()}" for name, _ in _SEGMENTS] + [f"digit_{n}" for n in range(4)] + ["iset", "serial_din", "serial_clk", "serial_load"]),
     parts=(
         _part("driver", "U", "MAX7219CWG", "Driver_LED:MAX7219", "Package_SO:SOIC-24W_7.5x15.4mm_P1.27mm", mpn="MAX7219CWG"),
         _part("level_shifter", "U", "SN74HCT245PWR-JSM", "sn74hct245:SN74HCT245PWR-JSM", "sn74hct245:TSSOP-20_L6.5-W4.4-P0.65-LS6.4-BL", mpn="SN74HCT245PWR-JSM"),
-        _part("digit", "DS", "CC56-12EWA", "Display_Character:CC56-12EWA", "Display_7Segment:CA56-12EWA", quantity=4, mpn="CC56-12EWA"),
+        _part("display", "DS", "CC56-12EWA", "Display_Character:CC56-12EWA", "Display_7Segment:CA56-12EWA", mpn="CC56-12EWA"),
         _passive("iset", "R", "27k"), _passive("decoupling", "C", "100nF"), _passive("bulk", "C", "10uF"),
     ),
     pins=(
         Pin(role="driver", pin="1", net="serial_din"), Pin(role="driver", pin="2", net="digit_0"), Pin(role="driver", pin="4", net="gnd"), Pin(role="driver", pin="6", net="digit_2"), Pin(role="driver", pin="7", net="digit_3"), Pin(role="driver", pin="9", net="gnd"), Pin(role="driver", pin="11", net="digit_1"), Pin(role="driver", pin="12", net="serial_load"), Pin(role="driver", pin="13", net="serial_clk"), Pin(role="driver", pin="14", net="seg_a"), Pin(role="driver", pin="15", net="seg_f"), Pin(role="driver", pin="16", net="seg_b"), Pin(role="driver", pin="17", net="seg_g"), Pin(role="driver", pin="18", net="iset"), Pin(role="driver", pin="19", net="vdd_5v"), Pin(role="driver", pin="20", net="seg_c"), Pin(role="driver", pin="21", net="seg_e"), Pin(role="driver", pin="22", net="seg_dp"), Pin(role="driver", pin="23", net="seg_d"), Pin(role="driver", pin="24", net="dout"),
         Pin(role="level_shifter", pin="20", net="vdd_5v"), Pin(role="level_shifter", pin="10", net="gnd"), Pin(role="level_shifter", pin="1", net="vdd_5v"), Pin(role="level_shifter", pin="19", net="gnd"), Pin(role="level_shifter", pin="2", net="din"), Pin(role="level_shifter", pin="18", net="serial_din"), Pin(role="level_shifter", pin="3", net="clk"), Pin(role="level_shifter", pin="17", net="serial_clk"), Pin(role="level_shifter", pin="4", net="load"), Pin(role="level_shifter", pin="16", net="serial_load"),
         *(Pin(role="level_shifter", pin=str(pin), net="gnd") for pin in range(5, 10)),
-        *(Pin(role="digit", index=i, pin=pin, net=f"seg_{segment.lower()}") for i in range(4) for segment, pin in _DIGIT_PINS), *(Pin(role="digit", index=i, pin="3", net=f"digit_{i}") for i in range(4)), *(Pin(role="digit", index=i, pin="8", net=f"digit_{i}") for i in range(4)),
+        *(Pin(role="display", pin=pin, net=f"seg_{segment.lower()}")
+          for (segment, _), pin in zip(_SEGMENTS, _DISPLAY_SEGMENTS, strict=True)),
+        *(Pin(role="display", pin=pin, net=f"digit_{i}") for i, pin in enumerate(_DISPLAY_CATHODES)),
         Pin(role="iset", pin="1", net="vdd_5v"), Pin(role="iset", pin="2", net="iset"), Pin(role="decoupling", pin="1", net="vdd_5v"), Pin(role="decoupling", pin="2", net="gnd"), Pin(role="bulk", pin="1", net="vdd_5v"), Pin(role="bulk", pin="2", net="gnd"),
     ),
     no_connects=(
@@ -155,7 +158,7 @@ MAX7219_FOUR_DIGIT = _recipe(
         *(NoConnect(role="level_shifter", pin=str(pin)) for pin in range(11, 16)),
     ),
     source=Source(url="https://www.analog.com/media/en/technical-documentation/data-sheets/max7219-max7221.pdf", title="Analog Devices MAX7219/MAX7221", revision="19-3517; Rev 4", reviewed_date="2026-10-11", sections=("Pin Configuration", "Serial Interface", "Selecting RSET Resistor", "Typical Application Circuit")),
-    assertions=(Assertion(code="four_distinct_digit_channels", message="A 74HCT245 translates three controller serial inputs to the 5 V MAX7219 domain; DIG0 through DIG3 each terminate at both common-cathode pads of a distinct CC56-12EWA digit. Segments are shared only through MAX7219 outputs."),), default=True,
+    assertions=(Assertion(code="four_distinct_digit_channels", message="A 74HCT245 translates three controller serial inputs to the 5 V MAX7219 domain. DIG0 through DIG3 drive CC1 through CC4 of one CC56-12EWA module. Set the scan limit to 3 for four digits."),), default=True,
 )
 
 # The existing two-HCT245 topology is repeated under the generator-facing matrix

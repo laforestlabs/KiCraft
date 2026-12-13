@@ -42,7 +42,7 @@ from urllib.parse import quote
 from nicegui import app, ui
 from starlette.background import BackgroundTask
 from starlette.requests import Request
-from starlette.responses import PlainTextResponse, RedirectResponse, StreamingResponse
+from starlette.responses import FileResponse, PlainTextResponse, RedirectResponse, StreamingResponse
 
 from .accounts import (
     _RESET_TTL_SECONDS,
@@ -7177,17 +7177,68 @@ def _mobile_head() -> None:
     ui.add_head_html('<link rel="stylesheet" href="/static/kc_mobile.css">')
 
 
-def _parts_header(subtitle_btn_label: str, subtitle_btn_target: str) -> None:
-    """The shared dark header for the /parts pages: brand + a single back button."""
+def _library_header(title: str, subtitle_btn_label: str, subtitle_btn_target: str) -> None:
+    """Shared dark library header with a single back button."""
     _mobile_head()
     with ui.header().classes("items-center justify-between") \
             .style("background:var(--kc-surface);border-bottom:1px solid var(--kc-border)"):
         with ui.row().classes("items-center gap-2"):
             ui.label("KiCraft").classes("text-xl font-bold text-white")
-            ui.label("part library").classes("text-sm kc-tagline").style("color:#94a3b8")
+            ui.label(title).classes("text-sm kc-tagline").style("color:#94a3b8")
         ui.button(subtitle_btn_label, icon="arrow_back",
                   on_click=lambda: ui.navigate.to(subtitle_btn_target)) \
             .props("flat dense no-caps color=white").classes("text-xs")
+
+
+@ui.page("/circuit-preview/{recipe_id}/{filename}")
+def circuit_preview(recipe_id: str, filename: str):
+    user = _current_user()
+    if user is None or user.accepted_terms_version != LEGAL_VERSION:
+        return PlainTextResponse("not found", status_code=404)
+    from .circuit_catalog import BOARD, SCHEMATIC, get_circuit, reference_assets
+
+    if filename not in (SCHEMATIC, BOARD):
+        return PlainTextResponse("not found", status_code=404)
+    circuit = get_circuit(recipe_id)
+    assets = reference_assets(circuit) if circuit else None
+    if not assets:
+        return PlainTextResponse("not found", status_code=404)
+    return FileResponse(assets.schematic if filename == SCHEMATIC else assets.board,
+                        media_type="text/plain", headers={"Cache-Control": "private, no-store"})
+
+
+def _circuit_page(label: str, target: str):
+    ui.dark_mode().enable()
+    ui.query("body").style("background:var(--kc-bg)")
+    _library_header("circuit library", label, target)
+    return ui.column().classes("w-full min-w-0 mx-auto p-4 gap-3").style(
+        "max-width:1100px;overflow-wrap:anywhere")
+
+
+@ui.page("/circuits")
+def circuits_page():
+    user = _current_user()
+    if user is None:
+        return RedirectResponse("/login")
+    if user.accepted_terms_version != LEGAL_VERSION:
+        return RedirectResponse("/consent")
+    from .circuit_library import render_index
+
+    with _circuit_page("Back to workspace", "/"):
+        render_index()
+
+
+@ui.page("/circuits/{recipe_id}")
+def circuit_detail_page(recipe_id: str):
+    user = _current_user()
+    if user is None:
+        return RedirectResponse("/login")
+    if user.accepted_terms_version != LEGAL_VERSION:
+        return RedirectResponse("/consent")
+    from .circuit_library import render_detail
+
+    with _circuit_page("Back to library", "/circuits"):
+        render_detail(recipe_id)
 
 
 def _tier_badge(tier) -> None:
@@ -7210,7 +7261,7 @@ def parts_page():
 
     ui.dark_mode().enable()
     ui.query("body").style("background:var(--kc-bg)")
-    _parts_header("Back to workspace", "/")
+    _library_header("part library", "Back to workspace", "/")
 
     parts = catalog()
 
@@ -7292,7 +7343,7 @@ def part_detail_page(name: str):
 
     ui.dark_mode().enable()
     ui.query("body").style("background:var(--kc-bg)")
-    _parts_header("Back to library", "/parts")
+    _library_header("part library", "Back to library", "/parts")
 
     part = get_part(name)
     with ui.column().classes("w-full mx-auto p-4 gap-3").style("max-width:1100px"):
@@ -7784,7 +7835,7 @@ def index(prompt: str = "", project: str = ""):
             ui.label("design a PCB from a sentence").classes("text-sm kc-tagline") \
                 .style("color:#94a3b8")
         # Full nav row on desktop (>=1024px) ...
-        with ui.row().classes("items-center gap-3 gt-sm"):
+        with ui.row().classes("items-center flex-wrap gap-2 gt-sm").style("max-width:100%"):
             # Start a fresh design. Lives here (not in the composer) because the
             # composer's prompt chrome collapses once a design is open. start_fresh
             # is defined further down; the lambda resolves it at click time.
@@ -7805,6 +7856,9 @@ def index(prompt: str = "", project: str = ""):
                       on_click=lambda: ui.navigate.to("/parts")) \
                 .props("flat dense no-caps color=white").classes("text-xs") \
                 .tooltip("Browse the standard library and parts you've added")
+            ui.button("Circuit library", icon="account_tree",
+                      on_click=lambda: ui.navigate.to("/circuits")) \
+                .props("flat dense no-caps color=white").classes("text-xs")
             ui.button("Browse", icon="travel_explore",
                       on_click=lambda: ui.navigate.to("/browse")) \
                 .props("flat dense no-caps color=white").classes("text-xs") \
@@ -7839,6 +7893,7 @@ def index(prompt: str = "", project: str = ""):
                     ui.menu_item("My projects", lambda: ui.navigate.to("/projects"))
                     ui.menu_item("Examples", lambda: ui.navigate.to("/samples"))
                     ui.menu_item("Part library", lambda: ui.navigate.to("/parts"))
+                    ui.menu_item("Circuit library", lambda: ui.navigate.to("/circuits"))
                     ui.menu_item("Browse", lambda: ui.navigate.to("/browse"))
                     ui.menu_item("Pricing", lambda: ui.navigate.to("/pricing"))
                     ui.menu_item("Support", lambda: open_support_dialog())

@@ -1,0 +1,13 @@
+{
+  "copper_layers": 2,
+  "example_sha256": "c688911981e14179a2c4e0a476f50f8cf92088cd6519da832fa8f5ec85e0b597",
+  "files": {
+    "BLOCK.kicad_sch": "403e215987cae17f138f5e3b774801328380c65f81db93ad3147a9acfd41e897",
+    "reference.kicad_pcb": "b53e0fb86e4a8c805567f6679bf79a7d971f453440d1e48ef1cc75898c8d4f7e",
+    "reference.kicad_pro": "98b4d24ec8e016a10ae68a87a742b8ce321855fc76569b737974e17622ba3550",
+    "reference.kicad_sch": "e66555f762907c7a0589af16a80ae82f538376b8cb7fea1ef01f36e47aa913ea"
+  },
+  "height_mm": 12.354999,
+  "recipe": "usb-c-5v-sink@1",
+  "width_mm": 12.775001
+}

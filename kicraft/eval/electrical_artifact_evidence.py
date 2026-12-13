@@ -19,7 +19,7 @@ from kicraft.eval.analog_artifact_evidence import (
 )
 from kicraft.eval.actuator_artifact_evidence import actuator_circuit_facts
 from kicraft.eval.application_pin_evidence import reviewed_application_pins
-from kicraft.eval.display_artifact_evidence import display_circuit_facts
+from kicraft.eval.display_artifact_evidence import display_circuit_facts, four_digit_wiring
 from kicraft.eval.converter_current_evidence import (
     qualified_converter_power_stage_currents,
     qualified_module_output_net,
@@ -3041,30 +3041,11 @@ def _functional_facts(parts, names, pad_nets, state, contract: dict[str, Any] | 
             paths["ws2812_external_strip"] = True
             counts["ws2812_external_strip_output"] = 1
             break
-    # Four separate common-cathode packages must land on the MAX7219's first
-    # four DIG sinks.  A label or four cloned nets alone cannot create this fact.
-    drivers = [p for p in parts if "seven-segment-driver" in _physical_features(p)]
-    digits = [p for p in parts if "seven-segment-digit" in _physical_features(p)]
-    for driver in drivers:
-        digit_nets = [
-            pad_nets.get((str(driver["ref"]), pin))
-            for pin in ("2", "11", "6", "7")
-        ]
-        if len(set(digit_nets)) != 4 or any(net is None for net in digit_nets):
+    for driver in parts:
+        if "seven-segment-driver" not in _physical_features(driver):
             continue
-        attached = [
-            digit for digit in digits
-            if pad_nets.get((str(digit["ref"]), "3")) == pad_nets.get((str(digit["ref"]), "8"))
-            and pad_nets.get((str(digit["ref"]), "3")) in digit_nets
-        ]
-        if len(attached) != 4:
+        if not four_digit_wiring(parts, pad_nets, str(driver["ref"])):
             continue
-        # At least A..G and DP of every digit must terminate at semantic MAX
-        # segment pads; this rejects a display body with its digit channels only.
-        segment_nets = {
-            pad_nets.get((str(driver["ref"]), pin))
-            for pin in ("14", "16", "20", "23", "21", "15", "17", "22")
-        }
         level_ok = any(
             [pad_nets.get((str(level["ref"]), pin)) for pin in ("18", "17", "16")]
             == [pad_nets.get((str(driver["ref"]), pin)) for pin in ("1", "13", "12")]
@@ -3082,16 +3063,7 @@ def _functional_facts(parts, names, pad_nets, state, contract: dict[str, Any] | 
             for level in parts
             if "logic-level-translator" in _physical_features(level)
         )
-        if (
-            level_ok
-            and all(
-                {
-                    pad_nets.get((str(digit["ref"]), pin))
-                    for pin in ("1", "2", "4", "5", "6", "7", "9", "10")
-                } == segment_nets
-                for digit in attached
-            )
-        ):
+        if level_ok:
             paths["four_digit_seven_segment"] = True
             counts["seven_segment_digit"] = 4
             break

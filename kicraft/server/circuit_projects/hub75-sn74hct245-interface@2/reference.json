@@ -1,0 +1,14 @@
+{
+  "copper_layers": 2,
+  "example_sha256": "d595374d7205baea6206a8baf8f1dd7fdf3c16b2341d49d0a9a6e90501cbbecb",
+  "files": {
+    "BLOCK.kicad_sch": "7d50219dfe1fffdaa3f096e8efbc682f078d60652ee3c031396977d885172c68",
+    "BOUNDARY.kicad_sch": "dcf86333da7fea60da5807d1597e74e1c87a662fcdca7a5dfdc3ee3f7b20e59a",
+    "reference.kicad_pcb": "bf4020717f8831dc5ab654ae80f0dc8124d474842c15a43722744342b6719826",
+    "reference.kicad_pro": "a86f2ad6f2f2889cc97c8f2a90cdb906e79c792400156b9dde7ad233ea8c9428",
+    "reference.kicad_sch": "4fb8664be1798f6793979969eaa2b8761c9010437590e671fa3c0329dd5b0970"
+  },
+  "height_mm": 36.75,
+  "recipe": "hub75-sn74hct245-interface@2",
+  "width_mm": 57.145001
+}

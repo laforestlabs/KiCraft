@@ -1,0 +1,14 @@
+{
+  "copper_layers": 2,
+  "example_sha256": "874752b42fccaca6ed80194d08eb5a88b90074999ad1f4cbf92ca88e8fb1590e",
+  "files": {
+    "BLOCK.kicad_sch": "9493fff7e37360c28c37b136839beb46cc111cc4fd9de2aa54c9c1ad8fbcb3dc",
+    "BOUNDARY.kicad_sch": "b437fd8b6cb58cd12df7dd82b923a0362f9b4fd9e13d30dbef15e04eb72e34b5",
+    "reference.kicad_pcb": "adc1546d1ee0e3c4bf06fcd58bc1ab494558b1d643e5ab39852803fb4a57d1ab",
+    "reference.kicad_pro": "bb4b06d5a535bf6374ca77177053c0e4975c9b7e8b1cc87cca49c2eb7e4012e1",
+    "reference.kicad_sch": "c586bc1cf1c3a19e7e8b6a7cb827ebfbf6cb7d60da58d65fe0146e8fd70e0ce8"
+  },
+  "height_mm": 6.069999,
+  "recipe": "ah49entr-g1-analog-hall@1",
+  "width_mm": 6.245001
+}
