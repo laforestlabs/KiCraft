@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import datetime as dt
+import fcntl
 import hashlib
 import hmac
 import importlib
@@ -25,6 +26,7 @@ import ssl
 import stat
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -595,9 +597,26 @@ def _current_attempt_project_dir(ws: Path, generation: int, kind: str) -> Path |
 
 
 def _zip_generated(ws: Path, project_dir: Path | None) -> str | None:
-    """Package release inputs, binding all fabrication artifacts to the promoted PCB."""
+    """Serialize publication by workspace, across both web threads and processes."""
     if project_dir is None or not project_dir.is_dir():
         return None
+    metadata = _kicraft_dir(ws)
+    metadata.mkdir(exist_ok=True)
+    # Lock a stable inode, not the ZIP we're about to replace.
+    with (metadata / "release-package.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        return _publish_release_package(ws, project_dir)
+
+
+def _release_stream_sha256(stream) -> str:
+    digest = hashlib.sha256()
+    for chunk in iter(lambda: stream.read(1 << 20), b""):
+        digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _publish_release_package(ws: Path, project_dir: Path) -> str:
+    """Bind release inputs to the promoted PCB before replacing the download."""
     stem = _read_project_stem(ws)
     provenance = sorted(project_dir.glob("*.provenance.json"))
     promoted = []
@@ -711,25 +730,36 @@ def _zip_generated(ws: Path, project_dir: Path | None) -> str | None:
                   for p in sorted(selected)},
     }
     out = ws / "kicraft_project.zip"
-    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zf:
-        for path in sorted(selected):
-            zf.write(path, str(Path(project_dir.name) / path.relative_to(project_dir)))
-        if board:
-            zf.writestr(str(Path(project_dir.name) / "release_manifest.json"),
-                        json.dumps(manifest, indent=2, sort_keys=True) + "\n")
-    if board:
-        with zipfile.ZipFile(out) as zf:
+    receipt_path = out.with_suffix(".receipt.json")
+    archive_root = Path(project_dir.name)
+    with tempfile.TemporaryDirectory(prefix=".release-package-", dir=ws) as staging:
+        staged_zip = Path(staging) / out.name
+        staged_receipt = staged_zip.with_suffix(".receipt.json")
+        with zipfile.ZipFile(staged_zip, "w", zipfile.ZIP_DEFLATED) as zf:
+            for name in manifest["files"]:
+                zf.write(project_dir / name, str(archive_root / name))
+            if board:
+                zf.writestr(str(archive_root / "release_manifest.json"),
+                            json.dumps(manifest, indent=2, sort_keys=True) + "\n")
+        with zipfile.ZipFile(staged_zip) as zf:
             for name, digest in manifest["files"].items():
-                if hashlib.sha256(zf.read(str(Path(project_dir.name) / name))).hexdigest() != digest:
-                    out.unlink(missing_ok=True)
-                    raise ValueError(f"Release file changed during packaging: {name}")
-        if hashlib.sha256(board.read_bytes()).hexdigest() != board_hash:
-            out.unlink(missing_ok=True)
-            raise ValueError("Promoted PCB changed during release packaging")
-        receipt = {"schema_version": 1, "board": board.name, "board_sha256": board_hash,
-                   "archive": out.name, "archive_sha256": hashlib.sha256(out.read_bytes()).hexdigest()}
-        out.with_suffix(".receipt.json").write_text(
-            json.dumps(receipt, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+                with zf.open(str(archive_root / name)) as member:
+                    if _release_stream_sha256(member) != digest:
+                        raise ValueError(f"Release file changed during packaging: {name}")
+        if board:
+            if hashlib.sha256(board.read_bytes()).hexdigest() != board_hash:
+                raise ValueError("Promoted PCB changed during release packaging")
+            with staged_zip.open("rb") as stream:
+                archive_hash = _release_stream_sha256(stream)
+            receipt = {"schema_version": 1, "board": board.name, "board_sha256": board_hash,
+                       "archive": out.name, "archive_sha256": archive_hash}
+            staged_receipt.write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n",
+                                      encoding="utf-8")
+        staged_zip.replace(out)
+        if board:
+            staged_receipt.replace(receipt_path)
+        else:
+            receipt_path.unlink(missing_ok=True)
     return str(out)
 
 
