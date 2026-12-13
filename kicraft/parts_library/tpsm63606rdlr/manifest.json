@@ -1,0 +1,23 @@
+{
+  "schema_version": "1",
+  "name": "tpsm63606rdlr",
+  "version": "1.0.0",
+  "content_hash": "sha256:fa2fde84c75f1f43d91fdf518cf1005da88734f4778bfe5d10505df09ad0f464",
+  "description": "TI TPSM63606RDLR non-spread-spectrum synchronous buck power module, part rating 3–36 V in and up to 6 A out, separate dual VIN/VOUT and four PGND thermal lands in RDL0020A.",
+  "mpn": "TPSM63606RDLR",
+  "sourcing": {"lcsc": "C5219325"},
+  "datasheet_url": "https://www.ti.com/lit/ds/symlink/tpsm63606.pdf",
+  "tags": ["dc-dc-converter", "buck", "power-module", "b3qfn", "non-spread-spectrum"],
+  "watch_out_for": "Use both VIN and both VOUT contacts and all four PGND lands; keep AGND and high-current return paths distinct in layout, joining AGND pins 6/11 at PGND 19. Observe the TI input/output bypass and thermal-via layout. Leave SW open with minimal copper. The 3 A host-to-3.3 V reference has a PCB release hold; see engineering_evidence.json.",
+  "maturity": "reviewed",
+  "symbol_name": "TPSM63606RDLR",
+  "footprint_name": "RDL0020A",
+  "kicad_version_min": "9.0.0",
+  "three_d_model": "unavailable",
+  "provenance": {
+    "added_at": "2026-12-13T00:00:00Z",
+    "kicad_version": "9.0.0",
+    "source": "Native symbol and footprint authored from TI SLVSGB4B Table 6-1, TI RDL0020A drawing 4226416/B (April 2021), and cross-checked against SLVRBI7 / BSR175A copper/stencil Gerbers and SLVUC93. No third-party CAD bytes redistributed.",
+    "source_project_stem": null
+  }
+}

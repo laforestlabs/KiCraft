@@ -58,7 +58,7 @@ def test_review_promotion_blocks_fabrication_even_with_green_verification(
     monkeypatch.setenv(artifact_paths.ENV_RUN_ID, "review-release-test")
     monkeypatch.setenv(artifact_paths.ENV_RUN_STARTED_AT, repr(now))
 
-    def promote(mode, *, bounded=False, name=None):
+    def promote(mode, *, bounded=False, name=None, held_reference=False, do_fab=True):
         project = tmp_path / (name or mode)
         routed = project / ".experiments" / "subcircuits" / "subcircuit__test" / artifact_paths.PARENT_ROUTED
         routed.parent.mkdir(parents=True)
@@ -76,7 +76,18 @@ def test_review_promotion_blocks_fabrication_even_with_green_verification(
         (project / "old.gbr").write_text("stale manufacturing data")
         (project / "old_fab.zip").write_text("stale archive")
         state = ConversationState(
-            architecture=Architecture(sheets=[], power_nets=[], inter_sheet_nets=[]),
+            architecture=Architecture(
+                sheets=[{"name": "POWER", "stem": "POWER", "function": "Power reference"}]
+                if held_reference else [],
+                power_nets=["+12V", "GND"] if held_reference else [],
+                inter_sheet_nets=[],
+                recipe_selections=[{
+                    "recipe": "al8860-12v-power-indicator@1",
+                    "instance": "indicator",
+                    "sheets": {"interface": "POWER"},
+                    "port_bindings": {"vin": "+12V", "gnd": "GND"},
+                }] if held_reference else [],
+            ),
             bom=BOM(parts=[]),
         )
         artifacts = ArtifactPaths(
@@ -87,13 +98,28 @@ def test_review_promotion_blocks_fabrication_even_with_green_verification(
         summary = {}
         result = cli_app._promote_verify_fab(
             state, project / "state.json", artifacts, "BOARD", project, pcb,
-            do_fab=True, verify_summary_out=summary,
+            do_fab=do_fab, verify_summary_out=summary,
         )
         return result, pcb, summary
 
     # Prove the same otherwise-green path actually reaches the export boundary.
     with pytest.raises(ExportReached):
         promote("fabrication")
+    assert len(calls) == 1
+
+    rc, held_pcb, _ = promote("fabrication", name="recipe-release-held", held_reference=True)
+    assert rc == 7
+    held = json.loads(held_pcb.with_suffix(".verification.receipt.json").read_text())
+    assert held["fab_acceptable"] is False
+    assert "al8860-12v-power-indicator@1" in held["recipe_release_holds"]
+    assert len(calls) == 1
+
+    rc, draft_pcb, _ = promote(
+        "fabrication", name="recipe-release-preview", held_reference=True, do_fab=False,
+    )
+    assert rc == 0
+    draft = json.loads(draft_pcb.with_suffix(".verification.receipt.json").read_text())
+    assert draft["physical_ok"] is True and draft["fab_acceptable"] is False
     assert len(calls) == 1
 
     rc, pcb, summary = promote("engineering_review")

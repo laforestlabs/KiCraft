@@ -849,6 +849,27 @@ def test_rated_regulator_completion_never_guesses_a_load_connection(fault):
     assert {row["id"] for row in completed["requirements"] if row["family"] == "screw-terminal"} == {"input"}
 
 
+@pytest.mark.parametrize(("quantity", "milliamps", "reject"), [
+    ("rated current", 3000, True),
+    ("rated current", 650, False),
+    ("rated input current", 3000, False),
+])
+def test_converter_checks_only_its_owned_output_current_rating(quantity, milliamps, reject):
+    from kicraft.design.recipes.resolver import resolve_architecture_recipes
+
+    payload = _rated_regulator_intent()
+    payload["obligations"][-1].update(quantity=quantity, value=milliamps)
+    result = resolve_architecture_recipes(derive_architecture(payload))
+
+    if reject:
+        (diagnostic,) = [row for row in result.blocking
+                         if row.requirement_id == "buck" and row.code == "incompatible_converter"]
+        assert "requested current 3 A exceeds 1 A" in diagnostic.evidence
+    else:
+        assert not result.blocking
+        assert any(row.requirement_ids == ["buck"] for row in result.selections)
+
+
 def test_high_voltage_enable_uses_converter_bias_and_ground_shunt():
     from kicraft.design.architecture_intent import complete_architecture_payload
     from kicraft.design.recipes import apply_architecture_recipe_resolution, expand_recipe

@@ -1,0 +1,79 @@
+{
+  "schema_version": 1,
+  "reviewed_on": "2026-12-13",
+  "selected_module": {
+    "manufacturer": "Texas Instruments",
+    "mpn": "TPSM63606RDLR",
+    "lcsc_part": "C5219325",
+    "lcsc_product_url": "https://www.lcsc.com/product-detail/C5219325.html",
+    "retail_stock_listed_at_review": 1830,
+    "retail_stock_note": "LCSC retail listing metadata, not a reservation or a JLCPCB assembly stock check. TPSM63606SRDLR is a different orderable spread-spectrum part.",
+    "device_limits": {"input_startup_v_min": 3.95, "input_operating_v_after_startup": [3, 36], "input_absolute_min_v": -0.3, "rated_device_output_a": 6, "junction_operating_c_max": 125},
+    "pinout": {"1": "VIN1", "2": "SW", "3": "CBOOT", "4": "RBOOT", "5": "VLDOIN", "6": "AGND", "7": "VCC", "8": "VOUT1", "9": "VOUT2", "10": "FB", "11": "AGND", "12": "RT", "13": "PG", "14": "EN/SYNC", "15": "NC", "16": "VIN2", "17": "PGND", "18": "PGND", "19": "PGND", "20": "PGND"}
+  },
+  "source_receipts": [
+    {
+      "url": "https://www.ti.com/lit/ds/symlink/tpsm63606.pdf",
+      "document": "SLVSGB4B, April 2022; package artwork 4226416/B, April 2021",
+      "sha256": "d1c157ff51c0e24bec9749dc434c3f8cdb8e980a7d1295d3a51c7d13f8ab4147",
+      "used": ["Figure 6-1 and Table 6-1 pin functions", "§7.3–7.5 supply/startup/thermal and limits", "Table 8-1 3.3 V row, Tables 8-2/8-3 and Figure 8-1", "§§8.3.6, 8.3.10, 8.3.11 and 10–11", "RDL0020A package, board land and stencil drawings"]
+    },
+    {
+      "url": "https://www.ti.com/lit/ug/slvuc93/slvuc93.pdf",
+      "document": "SLVUC93, September 2021",
+      "sha256": "6901051e5fc5327ae46dfcf56199d5724c98f4f10c8353d4b6bf4eb04cd0128e",
+      "used": ["Figure 5-3 3.3 V efficiency at 12/24/36 V only", "Figure 5-12 effective output capacitance versus DC bias", "Figure 6-1 and Table 6-1 actual EVM circuit/passives", "Figures 6-4–6-10 power routing and four-layer 2 oz design"]
+    },
+    {
+      "url": "https://www.ti.com/lit/zip/SLVRBI7",
+      "document": "SLVRBI7 / BSR175A public EVM drawings and fabrication data",
+      "sha256": "7ddcb1b8754445c99459b9e2eed72d6c4b833b3c0a7efcd6ad98f764ecffeb0c",
+      "used": ["BSR175A Altium files.zip contains BSR175A.PcbDoc and schematic/CAD sources", "BSR175A gerbers.zip / BSR175_A.GTL: D27 four power corner pads; D28 twelve signal pads; D29 four exposed ground pads. The flash centers, transformed to the package top view, agree with the drawing spacings and resolve undimensioned origins.", "BSR175_A.GTP solder aperture extents cross-check the stencil drawing; BSR175_A.GTS module apertures are same-size as copper on EVM. No third-party file bytes vendored."]
+    },
+    {
+      "url": "https://www.aosmd.com/sites/default/files/res/datasheets/AONR21357.pdf",
+      "document": "AOS AONR21357 Rev. 2.1, November 2023",
+      "used": ["Pinout and diode polarity", "30 V drain-source, ±25 V gate-source", "12.3 mΩ maximum at VGS=-4.5 V and TJ=25 °C", "5 µA maximum off leakage at 55 °C and VDS=-30 V, VGS=0 V"]
+    },
+    {
+      "url": "https://www.jst.com/wp-content/uploads/2025/06/eXH.pdf",
+      "document": "JST XH series datasheet",
+      "used": ["3 A AC/DC on AWG22", "-25 to +85 °C including current-induced temperature rise", "20 mΩ max contact resistance after environmental testing", "B4B-XH-A(LF)(SN), XHP-4 and SXH-001T-P0.6"]
+    }
+  ],
+  "cad": {
+    "part_body_nominal_mm": [5.0, 5.5, 4.0],
+    "part_body_max_height_mm": 4.1,
+    "land_sets": [
+      {"pins": [1, 8, 9, 16], "copper_size_mm": [1.4, 0.5], "stencil_aperture_size_mm": [1.35, 0.45]},
+      {"pins": [2, 3, 4, 5, 6, 7, 10, 11, 12, 13, 14, 15], "copper_size_mm": [0.9, 0.25], "stencil_aperture_size_mm": [0.85, 0.2]},
+      {"pins": [17, 18, 19, 20], "copper_size_mm": [1.58, 0.875], "stencil_aperture_size_mm": [1.53, 0.825]}
+    ],
+    "origin_and_spacing": "Top view, pin 1 upper left; signal pads are at x=±2.25 mm, spaced at 0.5 mm. Corners use x=±2.0 mm and are 0.925 mm above/0.875 mm below the adjacent signal land. Exposed PGND centers are at x=0, y=±0.538 and ±1.613 mm. EVM artwork centers transcribed to nominal drawing units, not its PCB origin.",
+    "assembly": "Native PCB mount asset only. Uses 25 µm NSMD expansion permitted by the TI drawing, approximately 91% paste-area ratio for each PGND land with the 125 µm reference stencil. Ground and power vias belong to the PCB stack-up; those under paste need agreed filled, plugged or tented process per TI drawing. No independently checked 3D model. VOUT2 is passive in KiCad ERC because pins 8 and 9 are parallel contacts of one driven internal node, not separate generators."
+  },
+  "reference_circuit": {
+    "recipe": "tpsm63606-power@1",
+    "status": "schematic reference; PCB release hold",
+    "interface": {
+      "raw_input_operating_v": [4.75, 5.25],
+      "input_source_planning_reservation_a": 3.0,
+      "output_nominal_v": 3.3,
+      "external_load_design_ceiling_a": 3.0,
+      "cold_reverse_input_lower_bound_v": -5.25,
+      "caveat": "Cold steady-state polarity protection only: unplug and discharge before reversing. No output backfeed, energized reversal, long-cable hot-plug limit, unspecified USB power entitlement, or handling above the connector rating. Connector rating assumes an assembled JST mate and AWG22."
+    },
+    "input_path": "Raw input -> AONR21357 drain (5–9, diode anode), protected VIN at source (1–3, diode cathode); gate 4 at GND. 1 kΩ bleed from protected VIN to GND. With no stored/external energy, a negative inlet reverse-biases the body diode; 5 µA characterized leakage times 1.01 kΩ is approximately 5 mV DC even using the datasheet's -30 V leakage limit at 55 °C. Board-level leakage, startup inrush and plug transients are not measured.",
+    "enable": "Protected VIN -> removable shunt -> 20 kΩ -> EN/SYNC; 10 kΩ EN-to-GND. Open shunt has a permanent pull-down and no raw VIN connection. Closed shunt needs no firmware and carries only approximately 0.18 mA. Worst divider ratio with 1% resistors is 9.9/(20.2+9.9) = 0.3289. At the provisional minimum module VIN of 4.55 V, EN is 1.496 V before leakage, above the 1.365 V maximum rising threshold. Typical input current is 10 nA at the datasheet's stated conditions. Off does not imply instant discharge or physical input disconnection.",
+    "input_capacitors": "Two GRM32ER71H106KA12L (10 µF, X7R, 50 V) per VIN corner, independently returned to local PGND to close the two high-frequency loops. Four total match TI EVM C6–C9; the exact UUD1H101MNL1GS adds 100 µF and damping on the protected rail. TI EVM includes a separate EMI filter not copied here. Reassess loop-area, RMS current, bias, input impedance and inrush with the intended host/cable.",
+    "output_capacitors": "Two GRM32EC81C476ME15L (47 µF, X6S, 16 V) per VOUT corner to PGND; four total match TI EVM C10–C13. SLVUC93 Fig. 5-12 indicates roughly 30–35 µF each at 3.3 V and room temperature; the low end of that typical reading times 4, 0.80 (tolerance) and 0.78 (temperature allowance) estimates 74.9 µF effective, above the 50 µF requirement. This is an estimate, not a manufacturer-guaranteed combined corner. Confirm effective capacitance and actual load transient/phase margin; do not substitute a nominal-only match.",
+    "regulation": "23.2 kΩ / 10 kΩ, 1%, produces nominal 3.32 V with a 1.0 V reference. Simple ±1% resistor/reference endpoint arithmetic gives approximately 3.24–3.40 V before line/load, copper and connector effects. 47 pF C0G feedforward across the upper resistor per Table 8-1. 17.4 kΩ RT to local AGND for nominal 750 kHz per the EVM. Short CBOOT/RBOOT with 0 Ω (EVM example), tie VLDOIN to VOUT; SW, VCC, PG and NC are open. PG is optional and not used as an LED sink.",
+    "output_path": "Use VOUT1 and VOUT2 in parallel with wide copper to exact JST B4B-XH-A(LF)(SN) pin 1; pin 2 is return; pins 3 and 4 remain open. Populate XHP-4 with two SXH-001T-P0.6 crimp contacts on AWG22, no contact-rating addition. Two contacts at 20 mΩ each can lose 0.12 V and dissipate 0.36 W combined at 3 A before cable losses. Regulated nominal voltage is at PCB sense, not guaranteed at the remote load. The separately current-limited green LED is indicative, not a regulation witness.",
+    "budget_screen": "For plausibility only: provision 4.55 V minimum at VIN1/2, use 85% estimated minimum efficiency, and include an upper bound of 3.004 A output (3 A external plus feedback and indicator). 3.401 V * 3.004 A / (4.55 V * 0.85) is about 2.65 A before ~6 mA inlet bias, within a separately sourced 3 A host allocation. Ideal duty is about 0.75 at this corner, leaving ~0.27 µs off at 950 kHz before conduction loss, versus a datasheet 85 ns maximum minimum-off time at its distinct 4 V/1 A test point. AOS's 12.3 mΩ 25 °C bound yields 37 mV at 3 A only when |VGS|≥4.5 V; do not treat it as a hot copper-plus-device bound. Check VIN start, droop, dropout, and thermal behavior in the actual implementation.",
+    "pcb_release_hold": [
+      "No routed parent board, solder process, or load fixture was supplied. Preserve both symmetric loops, route and cool all four PGND pads, connect AGND pins 6 and 11 directly to PGND 19 under the module, and place FB/RT parts close to their own pins. Keep SW pad copper minimal. Use local top returns and continuous layer-2 PGND with appropriately designed thermal/power vias and lower-layer VIN/VOUT distribution. TI's 4-layer 2 oz EVM and thermal data do not characterize an auto-routed parent.",
+      "Verify the actual power and return path, via/copper capacity, four-layer ground/thermal stack and land solderability; verify the correctly crimped connector under enclosed ambient/temperature rise. Do not derive an actual continuous current or track width from connection completeness, checked DRC, the device's 6 A line item, or JST name alone.",
+      "At 4.75 and 5.25 V raw input, verify open/closed shunt, startup, load-transient and steady state 0–3 A, regulation/ripple, operation near dropout, cable impedance/inrush, and temperatures. Check cold reversed inlet with the regulator unpowered and disconnected from other supplies; no claim for reversal while energized."
+    ]
+  }
+}

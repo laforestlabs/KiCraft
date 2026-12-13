@@ -158,6 +158,11 @@ jobs:
           python .github/pytest_required.py \
             tests/test_bom_mpn_sourcing_gate.py \
             tests/test_enable_jumper_architecture.py \
+            tests/test_architecture_intent.py::test_converter_checks_only_its_owned_output_current_rating \
+            tests/test_engineering_review_release.py::test_review_promotion_blocks_fabrication_even_with_green_verification \
+            tests/test_power_reference_recipes.py \
+            tests/test_indicator_enable.py \
+            tests/test_tpsm63606_power.py \
             tests/test_jlcparts_catalog.py \
             tests/test_stage_work_units.py::test_bom_unit_routes_sourcing_failure_and_pins_to_owning_group
       - name: CH340C interface intent, graph and silk

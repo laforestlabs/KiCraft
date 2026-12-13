@@ -1,0 +1,33 @@
+(footprint "LED-3535-JNJ-30101870-A3"
+  (version 20241229)
+  (generator "pcbnew")
+  (layer "F.Cu")
+  (descr "JNJ item 30101870 A3 page 3 solder lands only: 1 cathode, 2 anode, 3 independent thermal land. Separate board heat spreader not included.")
+  (tags "led 3535 jnj 30101870 isolated thermal")
+  (property "Reference" "REF**" (at 0 -3 0) (layer "F.SilkS") (effects (font (size 1 1) (thickness 0.15))))
+  (property "Value" "LED-3535-JNJ-30101870-A3" (at 0 3 0) (layer "F.Fab") (effects (font (size 1 1) (thickness 0.15))))
+  (attr smd)
+  (fp_line (start -1.75 -1.925) (end 1.75 -1.925) (stroke (width 0.12) (type solid)) (layer "F.SilkS"))
+  (fp_line (start -1.75 1.925) (end 1.75 1.925) (stroke (width 0.12) (type solid)) (layer "F.SilkS"))
+  (fp_line (start -2.43 -1.675) (end -2.43 1.675) (stroke (width 0.12) (type solid)) (layer "F.SilkS"))
+  (fp_rect (start -2.5 -2) (end 2.5 2) (stroke (width 0.05) (type solid)) (fill none) (layer "F.CrtYd"))
+  (fp_rect (start -1.75 -1.75) (end 1.75 1.75) (stroke (width 0.1) (type solid)) (fill none) (layer "F.Fab"))
+  (fp_circle (center 1.49 -1.49) (end 1.62 -1.49) (stroke (width 0.1) (type solid)) (fill none) (layer "F.Fab"))
+  (fp_text user "${REFERENCE}" (at 0 0 0) (layer "F.Fab") (effects (font (size 0.7 0.7) (thickness 0.1))))
+  (pad "1" smd custom
+    (at -1.4 0) (size 0.55 3.35) (layers "F.Cu" "F.Paste" "F.Mask")
+    (options (clearance outline) (anchor rect))
+    (primitives
+      (gr_poly (pts (xy -0.775 -0.25) (xy 0 -0.25) (xy 0 0.25) (xy -0.775 0.25)) (width 0) (fill yes))
+    )
+  )
+  (pad "2" smd custom
+    (at 1.4 0) (size 0.55 3.35) (layers "F.Cu" "F.Paste" "F.Mask")
+    (options (clearance outline) (anchor rect))
+    (primitives
+      (gr_poly (pts (xy 0 -0.25) (xy 0.775 -0.25) (xy 0.775 0.25) (xy 0 0.25)) (width 0) (fill yes))
+    )
+  )
+  (pad "3" smd rect (at 0 0) (size 1.35 3.35) (layers "F.Cu" "F.Paste" "F.Mask"))
+  (embedded_fonts no)
+)
