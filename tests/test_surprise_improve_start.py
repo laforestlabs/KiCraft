@@ -87,9 +87,24 @@ def _profile(path, debug, start, **changes):
     ) | changes)
 
 
-def _authorization(launch):
+def _prepare(live, *, campaign_budget_usd=55, **kwargs):
+    return live.prepare(campaign_budget_usd=campaign_budget_usd, **kwargs)
+
+
+def _approval(root):
+    return sha256((root / "launch.json").read_bytes()).hexdigest()
+
+
+def _load_approved(live, root, **kwargs):
+    return live.load_live_start(root, approved_sha256=_approval(root), **kwargs)
+
+
+def _authorization(launch, approval):
     return {key: launch[key] for key in ("launch_path", "count", "replay_limit", "started_utc",
-                                        "operator")} | {"protocol": "cohort-v1"}
+                                        "operator", "campaign_budget_usd")} | {
+        "protocol": "cohort-v1", "approval_sha256": approval,
+        "settings": {"project_llm_budget_usd": 1},
+    }
 
 
 def test_paths_only_is_read_only_with_defaults_and_serving_cwd_overrides(home, tmp_path, monkeypatch):
@@ -127,11 +142,11 @@ def test_paths_only_is_read_only_with_defaults_and_serving_cwd_overrides(home, t
     assert set(p.name for p in serving.iterdir()) == {".env"}
 
 
-def test_bare_prepare_cli_uses_dedicated_drive_account_and_one_private_receipt(debug):
+def test_bounded_prepare_cli_uses_dedicated_drive_account_and_one_private_receipt(debug):
     paths = _cli("live_start.py", "paths")
     assert paths.returncode == 0, paths.stderr
     assert json.loads(paths.stdout)["credential_candidate"] == str(debug / "live-cred.json")
-    result = _cli("live_start.py", "prepare")
+    result = _cli("live_start.py", "prepare", "--campaign-budget-usd", "55")
     assert result.returncode == 0, result.stderr
     root = Path(result.stdout.strip())
     assert root.parent == debug and root.name.startswith("surprise-improve-")
@@ -143,6 +158,7 @@ def test_bare_prepare_cli_uses_dedicated_drive_account_and_one_private_receipt(d
     start = datetime.fromisoformat(launch["started_utc"])
     assert start.utcoffset() == timedelta(0)
     assert launch["count"] == 5 and launch["replay_limit"] == 10
+    assert launch["campaign_budget_usd"] == 55 and launch["actions"] == ["design"]
     assert launch["launch_path"] == str(path) and launch["operator_settings_path"] is None
     assert launch["operator"] == dict(
         account_email=EMAIL, credential_path=str(debug / "live-cred.json"),
@@ -190,7 +206,7 @@ def serving(live, clock, debug, tmp_path, monkeypatch):
 
 
 def _preflight(live, capsys, root, mode, *args, exit_code=0, snapshot=True):
-    status = live.main(["preflight", str(root), RELEASE, mode, *args])
+    status = live.main(["preflight", str(root), RELEASE, mode, *args, "--approved-sha256", _approval(root)])
     output = capsys.readouterr()
     assert status == exit_code, output.err or output.out
     assert PASSWORD not in output.out + output.err
@@ -206,7 +222,8 @@ def _freeze(live, root, snapshot, capsys, *, exit_code=0):
     # The CLI sets a private umask; direct main() invocation must not leak it to pytest.
     mask = os.umask(0o077)
     try:
-        assert live.main(["freeze", str(root), str(snapshot), RELEASE]) == exit_code
+        assert live.main(["freeze", str(root), str(snapshot), RELEASE,
+                          "--approved-sha256", _approval(root)]) == exit_code
     finally:
         os.umask(mask)
     output = capsys.readouterr()
@@ -214,10 +231,116 @@ def _freeze(live, root, snapshot, capsys, *, exit_code=0):
     return output.err
 
 
+def test_plain_live_preparation_cannot_assume_a_budget(debug):
+    result = _cli("live_start.py", "prepare")
+    assert result.returncode and "--campaign-budget-usd" in result.stderr
+    assert not list(debug.glob("surprise-improve-*"))
+
+
+@pytest.mark.parametrize(("budget", "limit"), [(1.05, 2), (1.0499999999999998, 1), (.35, 0), (.34, None)])
+def test_new_preflight_and_freeze_reserve_whole_passes_at_exact_cap(live, serving, capsys, budget, limit):
+    serving.settings = replace(serving.settings, project_llm_budget_usd=.07)
+    root = _prepare(live, campaign_budget_usd=budget, replay_limit=2)
+    if limit is None:
+        reason = _preflight(live, capsys, root, "new", exit_code=1, snapshot=False)
+        assert "cannot fund the whole pass" in reason
+        assert not serving.probes and not (root / "campaign.json").exists()
+        return
+    snapshot, report = _preflight(live, capsys, root, "new")
+    assert report["funding"] == dict(campaign_budget_usd=budget, replay_limit=limit, used_intents=0)
+    _freeze(live, root, snapshot, capsys)
+    campaign = _json(root / "campaign.json")
+    assert campaign["replay_limit"] == limit
+    _, resume = _preflight(live, capsys, root, "next", "0")
+    assert resume["funding"] == report["funding"]
+
+
+def test_frozen_approval_cannot_be_replaced_with_rehashed_budget_or_actions(live, serving, capsys):
+    root = _prepare(live, campaign_budget_usd=10, actions=["design", "main_pr"])
+    with pytest.raises(ValueError, match="independently corroborated approval"):
+        live.preflight(root, RELEASE, "new")
+    assert serving.probes == []
+    snapshot, _ = _preflight(live, capsys, root, "new")
+    _freeze(live, root, snapshot, capsys)
+    launch, approval = _json(root / "launch.json"), _approval(root)
+    campaign = _json(root / "campaign.json")
+    live.load_live_start(root, manifest=campaign, approved_sha256=approval, action="main_pr")
+    with pytest.raises(ValueError, match="outside the original approval"):
+        live.load_live_start(root, manifest=campaign, approved_sha256=approval, action="guarded_deploy")
+    for change in ({"actions": ["design", "guarded_deploy"]}, {"campaign_budget_usd": 20}):
+        (root / "launch.json").write_text(json.dumps(launch | change, indent=2) + "\n")
+        with pytest.raises(ValueError, match="independently corroborated approval"):
+            live.preflight(root, RELEASE, "next", 0, approved_sha256=approval)
+        message = _preflight(live, capsys, root, "next", "0", exit_code=1, snapshot=False)
+        assert "frozen campaign approval and budget" in message
+
+
+@pytest.mark.parametrize(("field", "value"), [
+    ("account_email", "other@example.test"),
+    ("public_origin", "https://other.example.test"),
+    ("loopback_origin", "http://127.0.0.1:8081"),
+])
+def test_pathless_approval_cannot_rebind_the_builtin_target(live, debug, field, value):
+    root = _prepare(live)
+    path = root / "launch.json"
+    launch = _json(path)
+    launch["operator"][field] = value
+    path.write_text(json.dumps(launch, indent=2) + "\n")
+    with pytest.raises(ValueError, match="dedicated account and serving origins"):
+        _load_approved(live, root)
+
+
+def test_bounded_launch_requires_the_exact_private_directory(live, debug, serving):
+    root = _prepare(live)
+    alias = debug / "alias"
+    alias.symlink_to(root, target_is_directory=True)
+    approval = _approval(root)
+    with pytest.raises(ValueError, match="exact UID-owned mode 0700 launch directory"):
+        live.preflight(alias, RELEASE, "new", approved_sha256=approval)
+    root.chmod(0o755)
+    with pytest.raises(ValueError, match="exact UID-owned mode 0700 launch directory"):
+        live.preflight(root, RELEASE, "new", approved_sha256=approval)
+    assert serving.probes == []
+
+
+def test_refused_intent_retains_its_full_reservation(live, serving, capsys):
+    root = _prepare(live, count=2, campaign_budget_usd=2)
+    snapshot, _ = _preflight(live, capsys, root, "new")
+    _freeze(live, root, snapshot, capsys)
+    campaign = _json(root / "campaign.json")
+    timeline = root / "timeline.jsonl"
+    common = {"pass": 0, "release": RELEASE}
+    slot = campaign["slots"][0]
+    intent = common | {key: slot[key] for key in ("slot", "brief_sha256", "auto_default_questions")} | dict(
+        kind="click_intent", reserved_usd=1, user_id=serving.owner, expected_generation=0,
+    )
+    rows = [dict(common, kind="pass_started", slots=[1, 2]), intent]
+    timeline.write_text("".join(json.dumps(row) + "\n" for row in rows))
+    _, pending = _preflight(live, capsys, root, "pass", "0", exit_code=1)
+    with timeline.open("a") as stream:
+        stream.write(json.dumps(dict(intent, kind="not_admitted")) + "\n")
+    _, refused = _preflight(live, capsys, root, "pass", "0", exit_code=1)
+    assert pending["pending_intents"] == [1] and refused["pending_intents"] == []
+    assert "wrong serving release or pass stopped" in refused["blockers"]
+    assert pending["funding"] == refused["funding"] == dict(campaign_budget_usd=2, replay_limit=0, used_intents=1)
+
+
+def test_pathless_window_can_be_narrowed_not_extended(live, debug, clock):
+    cutoff = (clock.utc + timedelta(hours=7, minutes=30)).isoformat()
+    deadline = (clock.utc + timedelta(hours=8)).isoformat()
+    with pytest.raises(ValueError, match="cannot extend"):
+        _prepare(live, end_utc=(clock.utc + timedelta(hours=9)).isoformat())
+    root = _prepare(live, stop_new_utc=cutoff, end_utc=deadline)
+    assert _load_approved(live, root)["operator"]["end_utc"] == deadline
+    clock.utc = datetime.fromisoformat(cutoff)
+    with pytest.raises(ValueError, match="cutoff"):
+        _load_approved(live, root)
+
+
 def test_no_profile_new_preflight_freeze_next_pass_and_offline_reader(
     live, serving, clock, capsys, tmp_path,
 ):
-    result = _cli("live_start.py", "prepare")
+    result = _cli("live_start.py", "prepare", "--campaign-budget-usd", "55")
     assert result.returncode == 0, result.stderr
     root = Path(result.stdout.strip())
     clock.utc = datetime.fromisoformat(_json(root / "launch.json")["started_utc"])
@@ -231,7 +354,8 @@ def test_no_profile_new_preflight_freeze_next_pass_and_offline_reader(
                                       "projects": str(serving.settings.projects_dir)}
     _freeze(live, root, snapshot, capsys)
     launch, campaign = _json(root / "launch.json"), _json(root / "campaign.json")
-    assert _authorization(launch) == {field: campaign[field] for field in _authorization(launch)}
+    frozen = _authorization(launch, _approval(root))
+    assert frozen | {"settings": pre["settings"]} == {field: campaign[field] for field in frozen}
     assert campaign["user_id"] == serving.owner and campaign["baseline_release"] == RELEASE
     assert campaign["settings"] == pre["settings"]
     assert campaign["reuse_review"] == "paired-v1"
@@ -279,7 +403,7 @@ def test_new_guards_block_freeze(live, serving, capsys, monkeypatch, guard):
         with sqlite3.connect(serving.settings.ledger_path) as db:
             db.execute("INSERT INTO provider_exposure (id,ts,run_id,ceiling_usd,state) "
                        "VALUES ('fixture','2030-02-03T04:05:06+00:00','run',-1,'reserved')")
-    root = live.prepare()
+    root = _prepare(live)
     snapshot, report = _preflight(live, capsys, root, "new", exit_code=1)
     assert any(guard in issue for issue in report["blockers"])
     assert "successful new preflight" in _freeze(live, root, snapshot, capsys, exit_code=1)
@@ -287,7 +411,7 @@ def test_new_guards_block_freeze(live, serving, capsys, monkeypatch, guard):
 
 
 def test_new_preflight_refuses_a_redirected_public_login(live, serving, capsys):
-    root = live.prepare()
+    root = _prepare(live)
     serving.login_status = b"302"
     message = _preflight(live, capsys, root, "new", exit_code=1, snapshot=False)
     assert "required service check failed: https://kicraft.io/login" in message
@@ -295,7 +419,7 @@ def test_new_preflight_refuses_a_redirected_public_login(live, serving, capsys):
 
 
 def test_new_preflight_refuses_credential_removed_after_prepare(live, serving, debug, capsys):
-    root = live.prepare()
+    root = _prepare(live)
     (debug / "live-cred.json").unlink()
     message = _preflight(live, capsys, root, "new", exit_code=1, snapshot=False)
     assert "credential at" in message and "regular, non-symlink file" in message
@@ -305,10 +429,13 @@ def test_new_preflight_refuses_credential_removed_after_prepare(live, serving, d
 def test_snapshot_cannot_be_reused_or_overwrite_partial_freeze(live, serving, capsys, debug, clock):
     # Both launches use exactly the same external policy; only launch identity distinguishes them.
     profile = _profile(debug / "policy.json", debug, clock.utc)
-    first = live.prepare(settings_path=profile)
-    second = live.prepare(settings_path=profile)
+    first = _prepare(live, settings_path=profile)
+    second = _prepare(live, settings_path=profile)
     snapshot, report = _preflight(live, capsys, first, "new")
     assert "this launch" in _freeze(live, second, snapshot, capsys, exit_code=1)
+    tampered = _private_json(first / "tampered.json", report | {
+        "funding": report["funding"] | {"replay_limit": 0}})
+    assert "campaign funding differs" in _freeze(live, first, tampered, capsys, exit_code=1)
     stale = _private_json(first / "stale.json", report | {
         "utc": (clock.utc - timedelta(microseconds=1)).isoformat()})
     assert "window" in _freeze(live, first, stale, capsys, exit_code=1)
@@ -326,12 +453,12 @@ def test_snapshot_cannot_be_reused_or_overwrite_partial_freeze(live, serving, ca
     ("pass", [], "nonnegative pass index"),
 ])
 def test_preflight_mode_cannot_change_scope(live, debug, capsys, mode, args, reason):
-    assert reason in _preflight(live, capsys, live.prepare(), mode, *args, exit_code=1, snapshot=False)
+    assert reason in _preflight(live, capsys, _prepare(live), mode, *args, exit_code=1, snapshot=False)
 
 
 def test_preflight_withdrawn_policy_cannot_report_success(live, serving, debug, clock, capsys):
     profile = _profile(debug / "policy.json", debug, clock.utc)
-    root = live.prepare(settings_path=profile)
+    root = _prepare(live, settings_path=profile)
     serving.on_df = lambda: profile.unlink(missing_ok=True)
     _, snapshot = _preflight(live, capsys, root, "new", exit_code=1)
     assert str(profile) in snapshot["blockers"][0]
@@ -341,7 +468,7 @@ def test_preflight_withdrawn_policy_cannot_report_success(live, serving, debug, 
 def test_preflight_pauses_dispatch_while_a_settled_pair_needs_reuse_review(
     live, serving, capsys, monkeypatch, mode, number,
 ):
-    root = live.prepare(count=1)
+    root = _prepare(live, count=1)
     snapshot, _ = _preflight(live, capsys, root, "new")
     _freeze(live, root, snapshot, capsys)
     prior = dict(release=RELEASE, stopped=False, pending=set(), settled={}, admitted={}, intents={})
@@ -358,7 +485,7 @@ def test_preflight_pauses_dispatch_while_a_settled_pair_needs_reuse_review(
 
 
 def test_frozen_preflight_rechecks_owner_and_effective_policy(live, serving, capsys):
-    root = live.prepare()
+    root = _prepare(live)
     snapshot, _ = _preflight(live, capsys, root, "new")
     _freeze(live, root, snapshot, capsys)
     serving.settings = replace(serving.settings, project_llm_budget_usd=2)
@@ -378,21 +505,23 @@ def test_optional_profiles_resolve_in_order_and_keep_exact_dates(live, debug, cl
                           ({}, from_env), ({}, conventional)):
         if source == conventional:
             monkeypatch.delenv(PROFILE_ENV)
-        root = live.prepare(count=2, replay_limit=0, **flags)
-        launch = live.load_live_start(root)
+        root = _prepare(live, count=2, replay_limit=0, **flags)
+        launch = _load_approved(live, root)
         assert launch["operator_settings_path"] == str(source)
         assert launch["operator"] == _json(source)
         assert launch["count"] == 2 and launch["replay_limit"] == 0
     conventional.unlink()
-    assert live.load_live_start(live.prepare())["operator_settings_path"] is None
+    assert _load_approved(live, _prepare(live))["operator_settings_path"] is None
 
 
 @pytest.mark.parametrize("flag,value", [
     ("--count", "0"), ("--count", "-1"), ("--count", "1.5"),
     ("--replay-limit", "-1"), ("--replay-limit", "11"), ("--replay-limit", "1.5"),
+    ("--campaign-budget-usd", "-1"), ("--campaign-budget-usd", "nan"),
+    ("--campaign-budget-usd", "1.04999999999999999"),
 ])
 def test_invalid_cli_limits_create_no_evidence(debug, flag, value):
-    result = _cli("live_start.py", "prepare", flag, value)
+    result = _cli("live_start.py", "prepare", "--campaign-budget-usd", "55", flag, value)
     assert result.returncode and not result.stdout and result.stderr
     assert list(debug.glob("surprise-improve-*")) == []
 
@@ -426,7 +555,7 @@ def test_invalid_selected_profile_never_falls_through(live, debug, clock, monkey
     elif problem == "symlink":
         selected.symlink_to(_profile(debug / "valid.json", debug, clock.utc))
     with pytest.raises(ValueError) as caught:
-        live.prepare(settings_path=selected if source == "explicit" else None)
+        _prepare(live, settings_path=selected if source == "explicit" else None)
     assert str(selected) in str(caught.value) and PASSWORD not in str(caught.value)
     assert ("expired" if problem == "expired" else "mode 0600") in str(caught.value)
     assert not any(path.is_dir() for path in debug.iterdir())
@@ -439,7 +568,8 @@ def test_valid_port_and_alternate_drive_credential_path_are_frozen(debug, monkey
     alternate.chmod(0o600)
     monkeypatch.setenv(CREDENTIAL_ENV, "~/.kicraft/debug/alternative.json")
     monkeypatch.setenv("KICRAFT_WEB_PORT", "65535")
-    result = _cli("live_start.py", "prepare", "--count", "3", "--replay-limit", "1")
+    result = _cli("live_start.py", "prepare", "--campaign-budget-usd", "55",
+                  "--count", "3", "--replay-limit", "1")
     assert result.returncode == 0, result.stderr
     path = Path(result.stdout.strip()) / "launch.json"
     launch = _json(path)
@@ -454,7 +584,7 @@ def test_valid_port_and_alternate_drive_credential_path_are_frozen(debug, monkey
 def test_invalid_port_does_not_launch(live, debug, monkeypatch, port):
     monkeypatch.setenv("KICRAFT_WEB_PORT", port)
     with pytest.raises(ValueError, match="KICRAFT_WEB_PORT.*1..65535"):
-        live.prepare()
+        _prepare(live)
     assert not any(path.is_dir() for path in debug.iterdir())
 
 
@@ -468,7 +598,7 @@ def test_unsafe_credential_names_path_and_safe_remedy(debug, problem):
     else:
         target = path.rename(debug / "actual.json")
         path.symlink_to(target)
-    result = _cli("live_start.py", "prepare")
+    result = _cli("live_start.py", "prepare", "--campaign-budget-usd", "55")
     assert result.returncode and not result.stdout
     assert str(path) in result.stderr and "mode 0600" in result.stderr
     assert "provision" in result.stderr and PASSWORD not in result.stderr
@@ -481,42 +611,42 @@ def test_relative_private_overrides_refused(live, debug, monkeypatch, source):
     if source == "credential":
         monkeypatch.setenv(CREDENTIAL_ENV, "relative.json")
     with pytest.raises(ValueError, match="relative.json.*absolute"):
-        live.prepare(**flags)
+        _prepare(live, **flags)
     assert not any(child.is_dir() for child in debug.iterdir())
 
 
 def test_builtin_resume_ignores_new_profiles_and_stops_at_exact_cutoff(live, debug, clock):
-    root = live.prepare()
-    launch = live.load_live_start(root)
-    frozen = _authorization(launch)
+    root = _prepare(live)
+    launch = _load_approved(live, root)
+    frozen = _authorization(launch, _approval(root))
     profile = _profile(debug / "surprise-improve-operator.json", debug, clock.utc)
     clock.utc += timedelta(hours=3)
-    assert live.load_live_start(root, manifest=frozen) == launch
+    assert _load_approved(live, root, manifest=frozen) == launch
     with pytest.raises(ValueError, match="recorded external source"):
-        live.load_live_start(root, manifest=frozen, settings_path=profile)
+        _load_approved(live, root, manifest=frozen, settings_path=profile)
     clock.utc = datetime.fromisoformat(launch["operator"]["stop_new_utc"])
     with pytest.raises(ValueError, match="cutoff"):
-        live.load_live_start(root, manifest=frozen)
+        _load_approved(live, root, manifest=frozen)
 
 
 def test_external_resume_revalidates_only_the_selected_source(live, debug, clock, monkeypatch):
     profile = _profile(debug / "original.json", debug, clock.utc)
-    root = live.prepare(settings_path=profile)
-    launch = live.load_live_start(root)
-    frozen = _authorization(launch)
+    root = _prepare(live, settings_path=profile)
+    launch = _load_approved(live, root)
+    frozen = _authorization(launch, _approval(root))
     other = _private_json(debug / "alternative.json", launch["operator"])
     monkeypatch.setenv(PROFILE_ENV, str(other))
-    assert live.load_live_start(root, manifest=frozen) == launch
-    assert live.load_live_start(root, manifest=frozen, settings_path=profile) == launch
+    assert _load_approved(live, root, manifest=frozen) == launch
+    assert _load_approved(live, root, manifest=frozen, settings_path=profile) == launch
     with pytest.raises(ValueError, match="recorded external source"):
-        live.load_live_start(root, manifest=frozen, settings_path=other)
+        _load_approved(live, root, manifest=frozen, settings_path=other)
     _private_json(profile, launch["operator"] | {"authorization_ref": "changed"})
     with pytest.raises(ValueError, match="do not match") as changed:
-        live.load_live_start(root, manifest=frozen)
+        _load_approved(live, root, manifest=frozen)
     assert str(profile) in str(changed.value)
     profile.unlink()
     with pytest.raises(ValueError, match="cannot open private operator settings") as missing:
-        live.load_live_start(root, manifest=frozen)
+        _load_approved(live, root, manifest=frozen)
     assert str(profile) in str(missing.value)
 
 
@@ -525,28 +655,28 @@ def test_external_resume_revalidates_only_the_selected_source(live, debug, clock
     ("operator", None),
 ])
 def test_frozen_launch_policy_cannot_be_rewritten(live, debug, field, update):
-    root = live.prepare()
-    launch = live.load_live_start(root)
-    with pytest.raises(ValueError, match="frozen campaign authorization"):
-        live.load_live_start(root, manifest=_authorization(launch) | {field: update})
+    root = _prepare(live)
+    launch = _load_approved(live, root)
+    with pytest.raises(ValueError, match="frozen campaign authorization|funded replay limit"):
+        _load_approved(live, root, manifest=_authorization(launch, _approval(root)) | {field: update})
 
 
 def test_copies_and_incomplete_new_evidence_never_dispatch(live, debug, clock):
     profile = _profile(debug / "original.json", debug, clock.utc)
-    root = live.prepare(settings_path=profile)
-    launch = live.load_live_start(root)
-    frozen = _authorization(launch)
+    root = _prepare(live, settings_path=profile)
+    launch = _load_approved(live, root)
+    frozen = _authorization(launch, _approval(root))
     copy = shutil.copytree(root, debug / "copy")
     with pytest.raises(ValueError, match="wrong campaign directory"):
-        live.load_live_start(copy)
+        _load_approved(live, copy)
     with pytest.raises(ValueError, match="frozen launch path"):
-        live.load_live_start(copy, manifest=frozen)
+        _load_approved(live, copy, manifest=frozen)
     legacy_shape = {key: value for key, value in frozen.items() if key != "launch_path"}
     with pytest.raises(ValueError, match="frozen launch path"):
-        live.load_live_start(root, manifest=legacy_shape, settings_path=profile)
+        _load_approved(live, root, manifest=legacy_shape, settings_path=profile)
     (root / "launch.json").unlink()
     with pytest.raises(ValueError, match="cannot open private launch receipt"):
-        live.load_live_start(root, manifest=frozen, settings_path=profile)
+        live.load_live_start(root, manifest=frozen, settings_path=profile, approved_sha256=frozen["approval_sha256"])
 
 
 def test_legacy_resume_requires_exact_external_policy_and_current_window(live, debug, clock, monkeypatch):
@@ -559,6 +689,9 @@ def test_legacy_resume_requires_exact_external_policy_and_current_window(live, d
     expected = {field: frozen[field] for field in ("count", "replay_limit", "started_utc", "operator")}
     assert live.load_live_start(root, manifest=frozen, settings_path=profile) == expected | {
         "launch_path": None, "operator_settings_path": str(profile)}
+    for action in ("main_pr", "guarded_deploy", "forward_revert"):
+        with pytest.raises(ValueError, match="legacy campaign has no approval"):
+            live.load_live_start(root, manifest=frozen, settings_path=profile, action=action)
     monkeypatch.setenv(PROFILE_ENV, str(profile))
     assert live.load_live_start(root, manifest=frozen)["operator_settings_path"] == str(profile)
     monkeypatch.delenv(PROFILE_ENV)
