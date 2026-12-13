@@ -120,6 +120,7 @@ jobs:
           python .github/pytest_required.py \
             tests/test_cli_help.py::TestCLIHelpMayNeedPcbnew::test_solve_subcircuits_help \
             tests/test_schematic_layout_erc.py::test_clustered_sheet_is_erc_clean \
+            tests/test_schematic_layout_erc.py::test_multi_unit_power_pins_and_drivers_are_erc_clean \
             tests/test_3dmodels_staging.py::test_board_embeds_stanza_and_staged_file_matches \
             tests/test_fab_export_3d.py::test_two_ounce_export_rejects_actual_narrow_native_track
       - name: Offline load regressions (including the native replay)

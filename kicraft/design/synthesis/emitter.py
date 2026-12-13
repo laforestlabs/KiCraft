@@ -1348,7 +1348,7 @@ def _power_nets_by_pins(bom: BOM) -> set[str]:
             if symbol is None:
                 continue
             try:
-                pins = lookup_pins(symbol)["pins"]
+                pins = lookup_pins(symbol, all_units=True)["pins"]
             except (SymbolNotFoundError, ValueError, KeyError):
                 continue
             if any(
@@ -1424,7 +1424,7 @@ def _power_nets_with_driver(bom: BOM) -> set[str]:
             if symbol is None:
                 continue
             try:
-                pins = lookup_pins(symbol)["pins"]
+                pins = lookup_pins(symbol, all_units=True)["pins"]
             except (SymbolNotFoundError, ValueError, KeyError):
                 continue
             if any(p["number"] == ep.pin

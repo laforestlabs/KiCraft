@@ -228,6 +228,38 @@ def test_multi_unit_opamp_draws_every_unit(tmp_path) -> None:
     )
 
 
+def test_multi_unit_power_pins_and_drivers_are_erc_clean(tmp_path) -> None:
+    arch, bom = _dual_opamp()
+    rail = "+5V_SENSE"
+    arch.sheets.insert(0, Sheet(name="SUPPLY", stem="SUPPLY", function="external power"))
+    arch.power_nets = [rail, "GND"]
+    arch.inter_sheet_nets = [InterSheetNet(name=rail, endpoints=[
+        SheetPin(sheet="SUPPLY", direction="output"),
+        SheetPin(sheet="BUFFER", direction="input"),
+    ])]
+    bom.parts.append(BomPart(
+        ref="J3", value="Supply", symbol="Connector:Conn_01x02_Pin",
+        footprint="Connector_PinHeader_2.54mm:PinHeader_1x02_P2.54mm_Vertical",
+        sheet="SUPPLY",
+    ))
+    bom.connections.extend([
+        NetConnection(net_name=rail, sheet="SUPPLY", endpoints=[_P("J3", "1")]),
+        NetConnection(net_name="GND", sheet="SUPPLY", endpoints=[_P("J3", "2")]),
+    ])
+    for connection in bom.connections:
+        if connection.net_name == "VCC":
+            connection.net_name = rail
+        elif connection.net_name == "OUT2":
+            # Looks like a supply by name, but the second op-amp already drives it.
+            connection.net_name = "VOUT_BUFFER"
+
+    emit_schematic(tmp_path, "MULTIUNIT", arch, bom)
+    erc = check_erc(tmp_path, "MULTIUNIT")
+    assert erc.ok, f"{erc.message}\n" + "\n".join(erc.offenders)
+    faith = check_netlist_faithfulness(tmp_path, "MULTIUNIT", bom)
+    assert faith.ok, f"{faith.message}\n" + "\n".join(faith.offenders)
+
+
 def test_intermediate_input_bus_is_erc_clean(tmp_path) -> None:
     """A pin-detected, signal-rendered inter-sheet power bus must be ERC-clean:
     route_sheet places the PWR_FLAG the emitter assigned, so the regulator's
