@@ -1,12 +1,12 @@
 {
   "copper_layers": 2,
-  "example_sha256": "f800f6708b3a6c82de64b0aae5a50d0d9063261d0d16900482c4f7a3f529fc4d",
+  "example_sha256": "a59f93199b00ee082d5ce98991b8472cdfc63ada526c3c9cfaf5d912f867a100",
   "files": {
-    "BLOCK.kicad_sch": "224dd731b82a98c2143490c7f7f9285206b6ac3a098cf6c972a996a5784ff94a",
-    "BOUNDARY.kicad_sch": "2e24130253951517afc0b694ca5e163e0c10d0dcf3f87f8b50331a5c27b881b7",
+    "BLOCK.kicad_sch": "d3d6d97df1b31b674f5a72255585151ee78bbcf7f586e73688f8c54ade402f4f",
+    "BOUNDARY.kicad_sch": "72bbb0027ac8f68570cdb38f4d05597726a0d65c8a54114799efeaeb7e7cf983",
     "reference.kicad_pcb": "01890ffce64c340057badc8b674a5af3c3ccc6407f35da072628e0ae7f5815dc",
     "reference.kicad_pro": "bb4b06d5a535bf6374ca77177053c0e4975c9b7e8b1cc87cca49c2eb7e4012e1",
-    "reference.kicad_sch": "a3bf77942eee8fcc22eb67a24df73244e984e6e73232fcb357170e7e80560891"
+    "reference.kicad_sch": "0609bbb6572cc402e6e03669886ab9e25134476e10e1390da933080e9c20c42e"
   },
   "height_mm": 17.95,
   "recipe": "esp32-c3-mini-1-minimal@2",

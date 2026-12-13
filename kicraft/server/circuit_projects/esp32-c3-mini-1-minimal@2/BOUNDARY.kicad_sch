@@ -2,7 +2,7 @@
 	(version 20250114)
 	(generator "eeschema")
 	(generator_version "9.0")
-	(uuid "0a2679dc-aa65-4b7b-94a3-73d7e01c7724")
+	(uuid "3ceb900b-531c-4b68-80ab-c6756c6b11de")
 	(paper "A4")
 
 	(lib_symbols
@@ -147,7 +147,7 @@
 		)
 		(instances
 			(project "reference"
-				(path "/0a2679dc-aa65-4b7b-94a3-73d7e01c7724"
+				(path "/3ceb900b-531c-4b68-80ab-c6756c6b11de"
 					(reference "TP1")
 					(unit 1)
 				)
@@ -185,7 +185,7 @@
 		)
 		(instances
 			(project "reference"
-				(path "/0a2679dc-aa65-4b7b-94a3-73d7e01c7724"
+				(path "/3ceb900b-531c-4b68-80ab-c6756c6b11de"
 					(reference "TP2")
 					(unit 1)
 				)
@@ -214,7 +214,7 @@
 	)
 
 	(sheet_instances
-		(path "/4c6eba27-8f29-4818-bcb9-3b6bdee9c250"
+		(path "/48f127c2-6d00-4324-8547-ae9736f22c37"
 			(page "BOUNDARY")
 		)
 	)

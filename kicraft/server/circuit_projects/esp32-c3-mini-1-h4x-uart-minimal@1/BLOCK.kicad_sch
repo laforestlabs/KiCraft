@@ -2,7 +2,7 @@
 	(version 20250114)
 	(generator "eeschema")
 	(generator_version "9.0")
-	(uuid "3d021cdc-a0a9-4e2f-989a-635998c949f9")
+	(uuid "cb398fa1-dd69-4183-83c3-2207254c2841")
 	(paper "A4")
 
 	(lib_symbols
@@ -1343,7 +1343,7 @@
 		(pin "1" (uuid "6da65f0a-1fc5-5a99-9400-40b6119d2746"))
 		(instances
 			(project "reference"
-				(path "/3d021cdc-a0a9-4e2f-989a-635998c949f9"
+				(path "/cb398fa1-dd69-4183-83c3-2207254c2841"
 					(reference "U1")
 					(unit 1)
 				)
@@ -1371,7 +1371,7 @@
 			(at 213.36 73.04 0)
 			(effects (font (size 1.27 1.27)) (hide yes))
 		)
-		(property "Datasheet" "https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8588893771849748480"
+		(property "Datasheet" "https://media.digikey.com/pdf/Data%20Sheets/Samsung%20PDFs/CL05A106MP5NUNC_Spec.pdf"
 			(at 213.36 66.04 0)
 			(effects (font (size 1.27 1.27)) (hide yes))
 		)
@@ -1383,7 +1383,7 @@
 		(pin "2" (uuid "3c1cfe7b-2467-5fd1-95f1-d06ed8f7721b"))
 		(instances
 			(project "reference"
-				(path "/3d021cdc-a0a9-4e2f-989a-635998c949f9"
+				(path "/cb398fa1-dd69-4183-83c3-2207254c2841"
 					(reference "C1")
 					(unit 1)
 				)
@@ -1423,7 +1423,7 @@
 		(pin "2" (uuid "e72ae2ef-e9b9-50c1-8917-339199bf6bf6"))
 		(instances
 			(project "reference"
-				(path "/3d021cdc-a0a9-4e2f-989a-635998c949f9"
+				(path "/cb398fa1-dd69-4183-83c3-2207254c2841"
 					(reference "C2")
 					(unit 1)
 				)
@@ -1463,7 +1463,7 @@
 		(pin "2" (uuid "678cc864-38ec-5a36-8605-1625155d00df"))
 		(instances
 			(project "reference"
-				(path "/3d021cdc-a0a9-4e2f-989a-635998c949f9"
+				(path "/cb398fa1-dd69-4183-83c3-2207254c2841"
 					(reference "C3")
 					(unit 1)
 				)
@@ -1503,7 +1503,7 @@
 		(pin "2" (uuid "26ac0098-387f-54c6-a587-314a3fe3b066"))
 		(instances
 			(project "reference"
-				(path "/3d021cdc-a0a9-4e2f-989a-635998c949f9"
+				(path "/cb398fa1-dd69-4183-83c3-2207254c2841"
 					(reference "R1")
 					(unit 1)
 				)
@@ -1543,7 +1543,7 @@
 		(pin "2" (uuid "76129daa-af18-5571-ac4e-591d60d1eb07"))
 		(instances
 			(project "reference"
-				(path "/3d021cdc-a0a9-4e2f-989a-635998c949f9"
+				(path "/cb398fa1-dd69-4183-83c3-2207254c2841"
 					(reference "R2")
 					(unit 1)
 				)
@@ -1583,7 +1583,7 @@
 		(pin "2" (uuid "03b3efc3-50f5-5fe3-866b-63ade0678715"))
 		(instances
 			(project "reference"
-				(path "/3d021cdc-a0a9-4e2f-989a-635998c949f9"
+				(path "/cb398fa1-dd69-4183-83c3-2207254c2841"
 					(reference "SW1")
 					(unit 1)
 				)
@@ -1623,7 +1623,7 @@
 		(pin "2" (uuid "29dffea1-e933-52d3-bbf6-3def3671132c"))
 		(instances
 			(project "reference"
-				(path "/3d021cdc-a0a9-4e2f-989a-635998c949f9"
+				(path "/cb398fa1-dd69-4183-83c3-2207254c2841"
 					(reference "SW2")
 					(unit 1)
 				)
@@ -1667,7 +1667,7 @@
 		(pin "6" (uuid "22eec2b4-4290-570b-aa33-fa721a6c0145"))
 		(instances
 			(project "reference"
-				(path "/3d021cdc-a0a9-4e2f-989a-635998c949f9"
+				(path "/cb398fa1-dd69-4183-83c3-2207254c2841"
 					(reference "J1")
 					(unit 1)
 				)
@@ -1707,7 +1707,7 @@
 		(pin "2" (uuid "af06898d-5e1c-587f-8129-2fd310549371"))
 		(instances
 			(project "reference"
-				(path "/3d021cdc-a0a9-4e2f-989a-635998c949f9"
+				(path "/cb398fa1-dd69-4183-83c3-2207254c2841"
 					(reference "R3")
 					(unit 1)
 				)
@@ -1733,7 +1733,7 @@
 		)
 		(instances
 			(project "reference"
-				(path "/3d021cdc-a0a9-4e2f-989a-635998c949f9"
+				(path "/cb398fa1-dd69-4183-83c3-2207254c2841"
 					(reference "#PWR29444")
 					(unit 1)
 				)
@@ -1759,7 +1759,7 @@
 		)
 		(instances
 			(project "reference"
-				(path "/3d021cdc-a0a9-4e2f-989a-635998c949f9"
+				(path "/cb398fa1-dd69-4183-83c3-2207254c2841"
 					(reference "#PWR44009")
 					(unit 1)
 				)
@@ -1785,7 +1785,7 @@
 		)
 		(instances
 			(project "reference"
-				(path "/3d021cdc-a0a9-4e2f-989a-635998c949f9"
+				(path "/cb398fa1-dd69-4183-83c3-2207254c2841"
 					(reference "#PWR54783")
 					(unit 1)
 				)
@@ -1811,7 +1811,7 @@
 		)
 		(instances
 			(project "reference"
-				(path "/3d021cdc-a0a9-4e2f-989a-635998c949f9"
+				(path "/cb398fa1-dd69-4183-83c3-2207254c2841"
 					(reference "#PWR36584")
 					(unit 1)
 				)
@@ -1837,7 +1837,7 @@
 		)
 		(instances
 			(project "reference"
-				(path "/3d021cdc-a0a9-4e2f-989a-635998c949f9"
+				(path "/cb398fa1-dd69-4183-83c3-2207254c2841"
 					(reference "#PWR84291")
 					(unit 1)
 				)
@@ -1863,7 +1863,7 @@
 		)
 		(instances
 			(project "reference"
-				(path "/3d021cdc-a0a9-4e2f-989a-635998c949f9"
+				(path "/cb398fa1-dd69-4183-83c3-2207254c2841"
 					(reference "#PWR43855")
 					(unit 1)
 				)
@@ -1889,7 +1889,7 @@
 		)
 		(instances
 			(project "reference"
-				(path "/3d021cdc-a0a9-4e2f-989a-635998c949f9"
+				(path "/cb398fa1-dd69-4183-83c3-2207254c2841"
 					(reference "#PWR25777")
 					(unit 1)
 				)
@@ -1915,7 +1915,7 @@
 		)
 		(instances
 			(project "reference"
-				(path "/3d021cdc-a0a9-4e2f-989a-635998c949f9"
+				(path "/cb398fa1-dd69-4183-83c3-2207254c2841"
 					(reference "#PWR10265")
 					(unit 1)
 				)
@@ -1941,7 +1941,7 @@
 		)
 		(instances
 			(project "reference"
-				(path "/3d021cdc-a0a9-4e2f-989a-635998c949f9"
+				(path "/cb398fa1-dd69-4183-83c3-2207254c2841"
 					(reference "#PWR12846")
 					(unit 1)
 				)
@@ -1967,7 +1967,7 @@
 		)
 		(instances
 			(project "reference"
-				(path "/3d021cdc-a0a9-4e2f-989a-635998c949f9"
+				(path "/cb398fa1-dd69-4183-83c3-2207254c2841"
 					(reference "#PWR99237")
 					(unit 1)
 				)
@@ -1993,7 +1993,7 @@
 		)
 		(instances
 			(project "reference"
-				(path "/3d021cdc-a0a9-4e2f-989a-635998c949f9"
+				(path "/cb398fa1-dd69-4183-83c3-2207254c2841"
 					(reference "#PWR65871")
 					(unit 1)
 				)
@@ -2019,7 +2019,7 @@
 		)
 		(instances
 			(project "reference"
-				(path "/3d021cdc-a0a9-4e2f-989a-635998c949f9"
+				(path "/cb398fa1-dd69-4183-83c3-2207254c2841"
 					(reference "#PWR02795")
 					(unit 1)
 				)
@@ -2045,7 +2045,7 @@
 		)
 		(instances
 			(project "reference"
-				(path "/3d021cdc-a0a9-4e2f-989a-635998c949f9"
+				(path "/cb398fa1-dd69-4183-83c3-2207254c2841"
 					(reference "#PWR15358")
 					(unit 1)
 				)
@@ -2071,7 +2071,7 @@
 		)
 		(instances
 			(project "reference"
-				(path "/3d021cdc-a0a9-4e2f-989a-635998c949f9"
+				(path "/cb398fa1-dd69-4183-83c3-2207254c2841"
 					(reference "#PWR70213")
 					(unit 1)
 				)
@@ -2097,7 +2097,7 @@
 		)
 		(instances
 			(project "reference"
-				(path "/3d021cdc-a0a9-4e2f-989a-635998c949f9"
+				(path "/cb398fa1-dd69-4183-83c3-2207254c2841"
 					(reference "#PWR31123")
 					(unit 1)
 				)
@@ -2123,7 +2123,7 @@
 		)
 		(instances
 			(project "reference"
-				(path "/3d021cdc-a0a9-4e2f-989a-635998c949f9"
+				(path "/cb398fa1-dd69-4183-83c3-2207254c2841"
 					(reference "#PWR72404")
 					(unit 1)
 				)
@@ -2149,7 +2149,7 @@
 		)
 		(instances
 			(project "reference"
-				(path "/3d021cdc-a0a9-4e2f-989a-635998c949f9"
+				(path "/cb398fa1-dd69-4183-83c3-2207254c2841"
 					(reference "#PWR71906")
 					(unit 1)
 				)
@@ -2175,7 +2175,7 @@
 		)
 		(instances
 			(project "reference"
-				(path "/3d021cdc-a0a9-4e2f-989a-635998c949f9"
+				(path "/cb398fa1-dd69-4183-83c3-2207254c2841"
 					(reference "#PWR16890")
 					(unit 1)
 				)
@@ -2201,7 +2201,7 @@
 		)
 		(instances
 			(project "reference"
-				(path "/3d021cdc-a0a9-4e2f-989a-635998c949f9"
+				(path "/cb398fa1-dd69-4183-83c3-2207254c2841"
 					(reference "#PWR03994")
 					(unit 1)
 				)
@@ -2227,7 +2227,7 @@
 		)
 		(instances
 			(project "reference"
-				(path "/3d021cdc-a0a9-4e2f-989a-635998c949f9"
+				(path "/cb398fa1-dd69-4183-83c3-2207254c2841"
 					(reference "#PWR95477")
 					(unit 1)
 				)
@@ -2917,7 +2917,7 @@
 	)
 
 	(sheet_instances
-		(path "/638938f1-e528-4d82-b717-ee71da9df3bb"
+		(path "/548e48a6-2274-442b-a80e-f7100224da84"
 			(page "BLOCK")
 		)
 	)

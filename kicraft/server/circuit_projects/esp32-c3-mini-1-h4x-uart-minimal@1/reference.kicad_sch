@@ -2,7 +2,7 @@
 	(version 20250114)
 	(generator "eeschema")
 	(generator_version "9.0")
-	(uuid "6dfcc660-49c7-4ebe-b139-84aaf99f5acc")
+	(uuid "0e68b729-9878-4dc8-8c0b-0efe808632d0")
 	(paper "A4")
 
 	(title_block
@@ -23,7 +23,7 @@
 		(fields_autoplaced yes)
 		(stroke (width 0.2) (type solid))
 		(fill (color 0 0 0 0.0000))
-		(uuid "638938f1-e528-4d82-b717-ee71da9df3bb")
+		(uuid "548e48a6-2274-442b-a80e-f7100224da84")
 		(property "Sheetname" "BLOCK"
 			(at 118.11 81.55 0)
 			(effects (font (size 1.27 1.27)) (justify left bottom))

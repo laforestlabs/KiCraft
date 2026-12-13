@@ -2,7 +2,7 @@
 	(version 20250114)
 	(generator "eeschema")
 	(generator_version "9.0")
-	(uuid "5c1dea42-0f1f-48e8-907f-ec52e70e81e7")
+	(uuid "8198436a-a76f-4c08-b9f3-5e328023aa85")
 	(paper "A4")
 
 	(title_block
@@ -23,7 +23,7 @@
 		(fields_autoplaced yes)
 		(stroke (width 0.2) (type solid))
 		(fill (color 0 0 0 0.0000))
-		(uuid "77aca107-849c-42a1-9b70-03c4075edcfc")
+		(uuid "2cebfdbb-eb39-41f4-92d1-98850f913b05")
 		(property "Sheetname" "BLOCK"
 			(at 78.74 81.55 0)
 			(effects (font (size 1.27 1.27)) (justify left bottom))
@@ -35,12 +35,12 @@
 		(pin "USB_DM" bidirectional
 			(at 116.84 92.71 0)
 			(effects (font (size 1.27 1.27)) (justify right))
-			(uuid "dbe843a2-5741-40ad-a378-b9a9eaa5c51b")
+			(uuid "27c761c7-2614-40a3-89b9-5d6b429dcdba")
 		)
 		(pin "USB_DP" bidirectional
 			(at 116.84 102.87 0)
 			(effects (font (size 1.27 1.27)) (justify right))
-			(uuid "d9afc117-fc72-4e92-ba7b-5e5aed9edf23")
+			(uuid "993fe116-75bd-4912-9fbc-a06a032ce092")
 		)
 		(instances
 			(project "reference"
@@ -58,7 +58,7 @@
 		(fields_autoplaced yes)
 		(stroke (width 0.2) (type solid))
 		(fill (color 0 0 0 0.0000))
-		(uuid "88bbe1ab-fd19-40a3-a2fe-8bc3ff370bf3")
+		(uuid "cfacb5e7-8dc4-47d2-b46e-04e56a20a4df")
 		(property "Sheetname" "BOUNDARY"
 			(at 148.59 81.55 0)
 			(effects (font (size 1.27 1.27)) (justify left bottom))
@@ -70,12 +70,12 @@
 		(pin "USB_DM" passive
 			(at 186.69 92.71 0)
 			(effects (font (size 1.27 1.27)) (justify right))
-			(uuid "5055f247-305e-42c1-8b54-34490d30d901")
+			(uuid "676e7ed0-282a-4799-92b9-ae6a07e6fefd")
 		)
 		(pin "USB_DP" passive
 			(at 186.69 102.87 0)
 			(effects (font (size 1.27 1.27)) (justify right))
-			(uuid "93e26fea-43ae-43c4-ba04-8428f1e3eee5")
+			(uuid "70c9e5dc-e8b3-4afb-ae18-b8bf868dbd4c")
 		)
 		(instances
 			(project "reference"
