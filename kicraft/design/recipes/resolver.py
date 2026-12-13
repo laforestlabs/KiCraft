@@ -119,8 +119,10 @@ def _output_current_demands(obligations: Iterable):
     for row in obligations:
         if row.kind != "quantitative" or row.relation == "maximum":
             continue
-        quantity = re.sub(r"[_-]+", " ", row.quantity.casefold())
-        if not re.search(r"\b(?:output|load)\s+current\b|\bsupply\s+current\s+capacity\b", quantity):
+        quantity = re.sub(r"[_-]+", " ", row.quantity.casefold()).strip()
+        if quantity != "rated current" and not re.search(
+            r"\b(?:output|load)\s+current\b|\bsupply\s+current\s+capacity\b", quantity,
+        ):
             continue
         if re.search(r"\b(?:inputs?|sources?|inductors?|switch(?:es)?|channels?|per|each)\b", quantity):
             continue

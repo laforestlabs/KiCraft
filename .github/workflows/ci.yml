@@ -88,6 +88,7 @@ jobs:
         run: |
           python .github/pytest_required.py \
             tests/test_surprise_improve_cohort.py \
+            tests/test_surprise_improve_reuse_evidence.py \
             tests/test_surprise_improve_start.py
 
   native:
@@ -119,6 +120,7 @@ jobs:
           python .github/pytest_required.py \
             tests/test_cli_help.py::TestCLIHelpMayNeedPcbnew::test_solve_subcircuits_help \
             tests/test_schematic_layout_erc.py::test_clustered_sheet_is_erc_clean \
+            tests/test_schematic_layout_erc.py::test_multi_unit_power_pins_and_drivers_are_erc_clean \
             tests/test_3dmodels_staging.py::test_board_embeds_stanza_and_staged_file_matches \
             tests/test_fab_export_3d.py::test_two_ounce_export_rejects_actual_narrow_native_track
       - name: Offline load regressions (including the native replay)
@@ -146,6 +148,8 @@ jobs:
             tests/test_stage_work_units.py::test_bom_only_lowerer_pins_remain_model_owned_for_wiring \
             tests/test_stage_work_units.py::test_lowerer_bom_ownership_drives_wiring_normalization_and_locks \
             tests/test_stage_work_units.py::test_probe_architecture_construction_handles_repeated_lowerer_instances_in_isolation \
+            tests/test_stage_driver_retry.py::test_current_sense_reuses_reviewed_blocks_across_independent_stage_drives \
+            tests/test_stage_driver_retry.py::test_current_sense_does_not_reuse_for_unreviewed_original_brief \
             tests/test_stage_driver_retry.py::test_work_units_make_one_initial_call_each_before_one_full_commit \
             tests/test_kicraft_stage_cli.py::test_stage_prep_wiring_fails_loudly_on_unresolved_symbol \
             tests/test_bom_symbol_validation.py
@@ -153,6 +157,12 @@ jobs:
         run: |
           python .github/pytest_required.py \
             tests/test_bom_mpn_sourcing_gate.py \
+            tests/test_enable_jumper_architecture.py \
+            tests/test_architecture_intent.py::test_converter_checks_only_its_owned_output_current_rating \
+            tests/test_engineering_review_release.py::test_review_promotion_blocks_fabrication_even_with_green_verification \
+            tests/test_power_reference_recipes.py \
+            tests/test_indicator_enable.py \
+            tests/test_tpsm63606_power.py \
             tests/test_jlcparts_catalog.py \
             tests/test_stage_work_units.py::test_bom_unit_routes_sourcing_failure_and_pins_to_owning_group
       - name: CH340C interface intent, graph and silk
@@ -227,6 +237,12 @@ jobs:
               with (bundle / "engineering_evidence.json").open("ab") as sidecar:
                   sidecar.write(b"\n")
               assert not verify_content_hash(bundle, part.manifest)
+
+          for name in ("jnj-30101870-a3", "tpsm63606rdlr"):
+              reference = find_part(name, None)
+              assert reference is not None and reference.tier is Tier.VENDORED
+              assert (reference.dir / "engineering_evidence.json").is_file()
+              assert verify_content_hash(reference.dir, reference.manifest)
           PY
       - name: Check installed offline evaluation and replay resources
         run: |

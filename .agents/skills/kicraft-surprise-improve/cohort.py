@@ -22,10 +22,12 @@ from kicraft.server.examples import BRIEF_TEMPLATES, generate_brief
 DEFAULT_REPLAY_LIMIT = 10
 
 CHECKS = (*DESIGN_STAGES, "build_ok", "package_delivered", "fulfillment_verified")
+_REUSE_CHECKS = frozenset({"reuse:reviewed_circuit", "reuse:qualified_leaf"})
 SETTLED_STATUSES = frozenset({"ok", "failed", "interrupted", "review_required", "awaiting_input"})
 _FRONTIER = {stage: i for i, stage in enumerate((*DESIGN_STAGES, "build", "delivery", "fulfillment"))}
 _CHANGED_BLOCKER = "first blocker changed without evidence of forward progress"
 _IDENTITIES = ("project_id", "board_code", "run_id")
+_ATTEMPT_FIELDS = (*_IDENTITIES, "user_id", "attempt_generation")
 _SEEDS_PER_GROUP = 10_000  # Fail closed if a changed generator cannot supply variety.
 
 
@@ -317,7 +319,8 @@ def _pair(before, after, result):
     result["changed_checks"] = changed
     lost = [key for key, values in changed.items() if values == [True, False]]
     unwitnessed = [key for key, values in changed.items() if values == [True, None]]
-    gained = any(values[1] is True for values in changed.values())
+    # Reuse can improve without moving the delivery or failure frontier.
+    gained = any(values[1] is True for key, values in changed.items() if key not in _REUSE_CHECKS)
     if lost:
         result["reasons"].append("previously passed checks failed: " + ", ".join(lost))
         return "regressed"
@@ -339,7 +342,7 @@ def _pair(before, after, result):
     if before["status"] != after["status"]:
         result["reasons"].append("settled outcome changed without a witnessed check gain or loss")
         return "inconclusive"
-    return "unchanged"
+    return "improved" if any(values[1] is True for values in changed.values()) else "unchanged"
 
 
 def assess_pass(cohort, rows, *, release, previous=None) -> dict:
@@ -386,17 +389,35 @@ def assess_pass(cohort, rows, *, release, previous=None) -> dict:
     return report
 
 
+def _join_reuse_reviews(current):
+    reviews = current["reuse_reviews"]
+    for slot, row in sorted(current["settled"].items()):
+        review = reviews.get(slot)
+        checks = row.get("checks")
+        if review is None:
+            current["reuse_review_missing"].append(slot)
+            if isinstance(checks, dict) and _REUSE_CHECKS & checks.keys():
+                current["settled"][slot] = dict(
+                    row, checks={name: value for name, value in checks.items() if name not in _REUSE_CHECKS}
+                )
+        elif isinstance(checks, dict):
+            current["settled"][slot] = dict(row, checks=checks | review["checks"], reuse_review=review)
+
+
 def replay_journal(campaign, records) -> list[dict]:
     """Index append-only pass records. Caller still reconciles them with production evidence."""
     if campaign["protocol"] != "cohort-v1":
         raise ValueError("not a cohort-v1 campaign")
+    reuse_required = "reuse_review" in campaign
+    if reuse_required and campaign["reuse_review"] != "paired-v1":
+        raise ValueError("unrecognized paired reuse protocol")
     slots = {row["slot"]: row for row in campaign["slots"]}
     passes = []
     used = {field: set() for field in _IDENTITIES}
     for record in records:
         kind = record["kind"]
         if kind not in {"pass_started", "click_intent", "admitted", "not_admitted",
-                        "settled", "normalize_blocker", "pass_stopped"}:
+                        "settled", "normalize_blocker", "reuse_reviewed", "pass_stopped"}:
             continue
         number, release = record["pass"], record["release"]
         if type(number) is not int or not 0 <= number <= campaign["replay_limit"] or not _text(release):
@@ -407,12 +428,16 @@ def replay_journal(campaign, records) -> list[dict]:
                 raise ValueError("unexpected pass header")
             if passes:
                 prior = passes[-1]
+                if reuse_required and number > 1:
+                    _join_reuse_reviews(prior)
+                if prior["reuse_review_missing"]:
+                    raise ValueError("preceding replay lacks paired reuse review")
                 if (prior["stopped"] or prior["pending"] or any(p["release"] == release for p in passes)
                     or assess_pass(campaign["slots"], prior["settled"].values(),
                                    release=prior["release"])["state"] != "ready"):
                     raise ValueError("preceding pass is incomplete or release did not change")
             passes.append(dict(release=release, intents={}, admitted={}, settled={}, pending=set(),
-                               stopped=False))
+                               stopped=False, reuse_reviews={}, reuse_review_missing=[]))
             continue
         if not passes or number != len(passes) - 1 or release != passes[-1]["release"]:
             raise ValueError("record outside its pass/release")
@@ -435,6 +460,22 @@ def replay_journal(campaign, records) -> list[dict]:
             current["settled"][slot] = dict(
                 settled, blocker={key: blocker[key] for key in _BLOCKER_FIELDS},
             )
+            continue
+        if kind == "reuse_reviewed":
+            admitted = current["admitted"].get(slot)
+            earlier, checks = record.get("earlier_passes"), record.get("checks")
+            if (not reuse_required or not number or slot not in current["settled"]
+                    or slot in current["reuse_reviews"]
+                    or any(type(record.get(key)) is not type(admitted[key]) or record[key] != admitted[key]
+                           for key in _ATTEMPT_FIELDS)
+                    or not _text(record.get("evidence")) or not _text(record.get("utc"))
+                    or not isinstance(earlier, dict) or earlier.keys() != _REUSE_CHECKS
+                    or any(type(n) is not int or not 0 <= n < number
+                           or slot not in passes[n]["settled"] for n in earlier.values())
+                    or not isinstance(checks, dict) or checks.keys() != _REUSE_CHECKS
+                    or any(value is not None and type(value) is not bool for value in checks.values())):
+                raise ValueError("reuse review needs one bound settlement, earlier paired scopes and exact checks")
+            current["reuse_reviews"][slot] = record
             continue
         if kind == "click_intent":
             if current["stopped"] or current["pending"] or slot != len(current["intents"]) + 1:
@@ -470,10 +511,11 @@ def replay_journal(campaign, records) -> list[dict]:
         else:
             admitted = current["admitted"].get(slot)
             if (not admitted or slot in current["settled"]
-                or any(record[k] != admitted[k] for k in
-                       (*_IDENTITIES, "user_id", "attempt_generation", "settings_match"))):
+                or any(record[k] != admitted[k] for k in (*_ATTEMPT_FIELDS, "settings_match"))):
                 raise ValueError("settled row is duplicate or does not match its admission")
             current["settled"][slot] = record
+    if reuse_required and len(passes) > 1:
+        _join_reuse_reviews(passes[-1])
     return passes
 
 
@@ -634,7 +676,11 @@ def next_loop_action(campaign, records, *, live_release) -> dict:
     if current["pending"]:
         return step("reconcile_click", slots=sorted(current["pending"]), observe=sorted(active))
     if current["stopped"]:
-        return step("await_settlement", slots=sorted(active)) if active else step("checkpoint_stopped")
+        if active:
+            return step("await_settlement", slots=sorted(active))
+        if current["reuse_review_missing"]:
+            return step("reconcile_evidence", missing_reuse_review=current["reuse_review_missing"])
+        return step("checkpoint_stopped")
 
     references = (passes[0], passes[-2]) if number > 1 else passes[:number]
     slot = len(current["intents"]) + 1
@@ -648,6 +694,9 @@ def next_loop_action(campaign, records, *, live_release) -> dict:
             if active:
                 return step("await_settlement", slots=sorted(active), regression=lost)
             return step("handle_regression", slots=lost)
+        if current["reuse_review_missing"]:
+            return step("reconcile_evidence", missing_reuse_review=current["reuse_review_missing"],
+                        observe=sorted(active))
         if checkpoint is not None:
             return step("await_settlement", slots=sorted(active)) if active else step(**checkpoint)
         if live_release != release:
@@ -682,6 +731,8 @@ def next_loop_action(campaign, records, *, live_release) -> dict:
                 or not _text(restored) or restored == release or not _text(recovery.get("evidence"))):
             return step("handle_regression", slots=lost)
         base = restored
+    if current["reuse_review_missing"]:
+        return step("reconcile_evidence", missing_reuse_review=current["reuse_review_missing"])
     ambiguous = set()
     for prior, pair in comparisons:
         for r in pair["rows"]:
