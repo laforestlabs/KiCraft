@@ -438,8 +438,8 @@ def _delivered_board_path(rundir: Path, state: Mapping[str, Any], generated: Pat
         return None
     artifacts = state.get("artifacts") if isinstance(state.get("artifacts"), Mapping) else {}
     declared = artifacts.get("routed_pcb")
-    project_dir = artifacts.get("project_dir")
-    if project_dir is not None:
+    if "project_dir" in artifacts:
+        project_dir = artifacts["project_dir"]
         if not isinstance(project_dir, str) or not project_dir:
             return None
         directory = Path(project_dir)

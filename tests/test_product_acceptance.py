@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import shutil
+from pathlib import Path
 import zipfile
 
 import pytest
@@ -416,6 +417,48 @@ def test_generated_attempt_selection_uses_current_state_and_inventory(tmp_path):
     assert artifact_evidence._delivered_board_path(tmp_path, state, tmp_path / "generated") is None
     assert _find_parent_board(tmp_path) is None
     assert count_generated(tmp_path)["synthesized"] is False
+
+
+@pytest.mark.parametrize("pointer", ["null", "absent", "current"])
+def test_project_dir_presence_controls_artifact_evidence(tmp_path, pointer):
+    from kicraft.eval.artifacts import count_generated
+    from kicraft.eval.self_eval import _find_parent_board
+
+    corpus = Path(__file__).resolve().parents[1] / "tuning_corpus"
+    generated = tmp_path / "generated"
+
+    def copy_project(case, stem, parent):
+        project = parent / stem
+        project.mkdir(parents=True)
+        for ext in (".kicad_pcb", ".kicad_sch", ".kicad_pro"):
+            name = stem + ext
+            shutil.copyfile(corpus / case / name, project / name)
+        return project / (stem + ".kicad_pcb")
+
+    legacy = copy_project("rc-lowpass-bnc", "PASSIVE_RC_LPF_BREAKOUT", generated)
+    artifacts = {}
+    if pointer == "null":
+        expected = None
+        artifacts["project_dir"] = None
+    elif pointer == "absent":
+        expected = legacy
+    else:
+        expected = copy_project("can-node", "CAN_BUS_NODE", generated / "attempt-2")
+        artifacts.update(project_dir=str(expected.parent), routed_pcb=str(expected))
+    state = tmp_path / ".kicraft" / "state.json"
+    state.parent.mkdir()
+    state.write_text(json.dumps({"artifacts": artifacts}), encoding="utf-8")
+
+    facts, evidence = artifact_evidence.extract_artifact_facts(tmp_path)
+    assert _find_parent_board(tmp_path) == expected
+    relative = expected.relative_to(tmp_path).as_posix() if expected else None
+    assert facts.get("delivered_board_path") == relative
+    assert facts["board_loaded"] is (expected is not None)
+    boards = {row["path"] for row in evidence if row["path"].endswith(".kicad_pcb")}
+    assert boards == ({relative} if expected else set())
+    size = int(expected is not None)
+    assert count_generated(tmp_path) == {"pcb": size, "sch": size, "pro": size,
+                                         "synthesized": bool(size)}
 
 
 def _unchanged_run_copy(tmp_path):
