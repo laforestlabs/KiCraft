@@ -7660,6 +7660,7 @@ def _promote_verify_fab(
     )
     config_path = project_dir / f"{stem}_autoplacer.json"
     config_error = None
+    recipe_release_holds = {}
     try:
         config = json.loads(config_path.read_text()) if config_path.is_file() else {}
         _canonical_usb_for_config(state, config)
@@ -7668,6 +7669,15 @@ def _promote_verify_fab(
             project_dir, stem, config,
             engineering_review=config.get("usb_geometry_mode") == "engineering_review",
         )
+        if state is not None and state.architecture is not None:
+            from kicraft.design.recipes import get_recipe
+
+            recipe_release_holds = {
+                recipe: assertion.message
+                for recipe in sorted({row.recipe for row in state.architecture.recipe_selections})
+                for assertion in get_recipe(recipe).electrical_assertions
+                if assertion.code == "pcb_release_hold"
+            }
     except Exception as exc:
         config = {}
         config_error = f"physical contract authority verification failed: {exc}"
@@ -7696,6 +7706,14 @@ def _promote_verify_fab(
     if config_error:
         gate.update(fab_acceptable=False, physical_ok=False)
         gate.setdefault("reasons", []).append(config_error)
+    if recipe_release_holds:
+        gate["recipe_release_holds"] = recipe_release_holds
+        gate["fab_acceptable"] = False
+        gate.setdefault("reasons", []).extend(
+            f"{recipe}: {reason}" for recipe, reason in recipe_release_holds.items()
+        )
+        if do_fab:
+            gate["physical_ok"] = False
     try:
         qualified_delivery = _verify_qualified_delivery(pcb, routed, project_dir)
         if qualified_delivery is not None:

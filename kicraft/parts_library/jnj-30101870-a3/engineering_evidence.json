@@ -1,0 +1,22 @@
+{
+  "manufacturer": "Shenzhen JNJ Optoelectronics Co., Limited",
+  "item": "30101870",
+  "mpn": "JNJ-LTJW0115W120/63MIL/6500-7000K",
+  "revision": "A3",
+  "document_date": "2025-12-08",
+  "retrieved_date": "2026-12-13",
+  "source": "https://datasheet.lcsc.com/datasheet/pdf/c1d2b2f90b1e65ef0143496a1f7d230a.pdf?productCode=C19185884",
+  "source_sha256": "748be7957138141e9d095b16de1ccc32662a9417444b4c5c7945e39202915bef",
+  "order_source": "https://www.lcsc.com/product-detail/C19185884.html",
+  "drawing_page": 3,
+  "footprint_view": "Component-side PCB view; the top-view anode dot is at the upper right. The red outline is the dimensioned solder land, not the dashed copper spreader.",
+  "package_body_mm": [3.5, 3.5],
+  "pads": {
+    "1": {"role": "cathode", "x_mm": -1.4, "stem_width_mm": 0.55, "length_mm": 3.35, "outward_tab_mm": [0.5, 0.5]},
+    "2": {"role": "anode", "x_mm": 1.4, "stem_width_mm": 0.55, "length_mm": 3.35, "outward_tab_mm": [0.5, 0.5]},
+    "3": {"role": "non-polar thermal contact", "x_mm": 0.0, "width_mm": 1.35, "length_mm": 3.35}
+  },
+  "stem_to_thermal_land_gap_mm": 0.45,
+  "board_requirements": "Keep pad 3 electrically separate from pads 1 and 2. Provide a separate thermal spreader; the dimensionless dashed board-copper extents are not imported as footprint copper. The Heat treatment section recommends a metal matrix PCB with more than 80 cm² heat-spreading area for 3 W products and thermal conductivity above 2 W/m·K. No FR-4 equivalence, projected copper, heat transfer or junction temperature is established here.",
+  "electrical_scope": "The 4.0 V maximum at 1 A is tabulated at 25 °C. A3 gives no guaranteed full-temperature forward-voltage interval. 115 °C is an absolute maximum junction temperature, not a design target."
+}

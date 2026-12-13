@@ -53,6 +53,9 @@ from .data_logging_storage import DATA_LOGGING_STORAGE_RECIPES
 from .audio import PAM8302A_PWM_SPEAKER
 from .dual_source_battery_power import WAVE_G_DUAL_SOURCE_POWER_RECIPES, expand_dual_source_battery_power
 from .power_entry import TPS26631_PD_INRUSH_POWER_PATH
+from .al8860_power_indicator import AL8860_POWER_INDICATOR
+from .indicator_enable import CONTROLLER_BRANCH_ENABLE
+from .tpsm63606_power import TPSM63606_POWER
 
 
 
@@ -104,6 +107,10 @@ for definition in DATA_LOGGING_STORAGE_RECIPES:
 register_recipe(PAM8302A_PWM_SPEAKER)
 for definition in WAVE_G_DUAL_SOURCE_POWER_RECIPES:
     register_recipe(definition, expand_dual_source_battery_power)
+
+# Exact-ID references may be compiled for review, but never selected for a live design.
+for definition in (AL8860_POWER_INDICATOR, CONTROLLER_BRANCH_ENABLE, TPSM63606_POWER):
+    register_recipe(definition, selectable=False)
 
 
 

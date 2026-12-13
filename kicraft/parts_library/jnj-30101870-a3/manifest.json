@@ -1,0 +1,23 @@
+{
+  "content_hash": "sha256:164556dbf661123fca26a0884626c5be153b6b1af5236ddf2e32f8e6cfa6e7ca",
+  "datasheet_url": "https://datasheet.lcsc.com/datasheet/pdf/c1d2b2f90b1e65ef0143496a1f7d230a.pdf?productCode=C19185884",
+  "description": "Exact JNJ item 30101870 A3 3535 power LED. Drawing-derived solder lands only; isolated pad 3 is the non-polar thermal contact.",
+  "footprint_name": "LED-3535-JNJ-30101870-A3",
+  "kicad_version_min": "9.0.0",
+  "maturity": "prototype",
+  "mpn": "JNJ-LTJW0115W120/63MIL/6500-7000K",
+  "name": "jnj-30101870-a3",
+  "provenance": {
+    "added_at": "2026-12-13T04:24:42Z",
+    "kicad_version": "9.0.0",
+    "source": "Manufacturer JNJ item 30101870 Rev A3 p.3 package and recommended pad layout",
+    "source_project_stem": null
+  },
+  "schema_version": "1",
+  "sourcing": {"lcsc": "C19185884"},
+  "symbol_name": "JNJ-30101870-A3",
+  "tags": ["led", "power-led", "3535", "isolated-thermal-pad"],
+  "three_d_model": "unavailable",
+  "version": "1.0.0",
+  "watch_out_for": "Pad 3 must stay isolated from LED anode and cathode. Board heat-spreader geometry and material, junction temperature and solder-process qualification are not established by this footprint."
+}

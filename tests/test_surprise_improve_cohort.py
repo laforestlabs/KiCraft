@@ -430,6 +430,25 @@ def _review_record(kind, *, number=0, **fields):
     return {"pass": number, "release": f"r{number}", "kind": kind, **fields}
 
 
+def _reuse_review(row, *, circuit=None, leaf=None):
+    return _review_record(
+        "reuse_reviewed", number=row["pass"], utc="2026-09-17T05:00:00+00:00",
+        **{key: row[key] for key in ("slot", "brief_sha256", "user_id", "project_id",
+                                    "attempt_generation", "board_code", "run_id")},
+        checks={"reuse:reviewed_circuit": circuit, "reuse:qualified_leaf": leaf},
+        earlier_passes={"reuse:reviewed_circuit": 0, "reuse:qualified_leaf": 0},
+        evidence="private-reuse-qualification.json",
+    )
+
+
+@pytest.fixture
+def paired_replay(manifest):
+    campaign, history = _loop_journal(manifest, passes=2)
+    campaign["reuse_review"] = "paired-v1"
+    replay = [row for row in history if row["pass"] == 1 and row["kind"] == "settled"]
+    return campaign, history, replay
+
+
 def _findings(*groups, number=0):
     return _review_record("findings_recorded", number=number, slots=[1, 2, 3, 4, 5],
                           evidence="pass-report.json", findings=[
@@ -627,6 +646,105 @@ def test_loop_stops_at_frozen_limit_even_with_open_work(manifest):
     c, history = _loop_journal(manifest, limit=1, passes=2)
     history.append(_findings(("catalog", {"3": []}), number=1))
     assert cohort.next_loop_action(c, history, live_release="r1")["action"] == "close_authorization"
+
+
+def test_paired_replay_blocks_progress_without_a_bound_review(paired_replay):
+    campaign, history, replay = paired_replay
+    late = _reuse_review(replay[2])
+    replay[2]["checks"].update(late["checks"])  # Bare nulls are not an explicit review.
+    history.extend(_reuse_review(row) for row in replay if row is not replay[2])
+    step = cohort.next_loop_action(campaign, history, live_release="r1")
+    assert (step["action"], step["missing_reuse_review"]) == ("reconcile_evidence", [3])
+    next_pass = _review_record("pass_started", number=2, slots=[1, 2, 3, 4, 5])
+    with pytest.raises(ValueError, match="preceding replay lacks paired reuse review"):
+        cohort.replay_journal(campaign, [*history, next_pass])
+    history.append(late)
+    history.append(_findings(number=1))
+    assert cohort.next_loop_action(campaign, history, live_release="r1")["action"] == "close_no_supported_fix"
+
+
+def test_stopped_replay_still_reviews_its_settled_attempts(paired_replay):
+    campaign, history, replay = paired_replay
+    history = history[:history.index(replay[0]) + 1]
+    history.append(_review_record("pass_stopped", number=1))
+    step = cohort.next_loop_action(campaign, history, live_release="r1")
+    assert (step["action"], step["missing_reuse_review"]) == ("reconcile_evidence", [1])
+    history.append(_reuse_review(replay[0]))
+    assert cohort.next_loop_action(campaign, history, live_release="r1")["action"] == "checkpoint_stopped"
+
+
+@pytest.mark.parametrize("change", [
+    {"attempt_generation": False},
+    {"run_id": "p8-different-attempt"},
+    {"earlier_passes": {"reuse:reviewed_circuit": 0, "reuse:qualified_leaf": 1}},
+    {"checks": {"reuse:reviewed_circuit": None}},
+    {"evidence": ""},
+])
+def test_paired_replay_cannot_use_unbound_or_incomplete_review(paired_replay, change):
+    campaign, history, replay = paired_replay
+    with pytest.raises(ValueError, match="reuse review needs one bound settlement"):
+        cohort.replay_journal(campaign, [*history, _reuse_review(replay[2]) | change])
+
+
+def test_independent_reuse_misses_open_ranked_findings_without_another_pass(paired_replay):
+    campaign, history, replay = paired_replay
+    history.extend(_reuse_review(row, circuit=False if row["slot"] == 1 else None,
+                                 leaf=False if row["slot"] == 2 else None) for row in replay)
+
+    def next_step():
+        return cohort.next_loop_action(campaign, history, live_release="r1")
+
+    step = next_step()
+    assert step["action"] == "investigate_and_propose"
+    assert step["uncovered_witnesses"] == {
+        "1": ["check:reuse:reviewed_circuit"],
+        "2": ["check:reuse:qualified_leaf"],
+    }
+    history.extend([
+        _findings(("construction", {"1": ["check:reuse:reviewed_circuit"]}),
+                  ("installation", {"2": ["check:reuse:qualified_leaf"]}), number=1),
+        _proposal("construction", "try-construction", number=1),
+        _review_record("candidate_rejected", number=1, proposal_utc="try-construction",
+                       reason="changed contract still incorrectly accepted", evidence="control.json"),
+    ])
+    step = next_step()
+    assert (step["action"], step["findings"]) == (
+        "investigate_and_propose", ["installation", "construction"],
+    )
+
+
+def test_unknown_reuse_does_not_replace_package_evidence(paired_replay):
+    campaign, history, replay = paired_replay
+    for row in history:
+        if row["kind"] == "settled" and row["slot"] == 3:
+            row.update(status="failed", blocker=_blocker("build"))
+            row["checks"].update(build_ok=False, package_delivered=False, fulfillment_verified=None)
+    history.extend(_reuse_review(row) for row in replay)
+    step = cohort.next_loop_action(campaign, history, live_release="r1")
+    assert step["uncovered_witnesses"] == {
+        "3": ["blocker", "check:build_ok", "check:package_delivered"],
+    }
+    settled = cohort.replay_journal(campaign, history)[1]["settled"][3]["checks"]
+    assert settled["reuse:reviewed_circuit"] is settled["reuse:qualified_leaf"] is None
+    assert settled["package_delivered"] is False
+
+
+def test_reuse_gain_alone_cannot_explain_a_disappeared_build_blocker(paired_replay):
+    campaign, history, replay = paired_replay
+    for row in history:
+        if row["kind"] == "settled" and row["slot"] == 3:
+            row.update(status="failed", blocker=None if row["pass"] else _blocker("build"))
+            row["checks"].update(build_ok=False, package_delivered=False, fulfillment_verified=None)
+    history.extend(_reuse_review(row, circuit=True if row["slot"] == 3 else None) for row in replay)
+    step = cohort.next_loop_action(campaign, history, live_release="r1")
+    assert (step["action"], step["slot"]) == ("reconcile_evidence", 3)
+
+
+def test_markerless_legacy_replay_can_still_complete_its_findings_review(manifest):
+    campaign, history = _loop_journal(manifest, passes=2)
+    history.append(_findings(number=1))
+    step = cohort.next_loop_action(campaign, history, live_release="r1")
+    assert step["action"] == "close_no_supported_fix"
 
 
 def test_legacy_no_fix_note_does_not_end_the_pass_or_authorize_its_patch(manifest):
