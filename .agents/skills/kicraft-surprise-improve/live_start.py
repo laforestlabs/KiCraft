@@ -353,6 +353,9 @@ def preflight(root, release, mode, number=None, *, settings_path=None) -> dict:
             if current["release"] != release or current["stopped"]:
                 issues.append("wrong serving release or pass stopped")
             unsubmitted = len(slots) - len(current["intents"])
+        if passes and passes[-1]["reuse_review_missing"]:
+            missing = ", ".join(str(slot) for slot in passes[-1]["reuse_review_missing"])
+            issues.append(f"paired circuit reuse review missing for settled slots: {missing}")
 
     running, admitted, active_runs = set(), set(), []
     pending = current["pending"] if current else set()
@@ -524,6 +527,7 @@ def freeze(root, snapshot, release) -> None:
         raise ValueError(f"{root}: launch or selected policy changed during freeze")
     _write_new(root / "campaign.json", _encode(dict(
         protocol="cohort-v1", count=count, replay_limit=launch["replay_limit"], first_seed=first_seed,
+        reuse_review="paired-v1",
         started_utc=launch["started_utc"], operator=operator, user_id=pre["uid"],
         settings=pre["settings"], baseline_release=release, slots=slots, launch_path=launch["launch_path"],
     )))

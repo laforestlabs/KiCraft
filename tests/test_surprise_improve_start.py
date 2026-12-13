@@ -234,6 +234,7 @@ def test_no_profile_new_preflight_freeze_next_pass_and_offline_reader(
     assert _authorization(launch) == {field: campaign[field] for field in _authorization(launch)}
     assert campaign["user_id"] == serving.owner and campaign["baseline_release"] == RELEASE
     assert campaign["settings"] == pre["settings"]
+    assert campaign["reuse_review"] == "paired-v1"
     hashes = [sha256((root / f'brief-{slot["slot"]:02d}' / "brief.txt").read_bytes()).hexdigest()
               for slot in campaign["slots"]]
     assert len(set(hashes)) == 5 and hashes == [s["brief_sha256"] for s in campaign["slots"]]
@@ -334,6 +335,26 @@ def test_preflight_withdrawn_policy_cannot_report_success(live, serving, debug, 
     serving.on_df = lambda: profile.unlink(missing_ok=True)
     _, snapshot = _preflight(live, capsys, root, "new", exit_code=1)
     assert str(profile) in snapshot["blockers"][0]
+
+
+@pytest.mark.parametrize(("mode", "number"), [("next", "2"), ("pass", "1")])
+def test_preflight_pauses_dispatch_while_a_settled_pair_needs_reuse_review(
+    live, serving, capsys, monkeypatch, mode, number,
+):
+    root = live.prepare(count=1)
+    snapshot, _ = _preflight(live, capsys, root, "new")
+    _freeze(live, root, snapshot, capsys)
+    prior = dict(release=RELEASE, stopped=False, pending=set(), settled={}, admitted={}, intents={})
+    replay = {**prior, "reuse_review_missing": [1]}
+    # The journal reader owns the identity joins. This checks that both
+    # production admission modes enforce the same incomplete review result.
+    monkeypatch.setattr(live, "replay_journal", lambda *_: [prior, replay])
+    _, report = _preflight(live, capsys, root, mode, number, exit_code=1)
+    assert "paired circuit reuse review missing for settled slots: 1" in report["blockers"]
+    if mode == "pass":
+        replay["reuse_review_missing"].clear()
+        _, report = _preflight(live, capsys, root, mode, number)
+        assert report["unsubmitted"] == 1
 
 
 def test_frozen_preflight_rechecks_owner_and_effective_policy(live, serving, capsys):

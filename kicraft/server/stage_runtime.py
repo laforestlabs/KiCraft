@@ -4103,10 +4103,10 @@ def _drive_stage(
             )
 
             if stage == "functional_spec":
-                native_candidate = supported_functional_spec(prompt_state["intent"])
+                native_candidate = supported_functional_spec(prompt_state["intent"], brief=brief)
             elif isinstance(prompt_state.get("functional_spec"), dict):
                 native_candidate = supported_architecture_intent(
-                    prompt_state["intent"], prompt_state["functional_spec"]
+                    prompt_state["intent"], prompt_state["functional_spec"], brief=brief,
                 )
             if native_candidate is not None:
                 native_raw = json.dumps(native_candidate)

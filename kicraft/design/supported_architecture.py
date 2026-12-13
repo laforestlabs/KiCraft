@@ -1,4 +1,4 @@
-"""Conservative native construction for reviewed ESP32 control products.
+"""Conservative native construction for reviewed circuit compositions.
 
 The source intent, not a previous architecture or evaluation result, is the authority.
 An unrecognised fact returns control to the normal authored stage.
@@ -11,6 +11,7 @@ from pydantic import ValidationError
 
 from kicraft.design.architecture_intent import ArchitectureIntent
 from kicraft.design.models import FunctionalSpec, IntentSlot, is_board_level_quantitative_obligation
+from kicraft.design.supported_current_sense import current_sense_plan
 
 
 _NUMBERS = {"one": 1, "two": 2, "three": 3, "four": 4}
@@ -248,20 +249,28 @@ def _spec(plan: dict) -> dict:
     return FunctionalSpec.model_validate({"blocks": blocks, "connections": connections, "obligations": plan["obligations"], "assumptions": assumptions}).model_dump()
 
 
-def supported_functional_spec(intent: dict) -> dict | None:
+def supported_functional_spec(intent: dict, *, brief: str = "") -> dict | None:
+    if (sense := current_sense_plan(intent, brief)) is not None:
+        return sense.spec()
     plan = _plan(intent)
     return _spec(plan) if plan is not None else None
 
 
-def supported_architecture_intent(intent: dict, functional_spec: dict) -> dict | None:
-    plan = _plan(intent)
-    if plan is None:
+def supported_architecture_intent(
+    intent: dict, functional_spec: dict, *, brief: str = "",
+) -> dict | None:
+    sense = current_sense_plan(intent, brief)
+    plan = _plan(intent) if sense is None else None
+    if sense is None and plan is None:
         return None
     try:
-        if FunctionalSpec.model_validate(functional_spec).model_dump() != _spec(plan):
+        expected = sense.spec() if sense is not None else _spec(plan)
+        if FunctionalSpec.model_validate(functional_spec).model_dump() != expected:
             return None
     except (ValidationError, TypeError, ValueError):
         return None
+    if sense is not None:
+        return sense.architecture()
     owners = plan["owners"]
     requirements = [
         {"id": "input", "sheet": "MAIN", "role": "power_input", "family": "screw-terminal", "exact_part": "WJ126V-5.0-02P-14-00A", "ties": {"negative": "GND"}, "functional_blocks": ["POWER INPUT"], "obligation_ids": owners["input"]},

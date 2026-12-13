@@ -4481,7 +4481,7 @@ def test_native_construction_failure_stops_without_provider_retry(tmp_path, monk
         )(),
     )
 
-    def fail(_intent):
+    def fail(_intent, *, brief):
         raise ValueError("native construction defect")
 
     monkeypatch.setattr(supported_architecture, "supported_functional_spec", fail)
@@ -4509,7 +4509,7 @@ def test_explicit_revision_uses_authored_path_not_native(tmp_path, monkeypatch):
         )(),
     )
 
-    def fail(_intent):
+    def fail(_intent, *, brief):
         raise AssertionError("native producer must not handle a revision")
 
     monkeypatch.setattr(supported_architecture, "supported_functional_spec", fail)
@@ -4535,7 +4535,7 @@ def test_preparation_failure_precedes_native_construction(tmp_path, monkeypatch)
         )(),
     )
 
-    def fail(_intent):
+    def fail(_intent, *, brief):
         raise AssertionError("native producer must not run after failed preparation")
 
     monkeypatch.setattr(supported_architecture, "supported_functional_spec", fail)
@@ -4624,6 +4624,93 @@ def test_supported_native_stages_pass_through_review_without_provider(tmp_path, 
     assert refused["commit"]["errors"] == ["electrical contract refused"]
     assert len(committed) == 1 and committed[0][0] == "functional_spec"
     assert client.calls == []
+
+
+def _current_sense_inputs():
+    brief = (
+        "A single-channel current-sense board using TLV9062, a 12 V DC barrel jack, "
+        "a 4-pin JST connector, a power LED and a reset button."
+    )
+    intent = {
+        "goal": brief,
+        "named_parts": ["TLV9062", "JST"],
+        "obligations": [
+            {"kind": "physical", "original_obligation_id": name, "component_class": kind}
+            for name, kind in (("jack", "barrel-jack"), ("jst", "jst-connector"),
+                               ("led", "led"), ("button", "push-button"), ("amp", "op-amp"))
+        ] + [
+            {"kind": "quantitative", "original_obligation_id": "pin-count",
+             "quantity": "connector pins", "relation": "equal", "value": 4, "unit": "pins"},
+            {"kind": "quantitative", "original_obligation_id": "input",
+             "quantity": "dc input voltage", "relation": "equal", "value": 12, "unit": "V"},
+        ],
+    }
+    return brief, intent
+
+
+def test_current_sense_reuses_reviewed_blocks_across_independent_stage_drives(tmp_path, monkeypatch):
+    from kicraft.server.stage_work_units import probe_architecture_construction
+
+    brief, intent = _current_sense_inputs()
+    results = []
+    for rename in ("", "variant-"):
+        state = {"intent": {**intent, "obligations": [
+            {**row, "original_obligation_id": rename + row["original_obligation_id"]}
+            for row in intent["obligations"]
+        ]}}
+        if rename:
+            rows = state["intent"]["obligations"]
+            index = next(i for i, row in enumerate(rows) if row["original_obligation_id"] == "variant-amp")
+            rows[index] = {
+                "kind": "conversion", "original_obligation_id": "variant-signal-conditioning",
+                "input_kind": "current-sense signal", "output_kind": "conditioned current-sense signal",
+                "behavior": "Condition the current-sense signal for downstream use.",
+            }
+            rows.reverse()
+        monkeypatch.setattr(
+            stage_driver_mod, "prepare_stage",
+            lambda *_a, **_kw: type("Proc", (), {
+                "returncode": 0, "stdout": json.dumps({"state": state, "extras": {}}),
+                "stderr": "",
+            })(),
+        )
+        client = _ScriptedClient([])
+        client.s = Settings(api_key="test")
+        for stage in ("functional_spec", "architecture"):
+            result = stage_driver_mod.drive_stage(
+                client, stage, brief, tmp_path / "state.json", tmp_path, review_before_commit=True,
+            )
+            assert result.get("needs_review") is True, result
+            assert result["drafts"] == 0
+            state[stage] = result["slot"]
+        assert not client.calls
+        obligation_ids = {row["original_obligation_id"] for row in state["intent"]["obligations"]}
+        assert {row["original_obligation_id"] for row in state["architecture"]["obligations"]} == obligation_ids
+        bom = probe_architecture_construction(state, project_root=tmp_path)
+        parts = {p["ref"]: p for p in bom["parts"]}
+        assert [p.get("mpn") for p in parts.values()].count("AP63205WU-7") == 1
+        amp = next(p for p in parts.values() if p.get("mpn") == "TLV9062IDR")
+        reset_switch = next(p for p in parts.values() if p.get("mpn") == "TPS22948DCKR")
+        button = next(p for p in parts.values() if p.get("mpn") == "KMR232NGULCLFS")
+        nets = {}
+        for net in bom["connections"]:
+            nets.setdefault(net["net_name"], set()).update(
+                (e["ref"], e["pin"]) for e in net["endpoints"]
+            )
+        assert {(reset_switch["ref"], "6"), (amp["ref"], "8")} <= nets["VDD_ANALOG"]
+        assert any({(button["ref"], "1"), (reset_switch["ref"], "3")} <= pins for pins in nets.values())
+        results.append((nets, {p["ref"]: (p.get("mpn"), p["footprint"]) for p in parts.values()}))
+    assert results[0] == results[1]
+
+
+@pytest.mark.parametrize("extra", ["Use two channels.", "Use a 2.0 kHz bandwidth.",
+                                   "No reset button.", "Use JST PH."])
+def test_current_sense_does_not_reuse_for_unreviewed_original_brief(extra):
+    from kicraft.design.supported_architecture import supported_functional_spec
+
+    brief, intent = _current_sense_inputs()
+    # Even if the Intent stage lost the extra requirement, it is in the original brief.
+    assert supported_functional_spec(intent, brief=f"{brief} {extra}") is None
 
 
 def test_nested_usb_compiler_diagnostic_stops_before_another_call(tmp_path, monkeypatch):

@@ -88,6 +88,7 @@ jobs:
         run: |
           python .github/pytest_required.py \
             tests/test_surprise_improve_cohort.py \
+            tests/test_surprise_improve_reuse_evidence.py \
             tests/test_surprise_improve_start.py
 
   native:
@@ -146,6 +147,8 @@ jobs:
             tests/test_stage_work_units.py::test_bom_only_lowerer_pins_remain_model_owned_for_wiring \
             tests/test_stage_work_units.py::test_lowerer_bom_ownership_drives_wiring_normalization_and_locks \
             tests/test_stage_work_units.py::test_probe_architecture_construction_handles_repeated_lowerer_instances_in_isolation \
+            tests/test_stage_driver_retry.py::test_current_sense_reuses_reviewed_blocks_across_independent_stage_drives \
+            tests/test_stage_driver_retry.py::test_current_sense_does_not_reuse_for_unreviewed_original_brief \
             tests/test_stage_driver_retry.py::test_work_units_make_one_initial_call_each_before_one_full_commit \
             tests/test_kicraft_stage_cli.py::test_stage_prep_wiring_fails_loudly_on_unresolved_symbol \
             tests/test_bom_symbol_validation.py
