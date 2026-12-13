@@ -11,6 +11,11 @@ from .models import (
     RecipeSourceDocument as Source,
 )
 
+STEPPER_MOTOR_OUTPUT_PROTOCOL = "stepper-motor-output"
+A4988_MODE_PORTS = ("ms1", "ms2", "ms3")
+A4988_COIL_PORTS = ("coil_1a", "coil_1b", "coil_2a", "coil_2b")
+
+
 _A4988_SOCKET = RecipeDefinition(
     recipe="a4988-carrier-socket@1",
     family="a4988-driver-socket",
@@ -19,13 +24,17 @@ _A4988_SOCKET = RecipeDefinition(
     protected_aliases=("A4988 driver socket", "A4988 carrier socket"),
     identity_aliases=("A4988 carrier socket",),
     required_sheet_roles=("interface",),
+    external_interface_protocols=(STEPPER_MOTOR_OUTPUT_PROTOCOL,),
     ports=tuple(
-        Port(name=name, direction=direction)
+        Port(
+            name=name, direction=direction,
+            supply_voltage_range_v={"vmotor": (8.0, 35.0), "vdd": (3.0, 5.5)}.get(name),
+        )
         for name, direction in (
             ("vmotor", "power"), ("vdd", "power"), ("gnd", "power"),
-            ("enable_n", "input"), ("ms1", "input"), ("ms2", "input"), ("ms3", "input"),
+            ("enable_n", "input"), *((port, "input") for port in A4988_MODE_PORTS),
             ("reset_n", "input"), ("sleep_n", "input"), ("step", "input"), ("dir", "input"),
-            ("coil_1a", "output"), ("coil_1b", "output"), ("coil_2a", "output"), ("coil_2b", "output"),
+            *((port, "output") for port in A4988_COIL_PORTS),
         )
     ),
     parts=(

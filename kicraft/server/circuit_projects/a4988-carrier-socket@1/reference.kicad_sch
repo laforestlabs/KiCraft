@@ -2,7 +2,7 @@
 	(version 20250114)
 	(generator "eeschema")
 	(generator_version "9.0")
-	(uuid "02309ca8-fb40-4109-b513-9478373345da")
+	(uuid "38b18297-3c90-4246-ad9d-17ac9214522f")
 	(paper "A4")
 
 	(title_block
@@ -23,7 +23,7 @@
 		(fields_autoplaced yes)
 		(stroke (width 0.2) (type solid))
 		(fill (color 0 0 0 0.0000))
-		(uuid "63a64d83-96a2-4f2b-9ad7-ae31d3f448b8")
+		(uuid "bacac53f-9153-4c23-a9dd-81360a3c2be2")
 		(property "Sheetname" "BLOCK"
 			(at 76.2 80.28 0)
 			(effects (font (size 1.27 1.27)) (justify left bottom))
@@ -35,62 +35,62 @@
 		(pin "COIL_1A" output
 			(at 114.3 83.82 0)
 			(effects (font (size 1.27 1.27)) (justify right))
-			(uuid "2b5f9053-4c5e-4f72-9539-1871ae00ca51")
+			(uuid "c9a23b93-3a96-41c6-8108-2c6571ddc1fd")
 		)
 		(pin "COIL_1B" output
 			(at 114.3 86.36 0)
 			(effects (font (size 1.27 1.27)) (justify right))
-			(uuid "fa0e8ee2-2fe6-43f2-9117-4c507ec6b2c2")
+			(uuid "2f797af2-9572-4d2e-8bd9-d27634007302")
 		)
 		(pin "COIL_2A" output
 			(at 114.3 88.9 0)
 			(effects (font (size 1.27 1.27)) (justify right))
-			(uuid "bfb5ce13-664d-4cf4-a1fe-5a65869032bf")
+			(uuid "0d563938-f682-4c6a-a4f3-3597aa5455fc")
 		)
 		(pin "COIL_2B" output
 			(at 114.3 91.44 0)
 			(effects (font (size 1.27 1.27)) (justify right))
-			(uuid "3a3b7605-4c90-4f53-b6a3-73b4b3607efc")
+			(uuid "9426e7a5-7a79-466f-b679-7e467f51bb81")
 		)
 		(pin "DIR" input
 			(at 114.3 93.98 0)
 			(effects (font (size 1.27 1.27)) (justify right))
-			(uuid "9e3af39d-0145-4d7c-a062-35ecb66f72ac")
+			(uuid "47701038-228a-4a25-b25d-adc9d02cbb18")
 		)
 		(pin "ENABLE_N" input
 			(at 114.3 96.52 0)
 			(effects (font (size 1.27 1.27)) (justify right))
-			(uuid "74b3b3c7-a6de-4e28-bcfa-2467ea5ed671")
+			(uuid "b83c7263-090e-42fe-a085-085dcae75d94")
 		)
 		(pin "MS1" input
 			(at 114.3 99.06 0)
 			(effects (font (size 1.27 1.27)) (justify right))
-			(uuid "925e277e-2445-4f6f-b768-ba2936f9d1a8")
+			(uuid "392f1320-3984-4e5b-b6ed-bbcb7c217a1e")
 		)
 		(pin "MS2" input
 			(at 114.3 101.6 0)
 			(effects (font (size 1.27 1.27)) (justify right))
-			(uuid "8b22e676-7544-487c-b43e-6a4d40daa27b")
+			(uuid "ce625b0c-e41f-4f08-8a8c-4f30aec1d02b")
 		)
 		(pin "MS3" input
 			(at 114.3 104.14 0)
 			(effects (font (size 1.27 1.27)) (justify right))
-			(uuid "c82cc6e3-df87-4b23-a325-b81ad74c6ea7")
+			(uuid "2a8287cd-be82-4451-ae8a-f0809dec485d")
 		)
 		(pin "RESET_N" input
 			(at 114.3 106.68 0)
 			(effects (font (size 1.27 1.27)) (justify right))
-			(uuid "3d69e296-2a74-4717-b996-8b226daa8b03")
+			(uuid "f42d2920-5990-4fa9-9958-47a452390099")
 		)
 		(pin "SLEEP_N" input
 			(at 114.3 109.22 0)
 			(effects (font (size 1.27 1.27)) (justify right))
-			(uuid "15137d08-998d-4acd-b8e6-01d289978d85")
+			(uuid "98a08ad0-cabd-40c2-b79e-b8c378d6493f")
 		)
 		(pin "STEP" input
 			(at 114.3 111.76 0)
 			(effects (font (size 1.27 1.27)) (justify right))
-			(uuid "508e9818-74f8-4313-a9e7-a88d2b518b7d")
+			(uuid "d8f0bafc-e1a8-4700-81a3-6bf40c45d95a")
 		)
 		(instances
 			(project "reference"
@@ -108,7 +108,7 @@
 		(fields_autoplaced yes)
 		(stroke (width 0.2) (type solid))
 		(fill (color 0 0 0 0.0000))
-		(uuid "b486e31c-5678-4b18-a1c8-b757f5fdc3dc")
+		(uuid "5af4968b-a0c9-44be-b19b-72facbdfda54")
 		(property "Sheetname" "BOUNDARY"
 			(at 148.59 80.28 0)
 			(effects (font (size 1.27 1.27)) (justify left bottom))
@@ -120,62 +120,62 @@
 		(pin "COIL_1A" passive
 			(at 186.69 83.82 0)
 			(effects (font (size 1.27 1.27)) (justify right))
-			(uuid "e49c4f09-a206-4958-a9e4-8b865ee30645")
+			(uuid "51846442-ef09-4822-9f5b-b5a61db446a1")
 		)
 		(pin "COIL_1B" passive
 			(at 186.69 86.36 0)
 			(effects (font (size 1.27 1.27)) (justify right))
-			(uuid "6f5972a7-9788-4979-9a54-23e8a7b096c1")
+			(uuid "53599a22-98f8-4e5e-8233-2f7bed87290e")
 		)
 		(pin "COIL_2A" passive
 			(at 186.69 88.9 0)
 			(effects (font (size 1.27 1.27)) (justify right))
-			(uuid "41a48a1a-7773-4ad9-b31d-645e853726c4")
+			(uuid "a9ff06f1-a748-4851-9c37-5238060928eb")
 		)
 		(pin "COIL_2B" passive
 			(at 186.69 91.44 0)
 			(effects (font (size 1.27 1.27)) (justify right))
-			(uuid "d3542d3b-ef8b-42e2-8834-7b3a890b6493")
+			(uuid "3a51ea4a-3855-4cdf-90d4-c3d1922bebd6")
 		)
 		(pin "DIR" passive
 			(at 186.69 93.98 0)
 			(effects (font (size 1.27 1.27)) (justify right))
-			(uuid "5f2fcc77-8919-4fd8-979e-206469c75c88")
+			(uuid "74157c7a-3376-4c2b-86f6-a3f0bd2f966e")
 		)
 		(pin "ENABLE_N" passive
 			(at 186.69 96.52 0)
 			(effects (font (size 1.27 1.27)) (justify right))
-			(uuid "447ec3b1-1989-47b7-9b53-6468ac05c917")
+			(uuid "6c5c002c-e142-4056-a60b-1c7a9163924c")
 		)
 		(pin "MS1" passive
 			(at 186.69 99.06 0)
 			(effects (font (size 1.27 1.27)) (justify right))
-			(uuid "f54321ca-fb86-45db-91e2-81df4def9669")
+			(uuid "e6413666-8db9-491f-83ba-0b471dbee0c7")
 		)
 		(pin "MS2" passive
 			(at 186.69 101.6 0)
 			(effects (font (size 1.27 1.27)) (justify right))
-			(uuid "9019a07d-aedb-4764-8641-d42d0ee81be4")
+			(uuid "e69e9b5c-72e0-48ae-bb44-482c0aadac36")
 		)
 		(pin "MS3" passive
 			(at 186.69 104.14 0)
 			(effects (font (size 1.27 1.27)) (justify right))
-			(uuid "e0505f62-c8fa-42ee-879c-26b83300fef3")
+			(uuid "9b9bb9d9-4228-447d-ac59-69a05207aaa2")
 		)
 		(pin "RESET_N" passive
 			(at 186.69 106.68 0)
 			(effects (font (size 1.27 1.27)) (justify right))
-			(uuid "e52e666b-bd9c-4618-ae49-c45da282ddd2")
+			(uuid "fb79249c-2e1f-4328-947e-cd2a10afa658")
 		)
 		(pin "SLEEP_N" passive
 			(at 186.69 109.22 0)
 			(effects (font (size 1.27 1.27)) (justify right))
-			(uuid "c39cc0f8-a210-49aa-af41-ac7df61d424a")
+			(uuid "d176738c-ad14-4a73-9cb6-3f668384c12a")
 		)
 		(pin "STEP" passive
 			(at 186.69 111.76 0)
 			(effects (font (size 1.27 1.27)) (justify right))
-			(uuid "378dd893-3c6c-464f-91b5-6a8cdd7a5dc9")
+			(uuid "11714e10-3108-4936-881c-7e88f4322887")
 		)
 		(instances
 			(project "reference"

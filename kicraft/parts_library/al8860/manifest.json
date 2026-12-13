@@ -27,5 +27,5 @@
     "reviewed"
   ],
   "version": "1.0.1",
-  "watch_out_for": "MSOP-8EP supports continuous 1.0 A only with the reviewed 0.100-ohm current-set resistor, thermal exposed-pad copper, and one LED whose forward voltage leaves buck headroom from the USB 5 V input."
+  "watch_out_for": "MSOP-8EP supports continuous 1.0 A only with the reviewed 0.100-ohm current-set resistor, thermal exposed-pad copper, and one LED whose forward voltage leaves buck headroom from the USB 5 V input. Connect both SW pins (5 and 6) to the same switch node and the catch-diode anode; connect its cathode to VIN (8). Ground pins 2, 3 and exposed pad 9."
 }

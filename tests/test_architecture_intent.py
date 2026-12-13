@@ -459,18 +459,16 @@ def test_known_reset_request_is_owned_by_real_recipe_reset_instead_of_gpio():
         derive_architecture(intent)
 
 
-def test_spi_header_exposes_the_verified_controllers_reference():
-    from kicraft.design.recipes import apply_architecture_recipe_resolution
-
+def _spi_header_intent(family, mode):
     intent = _one_part_intent({
-        "id": "core", "role": "mcu_core", "family": "ch32v003", "supply": "VLOGIC",
+        "id": "core", "role": "mcu_core", "family": family, "supply": "VLOGIC",
     })
     intent["power"]["rails"] = {"VLOGIC": {"voltage": 3.3, "from": "input.pin1"}}
     intent["requirements"][0]["ties"]["pin1"] = "VLOGIC"
     intent["mcu_present"] = True
     intent["sheets"].append({
         "name": "SPI INTERFACE", "stem": "SPI_INTERFACE", "role": "interface",
-        "function": "Expose the CH32V003F4U6 SPI controller signals.",
+        "function": "Expose the reviewed controller's SPI signals.",
     })
     intent["requirements"].append({
         "id": "spi", "sheet": "SPI INTERFACE", "role": "connector", "family": "spi-header",
@@ -479,12 +477,82 @@ def test_spi_header_exposes_the_verified_controllers_reference():
         {"name": key.upper(), "from": f"core.{key}", "to": f"spi.pin{pin}"}
         for pin, key in enumerate(("spi_sck", "spi_mosi", "spi_miso", "spi_cs0"), 1)
     ]
+    if mode != "legacy":
+        intent["requirements"][-1].update(family="pin-header", obligation_ids=["spi_output"])
+        intent["obligations"] = [{
+            "kind": "external_interface", "original_obligation_id": "spi_output", "protocol": "spi",
+        }]
+    if family in {"esp32-s3-module", "rp2040"} or mode == "typed-automatic":
+        intent["requirements"][1]["interfaces"] = ["spi_controller"]
+    if mode == "typed-automatic":
+        intent["signals"] = []
+    return intent
+
+
+@pytest.mark.parametrize(("family", "mode"), [
+    ("ch32v003", "legacy"), ("ch32v003", "typed"), ("ch32v003", "typed-automatic"),
+    ("stm32g0", "typed"), ("stm32g0", "typed-automatic"), ("esp32-s3-module", "legacy"),
+])
+def test_spi_header_exposes_the_verified_controllers_reference(family, mode):
+    from kicraft.design.models import BOM
+    from kicraft.design.recipes import apply_architecture_recipe_resolution
+    from kicraft.design.synthesis.validation import check_requirement_physical_realization
+    from kicraft.server.stage_work_units import probe_architecture_construction
+
+    intent = _spi_header_intent(family, mode)
     resolved = apply_architecture_recipe_resolution(derive_architecture(intent))
     assert _requirement(resolved, "spi").ports["pin5"] == "GND"
-    assert [row.id for row in resolved.requirements if row.role == "mcu_core"] == ["core"]
-    assert [row.instance for row in resolved.recipe_selections] == ["core"]
+    bom = BOM.model_validate(probe_architecture_construction({
+        "architecture": resolved.model_dump(mode="json"),
+    }))
+    result = check_requirement_physical_realization(resolved, bom)
+    assert result.ok, result.offenders
+    header = next(part for part in bom.parts if part.lowering_requirement_id == "spi")
+    controller = next(part for part in bom.parts if part.recipe_role == "mcu")
+    header_ports = _requirement(resolved, "spi").ports
+    diagnostic = "E_SPI_HEADER 'spi'" if mode == "legacy" else "E_EXTERNAL_INTERFACE 'spi'"
+    for net, part in ((header_ports["pin5"], header), (header_ports["pin1"], controller)):
+        broken = bom.model_copy(deep=True)
+        for connection in broken.connections:
+            if connection.net_name == net:
+                connection.endpoints = [ep for ep in connection.endpoints if ep.ref != part.ref]
+        assert any(diagnostic in item for item in
+                   check_requirement_physical_realization(resolved, broken).offenders)
+
     intent["requirements"][-1]["exact_part"] = "B-2100S04P-A110"
     with pytest.raises(ArchitectureIntentError, match="spi_header_reference_missing"):
+        derive_architecture(intent)
+
+
+@pytest.mark.parametrize("mixed", [False, True])
+def test_legacy_rp2040_spi_header_requires_one_physical_peripheral(mixed):
+    from kicraft.design.models import BOM
+    from kicraft.design.recipes import apply_architecture_recipe_resolution, get_recipe
+    from kicraft.design.synthesis.validation import check_requirement_physical_realization
+    from kicraft.server.stage_work_units import probe_architecture_construction
+
+    intent = _spi_header_intent("rp2040", "legacy")
+    architecture = apply_architecture_recipe_resolution(derive_architecture(intent))
+    if mixed:
+        (selection,) = [row for row in architecture.recipe_selections if "core" in row.requirement_ids]
+        definition = get_recipe(selection.recipe)
+        (clock,) = [row for row in selection.pin_allocations if row.capability == "spi-sclk"]
+        original = next(pad for pad in definition.allocatable_pins if pad.pin == clock.pin)
+        clock.pin = next(pad.pin for pad in definition.allocatable_pins
+                         if "spi-sclk" in pad.capabilities and pad.gpio // 8 % 2 != original.gpio // 8 % 2)
+    bom = BOM.model_validate(probe_architecture_construction({
+        "architecture": architecture.model_dump(mode="json"),
+    }))
+    result = check_requirement_physical_realization(architecture, bom)
+    if mixed:
+        assert any("E_SPI_HEADER 'spi'" in row for row in result.offenders)
+    else:
+        assert result.ok, result.offenders
+
+
+def test_typed_spi_header_does_not_extend_to_allocated_rp2040_pins():
+    intent = _spi_header_intent("rp2040", "typed")
+    with pytest.raises(ArchitectureIntentError, match="spi_header_bus_unproven"):
         derive_architecture(intent)
 
 
@@ -529,6 +597,80 @@ def test_ordinary_button_uses_committed_interface_and_reviewed_default(family):
     retained = complete_architecture_payload(payload, intent=user)
     original = next(row for row in retained["requirements"] if row["id"] == "control")
     assert original["exact_part"] == "YZA-032-5.0W"
+
+
+@pytest.mark.parametrize("mode", ["recipe-owned", "split-draft", "wrong-contact"])
+def test_stepper_motor_outputs_follow_the_reviewed_socket_and_terminal(mode):
+    from kicraft.design.architecture_intent import complete_architecture_payload
+    from kicraft.design.models import BOM
+    from kicraft.design.recipes import apply_architecture_recipe_resolution
+    from kicraft.design.synthesis.validation import (
+        check_composed_wiring, check_requirement_physical_realization, check_reviewed_input_operating_ranges,
+    )
+    from kicraft.server.stage_work_units import probe_architecture_construction
+
+    part = {
+        "id": "motor", "role": "driver", "family": "a4988-driver-socket",
+        "ties": {"vdd": "+5V", "vmotor": "VMOTOR"},
+        "obligation_ids": ["motor_output", "terminals"] if mode == "recipe-owned" else [],
+    }
+    intent = _one_part_intent(part, signals=[
+        {"name": "STEP", "from": "input.pin4", "to": "motor.step"},
+        {"name": "DIR", "from": "input.pin5", "to": "motor.dir"},
+        {"name": "ENABLE_N", "from": "input.pin6", "to": "motor.enable_n"},
+        {"name": "RESET_N", "from": "input.pin7", "to": "motor.reset_n"},
+        {"name": "SLEEP_N", "from": "input.pin8", "to": "motor.sleep_n"},
+    ])
+    intent["sheets"][1].update(role="interface", function="Motor carrier and contacts.")
+    intent["requirements"][0]["ties"]["pin3"] = "VMOTOR"
+    intent["power"]["rails"]["VMOTOR"] = {"voltage": 12.0, "from": "input.pin3"}
+    intent["obligations"] = [
+        {"kind": "external_interface", "original_obligation_id": "motor_output",
+         "protocol": "stepper-motor-output"},
+        {"kind": "physical", "original_obligation_id": "terminals", "component_class": "screw-terminal"},
+    ]
+    if mode != "recipe-owned":
+        for terminal, pair in (("a", ("coil_1a", "coil_1b")), ("b", ("coil_2a", "coil_2b"))):
+            intent["requirements"].append({
+                "id": terminal, "sheet": "PART", "role": "connector", "family": "screw-terminal",
+                "obligation_ids": ["motor_output", "terminals"], "functional_blocks": ["MOTOR_OUT"],
+            })
+            for pin, coil in enumerate(pair, 1):
+                if mode == "wrong-contact" and terminal == "b" and pin == 2:
+                    pin = 3
+                intent["signals"].append({
+                    "name": f"MOTOR_{coil.upper()}", "from": f"motor.{coil}",
+                    "to": f"{terminal}.pin{pin}",
+                })
+    completed = complete_architecture_payload(intent)
+    if mode == "wrong-contact":
+        with pytest.raises(ArchitectureIntentError, match="external_interface_unrealized"):
+            derive_architecture(completed)
+        return
+
+    architecture = apply_architecture_recipe_resolution(derive_architecture(completed))
+    driver = _requirement(architecture, "motor")
+    if mode == "split-draft":
+        assert driver.functional_blocks == ["THE_PART", "MOTOR_OUT"]
+    bom = BOM.model_validate(probe_architecture_construction({
+        "architecture": architecture.model_dump(mode="json"),
+    }))
+    assert not {check.name: check.offenders for check in check_composed_wiring(architecture, bom) if not check.ok}
+    (term,) = [p for p in bom.parts if p.recipe_role == "motor_terminal"]
+    (socket,) = [p for p in bom.parts if p.recipe_role == "carrier_socket"]
+    nets = {(p.ref, p.pin): c.net_name for c in bom.connections for p in c.endpoints}
+    motor_nets = [nets[term.ref, str(i)] for i in range(1, 5)]
+    assert len(set(motor_nets)) == 4
+    assert motor_nets == [nets[socket.ref, str(i)] for i in (12, 11, 13, 14)]
+    rated = check_reviewed_input_operating_ranges(architecture, bom)
+    assert not any(".vmotor" in item for item in rated.offenders)
+    architecture.rail_voltages["VMOTOR"] = 7.4
+    low_voltage = check_reviewed_input_operating_ranges(architecture, bom)
+    assert any("motor.vmotor" in item and "outside" in item for item in low_voltage.offenders)
+    coil = next(c for c in bom.connections if c.net_name == motor_nets[0])
+    coil.endpoints = [p for p in coil.endpoints if p.ref != term.ref]
+    assert any("E_EXTERNAL_INTERFACE 'motor'" in item
+               for item in check_requirement_physical_realization(architecture, bom).offenders)
 
 
 def test_fixed_address_peripherals_cannot_share_an_i2c_bus():
