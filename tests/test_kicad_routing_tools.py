@@ -2013,7 +2013,9 @@ def test_usb_pairs_precede_single_ended_and_are_excluded(monkeypatch, tmp_path, 
         layer: {"width_mm": 0.2, "gap_mm": gap, "estimated_ohm": 90.0}
         for layer in ("F.Cu", "B.Cu")}}
     stackup_calls = []
-    def check_stackup(board, runtime, geometry, contract, nets, timeout, *, calculate=False):
+    def check_stackup(board, runtime, geometry, contract, nets, timeout, *, calculate=False,
+                      four_layer=False, bounded=False):
+        assert calculate == review and not four_layer and not bounded
         stackup_calls.append(geometry)
         return stackup
     monkeypatch.setattr(rb, "_usb_stackup", check_stackup)

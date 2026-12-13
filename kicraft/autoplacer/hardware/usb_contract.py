@@ -812,13 +812,12 @@ def _bounded_review_segment(board, segment, cache, regions, geometry, *, allow_l
             raise ValueError("launch gap below required pair clearance")
     main, narrow, uncontrolled, joins = {}, {}, [], []
     matching = {}
-    # Four-layer pad-local links may use two launch lengths around their
-    # declared terminal contacts. They are not impedance-qualified.
+    # Only front-side pad-local tracks may share two launch budgets.
     local = allow_local and all(
-        item.GetWidth() == pcbnew.FromMM(width)
+        item.GetClass() == "PCB_TRACK" and item.GetLayer() == pcbnew.F_Cu
+        and item.GetWidth() == pcbnew.FromMM(width)
         for item in board.GetTracks()
-        if not isinstance(item, pcbnew.PCB_VIA)
-        and item.GetNetname() in (segment["positive_net"], segment["negative_net"]))
+        if item.GetNetname() in (segment["positive_net"], segment["negative_net"]))
     local_links = {}
     for polarity in ("positive", "negative"):
         net = segment[f"{polarity}_net"]
@@ -1215,7 +1214,7 @@ def audit_usb_routing(board, contracts, config=None):
                     if bounded:
                         spans, matching, uncontrolled, joins, local_links = _bounded_review_segment(
                             board, segment, cache, regions, geometry,
-                            allow_local=four and segment.get("id") in ("connector_esd", "series_mcu"))
+                            allow_local=segment.get("id") in ("connector_esd", "series_mcu"))
                         sr["uncontrolled_spans"] = uncontrolled
                         sr["contact_join_bounds"] = joins
                         if spans:
@@ -1236,21 +1235,10 @@ def audit_usb_routing(board, contracts, config=None):
                             _paired_geometry(path_main["positive"], path_main["negative"], regions, geometry)
                         elif local_links:
                             sr["local_links"] = local_links
-                        elif not four:
-                            local_geometry = dict(geometry)
-                            local_geometry["geometry_by_layer"] = {
-                                layer: {"width_mm": geometry["launch_policy"]["width_mm"],
-                                        "gap_mm": geometry["launch_policy"]["gap_mm"]}
-                                for layer in geometry["geometry_by_layer"]}
-                            _, local_matching = _paired_geometry(
-                                tracks["positive"], tracks["negative"], regions, local_geometry)
-                            for layer, indices in local_matching.items():
-                                matching[layer] = matching.get(layer, indices) & indices
-                                if not matching[layer]:
-                                    raise ValueError("local pair lacks continuous reference island")
                         else:
                             raise ValueError("USB main interconnect cannot be an uncontrolled local link")
-                        coupled_main = coupled_main or bool(spans)
+                        if segment.get("id") not in ("connector_esd", "series_mcu") and spans:
+                            coupled_main = True
                     else:
                         pair = _unbounded_native_pair(board, segment, cache, usb_items) if four else tracks
                         spans, matching = _paired_geometry(pair["positive"], pair["negative"], regions, geometry)

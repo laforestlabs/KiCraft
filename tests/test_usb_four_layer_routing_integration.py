@@ -1,4 +1,4 @@
-"""Run with the pinned strict frontend configured and ``pytest -s -r s``.
+"""Run native USB routing checks with the pinned strict frontend configured.
 
 Without the native dependencies pytest skips; a skip is not routing evidence.
 """
@@ -17,7 +17,12 @@ from kicraft.autoplacer import kicad_routing_tools as router
 from kicraft.autoplacer.hardware.usb_contract import audit_usb_routing
 from kicraft.build_slots import build_slot
 from kicraft.design.synthesis.kicad_pro import DEFAULT_NETCLASS, DEFAULT_RULES
-from kicraft.pcb_layers import USB_FOUR_LAYER_PROFILE, require_usb_four_layer_stack, stamp_usb_four_layer_stack
+from kicraft.pcb_layers import (
+    USB_FOUR_LAYER_PROFILE,
+    require_usb_four_layer_stack,
+    stamp_usb_four_layer_stack,
+    stamp_usb_two_layer_stack,
+)
 
 
 USB_NETS = ("USB_DP", "USB_DM")
@@ -37,9 +42,9 @@ def _save_board(board, path):
     project.write_bytes(original)
 
 
-def _fixture(path, *, local_segment=False):
+def _fixture(path, *, local_segment=False, layers=4):
     board = pcbnew.NewBoard(str(path))
-    board.SetCopperLayerCount(4)
+    board.SetCopperLayerCount(layers)
     for name in (*USB_NETS, "GND", "SIG"):
         board.Add(pcbnew.NETINFO_ITEM(board, name))
 
@@ -81,7 +86,10 @@ def _fixture(path, *, local_segment=False):
         edge.SetEnd(_pt(*second))
         board.Add(edge)
     board.Save(str(path))
-    stamp_usb_four_layer_stack(path)
+    if layers == 4:
+        stamp_usb_four_layer_stack(path)
+    else:
+        stamp_usb_two_layer_stack(path)
     path.with_suffix(".kicad_pro").write_text(json.dumps({
         "board": {"design_settings": {"rules": DEFAULT_RULES}},
         "net_settings": {"classes": [DEFAULT_NETCLASS]},
@@ -198,18 +206,24 @@ def test_pour_only_clearance_and_independent_native_refill_use_final_frame(
     assert candidate.read_bytes() == original and not receipt["fabrication_approved"]
 
 
-@pytest.fixture(scope="module")
-def routed_review(tmp_path_factory, review_config):
-    path = tmp_path_factory.mktemp("usb-four-layer")
-    source, output = path / "seed.kicad_pcb", path / "routed.kicad_pcb"
-    _fixture(source, local_segment=True)
+def _route_local_leaf(folder, review_config, *, layers):
+    source, output = folder / "seed.kicad_pcb", folder / "leaf.kicad_pcb"
+    _fixture(source, local_segment=True, layers=layers)
     contract = _contract()
     contract["segments"][0]["id"] = "connector_esd"
     config = dict(review_config, usb_routing_scope="leaf", usb_routing_contracts=[contract])
+    if layers == 2:
+        config.pop("usb_stack_profile")
     with build_slot():
         stats = router.route_with_kicad_routing_tools(str(source), str(output), config)
-    _fill_planes(output)
+    if layers == 4:
+        _fill_planes(output)
     return source, output, config, stats
+
+
+@pytest.fixture(scope="module")
+def routed_review(tmp_path_factory, review_config):
+    return _route_local_leaf(tmp_path_factory.mktemp("usb-four-layer"), review_config, layers=4)
 
 
 def test_four_layer_native_route_bounded_leaf(routed_review):
@@ -259,8 +273,9 @@ def test_four_layer_native_route_bounded_leaf(routed_review):
     assert receipt["fabrication_approved"] is False
 
 
-def test_parent_certifies_inherited_local_copper_but_still_requires_main(routed_review, tmp_path):
-    _, leaf, leaf_config, _ = routed_review
+@pytest.mark.parametrize("layers", (2, 4))
+def test_parent_certifies_inherited_local_copper_but_still_requires_main(review_config, tmp_path, layers):
+    _, leaf, leaf_config, _ = _route_local_leaf(tmp_path, review_config, layers=layers)
     parent = tmp_path / "parent.kicad_pcb"
     output = tmp_path / "routed.kicad_pcb"
     _copy_fixture(leaf, parent)

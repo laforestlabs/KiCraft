@@ -229,6 +229,75 @@ def native_usb(tmp_path):
     return create
 
 
+def test_two_layer_stamped_ends_need_a_real_coupled_middle(tmp_path, native_usb):
+    from kicraft.autoplacer.kicad_routing_tools import route_with_kicad_routing_tools
+    from kicraft.build_slots import build_slot
+    from kicraft.pcb_layers import set_two_ounce_outer_stackup
+
+    source, output = (tmp_path / name for name in ("parent.kicad_pcb", "routed.kicad_pcb"))
+    board = pcbnew.NewBoard(str(source))
+    board.SetCopperLayerCount(2)
+    corners = [(0, 0), (30, 0), (30, 40), (0, 40)]
+    for a, b in zip(corners, corners[1:] + corners[:1]):
+        edge = pcbnew.PCB_SHAPE(board)
+        edge.SetShape(pcbnew.SHAPE_T_SEGMENT)
+        edge.SetStart(_point(*a))
+        edge.SetEnd(_point(*b))
+        edge.SetLayer(pcbnew.Edge_Cuts)
+        board.Add(edge)
+    board.Add(pcbnew.NETINFO_ITEM(board, "GND"))
+    _pad(board, "J2", 1, (4, 5), "GND", drill=.6)
+    _pad(board, "D1", 5, (15, 32), "GND")
+    segments = [{"id": name} for name in ("connector_esd", "connector_mcu_series", "series_mcu")]
+    for sign, polarity, suffix, ref in ((1, "positive", "DP", "R1"), (-1, "negative", "DM", "R2")):
+        x = 15 + sign * .95
+        pins = [("J1", 1 if sign == 1 else 2, 36), ("D1", 3 if sign == 1 else 1, 34),
+                ("D1", 4 if sign == 1 else 6, 32), (ref, 2, 8), (ref, 1, 6),
+                ("U1", 1 if sign == 1 else 2, 4)]
+        for index, segment in enumerate(segments):
+            net = f"USB_{index}_{suffix}"
+            board.Add(pcbnew.NETINFO_ITEM(board, net))
+            segment[f"{polarity}_net"] = net
+            first, last = pins[2*index:2*index+2]
+            for side, (part, pin, y) in (("from", first), ("to", last)):
+                segment[f"{polarity}_{side}"] = [{"ref": part, "pin": str(pin)}]
+                _pad(board, part, pin, (x, y), net)
+            if index != 1:
+                _track(board, net, (x, first[2]), (x, last[2]), .17)
+        resistor = board.FindFootprintByReference(ref)
+        resistor.SetFPID(pcbnew.LIB_ID("fixture", "R_0603_1608Metric"))
+        resistor.SetValue("22R")
+        resistor.SetOrientationDegrees(-90)
+        for pad in resistor.Pads():
+            pad.SetPosition(_point(x, 8 if pad.GetNumber() == "2" else 6))
+    board.FindFootprintByReference("D1").SetValue("USBLC6-2SC6")
+    assert board.Save(str(source))
+    set_two_ounce_outer_stackup(source)
+    source.with_suffix(".kicad_pro").write_text(json.dumps({
+        "board": {"design_settings": {"rules": dict(DEFAULT_RULES, min_track_width=.17, min_clearance=.17)}},
+        "net_settings": {"classes": [dict(DEFAULT_NETCLASS, clearance=.17)]},
+    }))
+    contracts = [{"id": "port", "segments": segments, "reference_net": "GND", "max_skew_mm": .5}]
+    config = dict(usb_geometry_mode="engineering_review", usb_review_allow_bounded_launches=True,
+                  usb_routing_contracts=contracts, kicad_routing_tools_path="", kicad_routing_tools_python="")
+    with build_slot():
+        stats = route_with_kicad_routing_tools(str(source), str(output), config)
+    first, middle, last = stats["usb_routing_receipts"]
+    for local in (first, last):
+        assert set(local["stamped_local_copper"]["local_links"]) == {"positive", "negative"}
+    assert middle["native_coupled_launches"]["paired_spans"]
+    assert stats["passes"][0]["json_summaries"][0]["pair_reports"][0]["outcome"] == "coupled"
+    board = pcbnew.LoadBoard(str(output))
+    _zone(board, pcbnew.B_Cu, (1, 1, 29, 39))
+    board.BuildConnectivity()
+    assert pcbnew.ZONE_FILLER(board).Fill(board.Zones())
+    receipt = audit_usb_routing(_save(board, output), contracts, config)
+    assert receipt["geometry_ok"], receipt["geometry_errors"]
+    assert not receipt["fabrication_approved"] and not receipt["ok"]
+    board.Remove(next(t for t in board.GetTracks() if t.GetNetname() == "USB_1_DM"))
+    assert not audit_usb_routing(board, contracts, config)["geometry_ok"]
+
+
 @pytest.mark.parametrize("anchor,bounded,bent,kind", [
     ("pad", True, True, "plated_pad"),
     ("connected_via", False, False, "plated_through_via"),

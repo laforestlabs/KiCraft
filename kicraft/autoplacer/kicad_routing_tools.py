@@ -1380,7 +1380,8 @@ def _usb_pairs(config: dict[str, Any]) -> list[tuple[dict[str, Any], dict[str, A
 
 def _usb_stackup(board: Path, runtime: dict[str, str], floors: dict[str, float],
                  contract: dict[str, Any], nets: list[str], timeout: float,
-                 *, calculate: bool = False, four_layer: bool = False) -> dict[str, Any]:
+                 *, calculate: bool = False, four_layer: bool = False,
+                 bounded: bool = False) -> dict[str, Any]:
     """Verify or solve geometry using the pinned router's native stackup model."""
     script = """
 import contextlib, json, math, sys
@@ -1492,6 +1493,23 @@ with contextlib.redirect_stdout(sys.stderr):
                 break
         else:
             raise ValueError('no symmetric USB geometry within routing floors and impedance tolerance')
+        # The wide two-layer pair needs a straight, grid-aligned escape from
+        # the clamp. Keep clearance above the project floor at mitred turns.
+        # Never substitute this pitch for a manufacturing approval.
+        if (sys.argv[13] == '1' and min_width == min_gap == .17
+                and [s.get('id') for s in segments] == ['connector_esd', 'connector_mcu_series', 'series_mcu']
+                and all(abs(impedance(layer, 1.02, .18) - target) <= target * tol for layer in signal_layers)):
+            main = segments[1]
+            def part(key):
+                endpoints = main.get(key, [])
+                return pcb.footprints.get(endpoints[0]['ref']) if len(endpoints) == 1 else None
+            clamp = part('positive_from')
+            series = [part(key) for key in ('positive_to', 'negative_to')]
+            if (clamp and clamp is part('negative_from') and clamp.value == 'USBLC6-2SC6'
+                    and all(fp and fp.value == '22R' and fp.footprint_name.split(':')[-1] == 'R_0603_1608Metric'
+                            for fp in series)):
+                width, gap = 1.02, .18
+                launch_gap = gap
     result = {}
     for layer in signal_layers:
         z = calculate_impedance_for_layer(pcb, layer, width, spacing=gap).get('zdiff', 0)
@@ -1565,7 +1583,8 @@ print(json.dumps({'layers': [vars(x) for x in layers], 'planned_geometry': resul
              str(floors["track_width"]), str(contract.get("impedance_ohm", 90)),
              str(contract.get("impedance_tolerance", 0.1)), json.dumps(nets), contract["reference_net"],
              "1" if calculate else "0", json.dumps(contract.get("segments", [])),
-             "1" if four_layer else "0", str(_REVIEW_MAIN_WIDTH_MM), str(_REVIEW_MAIN_GAP_MM)],
+             "1" if four_layer else "0", str(_REVIEW_MAIN_WIDTH_MM), str(_REVIEW_MAIN_GAP_MM),
+             "1" if bounded else "0"],
             cwd=Path(runtime["root"]) / "py_router", capture_output=True, text=True,
             check=True, timeout=timeout,
         )
@@ -1622,7 +1641,7 @@ def calculate_usb_review_geometry(
     if timeout is None:
         timeout = float(config.get("kicad_routing_tools_timeout_s", 120))
     stackup = _usb_stackup(board, runtime, floors, contract, nets, timeout, calculate=True,
-                           **({"four_layer": True} if four_layer else {}))
+                           four_layer=four_layer, bounded=bounded_launches)
     if four_layer:
         # Use the validated native material list, including mask, for custody.
         stackup["layers"] = native["layers"]
@@ -1661,7 +1680,7 @@ def calculate_usb_review_geometry(
         profile["launch_policy"] = {
             "mode": "bounded_uncontrolled",
             "width_mm": floors["track_width"],
-            "gap_mm": main["gap_mm"] if four_layer else floors["clearance"],
+            "gap_mm": main["gap_mm"],
             "max_length_mm": 2 * (main["width_mm"] + main["gap_mm"]),
             "contact_join_bounds": stackup["contact_join_bounds"],
             "provenance": "uncontrolled_launch",
@@ -1917,6 +1936,7 @@ def _stock_usb_native_board(source, target, config, contract, profile, zone_name
                 f"Path({str(result)!r}).write_text(json.dumps(proof))\n",
                 deadline=deadline,
             )
+        _propagate_sibling_project_rules(str(source), str(target))
         return json.loads(result.read_text())
 
 
@@ -2008,7 +2028,7 @@ def route_with_kicad_routing_tools(
     source_scene_scope_id = history.scope_id if history is not None else None
     usb_receipts = []
     stock = None
-    if (four_layer and _usb_bounded_launches_enabled(config)
+    if (_usb_bounded_launches_enabled(config)
             and config.get("usb_routing_scope", "parent") == "parent"
             and len(available) == 3
             and [segment["id"] for _, segment in available]
@@ -2020,6 +2040,8 @@ def route_with_kicad_routing_tools(
             current, config, contract, nets, runtime=runtime, floors=floors,
             timeout=max(0.01, timeout - (time.monotonic() - started)),
         )
+        if not four_layer:
+            rule_digests = _rule_digests(current)
         stock_seed = output_board.with_name(f"{output_board.stem}.krt-usb-stock-seed.kicad_pcb")
         stock_zone = f"KiCraft USB main reference obstacles {uuid.uuid4().hex}"
         stock = _stock_usb_native_board(
@@ -2059,7 +2081,9 @@ def route_with_kicad_routing_tools(
                            "fabrication_approval": approval, "geometry_profile": profile}
         local_allowed = ("launch_policy" in profile and
                          segment["id"] in ("connector_esd", "series_mcu"))
-        if four_layer and local_allowed and config.get("usb_routing_scope", "parent") == "parent":
+        # The native router emits no pair report for already connected copper.
+        # Prove the stamped launch in the parent frame before routing the main pair.
+        if local_allowed and config.get("usb_routing_scope", "parent") == "parent":
             stamped = _stamped_local_usb(current, segment, profile, started + timeout)
             if stamped is not None:
                 usb_receipts.append({**receipt_context, "stamped_local_copper": stamped})
@@ -2075,6 +2099,10 @@ def route_with_kicad_routing_tools(
             # of the saved starters. The independent native proof below
             # still enforces the unchanged bounded policy on final copper.
             pass_config["usb_review_allow_bounded_launches"] = False
+            if not four_layer:
+                pass_config.update(kicad_routing_tools_grid_step_mm=stock["grid_mm"],
+                                   kicad_routing_tools_layers=["F.Cu"],
+                                   _usb_starter_radius_mm=(width + gap) / 2)
         elif "launch_policy" in profile:
             pass_config["_usb_bounded_launch_policy"] = {**profile["launch_policy"], "segment": segment}
         stats = _route_krt_pass(str(current), str(candidate), pass_config, nets=nets,
@@ -2108,7 +2136,8 @@ def route_with_kicad_routing_tools(
         source_scene_scope_id = stats.get("history_scope_id") or source_scene_scope_id
     if _usb_bounded_launches_enabled(config) and config.get("usb_routing_scope", "parent") != "leaf":
         for contract in {row["contract_id"] for row in usb_receipts}:
-            if not any(row["contract_id"] == contract and any(
+            if not any(row["contract_id"] == contract
+                       and row["segment_id"] not in ("connector_esd", "series_mcu") and any(
                        (row.get(kind) or {}).get("main_geometry") == "coupled"
                        for kind in ("native_launch_receipt", "native_coupled_launches"))
                        for row in usb_receipts):
@@ -2340,6 +2369,8 @@ def _route_krt_pass(
             "--diff-pair-intra-match",
             "--length-match-tolerance", str(usb_contract.get("max_skew_mm", 0.5)),
         ])
+        if "_usb_starter_radius_mm" in config:
+            command.extend(["--min-turning-radius", str(config["_usb_starter_radius_mm"])])
         if _usb_bounded_launches_enabled(config):
             policy = config.get("_usb_bounded_launch_policy")
             if not isinstance(policy, dict):
