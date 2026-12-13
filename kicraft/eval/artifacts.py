@@ -126,8 +126,8 @@ def analyze_state(path: Path | None) -> dict:
 def count_generated(run_dir: Path) -> dict:
     state = _load_json(Path(run_dir) / ".kicraft" / "state.json")
     artifacts = state.get("artifacts") if isinstance(state, dict) else None
-    directory = artifacts.get("project_dir") if isinstance(artifacts, dict) else None
-    if directory is not None:
+    if isinstance(artifacts, dict) and "project_dir" in artifacts:
+        directory = artifacts["project_dir"]
         root = Path(run_dir).resolve()
         if not isinstance(directory, str) or not directory:
             return {"pcb": 0, "sch": 0, "pro": 0, "synthesized": False}

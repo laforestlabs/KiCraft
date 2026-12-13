@@ -1,4 +1,5 @@
 import shutil
+from hashlib import sha256
 from types import SimpleNamespace
 
 import pytest
@@ -140,39 +141,123 @@ def test_custom_native_rules_block_catalogue_lookup_and_publication(tmp_path, pc
     assert result['requests'] == {path: {'reason': reason} for path in checked}
 
 
-def test_native_final_geometry_audit_rejects_private_track_changes(tmp_path):
+@pytest.mark.parametrize('page_x', [10.0, 137.9125005], ids=['integer-mm', 'half-nanometer'])
+def test_native_final_geometry_audit_rejects_private_track_changes(tmp_path, page_x):
     pcbnew = pytest.importorskip('pcbnew')
     board = pcbnew.BOARD()
-    point = lambda x, y: pcbnew.VECTOR2I(pcbnew.FromMM(x), pcbnew.FromMM(y))
-    traces = []
-    for y, name in ((10, 'INSTANCE_A'), (20, 'INSTANCE_B')):
-        net = pcbnew.NETINFO_ITEM(board, name)
-        board.Add(net)
+
+    def point(x, y):
+        return pcbnew.VECTOR2I(pcbnew.FromMM(x + page_x), pcbnew.FromMM(y + 10))
+
+    def segment(start, end, y, net):
         trace = pcbnew.PCB_TRACK(board)
-        trace.SetStart(point(10, y))
-        trace.SetEnd(point(12, y))
+        trace.SetStart(point(start, y))
+        trace.SetEnd(point(end, y))
         trace.SetWidth(pcbnew.FromMM(.2))
         trace.SetLayer(pcbnew.F_Cu)
         board.Add(trace)
         trace.SetNetCode(net.GetNetCode())
-        traces.append(trace)
+        return trace
+
+    expected = []
+    for y, name in ((0, 'PUBLIC'), (10, 'PRIVATE')):
+        net = pcbnew.NETINFO_ITEM(board, name)
+        board.Add(net)
+        trace = segment(0, 2, y, net)
+        if name == 'PUBLIC':
+            segment(2, 4, y, net)  # The parent may add public copper.
+        via = pcbnew.PCB_VIA(board)
+        via.SetPosition(point(0, y))
+        via.SetViaType(pcbnew.VIATYPE_THROUGH)
+        via.SetLayerPair(pcbnew.F_Cu, pcbnew.B_Cu)
+        via.SetWidth(pcbnew.FromMM(.6))
+        via.SetDrill(pcbnew.FromMM(.3))
+        board.Add(via)
+        via.SetNetCode(net.GetNetCode())
+        expected.append({
+            'instance_path': '/' + name, 'entry': 'block@1.0.0', 'identity': 'one', 'content_hash': 'verified',
+            'internal_nets': [name] if name == 'PRIVATE' else [], 'page_offset': [page_x, 10],
+            'layout': {'components': {},
+                       'traces': [{'net': name, 'layer': 'F.Cu', 'width_mm': .2,
+                                   'start': {'x': 0, 'y': y}, 'end': {'x': 2, 'y': y}}],
+                       'vias': [{'net': name, 'size_mm': .6, 'drill_mm': .3, 'pos': {'x': 0, 'y': y}}]},
+        })
     board_path = tmp_path / 'composed.kicad_pcb'
-    expected = [
-        {'instance_path': '/' + name, 'entry': 'block@1.0.0', 'identity': 'one', 'content_hash': 'verified',
-         'internal_nets': [name], 'page_offset': [10, 10],
-         'layout': {'components': {}, 'vias': [], 'traces': [
-             {'net': name, 'layer': 'F.Cu', 'width_mm': .2, 'start': {'x': 0, 'y': y}, 'end': {'x': 2, 'y': y}},
-         ]}}
-        for y, name in ((0, 'INSTANCE_A'), (10, 'INSTANCE_B'))
-    ]
     assert pcbnew.SaveBoard(str(board_path), board)
-    assert q.audit_composed_board(str(board_path), expected)['accepted']
-    traces[1].SetEnd(point(13, 20))  # preserve counts, mutate only one private segment
+    result = q.audit_composed_board(str(board_path), expected)
+    assert result['accepted']
+    assert result['pcb_sha256'] == sha256(board_path.read_bytes()).hexdigest()
+
+    trace.SetEnd(point(3, 10))  # Change only the private segment.
     assert pcbnew.SaveBoard(str(board_path), board)
     result = q.audit_composed_board(str(board_path), expected)
     assert not result['accepted']
+    assert result['pcb_sha256'] == sha256(board_path.read_bytes()).hexdigest()
     assert [item['status'] for item in result['instances']] == ['preserved', 'invalidated']
     assert result['instances'][1]['missing_copper'] == result['instances'][1]['added_private_copper'] == 1
+
+
+def test_native_pad_center_must_preserve_translated_rotated_instances(tmp_path):
+    pcbnew = pytest.importorskip('pcbnew')
+    board = pcbnew.BOARD()
+    dx, dy, y = 61, 47, 12
+    expected = []
+
+    def point(x, y):
+        return pcbnew.VECTOR2I(pcbnew.FromMM(x), pcbnew.FromMM(y))
+
+    for index, (x, angle, direction) in enumerate(((30, 90, 1), (60, 270, -1)), 1):
+        ref, name = f'J{index}', f'/header{index}/contact'
+        net = pcbnew.NETINFO_ITEM(board, name)
+        board.Add(net)
+        fp = pcbnew.FOOTPRINT(board)
+        fp.SetReference(ref)
+        fp.SetLayer(pcbnew.F_Cu)
+        board.Add(fp)
+        pads = []
+        for local_y in (0, 2.54, 5.08):
+            pad = pcbnew.PAD(fp)
+            pad.SetShape(pcbnew.PAD_SHAPE_CIRCLE)
+            pad.SetSize(point(1.7, 1.7))
+            pad.SetDrillSize(point(.8, .8))
+            pad.SetLayerSet(pcbnew.PAD.PTHMask())
+            if local_y < 5:
+                # Two separate native lands can share the same pad number and net.
+                pad.SetAttribute(pcbnew.PAD_ATTRIB_PTH)
+                pad.SetNumber('1')
+                pad.SetNet(net)
+                pads.append({'pad_id': '1', 'net': name, 'pos': {'x': x + direction * local_y, 'y': y}})
+            else:
+                pad.SetAttribute(pcbnew.PAD_ATTRIB_NPTH)  # Not required by the serialized layout.
+            fp.Add(pad)
+            pad.SetPosition(point(0, local_y))
+        fp.SetOrientationDegrees(angle)
+        fp.SetPosition(point(x + dx, y + dy))
+        expected.append({
+            'instance_path': f'/header{index}', 'entry': 'header@1.0.0', 'identity': 'one', 'content_hash': 'verified',
+            'internal_nets': [], 'page_offset': [dx, dy],
+            'layout': {'components': {ref: {'pos': {'x': x, 'y': y}, 'layer': 'F.Cu',
+                                            'rotation': angle, 'pads': pads}},
+                       'traces': [], 'vias': []},
+        })
+
+    intact = tmp_path / 'intact.kicad_pcb'
+    assert pcbnew.SaveBoard(str(intact), board)
+    result = q.audit_composed_board(str(intact), expected)
+    assert result['accepted']
+    assert result['pcb_sha256'] == sha256(intact.read_bytes()).hexdigest()
+
+    board = pcbnew.LoadBoard(str(intact))
+    fp = next(fp for fp in board.GetFootprints() if fp.GetReference() == 'J2')
+    victim = next(pad for pad in fp.Pads() if pad.GetNumber() == '1' and pad.GetPosition().x < fp.GetPosition().x)
+    victim.Move(point(.25, 0))
+    damaged = tmp_path / 'damaged.kicad_pcb'
+    assert pcbnew.SaveBoard(str(damaged), board)
+    result = q.audit_composed_board(str(damaged), expected)
+    assert not result['accepted']
+    assert result['pcb_sha256'] == sha256(damaged.read_bytes()).hexdigest()
+    assert [item['status'] for item in result['instances']] == ['preserved', 'invalidated']
+    assert [item['changed_footprints'] for item in result['instances']] == [[], ['J2']]
 
 
 def test_quantitative_requirements_cannot_inherit_unrated_layout():

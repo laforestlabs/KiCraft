@@ -312,6 +312,18 @@ def _index_pass(cohort, rows, release):
     return state, indexed, results
 
 
+def _frontier(row):
+    blocker = row.get("blocker")
+    if isinstance(blocker, dict) and _text(blocker.get("stage")):
+        return _FRONTIER.get(blocker["stage"])
+    return None
+
+
+def _earlier_blocker(before, after):
+    old, new = _frontier(before), _frontier(after)
+    return old is not None and new is not None and new < old
+
+
 def _pair(before, after, result):
     old, new = before["checks"], after["checks"]
     changed = {key: [old.get(key), new.get(key)] for key in sorted(old.keys() | new.keys())
@@ -324,13 +336,16 @@ def _pair(before, after, result):
     if lost:
         result["reasons"].append("previously passed checks failed: " + ", ".join(lost))
         return "regressed"
+    if _earlier_blocker(before, after):
+        result["reasons"].append("first blocker moved to an earlier stage")
+        return "regressed"
     if unwitnessed:
         result["reasons"].append("previously passed checks unwitnessed: " + ", ".join(unwitnessed))
         return "inconclusive"
     first, second = before["blocker"], after["blocker"]
     if first != second:
         if first is not None and second is not None:
-            old_stage, new_stage = (_FRONTIER.get(blocker["stage"]) for blocker in (first, second))
+            old_stage, new_stage = _frontier(before), _frontier(after)
             if old_stage is not None and new_stage is not None and new_stage > old_stage:
                 return "improved"
         elif first is not None and gained:
@@ -590,6 +605,8 @@ def _investigation(records, settled):
                     or disposition not in ("open", "exhausted", "out_of_scope", "blocked")
                     or (disposition == "blocked" and not _text(row.get("resume_when")))):
                 raise ValueError("finding disposition needs causal evidence and any resume condition")
+            if disposition == "open" and row["evidence"] == findings[key].get("rejection"):
+                raise ValueError("reopening a rejected lead requires different evidence")
             findings[key].update(disposition=disposition, resume_when=row.get("resume_when"))
             if proposal is not None and proposal["finding"] == key:
                 proposal = tested = landed = None
@@ -616,7 +633,7 @@ def _investigation(records, settled):
                     or not _text(row.get("reason")) or not _text(row.get("evidence"))):
                 raise ValueError("rejection must bind the current proposal and its failing evidence")
             key = proposal["finding"]
-            findings[key] = findings.pop(key)  # Investigate other open findings first.
+            findings[key].update(disposition="needs_new_lead", rejection=row["evidence"])
             proposal = tested = landed = None
     for finding in findings.values():
         for slot, signals in finding["witnesses"].items():
@@ -652,6 +669,42 @@ def _matching_landing(row, tested):
     return pr is not None and bool(re.search(r"/(?:pulls?|merge_requests|pr)/[1-9][0-9]*$", pr.path))
 
 
+def _unreviewed_blockers(ambiguous, records):
+    """Only resolve acknowledged comparisons between known, same-stage blockers."""
+    for row in records:
+        if row["kind"] != "blocker_reviewed":
+            continue
+        if "reference_pass" in row:
+            reference, slot = row["reference_pass"], row.get("slot")
+            if (type(reference) is int and reference in ambiguous and type(slot) is int
+                    and row.get("outcome") in ("progress", "no_progress") and _text(row.get("evidence"))):
+                ambiguous[reference].discard(slot)
+        elif (isinstance(row.get("evidence"), dict)
+              and not any(key in row for key in ("outcome", "slot"))):
+            # Older progress receipts covered the named slot across both references.
+            reviewed = {slot for slots in ambiguous.values() for slot in slots
+                        if _text(row["evidence"].get(str(slot)))}
+            for slots in ambiguous.values():
+                slots.difference_update(reviewed)
+    return {reference: sorted(slots) for reference, slots in ambiguous.items() if slots}
+
+
+def _replay_prediction(records, prior, number, release):
+    """Bind the replay to the qualified landing recorded before its pass started."""
+    prior_records = []
+    for row in records:
+        if row["kind"] == "pass_started" and row["pass"] == number:
+            break
+        if row.get("pass") == number - 1 and row.get("release") == prior["release"]:
+            prior_records.append(row)
+    _, _, proposal, tested, landed, uncovered = _investigation(prior_records, prior["settled"])
+    if (landed is None or landed["landing_sha"] != release or uncovered
+            or not _text(_tested_candidate(tested, landed["parent"]))):
+        return None
+    return {"proposal_utc": proposal["utc"], "candidate_sha": landed["candidate_sha"],
+            "finding": proposal["finding"], "prediction": proposal["prediction"]}
+
+
 def next_loop_action(campaign, records, *, live_release) -> dict:
     """Choose the next checkpoint from durable state; never authorize a click or deploy."""
     records = list(records)
@@ -675,28 +728,40 @@ def next_loop_action(campaign, records, *, live_release) -> dict:
 
     if current["pending"]:
         return step("reconcile_click", slots=sorted(current["pending"]), observe=sorted(active))
-    if current["stopped"]:
-        if active:
-            return step("await_settlement", slots=sorted(active))
-        if current["reuse_review_missing"]:
-            return step("reconcile_evidence", missing_reuse_review=current["reuse_review_missing"])
-        return step("checkpoint_stopped")
 
-    references = (passes[0], passes[-2]) if number > 1 else passes[:number]
+    own = [r for r in records if r.get("pass") == number and r.get("release") == release]
+    references = (0, number - 1) if number > 1 else (0,) if number else ()
+
+    def restored_base():
+        recovery = next((r for r in reversed(own) if r["kind"] == "regression_handled"), {})
+        restored = recovery.get("restored_release")
+        if (any(recovery.get("known_good") == passes[n]["release"] for n in references)
+                and _text(restored) and restored != release and _text(recovery.get("evidence"))):
+            return restored
+        return None
+
     slot = len(current["intents"]) + 1
-    if slot <= len(members):
-        # Groups can overlap with settlement. A witnessed loss in a completed
-        # slot blocks another admission without abandoning admitted siblings.
+    if current["stopped"] or slot <= len(members):
+        # A partial regression stops admission, not observation or recovery.
         lost = sorted({n for n, row in current["settled"].items() for ref in references
-                       if any(was is True and row.get("checks", {}).get(check) is False
-                              for check, was in ref["settled"][n]["checks"].items())})
+                       if _earlier_blocker(passes[ref]["settled"][n], row)
+                       or any(was is True and row.get("checks", {}).get(check) is False
+                              for check, was in passes[ref]["settled"][n]["checks"].items())})
         if lost:
             if active:
                 return step("await_settlement", slots=sorted(active), regression=lost)
-            return step("handle_regression", slots=lost)
+            restored = restored_base()
+            if restored is None:
+                return step("handle_regression", slots=lost)
+            if live_release != restored:
+                return step("verify_release", base=restored)
+        if current["stopped"] and active:
+            return step("await_settlement", slots=sorted(active))
         if current["reuse_review_missing"]:
             return step("reconcile_evidence", missing_reuse_review=current["reuse_review_missing"],
                         observe=sorted(active))
+        if current["stopped"] or lost:
+            return step("checkpoint_stopped")
         if checkpoint is not None:
             return step("await_settlement", slots=sorted(active)) if active else step(**checkpoint)
         if live_release != release:
@@ -711,43 +776,45 @@ def next_loop_action(campaign, records, *, live_release) -> dict:
     result = assess_pass(members, settled, release=release)
     if result["state"] != "ready":
         return step("reconcile_evidence")
-    own = [r for r in records if r.get("pass") == number and r.get("release") == release]
-
-    def last(*kinds):
-        return next((r for r in reversed(own) if r["kind"] in kinds), None)
-
     comparisons = [
-        (ref["settled"], assess_pass(members, settled, release=release,
-                                     previous=ref["settled"].values()))
+        (ref, assess_pass(members, settled, release=release,
+                          previous=passes[ref]["settled"].values()))
         for ref in references
     ]
     lost = sorted({r["slot"] for _, pair in comparisons for r in pair["rows"]
                    if r.get("verdict") == "regressed"})
-    base = release
-    if lost:
-        recovery = last("regression_handled") or {}
-        restored = recovery.get("restored_release")
-        if (recovery.get("known_good") not in {ref["release"] for ref in references}
-                or not _text(restored) or restored == release or not _text(recovery.get("evidence"))):
-            return step("handle_regression", slots=lost)
-        base = restored
+    base = restored_base() if lost else release
+    if base is None:
+        return step("handle_regression", slots=lost)
     if current["reuse_review_missing"]:
         return step("reconcile_evidence", missing_reuse_review=current["reuse_review_missing"])
-    ambiguous = set()
-    for prior, pair in comparisons:
+    ambiguous = {}
+    for reference, pair in comparisons:
         for r in pair["rows"]:
             if r.get("verdict") == "inconclusive":
                 slot = r["slot"]
-                first, second = prior[slot]["blocker"], current["settled"][slot]["blocker"]
-                if (r["reasons"] != [_CHANGED_BLOCKER]
-                        or first is None or second is None
-                        or first["stage"] not in _FRONTIER or first["stage"] != second["stage"]):
+                first = _frontier(passes[reference]["settled"][slot])
+                second = _frontier(current["settled"][slot])
+                if r["reasons"] != [_CHANGED_BLOCKER] or first is None or first != second:
                     return step("reconcile_evidence", slot=slot)
-                ambiguous.add(slot)
-    reviewed = last("blocker_reviewed") or {}
-    explained = {int(slot) for slot, evidence in reviewed.get("evidence", {}).items() if _text(evidence)}
-    if ambiguous - explained:
-        return step("explain_changed_blocker", slots=sorted(ambiguous - explained))
+                ambiguous.setdefault(reference, set()).add(slot)
+    unreviewed = _unreviewed_blockers(ambiguous, own) if ambiguous else {}
+    if unreviewed:
+        return step("explain_changed_blocker", references=unreviewed,
+                    slots=sorted({slot for slots in unreviewed.values() for slot in slots}))
+    if number and not lost:
+        try:
+            prediction = _replay_prediction(records, passes[-2], number, release)
+        except ValueError as exc:
+            return step("reconcile_evidence", reason=str(exc))
+        if prediction and not any(
+            row["kind"] == "replay_assessed"
+            and all(row.get(key) == prediction[key] for key in ("proposal_utc", "candidate_sha"))
+            and row.get("outcome") in ("validated", "not_met", "unwitnessed")
+            and _text(row.get("evidence"))
+            for row in own
+        ):
+            return step("assess_replay_prediction", **prediction)
     if number >= campaign["replay_limit"]:
         return step("close_authorization")
     if checkpoint is not None:
@@ -778,6 +845,9 @@ def next_loop_action(campaign, records, *, live_release) -> dict:
     if open_findings:
         return step("investigate_and_propose", next_pass=number + 1, base=base,
                     findings=open_findings)
+    rejected = [key for key, finding in findings.items() if finding["disposition"] == "needs_new_lead"]
+    if rejected:
+        return step("investigate_rejected_findings", base=base, findings=rejected)
     blocked = {key: finding["resume_when"] for key, finding in findings.items()
                if finding["disposition"] == "blocked"}
     if blocked:

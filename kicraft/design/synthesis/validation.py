@@ -2321,17 +2321,28 @@ def _reviewed_catch_diode_defects(part, fact, bom, info, nets) -> list[str]:
     support = (fact.get("support_network") or {}).get("catch_diode")
     if not isinstance(support, dict):
         return []
+    device_pins = info.get(part.ref) or {}
     pin_nets = nets.get(part.ref) or {}
-    terminals = {
-        terminal: pin_nets.get(
-            _pin_number_named(info, part.ref, str(support.get(f"{terminal}_pin") or "").upper())
-        )
-        for terminal in ("anode", "cathode")
-    }
+
+    def device_net(terminal: str) -> str | None:
+        name = str(support.get(f"{terminal}_pin") or "")
+        if not name:
+            return None
+        if name in device_pins:
+            return pin_nets.get(name)
+        pins = _pins_named(info, part.ref, name)
+        if not pins:
+            return None
+        net = pin_nets.get(pins[0])
+        if net and all(pin_nets.get(pin) == net for pin in pins):
+            return net
+        return None
+
+    terminals = {terminal: device_net(terminal) for terminal in ("anode", "cathode")}
     if not all(terminals.values()) or terminals["anode"] == terminals["cathode"]:
         return [
             f"E_CATCH_DIODE_SUPPORT {part.ref}: required rectifier endpoints "
-            "must resolve to distinct connected device pins"
+            "must resolve to distinct nets with all matching device pins connected"
         ]
     minimum_current = _fact_number(support, "minimum_forward_current_a")
     minimum_voltage = _fact_number(support, "minimum_reverse_voltage_v")
@@ -2339,10 +2350,9 @@ def _reviewed_catch_diode_defects(part, fact, bom, info, nets) -> list[str]:
         if _ref_prefix(diode.ref) != "D":
             continue
         diode_nets = nets.get(diode.ref) or {}
-        if any(
-            diode_nets.get(_pin_number_named(info, diode.ref, pin)) != terminals[terminal]
-            for terminal, pin in (("anode", "A"), ("cathode", "K"))
-        ):
+        cathodes = _pins_named(info, diode.ref, "K") + _pins_named(info, diode.ref, "C")
+        if (len(cathodes) != 1 or diode_nets.get(cathodes[0]) != terminals["cathode"]
+                or diode_nets.get(_pin_number_named(info, diode.ref, "A")) != terminals["anode"]):
             continue
         if minimum_current is not None or minimum_voltage is not None:
             diode_fact = _reviewed_fact_for_part(diode)
@@ -2917,6 +2927,16 @@ def _recipe_supply_voltage_analysis(
         except (KeyError, ValueError):
             continue  # Unknown/obsolete ownership has its own commit gate.
         definitions[manifest.recipe] = definition
+        if definition.family == "usb-c-power-sink":
+            source = manifest.port_bindings.get("vbus")
+            declared_rails = getattr(architecture, "rail_voltages", {}) or {}
+            nominal = _fact_number(declared_rails, source) if source else None
+            if nominal is not None and nominal != 5.0 and witness(manifest, definition):
+                bad.append(
+                    f"E_RECIPE_SUPPLY_RANGE {manifest.instance}.vbus: "
+                    f"{source!r} is typed {nominal:g} V, but the fixed-Rd sink is nominally 5 V"
+                )
+            continue
         if definition.family not in {"usb-pd-selectable-trigger", "usb-pd-fixed-trigger"}:
             continue
         if not witness(manifest, definition):
@@ -5019,14 +5039,103 @@ def verified_power_output_header(architecture, bom, requirement) -> bool:
     return False
 
 
-def _external_interface_has_construction_witness(architecture, requirement, bom, protocol: str) -> bool:
+def _verified_spi_header(architecture, requirement, bom, nets, *, fixed_only: bool) -> bool:
+    """Prove the numbered contacts and a complete controller pin group in the BOM."""
+    from kicraft.design.lowering import verified_lowering
+    from kicraft.design.recipes.pin_allocator import (
+        FIXED_INTERFACES, reviewed_fixed_spi_pads, spi_controller_nets,
+    )
+    from kicraft.design.recipes.registry import get_recipe
+
+    if requirement.role != "connector" or requirement.standard_stacking_role:
+        return False
+    lowered = verified_lowering(requirement, bom)
+    if lowered is None or lowered[0].lowerer_id != "pin-header@1":
+        return False
+    contacts = Counter(pin.net for pin in lowered[0].pins if pin.role == "connector")
+    rails = set(architecture.power_nets) | architecture.rail_voltages.keys()
+    matches = set()
+    for owner in architecture.requirements:
+        if owner.role != "mcu_core" or (bus := spi_controller_nets(owner.ports)) is None:
+            continue
+        *signals, ground = bus
+        if not contacts[ground] or any(
+            contacts[net] != 1 or net in rails or is_power_or_ground_name(net) for net in signals
+        ):
+            continue
+        for manifest in bom.recipe_ownership:
+            if owner.id not in manifest.requirement_ids or manifest.port_bindings.get("gnd") != ground:
+                continue
+            try:
+                definition = get_recipe(manifest.recipe)
+            except (KeyError, ValueError):
+                continue
+            if definition.family != owner.family or (
+                owner.exact_part and (definition.exact_part or "").casefold() != owner.exact_part.casefold()
+            ):
+                continue
+            fixed = reviewed_fixed_spi_pads(definition)
+            if fixed is None and fixed_only:
+                continue
+            controllers = [part for part in bom.parts
+                           if part.ref in manifest.refs and part.recipe_role == "mcu"]
+            if len(controllers) != 1:
+                continue
+            wired = nets.get(controllers[0].ref) or {}
+            if not any(
+                pin.role == "mcu" and pin.net == "gnd" and wired.get(pin.pin) == ground
+                for pin in definition.pins
+            ):
+                continue
+            legal_pads = {pad.pin: pad for pad in definition.allocatable_pins
+                          if pad.role == "mcu" and not pad.reserved}
+            pads = []
+            for index, ((aliases, capability), net) in enumerate(
+                zip(FIXED_INTERFACES["spi_controller"], signals, strict=True)
+            ):
+                candidates = {
+                    allocation.pin for allocation in manifest.pin_allocations
+                    if allocation.net == net and allocation.capability == capability
+                    and (pad := legal_pads.get(allocation.pin)) is not None
+                    and capability in pad.capabilities and wired.get(allocation.pin) == net
+                }
+                if fixed is not None:
+                    number = fixed[index]
+                    if (wired.get(number) == net and any(
+                        pin.role == "mcu" and pin.pin == number and pin.net in aliases
+                        and manifest.port_bindings.get(pin.net) == net for pin in definition.pins
+                    )):
+                        candidates.add(number)
+                    if candidates != {number}:
+                        break
+                if len(candidates) != 1:
+                    break
+                pads.append(candidates.pop())
+            if len(set(pads)) != len(signals):
+                continue
+            # RP2040: GP0–7/16–23 expose SPI0; GP8–15/24–29 expose SPI1.
+            if definition.family == "rp2040":
+                gpios = [legal_pads[pad].gpio for pad in pads]
+                if None in gpios or len({gpio // 8 % 2 for gpio in gpios if gpio is not None}) != 1:
+                    continue
+            if _has_trusted_recipe_topology_witness(owner, bom, None, manifest=manifest):
+                matches.add(owner.id)
+                break
+        if len(matches) > 1:
+            return False
+    return bool(matches)
+
+
+def _external_interface_has_construction_witness(architecture, requirement, bom, protocol: str, nets) -> bool:
     """Prove an external interface from a complete reviewed construction."""
     from kicraft.design.lowering import (
         POWER_OUTPUT_HEADER_PROTOCOL,
+        SPI_HEADER_PROTOCOL,
         lower_requirement,
         lowerer_supports_external_interface,
     )
     from kicraft.design.qwiic import I2C_HEADER_PROTOCOL
+    from kicraft.design.recipes.actuator_interfaces import A4988_COIL_PORTS, STEPPER_MOTOR_OUTPUT_PROTOCOL
     from kicraft.design.recipes.registry import get_recipe
 
     if protocol == POWER_OUTPUT_HEADER_PROTOCOL:
@@ -5035,6 +5144,17 @@ def _external_interface_has_construction_witness(architecture, requirement, bom,
         return any(
             requirement.id in row.connector_requirements for row in architecture.i2c_bus_contracts
         ) and check_qwiic_bus_contracts(architecture, bom).ok
+    if protocol == SPI_HEADER_PROTOCOL:
+        return _verified_spi_header(architecture, requirement, bom, nets, fixed_only=True)
+    if protocol == STEPPER_MOTOR_OUTPUT_PROTOCOL:
+        from kicraft.design.recipes.resolver import _net_identity
+
+        coils = [requirement.ports.get(port) for port in A4988_COIL_PORTS]
+        rails = set(architecture.power_nets) | architecture.rail_voltages.keys()
+        if any(net is None or net in rails or is_power_or_ground_name(net) for net in coils) or len({
+            _net_identity(net) for net in coils if net is not None
+        }) != len(A4988_COIL_PORTS):
+            return False
 
     if lowerer_supports_external_interface(requirement.family, protocol):
         refs = _canonical_lowerer_refs(requirement, bom)
@@ -5170,10 +5290,21 @@ def check_requirement_physical_realization(
 
 
     from kicraft.design.architecture_intent import _regulator_reset_obligation
+    from kicraft.design.lowering import SPI_HEADER_PROTOCOL
 
     bad: list[str] = []
     aggregate_demands: dict[tuple[str, str], list[tuple[str, int]]] = defaultdict(list)
     for requirement in architecture.requirements:
+        if (
+            requirement.family in {"spi-header", "spi_header"}
+            and not any(obligation.kind == "external_interface" and obligation.protocol == SPI_HEADER_PROTOCOL
+                        for obligation in requirement.obligations)
+            and not _verified_spi_header(architecture, requirement, bom, nets, fixed_only=False)
+        ):
+            bad.append(
+                f"E_SPI_HEADER {requirement.id!r}: no reviewed controller pins and return "
+                "wired to the numbered SPI header"
+            )
         for obligation in requirement.obligations:
             if _regulator_reset_obligation(obligation) and not verified_regulator_shunt_controls(
                 requirement, bom, reset=True
@@ -5185,7 +5316,7 @@ def check_requirement_physical_realization(
             if (
                 obligation.kind == "external_interface"
                 and not _external_interface_has_construction_witness(
-                    architecture, requirement, bom, obligation.protocol
+                    architecture, requirement, bom, obligation.protocol, nets
                 )
             ):
                 bad.append(
@@ -7442,6 +7573,7 @@ def check_every_block_has_sheet(functional_spec: FunctionalSpec, architecture) -
 @dataclass
 class _FunctionalAnalogPorts:
     contacts: set[str] = field(default_factory=set)
+    egress_contacts: set[str] = field(default_factory=set)
     inputs: set[str] = field(default_factory=set)
     outputs: set[str] = field(default_factory=set)
     shunts: set[str] = field(default_factory=set)
@@ -7476,6 +7608,7 @@ def _functional_analog_ports(
     for requirement in architecture.requirements:
         evidence = by_owner[requirement.id] = _FunctionalAnalogPorts()
         connector = requirement.role == "connector"
+        external_source = any(row.kind == "external_analog_source" for row in requirement.obligations)
         ports = requirement.ports
         declared = (
             {port.key: port for port in requirement.declared_interface.ports}
@@ -7494,6 +7627,10 @@ def _functional_analog_ports(
             elif contact:
                 if key not in declared or declared[key].direction not in {"output", "power"}:
                     evidence.contacts.add(net)
+                if not external_source and (
+                    declared[key].direction if key in declared else direction
+                ) in {"output", "bidirectional", "passive"}:
+                    evidence.egress_contacts.add(net)
             elif not connector:
                 if direction == "input":
                     evidence.inputs.add(net)
@@ -7610,14 +7747,32 @@ def _has_functional_analog_ingress(
     return False
 
 
+def _has_functional_analog_egress(
+    sources: Iterable[CircuitRequirement], destinations: Iterable[CircuitRequirement], *,
+    by_owner: dict[str, _FunctionalAnalogPorts], crossings: dict[str, set[str]],
+    blocked: set[str],
+) -> bool:
+    for source in sources:
+        for destination in destinations:
+            if source.id == destination.id:
+                continue
+            for net in (by_owner[source.id].outputs & by_owner[destination.id].egress_contacts) - blocked:
+                if is_power_or_ground_name(net):
+                    continue
+                sheets = crossings.get(net, ())
+                if source.sheet == destination.sheet or (source.sheet in sheets and destination.sheet in sheets):
+                    return True
+    return False
+
+
 def check_fs_connections_mapped(functional_spec: FunctionalSpec, architecture) -> CheckResult:
     """Require explicit endpoint ownership and a sheet crossing for each signal.
 
     Power/ground may use global nets, but still require mapped block endpoints.
     Every declared net endpoint must bind its exact net through a requirement on
-    that sheet. A shared bus may cover several pairs. Connector-sourced analog
-    ingress additionally needs a physical contact and receiving input on the
-    same signal net, including when both blocks share a sheet.
+    that sheet. A shared bus may cover several pairs. Analog signals at a
+    connector need a real contact and the correct on-board receiving input or
+    driven output, including when both blocks share a sheet.
     """
     block_sheets, bad = _functional_block_sheets(functional_spec, architecture)
     bound_nets: dict[str, set[str]] = defaultdict(set)
@@ -7650,33 +7805,51 @@ def check_fs_connections_mapped(functional_spec: FunctionalSpec, architecture) -
             )
             continue
         if conn.signal_type == "analog":
-            source_owners = owners_by_block[conn.from_block]
-            connectors = [owner for owner in source_owners if owner.role == "connector"]
-            if connectors:
+            sources = owners_by_block[conn.from_block]
+            destinations = owners_by_block[conn.to_block]
+            inputs = [owner for owner in sources if owner.role == "connector"]
+            outputs = [owner for owner in destinations if owner.role == "connector"]
+            if inputs or outputs:
                 if by_owner is None:
                     by_owner, rails = _functional_analog_ports(architecture)
-                    driven = {net for ports in by_owner.values() for net in ports.outputs}
-                # A combined sensing block can own the load connector and the on-board
-                # producer (e.g. a current-sense shunt and amplifier). Its output→ADC
-                # signal is not external ingress. An explicit external source cannot
-                # use that alternative, even when another producer shares its block.
-                sources = source_owners
-                if any(row.kind == "external_analog_source"
-                       for owner in connectors for row in owner.obligations):
-                    sources = connectors
-                if not _has_functional_analog_ingress(
-                    sources, owners_by_block[conn.to_block],
+                    drivers = Counter(net for ports in by_owner.values() for net in ports.outputs)
+                    driven = set(drivers)
+                    egress_blocked = rails | {net for net, count in drivers.items() if count > 1}
+                    for owner in architecture.requirements:
+                        egress_blocked.update(by_owner[owner.id].shunts)
+                        if owner.role == "connector" and any(
+                            row.kind == "external_analog_source" for row in owner.obligations
+                        ):
+                            egress_blocked.update(owner.ports.values())
+                explicit_input = any(row.kind == "external_analog_source"
+                                     for owner in inputs for row in owner.obligations)
+                if inputs and _has_functional_analog_ingress(
+                    inputs if explicit_input else sources, destinations,
                     by_owner=by_owner, crossings=crossings, rails=rails, driven=driven,
                 ):
-                    bad.append(
-                        f"connection {conn.from_block!r}→{conn.to_block!r} (analog) has no "
-                        "reviewed external analog ingress: bind a physical source connector "
-                        "contact to a public receiving signal input on the destination owner, "
-                        "on the same non-power net with an exact crossing if on different sheets. "
-                        "If no reviewed path can meet the committed functional spec, revise the "
-                        "upstream functional spec to reconcile the sensor source with the brief; "
-                        "do not substitute a required device or replace an explicit off-board source."
-                    )
+                    continue
+                if outputs and not explicit_input and (
+                    not inputs or any(by_owner[source.id].outputs for source in sources)
+                ):
+                    if not _has_functional_analog_egress(
+                        sources, outputs, by_owner=by_owner, crossings=crossings, blocked=egress_blocked,
+                    ):
+                        bad.append(
+                            f"connection {conn.from_block!r}→{conn.to_block!r} (analog) has no "
+                            "reviewed analog egress: bind a public driven output to a physical "
+                            "destination connector contact on the same non-power net, with an "
+                            "exact sheet crossing when the owners are on different sheets."
+                        )
+                    continue
+                bad.append(
+                    f"connection {conn.from_block!r}→{conn.to_block!r} (analog) has no "
+                    "reviewed external analog ingress: bind a physical source connector "
+                    "contact to a public receiving signal input on the destination owner, "
+                    "on the same non-power net with an exact crossing if on different sheets. "
+                    "If no reviewed path can meet the committed functional spec, revise the "
+                    "upstream functional spec to reconcile the sensor source with the brief; "
+                    "do not substitute a required device or replace an explicit off-board source."
+                )
                 continue
         if conn.signal_type in ("power", "ground") or from_sheets & to_sheets:
             continue

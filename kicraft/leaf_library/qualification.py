@@ -641,15 +641,23 @@ def _pos_key(x: float, y: float) -> tuple[int, int]:
     return round(x * 1000), round(y * 1000)
 
 
-def _copper_keys(layout: dict, *, dx: float = 0, dy: float = 0) -> Counter:
+def _copper_keys(layout: dict, *, dx: float = 0, dy: float = 0, snap_to_native: bool = False) -> Counter:
+    if snap_to_native:
+        import pcbnew
+
+    def point(row):
+        x, y = row['x'] + dx, row['y'] + dy
+        if snap_to_native:
+            x, y = pcbnew.ToMM(pcbnew.FromMM(x)), pcbnew.ToMM(pcbnew.FromMM(y))
+        return _pos_key(x, y)
+
     keys = Counter()
     for row in layout['traces']:
-        ends = tuple(sorted(_pos_key(row[p]['x'] + dx, row[p]['y'] + dy) for p in ('start', 'end')))
+        ends = tuple(sorted(point(row[p]) for p in ('start', 'end')))
         keys['segment', row['net'], row['layer'], round(row['width_mm'] * 1000), ends] += 1
     for row in layout['vias']:
-        p = row['pos']
         keys['via', row['net'], round(row['size_mm'] * 1000), round(row['drill_mm'] * 1000),
-             _pos_key(p['x'] + dx, p['y'] + dy)] += 1
+             point(row['pos'])] += 1
     return keys
 
 
@@ -1026,6 +1034,36 @@ def qualify_and_publish(library, request: dict, metadata: dict, round_index: int
                 'content_hash': loaded.manifest.content_hash, 'independent_drc': found['evidence']['independent_drc']}
 
 
+def _pads_match(footprint, wanted: list[dict], dx: float, dy: float) -> bool:
+    import pcbnew
+
+    native = defaultdict(list)
+    for pad in footprint.Pads():
+        p = pad.GetPosition()
+        native[str(pad.GetNumber()), pad.GetNetname() or None].append((pcbnew.ToMM(p.x), pcbnew.ToMM(p.y)))
+
+    def match(center, centers, assigned, seen):
+        x, y = center
+        for i, (px, py) in enumerate(centers):
+            if i in seen or abs(px - x) >= .001 or abs(py - y) >= .001:
+                continue
+            seen.add(i)
+            # Reassign an earlier match if coincident or near-coincident pads
+            # of the same ID and net offer more than one possible pairing.
+            if i not in assigned or match(assigned[i], centers, assigned, seen):
+                assigned[i] = center
+                return True
+        return False
+
+    matched = defaultdict(dict)
+    for pad in wanted:
+        key = str(pad['pad_id']), pad.get('net') or None
+        p = pad['pos']
+        if not match((p['x'] + dx, p['y'] + dy), native.get(key, ()), matched[key], set()):
+            return False
+    return not any(key[1] and key not in matched for key in native)
+
+
 def audit_composed_board(board_path: str, expectations: list[dict]) -> dict:
     """Read delivery PCB, independently check each qualified rigid instance."""
     import pcbnew
@@ -1040,7 +1078,8 @@ def audit_composed_board(board_path: str, expectations: list[dict]) -> dict:
     for expected in expectations:
         layout = expected['layout']
         dx, dy = expected['page_offset']
-        required = _copper_keys(layout, dx=dx, dy=dy)
+        # Match the stamper's native grid before taking the existing micron keys.
+        required = _copper_keys(layout, dx=dx, dy=dy, snap_to_native=True)
         missing = sum((required - native).values())
         private = set(expected['internal_nets'])
         added_private = sum(number for key, number in (native - required).items() if key[1] in private)
@@ -1063,13 +1102,10 @@ def audit_composed_board(board_path: str, expectations: list[dict]) -> dict:
             p = fp.GetPosition()
             x, y = pcbnew.ToMM(p.x), pcbnew.ToMM(p.y)
             angle = fp.GetOrientationDegrees()
-            pads = Counter((str(pad.GetNumber()), pad.GetNetname() or None) for pad in fp.Pads())
-            wanted_pads = Counter((str(pad['pad_id']), pad.get('net') or None) for pad in wanted['pads'])
             if (abs(x - wanted['pos']['x'] - dx) >= .001 or abs(y - wanted['pos']['y'] - dy) >= .001
                 or abs((angle - wanted['rotation'] + 180) % 360 - 180) >= .001
                 or board.GetLayerName(fp.GetLayer()) != wanted['layer']
-                or any(pads[key] < n for key, n in wanted_pads.items())
-                or {key for key in pads if key[1]} != {key for key in wanted_pads if key[1]}):
+                or not _pads_match(fp, wanted['pads'], dx, dy)):
                 changed_footprints.append(ref)
         results.append({
             'instance_path': expected['instance_path'], 'entry': expected['entry'],

@@ -13,6 +13,8 @@ from kicraft.design.models import (
     Architecture,
     BlockConnection,
     CircuitRequirement,
+    DeclaredInterfaceClaim,
+    ExternalAnalogSourceObligation,
     FabricationObligation,
     FunctionalBlock,
     FunctionalSpec,
@@ -740,8 +742,13 @@ def _external_analog_case(*, same_sheet=False):
 
 
 @pytest.mark.parametrize("same_sheet", (False, True))
-def test_external_analog_ingress_accepts_follower_input(same_sheet):
+@pytest.mark.parametrize("explicit_source", (False, True))
+def test_external_analog_ingress_accepts_follower_input(same_sheet, explicit_source):
     fs, arch = _external_analog_case(same_sheet=same_sheet)
+    if explicit_source:
+        arch.requirements[0].obligations.append(ExternalAnalogSourceObligation(
+            kind="external_analog_source", original_obligation_id="external-input",
+        ))
     result = check_fs_connections_mapped(fs, arch)
     assert result.ok, result.offenders
 
@@ -820,8 +827,13 @@ def test_external_analog_ingress_rejects_onboard_conditioner_with_upstream_revis
     fs.connections.append(BlockConnection(from_block="BUFFER", to_block="HEADER", signal_type="analog"))
     result = check_fs_connections_mapped(fs, arch)
     assert not result.ok
-    offender, = result.offenders
-    assert "'HEADER'→'BUFFER'" in offender and "revise the upstream functional spec" in offender
+    ingress, *other_offenders = result.offenders
+    assert "'HEADER'→'BUFFER'" in ingress and "revise the upstream functional spec" in ingress
+    if other_port == "sensor_1_signal":
+        egress, = other_offenders
+        assert "'BUFFER'→'HEADER' (analog)" in egress
+    else:
+        assert not other_offenders
 
 
 def test_external_analog_ingress_accepts_allocated_adc_not_generic_gpio():
@@ -889,6 +901,133 @@ def test_external_analog_ingress_allows_passive_current_sense_shunt_contact():
     ])]
     result = check_fs_connections_mapped(fs, arch)
     assert result.ok, result.offenders
+
+
+def _current_sense_output_case(*, channels=1, same_sheet=False):
+    source, destination = "CURRENT_SENSE_CHANNEL", "OUTPUT_HEADER"
+    fs = _fs(
+        FunctionalBlock(name=source, category="process", purpose="Measure load current"),
+        FunctionalBlock(name=destination, category="interface", purpose="Expose analog outputs"),
+        connections=[BlockConnection(from_block=source, to_block=destination, signal_type="analog")],
+    )
+    conditioner = _conditioner("current-sense")
+    conditioner.sheet = "SOURCE"
+    conditioner.exact_part = "LM358DR"
+    conditioner.functional_blocks = [source]
+    conditioner.parameters.update(channel_count=channels, amplifier_exact_part="LM358DR")
+    load_pins = {}
+    output_pins = {}
+    for channel in range(1, channels + 1):
+        load_net, output_net = f"LOAD_{channel}", f"SENSE_{channel}"
+        load_pins[f"pin{channel}"] = load_net
+        output_pins[f"pin{channel}"] = output_net
+        conditioner.ports.update({
+            f"load_return_in_{channel}": load_net,
+            f"load_return_out_{channel}": "GND",
+            f"sensor_{channel}_signal": load_net,
+            f"sensor_{channel}_return": "GND",
+            f"analog_out_{channel}": output_net,
+            f"conditioned_{channel}": output_net,
+        })
+    load = _requirement("load", "SOURCE", source, ports=load_pins)
+    sheet = "SOURCE" if same_sheet else "RECEIVER"
+    header = _requirement("output", sheet, destination, ports={**output_pins, "pin6": "GND"})
+    arch = _arch(
+        [Sheet(name=name, stem=name, function=name) for name in dict.fromkeys(("SOURCE", sheet))],
+        [] if same_sheet else [
+            InterSheetNet(name=net, endpoints=[
+                SheetPin(sheet="SOURCE", direction="output"),
+                SheetPin(sheet=sheet, direction="bidirectional"),
+            ])
+            for net in output_pins.values()
+        ],
+        requirements=[conditioner, load, header],
+    )
+    return fs, arch
+
+
+@pytest.mark.parametrize(("same_sheet", "declared"), [(False, False), (True, False), (False, True)])
+def test_current_sense_output_reaches_six_pin_header(same_sheet, declared):
+    fs, arch = _current_sense_output_case(channels=4, same_sheet=same_sheet)
+    if declared:
+        arch.requirements[-1].declared_interface = DeclaredInterfaceClaim(ports=[
+            {"key": f"pin{n}", "direction": "output", "function": "Analog output", "pin": str(n)}
+            for n in range(1, 5)
+        ])
+    result = check_fs_connections_mapped(fs, arch)
+    assert result.ok, result.offenders
+
+
+@pytest.mark.parametrize("fault", (
+    "missing_crossing", "wrong_net_crossing", "wrong_sheet_crossing", "fake_contact",
+    "unrelated_source", "unrelated_destination", "shunt_not_output", "rail_short", "two_drivers",
+    "declared_input", "external_source_destination", "external_source_on_net",
+))
+def test_current_sense_output_rejects_false_witnesses(fault):
+    fs, arch = _current_sense_output_case()
+    conditioner, load, header = arch.requirements
+    signal = "SENSE_1"
+    if fault == "missing_crossing":
+        arch.inter_sheet_nets.clear()
+    elif fault == "wrong_net_crossing":
+        arch.inter_sheet_nets = [_analog_crossing("GND")]
+    elif fault == "wrong_sheet_crossing":
+        arch.sheets.append(Sheet(name="OTHER", stem="OTHER", function="Unrelated sheet"))
+        arch.requirements.append(_requirement("other_header", "OTHER", "OUTPUT_HEADER",
+                                              ports={"signal": signal, "pin2": "GND"}))
+        arch.inter_sheet_nets[0].endpoints[-1].sheet = "OTHER"
+    elif fault == "fake_contact":
+        header.ports["signal"] = header.ports.pop("pin1")
+    elif fault == "unrelated_source":
+        fs.blocks.append(FunctionalBlock(name="OTHER", category="process", purpose="Unrelated"))
+        conditioner.functional_blocks = ["OTHER"]
+    elif fault == "unrelated_destination":
+        fs.blocks.append(FunctionalBlock(name="OTHER", category="interface", purpose="Unrelated"))
+        header.functional_blocks = ["OTHER"]
+        arch.requirements.append(_requirement("other_header", header.sheet, "OUTPUT_HEADER",
+                                              ports={"pin1": "GND", "pin2": "NC"}))
+    elif fault == "shunt_not_output":
+        header.ports["pin1"] = load.ports["pin1"]
+        arch.inter_sheet_nets = [_analog_crossing(load.ports["pin1"])]
+    elif fault == "rail_short":
+        arch.rail_voltages[signal] = 3.3
+    elif fault == "two_drivers":
+        second = conditioner.model_copy(update={
+            "id": "second",
+            "ports": {**conditioner.ports, "load_return_in_1": "SECOND_LOAD",
+                      "sensor_1_signal": "SECOND_LOAD"},
+        })
+        arch.requirements.append(second)
+    elif fault == "declared_input":
+        header.declared_interface = DeclaredInterfaceClaim(ports=[
+            {"key": "pin1", "direction": "input", "function": "Off-board signal input", "pin": "1"},
+        ])
+    else:
+        external = header
+        if fault == "external_source_on_net":
+            fs.blocks.append(FunctionalBlock(name="OTHER", category="interface", purpose="External sensor"))
+            external = _requirement("external", "SOURCE", "OTHER",
+                                    ports={"pin1": signal, "pin2": "GND"})
+            arch.requirements.append(external)
+        external.obligations.append(ExternalAnalogSourceObligation(
+            kind="external_analog_source", original_obligation_id="external-input",
+        ))
+    result = check_fs_connections_mapped(fs, arch)
+    assert not result.ok
+    assert any("'CURRENT_SENSE_CHANNEL'→'OUTPUT_HEADER' (analog)" in offender
+               for offender in result.offenders)
+
+
+def test_explicit_source_owner_cannot_substitute_its_current_sense_output():
+    fs, arch = _current_sense_output_case()
+    _, load, _ = arch.requirements
+    load.obligations = [ExternalAnalogSourceObligation(
+        kind="external_analog_source", original_obligation_id="external-input",
+    )]
+    result = check_fs_connections_mapped(fs, arch)
+    assert not result.ok
+    assert any("'CURRENT_SENSE_CHANNEL'→'OUTPUT_HEADER' (analog)" in offender
+               for offender in result.offenders)
 
 
 def _measurement_case():

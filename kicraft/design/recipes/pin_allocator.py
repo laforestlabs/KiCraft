@@ -62,6 +62,37 @@ FIXED_INTERFACES = {
 }
 
 
+def reviewed_fixed_spi_pads(definition: RecipeDefinition) -> tuple[str, ...] | None:
+    """Return a reviewed fixed controller's distinct SCK, MOSI, MISO and CS pads."""
+    fixed = definition.fixed_port_pins or {}
+    qualified = {pin.pin: pin for pin in definition.allocatable_pins
+                 if pin.role == "mcu" and not pin.reserved}
+    pads = []
+    for aliases, capability in FIXED_INTERFACES["spi_controller"]:
+        candidates = {fixed[alias] for alias in aliases if alias in fixed}
+        if len(candidates) != 1:
+            return None
+        number = candidates.pop()
+        pad = qualified.get(number)
+        if pad is None or capability not in pad.capabilities:
+            return None
+        pads.append(number)
+    return tuple(pads) if len(set(pads)) == len(pads) else None
+
+
+def spi_controller_nets(ports: dict[str, str]) -> tuple[str, ...] | None:
+    """Clock, MOSI, MISO, chip select, and their common return."""
+    nets = []
+    for aliases, _ in FIXED_INTERFACES["spi_controller"]:
+        bound = {ports[alias] for alias in aliases if ports.get(alias)}
+        if len(bound) != 1:
+            return None
+        nets.append(bound.pop())
+    if not (ground := ports.get("gnd")) or len({*nets, ground}) != len(nets) + 1:
+        return None
+    return (*nets, ground)
+
+
 def canonical_fixed_i2c_port(definition: RecipeDefinition, name: str) -> str:
     """An I2C alias of a dedicated peripheral pad is not a second pad request."""
     fixed = definition.fixed_port_pins or {}

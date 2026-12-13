@@ -4,12 +4,14 @@ from __future__ import annotations
 import argparse
 from contextlib import closing
 import datetime as dt
+from decimal import Decimal, InvalidOperation
 from hashlib import sha256
 import json
 import os
 from pathlib import Path
 import secrets
 import sqlite3
+import stat
 import subprocess
 import sys
 import tempfile
@@ -28,6 +30,9 @@ from cohort import (
 )
 
 _DRIVE_EMAIL = "ui-drive@kicraft-test.dev"
+_PUBLIC_ORIGIN = "https://kicraft.io"
+_NEW_WINDOW = dt.timedelta(hours=8)
+_REPORT_WINDOW = dt.timedelta(hours=8, minutes=30)
 _PROFILE_ENV = "KICRAFT_SURPRISE_OPERATOR_SETTINGS"
 _CREDENTIAL_ENV = "KICRAFT_SURPRISE_CREDENTIAL_PATH"
 _LAUNCH = "launch.json"
@@ -35,6 +40,8 @@ _LAUNCH_FIELDS = {
     "started_utc", "count", "replay_limit", "invocation", "operator_settings_path",
     "operator", "launch_path",
 }
+_APPROVAL_FIELDS = {"campaign_budget_usd", "actions"}
+_LIVE_ACTIONS = {"design", "main_pr", "guarded_deploy", "forward_revert"}
 
 
 def _utc_now():
@@ -131,6 +138,37 @@ def _scope(count, replay_limit):
             f"up to {replay_limit} whole-cohort improvement replays")
 
 
+def _budget_amount(value, *, positive=False):
+    if type(value) not in (int, float):
+        raise ValueError("campaign dollar amounts must be finite numbers")
+    amount = Decimal(str(value))
+    if not amount.is_finite() or amount < 0 or (positive and amount == 0):
+        raise ValueError("campaign funding requires a positive finite cap and nonnegative finite budget")
+    return amount
+
+
+def _funding(launch, cap, unsubmitted, *, passes=()):
+    """Reserve complete passes at full cap and count every durable click intent."""
+    if "campaign_budget_usd" not in launch:
+        return None
+    budget, count = launch["campaign_budget_usd"], launch["count"]
+    cap_num, cap_den = _budget_amount(cap, positive=True).as_integer_ratio()
+    budget_num, budget_den = _budget_amount(budget).as_integer_ratio()
+    # Integer ratios avoid rounding across a pass boundary.
+    affordable = (budget_num * cap_den) // (budget_den * cap_num)
+    limit = min(launch["replay_limit"], affordable // count - 1)
+    used = sum(len(row["intents"]) for row in passes)
+    if limit < 0 or used + unsubmitted > (1 + limit) * count:
+        raise ValueError("campaign budget cannot fund the whole pass with its existing reservations")
+    return dict(campaign_budget_usd=budget, replay_limit=limit, used_intents=used)
+
+
+def _check_actions(actions):
+    if (not isinstance(actions, list) or any(not isinstance(action, str) for action in actions)
+            or not {"design"} <= set(actions) <= _LIVE_ACTIONS or len(actions) != len(set(actions))):
+        raise ValueError("approval actions must include design and only distinct supported live actions")
+
+
 def _timestamp(value, label):
     try:
         if isinstance(value, str):
@@ -143,19 +181,23 @@ def _timestamp(value, label):
     raise ValueError(f"{label} must be a UTC-aware timestamp")
 
 
-def _builtin_operator(start, launch_path):
+def _builtin_loopback():
     try:
         port = int(os.environ.get("KICRAFT_WEB_PORT", "8080"))
         if not 1 <= port <= 65535:
             raise ValueError
     except ValueError:
         raise ValueError("serving KICRAFT_WEB_PORT must be an integer in 1..65535") from None
+    return f"http://127.0.0.1:{port}"
+
+
+def _builtin_operator(start, launch_path):
     return dict(
         account_email=_DRIVE_EMAIL, credential_path=str(_credential_candidate()),
-        public_origin="https://kicraft.io", loopback_origin=f"http://127.0.0.1:{port}",
+        public_origin=_PUBLIC_ORIGIN, loopback_origin=_builtin_loopback(),
         authorization_ref=f"{launch_path}#invocation",
-        stop_new_utc=(start + dt.timedelta(hours=8)).isoformat(),
-        end_utc=(start + dt.timedelta(hours=8, minutes=30)).isoformat(),
+        stop_new_utc=(start + _NEW_WINDOW).isoformat(),
+        end_utc=(start + _REPORT_WINDOW).isoformat(),
     )
 
 
@@ -180,13 +222,26 @@ def _encode(record):
     return (json.dumps(record, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
 
 
-def prepare(*, count=5, replay_limit=DEFAULT_REPLAY_LIMIT, settings_path=None) -> Path:
+def prepare(*, campaign_budget_usd, actions=("design",), count=5, replay_limit=DEFAULT_REPLAY_LIMIT,
+            settings_path=None, stop_new_utc=None, end_utc=None) -> Path:
     invocation = _scope(count, replay_limit)
+    _budget_amount(campaign_budget_usd)
+    actions = list(actions)
+    _check_actions(actions)
     start = _utc_now()
     source = _selected_profile(settings_path)
     debug = _debug_dir().resolve()
     operator = (_external_operator(source) if source is not None
                 else _builtin_operator(start, debug / _LAUNCH))
+    for key, bound in (("stop_new_utc", stop_new_utc), ("end_utc", end_utc)):
+        if bound is None:
+            continue
+        supplied = _timestamp(bound, key)
+        if source is not None and operator[key] != bound:
+            raise ValueError(f"approved {key} does not match the selected external profile")
+        if supplied > _timestamp(operator[key], key):
+            raise ValueError(f"approved {key} cannot extend the built-in window")
+        operator[key] = bound
     _require_authority(operator, operator, source or "built-in live settings", now=start)
     check_operator_credential_path(operator)
 
@@ -199,6 +254,7 @@ def prepare(*, count=5, replay_limit=DEFAULT_REPLAY_LIMIT, settings_path=None) -
         started_utc=start.isoformat(), count=count, replay_limit=replay_limit, invocation=invocation,
         operator_settings_path=str(source) if source is not None else None,
         operator=operator, launch_path=launch_path,
+        campaign_budget_usd=campaign_budget_usd, actions=actions,
     )))
     _sync_dir(debug)
     return root
@@ -211,16 +267,24 @@ def _read_at(path, label):
         raise ValueError(f"{path}: {exc}") from None
 
 
-def load_live_start(root, *, manifest=None, settings_path=None, now=None) -> dict:
-    """Validate live dispatch against the original launch or an exact legacy profile match."""
-    root = Path(root).resolve()
+def load_live_start(root, *, manifest=None, settings_path=None, approved_sha256=None,
+                    action="design", now=None) -> dict:
+    """Rebind the selected live action to corroborated approval and the original launch."""
+    if action not in _LIVE_ACTIONS:
+        raise ValueError("unsupported live action")
+    now = _utc_now() if now is None else now
+    supplied = Path(root)
+    root = supplied.resolve()
     path = root / _LAUNCH
     if manifest is not None:
         if not isinstance(manifest, dict) or manifest.get("protocol") != "cohort-v1":
             raise ValueError(f"{root}: expected a frozen cohort-v1 campaign")
         _scope(manifest.get("count"), manifest.get("replay_limit"))
         _timestamp(manifest.get("started_utc"), "frozen start")
-        if "launch_path" not in manifest and not _present(path):
+        if action != "design" and "approval_sha256" not in manifest:
+            raise ValueError("legacy campaign has no approval for publication, deployment or recovery")
+        if ("launch_path" not in manifest and "approval_sha256" not in manifest
+                and not _present(path)):
             source = _selected_profile(settings_path)
             if source is None:
                 raise ValueError(f"{root}: legacy resume requires the original external operator "
@@ -236,17 +300,43 @@ def load_live_start(root, *, manifest=None, settings_path=None, now=None) -> dic
         raise ValueError(f"{root}: already frozen; use resume, not new preflight or freeze")
 
     launch = _read_at(path, "launch receipt")
-    if (not isinstance(launch, dict) or launch.keys() != _LAUNCH_FIELDS
+    if (not isinstance(launch, dict) or launch.keys() not in (_LAUNCH_FIELDS, _LAUNCH_FIELDS | _APPROVAL_FIELDS)
             or launch["launch_path"] != str(path)):
         raise ValueError(f"{path}: incomplete launch receipt or wrong campaign directory")
     invocation = _scope(launch["count"], launch["replay_limit"])
-    _timestamp(launch["started_utc"], "launch start")
+    start = _timestamp(launch["started_utc"], "launch start")
     if launch["invocation"] != invocation:
         raise ValueError(f"{path}: launch scope does not match its invocation")
-    if manifest is not None and any(launch[key] != manifest.get(key) for key in (
-        "operator", "started_utc", "count", "replay_limit",
-    )):
-        raise ValueError(f"{path}: launch does not match the frozen campaign authorization")
+    bounded = "campaign_budget_usd" in launch
+    if bounded:
+        directory = root.stat()
+        if (root != supplied or directory.st_uid != os.getuid()
+                or stat.S_IMODE(directory.st_mode) != 0o700):
+            raise ValueError(f"{path}: select the exact UID-owned mode 0700 launch directory")
+        _budget_amount(launch["campaign_budget_usd"])
+        _check_actions(launch["actions"])
+        if sha256(_encode(launch)).hexdigest() != approved_sha256:
+            raise ValueError(f"{path}: launch does not match independently corroborated approval")
+        if action not in launch["actions"]:
+            raise ValueError(f"{path}: requested action is outside the original approval")
+    elif manifest is None:
+        raise ValueError(f"{path}: unfrozen legacy launch has no bounded approval")
+    if manifest is not None:
+        if (any(launch[key] != manifest.get(key) for key in ("operator", "started_utc", "count"))
+                or bounded != ("approval_sha256" in manifest)):
+            raise ValueError(f"{path}: launch does not match the frozen campaign authorization")
+        if bounded:
+            if (manifest["approval_sha256"] != approved_sha256
+                    or manifest.get("campaign_budget_usd") != launch["campaign_budget_usd"]):
+                raise ValueError(f"{path}: launch does not match the frozen campaign approval and budget")
+            settings = manifest.get("settings")
+            if not isinstance(settings, dict):
+                raise ValueError(f"{path}: missing frozen project cap")
+            funding = _funding(launch, settings.get("project_llm_budget_usd"), launch["count"])
+            if manifest["replay_limit"] != funding["replay_limit"]:
+                raise ValueError(f"{path}: funded replay limit differs from the freeze")
+        elif launch["replay_limit"] != manifest["replay_limit"]:
+            raise ValueError(f"{path}: launch does not match the frozen campaign authorization")
 
     recorded = launch["operator_settings_path"]
     if settings_path is not None and str(_absolute(settings_path, "operator settings")) != recorded:
@@ -260,6 +350,14 @@ def load_live_start(root, *, manifest=None, settings_path=None, now=None) -> dic
         _require_authority(operator, operator, path, now=now)
         if operator["authorization_ref"] != f"{path}#invocation":
             raise ValueError(f"{path}: built-in authorization must refer to this invocation")
+        if bounded and (operator["account_email"] != _DRIVE_EMAIL or operator["public_origin"] != _PUBLIC_ORIGIN
+                        or operator["loopback_origin"] != _builtin_loopback()):
+            raise ValueError(f"{path}: built-in approval must bind the dedicated account and serving origins")
+        if bounded and (_timestamp(operator["stop_new_utc"], "dispatch cutoff") > start + _NEW_WINDOW
+                        or _timestamp(operator["end_utc"], "reporting deadline") > start + _REPORT_WINDOW):
+            raise ValueError(f"{path}: built-in approval cannot extend the launch window")
+    if now < start:
+        raise ValueError(f"{path}: launch start has not arrived")
     return launch
 
 
@@ -269,7 +367,7 @@ def _read_only(path):
     return con
 
 
-def preflight(root, release, mode, number=None, *, settings_path=None) -> dict:
+def preflight(root, release, mode, number=None, *, settings_path=None, approved_sha256=None) -> dict:
     """Read-only snapshot; caller must verify the serving identity and environment."""
     from kicraft.server.accounts import TIERS
     from kicraft.server.config import LEGAL_VERSION, Settings
@@ -282,28 +380,15 @@ def preflight(root, release, mode, number=None, *, settings_path=None) -> dict:
             raise ValueError("new preflight takes no pass index")
     elif mode not in {"next", "pass"} or type(number) is not int or number < 0:
         raise ValueError("next/pass preflight requires a nonnegative pass index")
-    root = Path(root).resolve()
+    root = Path(root)
     campaign_path = root / "campaign.json"
     campaign = None if mode == "new" else _read_at(campaign_path, "frozen campaign")
     if mode != "new" and not isinstance(campaign, dict):
         raise ValueError(f"{campaign_path}: expected a frozen cohort-v1 campaign")
-    launch = load_live_start(root, manifest=campaign, settings_path=settings_path)
+    launch = load_live_start(root, manifest=campaign, settings_path=settings_path, approved_sha256=approved_sha256)
     operator = launch["operator"]
     check_operator_credential_path(operator)
     issues = []
-
-    for origin, path, loopback in ((operator["loopback_origin"], "/healthz", True),
-                                   (operator["public_origin"], "/healthz", False),
-                                   (operator["public_origin"], "/login", False)):
-        args = ["curl", "--disable", "-sS", "--max-time", "5", "--write-out", "%{http_code}"]
-        if loopback:
-            args += ["--noproxy", "*"]
-        if path == "/login":
-            args += ["--output", "/dev/null"]
-        probe = subprocess.run(args + ["--", origin + path], capture_output=True, check=False)
-        expected = b"ok\n200" if path == "/healthz" else b"200"
-        if probe.returncode or probe.stdout != expected:
-            raise ValueError(f"required service check failed: {origin}{path}")
 
     s = Settings.from_env()
     keys = """design_profile model backend provider_order provider_allow_fallbacks
@@ -318,7 +403,7 @@ def preflight(root, release, mode, number=None, *, settings_path=None) -> dict:
               project_llm_budget_usd daily_usd_ceiling total_usd_ceiling""".split()
     settings = json.loads(json.dumps({field: getattr(s, field) for field in keys}, allow_nan=False))
     p, daily, total = s.project_llm_budget_usd, s.daily_usd_ceiling, s.total_usd_ceiling
-    current = None
+    current, passes = None, ()
     if campaign is None:
         number = unsubmitted = launch["count"]
     else:
@@ -356,6 +441,21 @@ def preflight(root, release, mode, number=None, *, settings_path=None) -> dict:
         if passes and passes[-1]["reuse_review_missing"]:
             missing = ", ".join(str(slot) for slot in passes[-1]["reuse_review_missing"])
             issues.append(f"paired circuit reuse review missing for settled slots: {missing}")
+
+    frozen_cap = p if campaign is None else campaign["settings"]["project_llm_budget_usd"]
+    funding = _funding(launch, frozen_cap, unsubmitted, passes=passes)
+    for origin, path, loopback in ((operator["loopback_origin"], "/healthz", True),
+                                   (operator["public_origin"], "/healthz", False),
+                                   (operator["public_origin"], "/login", False)):
+        args = ["curl", "--disable", "-sS", "--max-time", "5", "--write-out", "%{http_code}"]
+        if loopback:
+            args += ["--noproxy", "*"]
+        if path == "/login":
+            args += ["--output", "/dev/null"]
+        probe = subprocess.run(args + ["--", origin + path], capture_output=True, check=False)
+        expected = b"ok\n200" if path == "/healthz" else b"200"
+        if probe.returncode or probe.stdout != expected:
+            raise ValueError(f"required service check failed: {origin}{path}")
 
     running, admitted, active_runs = set(), set(), []
     pending = current["pending"] if current else set()
@@ -472,7 +572,8 @@ def preflight(root, release, mode, number=None, *, settings_path=None) -> dict:
         try:
             if campaign is not None and _read_at(campaign_path, "frozen campaign") != campaign:
                 raise ValueError(f"{campaign_path}: frozen campaign changed during preflight")
-            if load_live_start(root, manifest=campaign, settings_path=settings_path) != launch:
+            if load_live_start(root, manifest=campaign, settings_path=settings_path,
+                               approved_sha256=approved_sha256) != launch:
                 raise ValueError(f"{root}: launch or selected policy changed during preflight")
         except ValueError as exc:
             issues.append(str(exc))
@@ -487,23 +588,29 @@ def preflight(root, release, mode, number=None, *, settings_path=None) -> dict:
         )})
     if launch["launch_path"] is not None:
         report["launch_path"] = launch["launch_path"]
+    if funding is not None:
+        report.update(funding=funding, approval_sha256=approved_sha256)
     return report
 
 
-def freeze(root, snapshot, release) -> None:
+def freeze(root, snapshot, release, *, approved_sha256=None) -> None:
     from kicraft.server.examples import BRIEF_SEED_MODULO
 
-    root = Path(root).resolve()
-    launch = load_live_start(root)
+    root = Path(root)
+    launch = load_live_start(root, approved_sha256=approved_sha256)
     pre = _read_at(snapshot, "preflight snapshot")
     count, operator = launch["count"], launch["operator"]
     if (not isinstance(pre, dict) or pre.get("blockers") != [] or pre.get("mode") != "new"
             or not release.strip() or pre.get("release") != release
             or type(pre.get("number")) is not int or pre["number"] != count
             or pre.get("launch_path") != launch["launch_path"] or pre.get("operator") != operator
+            or pre.get("approval_sha256") != approved_sha256
             or type(pre.get("uid")) is not int or pre["uid"] < 1
             or not isinstance(pre.get("settings"), dict)):
         raise ValueError(f"{snapshot}: matching successful new preflight required for this launch")
+    funding = _funding(launch, pre["settings"].get("project_llm_budget_usd"), count)
+    if pre.get("funding") != funding:
+        raise ValueError(f"{snapshot}: campaign funding differs from the new preflight")
     start = _timestamp(launch["started_utc"], "launch start")
     observed = _timestamp(pre.get("utc"), "preflight time")
     cutoff = _timestamp(operator["stop_new_utc"], "dispatch cutoff")
@@ -523,11 +630,12 @@ def freeze(root, snapshot, release) -> None:
         _write_new(folder / "brief.txt", brief.encode("utf-8"))
         member["auto_default_questions"] = True
     _write_new(root / "timeline.jsonl", b"")
-    if load_live_start(root) != launch:
+    if load_live_start(root, approved_sha256=approved_sha256) != launch:
         raise ValueError(f"{root}: launch or selected policy changed during freeze")
     _write_new(root / "campaign.json", _encode(dict(
-        protocol="cohort-v1", count=count, replay_limit=launch["replay_limit"], first_seed=first_seed,
-        reuse_review="paired-v1",
+        protocol="cohort-v1", count=count, replay_limit=funding["replay_limit"], first_seed=first_seed,
+        reuse_review="paired-v1", approval_sha256=approved_sha256,
+        campaign_budget_usd=funding["campaign_budget_usd"],
         started_utc=launch["started_utc"], operator=operator, user_id=pre["uid"],
         settings=pre["settings"], baseline_release=release, slots=slots, launch_path=launch["launch_path"],
     )))
@@ -539,6 +647,17 @@ def _decimal(value):
     return int(value)
 
 
+def _dollars(value):
+    try:
+        decimal = Decimal(value)
+        number = float(decimal)
+        if decimal.is_finite() and decimal >= 0 and decimal == Decimal(str(number)):
+            return number
+    except (InvalidOperation, ValueError, OverflowError):
+        pass
+    raise argparse.ArgumentTypeError("expected a nonnegative finite dollar amount without rounding")
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -547,16 +666,22 @@ def main(argv=None):
     start.add_argument("--count", type=_decimal, default=5)
     start.add_argument("--replay-limit", type=_decimal, default=DEFAULT_REPLAY_LIMIT)
     start.add_argument("--operator-settings")
+    start.add_argument("--campaign-budget-usd", type=_dollars, required=True)
+    start.add_argument("--action", action="append", choices=sorted(_LIVE_ACTIONS))
+    start.add_argument("--stop-new-utc")
+    start.add_argument("--end-utc")
     check = commands.add_parser("preflight", help="read current live dispatch guards")
     check.add_argument("campaign", type=Path)
     check.add_argument("release")
     check.add_argument("mode", choices=("new", "next", "pass"))
     check.add_argument("index", type=_decimal, nargs="?")
     check.add_argument("--operator-settings")
+    check.add_argument("--approved-sha256")
     seal = commands.add_parser("freeze", help="freeze briefs after a successful new preflight")
     seal.add_argument("campaign", type=Path)
     seal.add_argument("snapshot", type=Path)
     seal.add_argument("release")
+    seal.add_argument("--approved-sha256")
     args = parser.parse_args(argv)
     try:
         if args.command == "paths":
@@ -564,15 +689,17 @@ def main(argv=None):
         elif args.command == "prepare":
             os.umask(0o077)
             print(prepare(count=args.count, replay_limit=args.replay_limit,
-                          settings_path=args.operator_settings))
+                          campaign_budget_usd=args.campaign_budget_usd, actions=args.action or ("design",),
+                          settings_path=args.operator_settings, stop_new_utc=args.stop_new_utc,
+                          end_utc=args.end_utc))
         elif args.command == "preflight":
             report = preflight(args.campaign, args.release, args.mode, args.index,
-                               settings_path=args.operator_settings)
+                               settings_path=args.operator_settings, approved_sha256=args.approved_sha256)
             print(json.dumps(report, indent=2))
             return int(bool(report["blockers"]))
         else:
             os.umask(0o077)
-            freeze(args.campaign, args.snapshot, args.release)
+            freeze(args.campaign, args.snapshot, args.release, approved_sha256=args.approved_sha256)
     except (OSError, ValueError, sqlite3.Error, subprocess.SubprocessError) as exc:
         print(f"live_start {args.command}: {exc}", file=sys.stderr)
         return 1

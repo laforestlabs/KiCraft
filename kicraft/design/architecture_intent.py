@@ -33,6 +33,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from .analog_conditioner import conditioner_channel_count, conditioner_sensor_type
 from .lowering import (
     DEFAULT_MOMENTARY_BUTTON,
+    SPI_HEADER_PROTOCOL,
     _header_contact_bounds,
     _stated_contact_count,
     RegisteredLowerer,
@@ -62,8 +63,12 @@ from .models import (
     obligation_requires_requirement_owner,
 )
 from .recipe_versions import MCU_OWNED_USB_SERIES_RECIPES
+from .recipes.actuator_interfaces import A4988_COIL_PORTS, A4988_MODE_PORTS, STEPPER_MOTOR_OUTPUT_PROTOCOL
 from .recipes.models import RegisteredRecipe
-from .recipes.pin_allocator import FIXED_INTERFACES, allocatable_capability_counts, canonical_fixed_i2c_port
+from .recipes.pin_allocator import (
+    FIXED_INTERFACES, allocatable_capability_counts, canonical_fixed_i2c_port,
+    reviewed_fixed_spi_pads, spi_controller_nets,
+)
 from kicraft.form_factors import get_template
 from .recipes.wave_b_power import TPS54331_3V3_SHUNT_CONTROLS
 from .recipes.registry import registered_recipes
@@ -2174,6 +2179,78 @@ def _complete_rated_regulator_output(payload: dict, intent: object | None) -> No
     )
 
 
+def _complete_stepper_motor_output(payload: dict) -> None:
+    """Fold duplicate generic motor terminal drafts into the reviewed carrier recipe."""
+    obligations = {row["original_obligation_id"]: row for row in payload.get("obligations") or ()
+                   if isinstance(row, dict) and row.get("original_obligation_id")}
+    claims = {key for key, row in obligations.items()
+              if row.get("kind") == "external_interface"
+              and row.get("protocol") == STEPPER_MOTOR_OUTPUT_PROTOCOL}
+    if not claims:
+        return
+    requirements = [row for row in payload.get("requirements") or () if isinstance(row, dict)]
+    drivers = [row for row in requirements if row.get("family") == "a4988-driver-socket"]
+    terminals = [row for row in requirements if row.get("role") == "connector"
+                 and claims.intersection(row.get("obligation_ids") or ())]
+    if len(drivers) != 1 or len(terminals) not in (1, 2):
+        return
+    (driver,) = drivers
+    allowed = claims | {key for key, row in obligations.items()
+                        if row.get("kind") == "physical" and row.get("component_class") == "screw-terminal"}
+    if any(
+        row.get("family") not in {"screw-terminal", "screw_terminal"}
+        or set(row.get("obligation_ids") or ()) - allowed
+        or any(row.get(key) for key in ("exact_part", "declared_ports", "ties", "supply",
+                                      "supply_bindings", "reference_bindings", "standard_stacking_role",
+                                      "programming", "interfaces"))
+        or (row.get("parameters") or {}) not in ({}, {"rows": 1})
+        for row in terminals
+    ):
+        return
+
+    terminal_ids = {row["id"] for row in terminals}
+    rails = (payload.get("power") or {}).get("rails") or {}
+    if any(str(rail.get("from") or "").partition(".")[0] in terminal_ids for rail in rails.values()):
+        return
+    coils = {f"{driver['id']}.{port}": i for i, port in enumerate(A4988_COIL_PORTS)}
+    consumed = []
+    by_terminal: dict[str, dict[str, int]] = {}
+    for signal in payload.get("signals") or ():
+        references = _signal_references(signal)
+        targets = [ref for ref in references
+                   if isinstance(ref, str) and ref.partition(".")[0] in terminal_ids]
+        if not targets:
+            continue
+        if (len(references) != 2 or len(targets) != 1 or signal.get("from") not in coils
+                or signal.get("rails") or signal.get("start") is not None or signal.get("end") is not None):
+            return
+        identifier, _, pin = targets[0].partition(".")
+        contacts = by_terminal.setdefault(identifier, {})
+        if pin in contacts:
+            return
+        contacts[pin] = coils[signal["from"]]
+        consumed.append(signal)
+    if consumed:
+        orders = sorted(sorted(contacts.values()) for contacts in by_terminal.values())
+        if (by_terminal.keys() != terminal_ids or orders not in ([[0, 1, 2, 3]], [[0, 1], [2, 3]])
+                or any(any(contacts.get(f"pin{i}") != index
+                           for i, index in enumerate(sorted(contacts.values()), 1))
+                       for contacts in by_terminal.values())):
+            return
+        names = {_net_identity(signal["name"]) for signal in consumed}
+        retained = [row for row in payload["signals"] if row not in consumed]
+        if len(names) != len(consumed) or any(_net_identity(row["name"]) in names for row in retained) or any(
+            _net_identity(net) in names for row in requirements for key in
+            ("ties", "supply_bindings", "reference_bindings") for net in (row.get(key) or {}).values()
+        ) or any(_net_identity(net) in names for net in rails):
+            return
+        payload["signals"] = retained
+    for key in ("functional_blocks", "obligation_ids"):
+        driver[key] = list(dict.fromkeys((*(driver.get(key) or ()),
+                                        *(value for row in terminals for value in row.get(key) or ()))))
+    payload["requirements"] = [row for row in payload["requirements"] if row["id"] not in terminal_ids]
+
+
 def complete_architecture_payload(
     payload: dict, *, intent: object | None = None, functional_spec: object | None = None,
 ) -> dict:
@@ -2195,6 +2272,7 @@ def complete_architecture_payload(
     _complete_enable_jumper_requirements(payload)
     _complete_ordinary_buttons(payload, intent)
     _adopt_carrier_families(payload)
+    _complete_stepper_motor_output(payload)
     _complete_terminal_returns(payload)
     _complete_rated_regulator_output(payload, intent)
     requirements = [row for row in payload.get("requirements") or [] if isinstance(row, dict)]
@@ -2876,7 +2954,14 @@ def derive_architecture(
             )
             lowerer_witness = (
                 catalog is not None and catalog.lowerer is not None
-                and lowerer_supports_external_interface(row.family, obligation.protocol)
+                and (
+                    lowerer_supports_external_interface(row.family, obligation.protocol)
+                    # An explicitly committed SPI claim is conditional on a fixed,
+                    # reviewed controller; it is not a general header capability.
+                    or (obligation.protocol == SPI_HEADER_PROTOCOL
+                        and row.role == "connector" and not row.standard_stacking_role
+                        and catalog.lowerer.lowerer_id == "pin-header@1")
+                )
             )
             # Lowerer contacts are checked after binding, then the delivered BOM
             # must witness the complete reviewed graph at the same physical gate.
@@ -4663,27 +4748,26 @@ def derive_architecture(
     from kicraft.design.part_identity import reviewed_part
 
     explicit_spi_controllers = []
+    fixed_spi_controllers = set()
     interface = FIXED_INTERFACES["spi_controller"]
-    spi_buses = []
+    spi_buses = {}
     for owner_id, owner_catalog in catalogs.items():
         if owner_catalog.recipe is None or requirements[owner_id].role != "mcu_core":
             continue
         controller = requirements[owner_id]
         definition = owner_catalog.recipe.definition
         capabilities = allocatable_capability_counts(definition.allocatable_pins)
+        if reviewed_fixed_spi_pads(definition) is not None:
+            fixed_spi_controllers.add(owner_id)
         if "spi_controller" in controller.interfaces and all(
             capability in capabilities for _, capability in interface
         ):
             explicit_spi_controllers.append((owner_id, owner_catalog, definition))
-        members = [
-            {bindings[owner_id][key] for key in names if key in bindings[owner_id]}
-            for names, _capability in interface
-        ]
-        ground = bindings[owner_id].get("gnd")
-        if ground and all(len(member) == 1 for member in members):
-            nets = set().union(*members)
-            if len(nets) == len(members) and ground not in nets:
-                spi_buses.append((nets, ground))
+        bus = spi_controller_nets(bindings[owner_id])
+        if bus is not None and not any(
+            net in rail_names or is_power_or_ground_name(net) for net in bus[:-1]
+        ):
+            spi_buses[owner_id] = bus
     for requirement_id, catalog in sorted(catalogs.items()):
         requirement = requirements[requirement_id]
         if (
@@ -4692,17 +4776,22 @@ def derive_architecture(
         ):
             continue
         bound = bindings[requirement_id]
-        if requirement.family in {"spi-header", "spi_header"} and not bound:
+        typed = any(obligation.kind == "external_interface" and obligation.protocol == SPI_HEADER_PROTOCOL
+                    for obligation in requirement.obligations)
+        named_spi = requirement.family in {"spi-header", "spi_header"}
+        if (typed or named_spi) and not bound:
+            candidates = [row for row in explicit_spi_controllers if not typed or row[0] in fixed_spi_controllers]
             model = models_by_id.get(requirement_id)
-            if len(explicit_spi_controllers) != 1 or (model and model.declared_ports):
+            if len(candidates) != 1 or (model and model.declared_ports):
                 _fail(
                     "spi_header_target_missing",
-                    "Bind this SPI header to a specific reviewed SPI controller, "
-                    "or select exactly one controller's spi_controller interface.",
+                    "Bind this SPI header to a specific reviewed controller "
+                    f"{'with fixed SPI pins ' if typed else ''}"
+                    "or select exactly one such controller's spi_controller interface.",
                     requirement_id=requirement_id, sheet=requirement.sheet,
                 )
                 continue
-            owner_id, owner_catalog, definition = explicit_spi_controllers[0]
+            owner_id, owner_catalog, definition = candidates[0]
             controller_ports = bindings[owner_id]
             ground = controller_ports.get("gnd")
             used_nets = {_net_identity(net) for net in (*endpoints, *rail_names)}
@@ -4723,6 +4812,7 @@ def derive_architecture(
             if (
                 len(contacts) != len(interface) or not ground
                 or len({net for _, _, net in contacts} | {ground}) != len(interface) + 1
+                or any(net in rail_names or is_power_or_ground_name(net) for _, _, net in contacts)
             ):
                 _fail(
                     "spi_header_target_missing",
@@ -4734,11 +4824,23 @@ def derive_architecture(
                 _bind(owner_id, port, net, direction, context="published SPI header")
                 _bind(requirement_id, f"pin{index}", net, _SINK_DIRECTION[direction],
                       context="published SPI header")
-            spi_buses.append(({net for _, _, net in contacts}, ground))
+            spi_buses[owner_id] = (*[net for _, _, net in contacts], ground)
             derived_notes.append(f"{requirement_id}: instantiated the published SPI contact order "
                                  f"for {owner_id} (derived)")
         nets = set(bound.values())
-        references = {ground for members, ground in spi_buses if members <= nets}
+        buses = [bus for owner, bus in spi_buses.items()
+                 if (not typed or owner in fixed_spi_controllers) and set(bus[:-1]) <= nets]
+        if (typed or named_spi) and (len(buses) != 1 or any(
+            list(bound.values()).count(net) != 1 for net in buses[0][:-1]
+        )):
+            _fail(
+                "spi_header_bus_unproven",
+                "Bind four distinct numbered contacts to one reviewed controller's SPI signals"
+                f"{' on fixed SPI pins' if typed else ''}.",
+                requirement_id=requirement_id, sheet=requirement.sheet,
+            )
+            continue
+        references = {bus[-1] for bus in buses}
         if len(references) != 1 or references <= nets:
             continue
         ground = next(iter(references))
@@ -4764,6 +4866,33 @@ def derive_architecture(
             continue
         _bind(requirement_id, port, ground, "bidirectional", context="SPI header reference")
         derived_notes.append(f"{requirement_id}.{port}: SPI controller return {ground} (derived)")
+
+    for requirement_id, catalog in catalogs.items():
+        requirement = requirements[requirement_id]
+        if catalog.recipe is None or catalog.recipe.definition.family != "a4988-driver-socket":
+            continue
+        has_motor_output = any(row.kind == "external_interface" and row.protocol == STEPPER_MOTOR_OUTPUT_PROTOCOL
+                               for row in requirement.obligations)
+        ports = (*A4988_MODE_PORTS, *A4988_COIL_PORTS) if has_motor_output else A4988_MODE_PORTS
+        bound = bindings[requirement_id]
+        used = {_net_identity(net) for net in endpoints} | {_net_identity(net) for net in rail_names}
+        for port in ports:
+            if port in bound:
+                continue
+            net = f"{requirement_id}_{port}".upper()
+            if _net_identity(net) not in used:
+                # Keep the mode inputs on their own nets: the carrier recipe already
+                # pulls each one down through a resistor; a direct tie shorts it out.
+                direction = "input" if port in A4988_MODE_PORTS else "output"
+                _bind(requirement_id, port, net, direction, context="recipe-owned stepper wiring")
+        if not has_motor_output:
+            continue
+        coils = [bound.get(port) for port in A4988_COIL_PORTS]
+        if any(net is None or net in rail_names or is_power_or_ground_name(net) for net in coils) or len({
+            _net_identity(net) for net in coils if net is not None
+        }) != len(A4988_COIL_PORTS):
+            _fail("stepper_motor_coils_unproven", "Motor terminals need four distinct, non-rail coil nets.",
+                  requirement_id=requirement_id, sheet=requirement.sheet)
 
     # The writer binds consumer-side analog_out_<n> ports, supply and return.
     # Sensor nodes, return aliases and conditioned_<n> are compiler-owned.

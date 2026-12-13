@@ -23,6 +23,7 @@ from kicraft.design.qwiic import (
 )
 
 POWER_OUTPUT_HEADER_PROTOCOL = "5v-gnd-output-header"
+SPI_HEADER_PROTOCOL = "spi"
 DEFAULT_MOMENTARY_BUTTON = "KMR232NGULCLFS"
 _SCREW_TERMINAL_DC_OUTPUT_PROTOCOL = "screw-terminal-dc-power-output"
 

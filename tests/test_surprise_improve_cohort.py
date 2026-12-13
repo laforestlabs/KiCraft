@@ -602,9 +602,9 @@ def test_loop_requires_explanation_for_same_stage_change_without_waiving_a_loss(
     for row in (base, replay):
         row["checks"].update(build_ok=False, package_delivered=False)
     next_step = lambda: cohort.next_loop_action(c, history, live_release="r1")
-    assert next_step()["action"] == "explain_changed_blocker"
-    history.append({"kind": "blocker_reviewed", "pass": 1, "release": "r1",
-                    "evidence": {"1": "owned-job-phase-comparison.json"}})
+    assert next_step()["references"] == {0: [1]}
+    history.append(_review_record("blocker_reviewed", number=1, reference_pass=0, slot=1,
+                                  outcome="no_progress", evidence="owned-job-phase-comparison.json"))
     assert next_step()["action"] == "investigate_and_propose"
     replay["checks"]["functional_spec"] = None
     assert next_step()["action"] == "reconcile_evidence"
@@ -614,7 +614,6 @@ def test_loop_requires_explanation_for_same_stage_change_without_waiving_a_loss(
 
 @pytest.mark.parametrize(("before", "after"), [
     (None, "build"),
-    ("delivery", "build"),
     ("unclassified", "build"),
     ("build", "unclassified"),
     ("unclassified", "unclassified"),
@@ -630,8 +629,8 @@ def test_review_cannot_clear_a_changed_blocker_outside_the_same_known_stage(mani
 
 
 @pytest.mark.parametrize(("stages", "action"), [
-    (("build", "delivery", "build"), "reconcile_evidence"),
-    (("delivery", "build", "build"), "reconcile_evidence"),
+    (("build", "delivery", "build"), "handle_regression"),
+    (("delivery", "build", "build"), "handle_regression"),
     (("build", "delivery", "delivery"), "investigate_and_propose"),
     (("delivery", "build", "delivery"), "investigate_and_propose"),
 ])
@@ -640,6 +639,56 @@ def test_review_is_scoped_to_each_reference_pair(manifest, stages, action):
     history.append({"kind": "blocker_reviewed", "pass": 2, "release": "r2",
                     "evidence": {"3": "owned-job-phase-comparison.json"}})
     assert cohort.next_loop_action(c, history, live_release="r2")["action"] == action
+
+
+def test_new_blocker_reviews_are_bound_to_their_reference_pass(manifest):
+    c, history = _loop_journal(manifest, passes=3, blockers={(n, 3): "build" for n in range(3)})
+    review = _review_record("blocker_reviewed", number=2, reference_pass=0, slot=3,
+                            outcome="no_progress", evidence="comparison-to-baseline.json")
+    history.append(review)
+    next_step = lambda: cohort.next_loop_action(c, history, live_release="r2")
+    assert next_step()["references"] == {1: [3]}
+    history.append(dict(review, reference_pass=1, outcome="progress", evidence=""))
+    assert next_step()["references"] == {1: [3]}
+    history.append(dict(review, reference_pass=1, outcome="progress", evidence="owned-route-trace.json"))
+    assert next_step()["action"] == "investigate_and_propose"
+
+
+@pytest.mark.parametrize("outcome", ["validated", "not_met", "unwitnessed"])
+def test_completed_replay_assesses_exact_prediction_then_qualifies_a_different_fix(manifest, outcome):
+    after = "delivery" if outcome == "validated" else "build"
+    c, history = _loop_journal(manifest, passes=2, blockers={(0, 1): "build", (1, 1): after})
+    replay_start = 1 + len(manifest) * 3
+    history[replay_start:replay_start] = [
+        _findings(("usb", {"1": ["blocker", "check:package_delivered"]})),
+        _proposal("usb", "usb-proposal"),
+        _tested("usb-proposal", candidate="tested-usb"),
+        _landed("usb-proposal", candidate="tested-usb", landing="r1"),
+    ]
+    next_step = lambda: cohort.next_loop_action(c, history, live_release="r1")
+    if after == "build":
+        assert next_step()["action"] == "explain_changed_blocker"
+        history.append(_review_record("blocker_reviewed", number=1, reference_pass=0, slot=1,
+                                      outcome="no_progress", evidence="before-and-after.json"))
+    assert next_step()["action"] == "assess_replay_prediction"
+    assert next_step()["finding"] == "usb"
+    review = _review_record("replay_assessed", number=1, proposal_utc="usb-proposal",
+                            candidate_sha="tested-usb", outcome=outcome, evidence="live-prediction.json")
+    history.append(dict(review, candidate_sha="other-head"))
+    assert next_step()["action"] == "assess_replay_prediction"
+    history.append(review)
+    assert next_step()["action"] == "investigate_and_propose"
+    history.extend([
+        _findings(("native-gate", {"1": ["blocker", "check:package_delivered"]}), number=1),
+        _proposal("native-gate", "next-proposal", number=1),
+        _tested("next-proposal", number=1, base="r1", candidate="tested-next"),
+    ])
+    assert next_step()["action"] == "open_main_pr"
+    history.append(_landed("next-proposal", number=1, base="r1", candidate="tested-next", landing="r2"))
+    assert next_step()["action"] == "guarded_deploy"
+    assert cohort.next_loop_action(c, history, live_release="r2")["next_pass"] == 2
+    history[replay_start + 4 + 3]["checks"]["functional_spec"] = None
+    assert next_step()["action"] == "reconcile_evidence"
 
 
 def test_loop_stops_at_frozen_limit_even_with_open_work(manifest):
@@ -708,9 +757,7 @@ def test_independent_reuse_misses_open_ranked_findings_without_another_pass(pair
                        reason="changed contract still incorrectly accepted", evidence="control.json"),
     ])
     step = next_step()
-    assert (step["action"], step["findings"]) == (
-        "investigate_and_propose", ["installation", "construction"],
-    )
+    assert (step["action"], step["findings"]) == ("investigate_and_propose", ["installation"])
 
 
 def test_unknown_reuse_does_not_replace_package_evidence(paired_replay):
@@ -776,7 +823,7 @@ def test_rejected_candidate_advances_to_the_next_finding_even_with_a_stale_resul
     history.extend([_tested("usb-patch"), _landed("usb-patch")])
     step = cohort.next_loop_action(c, history, live_release="r0")
     assert step["action"] == "investigate_and_propose"
-    assert step["findings"] == ["catalog", "usb"]
+    assert step["findings"] == ["catalog"]
     assert step["next_pass"] == 1
     assert cohort.next_loop_action(c, history, live_release="r1")["action"] == "verify_release"
     assert cohort.next_loop_action(c, history, live_release="main-r1")["action"] == "verify_release"
@@ -787,6 +834,28 @@ def test_rejected_candidate_advances_to_the_next_finding_even_with_a_stale_resul
     history.append(_landed("catalog-patch", candidate="r2", landing="main-r2"))
     step = cohort.next_loop_action(c, history, live_release="r0")
     assert (step["action"], step["candidate"], step["next_pass"]) == ("guarded_deploy", "main-r2", 1)
+
+
+def test_rejected_last_lead_is_investigated_not_retried_or_marked_exhausted(manifest):
+    c, history = _loop_journal(manifest, blockers={(0, 1): "build"})
+    history.extend([
+        _findings(("usb", {"1": ["blocker", "check:package_delivered"]})),
+        _proposal("usb", "failed-proposal"),
+        _review_record("candidate_rejected", proposal_utc="failed-proposal",
+                       reason="the native route still contains a short", evidence="rejection.json"),
+    ])
+    next_step = lambda: cohort.next_loop_action(c, history, live_release="r0")
+    assert next_step()["action"] == "investigate_rejected_findings"
+    assert next_step()["findings"] == ["usb"]
+    reopen = _review_record("finding_disposition", finding="usb", disposition="open",
+                            reason="identified the connector pad that shorts to ground",
+                            evidence="native-pad-trace.json")
+    assert cohort.next_loop_action(c, [*history, dict(reopen, evidence="rejection.json")],
+                                   live_release="r0")["action"] == "reconcile_evidence"
+    history.append(reopen)
+    assert next_step()["action"] == "investigate_and_propose"
+    history.append(_proposal("usb", "repair-pad"))
+    assert next_step()["action"] == "test_candidate"
 
 
 @pytest.mark.parametrize("missing", ["prediction", "controls", "evidence"])
@@ -881,6 +950,24 @@ def test_early_regression_drains_existing_work_without_dispatching_more(manifest
     assert step["regression"] == [1]
     step = cohort.next_loop_action(c, history[:replay + 7], live_release="r1")
     assert step["action"] == "handle_regression" and step["slots"] == [1]
+
+
+@pytest.mark.parametrize("stopped", [False, True])
+def test_early_stage_regression_drains_recovers_and_does_not_refill_the_pass(manifest, stopped):
+    c, history = _loop_journal(manifest, passes=2, blockers={(0, 1): "delivery", (1, 1): "build"})
+    replay = 1 + len(manifest) * 3
+    partial = history[:replay + 6]
+    if stopped:
+        partial.append(_review_record("pass_stopped", number=1))
+    next_step = lambda release="r1": cohort.next_loop_action(c, partial, live_release=release)
+    assert next_step()["action"] == "await_settlement"
+    assert next_step()["regression"] == [1]
+    partial.append(history[replay + 6])
+    assert next_step()["action"] == "handle_regression"
+    partial.append(_review_record("regression_handled", number=1, restored_release="restore",
+                                  known_good="r0", evidence="fresh-drain-and-health.json"))
+    assert next_step()["action"] == "verify_release"
+    assert next_step("restore")["action"] == "checkpoint_stopped"
 
 
 def test_loop_leaves_regression_recovery_only_after_verified_forward_revert(manifest):

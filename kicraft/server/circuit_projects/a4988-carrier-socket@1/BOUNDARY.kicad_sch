@@ -2,7 +2,7 @@
 	(version 20250114)
 	(generator "eeschema")
 	(generator_version "9.0")
-	(uuid "3d40b069-9b5f-49c2-b7f8-f8cd898e6a5d")
+	(uuid "a240949a-3f65-43e0-8105-e59771012fbf")
 	(paper "A3")
 
 	(lib_symbols
@@ -147,7 +147,7 @@
 		)
 		(instances
 			(project "reference"
-				(path "/3d40b069-9b5f-49c2-b7f8-f8cd898e6a5d"
+				(path "/a240949a-3f65-43e0-8105-e59771012fbf"
 					(reference "TP1")
 					(unit 1)
 				)
@@ -185,7 +185,7 @@
 		)
 		(instances
 			(project "reference"
-				(path "/3d40b069-9b5f-49c2-b7f8-f8cd898e6a5d"
+				(path "/a240949a-3f65-43e0-8105-e59771012fbf"
 					(reference "TP2")
 					(unit 1)
 				)
@@ -223,7 +223,7 @@
 		)
 		(instances
 			(project "reference"
-				(path "/3d40b069-9b5f-49c2-b7f8-f8cd898e6a5d"
+				(path "/a240949a-3f65-43e0-8105-e59771012fbf"
 					(reference "TP3")
 					(unit 1)
 				)
@@ -261,7 +261,7 @@
 		)
 		(instances
 			(project "reference"
-				(path "/3d40b069-9b5f-49c2-b7f8-f8cd898e6a5d"
+				(path "/a240949a-3f65-43e0-8105-e59771012fbf"
 					(reference "TP4")
 					(unit 1)
 				)
@@ -299,7 +299,7 @@
 		)
 		(instances
 			(project "reference"
-				(path "/3d40b069-9b5f-49c2-b7f8-f8cd898e6a5d"
+				(path "/a240949a-3f65-43e0-8105-e59771012fbf"
 					(reference "TP5")
 					(unit 1)
 				)
@@ -337,7 +337,7 @@
 		)
 		(instances
 			(project "reference"
-				(path "/3d40b069-9b5f-49c2-b7f8-f8cd898e6a5d"
+				(path "/a240949a-3f65-43e0-8105-e59771012fbf"
 					(reference "TP6")
 					(unit 1)
 				)
@@ -375,7 +375,7 @@
 		)
 		(instances
 			(project "reference"
-				(path "/3d40b069-9b5f-49c2-b7f8-f8cd898e6a5d"
+				(path "/a240949a-3f65-43e0-8105-e59771012fbf"
 					(reference "TP7")
 					(unit 1)
 				)
@@ -413,7 +413,7 @@
 		)
 		(instances
 			(project "reference"
-				(path "/3d40b069-9b5f-49c2-b7f8-f8cd898e6a5d"
+				(path "/a240949a-3f65-43e0-8105-e59771012fbf"
 					(reference "TP8")
 					(unit 1)
 				)
@@ -451,7 +451,7 @@
 		)
 		(instances
 			(project "reference"
-				(path "/3d40b069-9b5f-49c2-b7f8-f8cd898e6a5d"
+				(path "/a240949a-3f65-43e0-8105-e59771012fbf"
 					(reference "TP9")
 					(unit 1)
 				)
@@ -489,7 +489,7 @@
 		)
 		(instances
 			(project "reference"
-				(path "/3d40b069-9b5f-49c2-b7f8-f8cd898e6a5d"
+				(path "/a240949a-3f65-43e0-8105-e59771012fbf"
 					(reference "TP10")
 					(unit 1)
 				)
@@ -527,7 +527,7 @@
 		)
 		(instances
 			(project "reference"
-				(path "/3d40b069-9b5f-49c2-b7f8-f8cd898e6a5d"
+				(path "/a240949a-3f65-43e0-8105-e59771012fbf"
 					(reference "TP11")
 					(unit 1)
 				)
@@ -565,7 +565,7 @@
 		)
 		(instances
 			(project "reference"
-				(path "/3d40b069-9b5f-49c2-b7f8-f8cd898e6a5d"
+				(path "/a240949a-3f65-43e0-8105-e59771012fbf"
 					(reference "TP12")
 					(unit 1)
 				)
@@ -694,7 +694,7 @@
 	)
 
 	(sheet_instances
-		(path "/b486e31c-5678-4b18-a1c8-b757f5fdc3dc"
+		(path "/5af4968b-a0c9-44be-b19b-72facbdfda54"
 			(page "BOUNDARY")
 		)
 	)

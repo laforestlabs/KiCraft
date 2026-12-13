@@ -1624,6 +1624,78 @@ def test_nonsynchronous_buck_rejects_missing_or_unproven_freewheel_path(defect):
     assert any("E_CATCH_DIODE_SUPPORT" in offender for offender in result.offenders)
 
 
+@pytest.fixture
+def composed_power_led():
+    from kicraft.design.models import Architecture, BOM
+    from kicraft.server.stage_work_units import probe_architecture_construction
+
+    ports = {"vin": "+12V", "gnd": "GND", "enable": "LED_ENABLE"}
+    architecture = Architecture.model_validate({
+        "sheets": [{"name": "DISPLAY", "stem": "DISPLAY",
+                    "function": "High-power LED with an external enable input"}],
+        "power_nets": ["+12V", "GND"],
+        "rail_voltages": {"+12V": 12.0},
+        "inter_sheet_nets": [],
+        "requirements": [
+            {"id": "lamp", "sheet": "DISPLAY", "role": "driver", "family": "3w-power-led",
+             "ports": ports},
+            {"id": "input_header", "sheet": "DISPLAY", "role": "connector",
+             "family": "pin-header", "ports": {"pin1": "+12V", "pin2": "GND",
+                                               "pin3": "LED_ENABLE"}},
+        ],
+        "recipe_selections": [{
+            "recipe": "al8860-3w-power-led@1", "instance": "lamp",
+            "sheets": {"interface": "DISPLAY"}, "port_bindings": ports,
+            "requirement_ids": ["lamp"],
+        }],
+    })
+    constructed = probe_architecture_construction({
+        "architecture": architecture.model_dump(mode="json"),
+    })
+    assert constructed is not None
+    return architecture, BOM.model_validate(constructed)
+
+
+def test_composed_power_led_passes_wiring_with_both_switch_pins(composed_power_led):
+    architecture, bom = composed_power_led
+    assert not {
+        check.name: check.offenders
+        for check in validation.check_composed_wiring(architecture, bom)
+        if not check.ok
+    }
+
+
+@pytest.mark.parametrize("defect", ["missing", "reversed", "split-switch", "open-switch"])
+def test_composed_power_led_rejects_unproven_rectifier_path(composed_power_led, defect):
+    _, bom = composed_power_led
+    driver = next(part for part in bom.parts if part.recipe_role == "driver")
+    diode = next(part for part in bom.parts if part.recipe_role == "catch_diode")
+    if defect == "missing":
+        bom.parts.remove(diode)
+        for connection in bom.connections:
+            connection.endpoints = [ep for ep in connection.endpoints if ep.ref != diode.ref]
+    elif defect == "reversed":
+        for connection in bom.connections:
+            for endpoint in connection.endpoints:
+                if endpoint.ref == diode.ref:
+                    endpoint.pin = "2" if endpoint.pin == "1" else "1"
+    else:
+        source, switch_pad = next(
+            (connection, endpoint)
+            for connection in bom.connections
+            for endpoint in connection.endpoints
+            if endpoint.ref == driver.ref and endpoint.pin == "6"
+        )
+        source.endpoints.remove(switch_pad)
+        if defect == "split-switch":
+            ground = next(connection for connection in bom.connections if connection.net_name == "GND")
+            ground.endpoints.append(switch_pad)
+
+    result = validation.check_reviewed_device_support_networks(bom)
+    assert not result.ok
+    assert any(row.startswith(f"E_CATCH_DIODE_SUPPORT {driver.ref}:") for row in result.offenders)
+
+
 @pytest.mark.parametrize(
     ("enable_voltage", "accepted"),
     [(None, True), (3.3, True), (5.0, True), (0.0, False), (12.0, False)],
@@ -2503,6 +2575,49 @@ def test_converter_cannot_hide_an_overvoltage_pin_behind_a_false_port_binding():
     result = validation.check_reviewed_input_operating_ranges(architecture, bom)
     assert not result.ok
     assert any("supply graph is unproven" in row for row in result.offenders)
+
+
+@pytest.mark.parametrize("nominal", [5.0, 9.0, None], ids=["5v", "9v", "unspecified"])
+def test_fixed_sink_vbus_checks_only_a_typed_raw_nominal(nominal):
+    from kicraft.design.models import Architecture, BOM, RecipeSelection
+    from kicraft.server.stage_work_units import probe_architecture_construction
+
+    sink = CircuitRequirement(
+        id="sink", sheet="POWER", role="power_input", family="usb-c-power-sink",
+        ports={"vbus": "RAW_VBUS", "gnd": "GND"},
+    )
+    # This load normally accepts both 5 V and 9 V but still needs a typed input.
+    regulator = CircuitRequirement(
+        id="reg", sheet="POWER", role="regulator", family="ap63203-3v3",
+        ports={"input": "RAW_VBUS", "gnd": "GND", "output": "+3V3", "enable": "RAW_VBUS"},
+    )
+    rails = {"+3V3": 3.3, "GND": 0.0}
+    if nominal is not None:
+        rails["RAW_VBUS"] = nominal
+    architecture = Architecture(
+        requirements=[sink, regulator], rail_voltages=rails,
+        sheets=[{"name": "POWER", "stem": "POWER", "function": "USB input and regulation"}],
+        power_nets=["RAW_VBUS", "+3V3", "GND"], inter_sheet_nets=[],
+        recipe_selections=[
+            RecipeSelection(
+                recipe=recipe, instance=requirement.id, sheets={"power": "POWER"},
+                port_bindings=requirement.ports, requirement_ids=[requirement.id],
+            )
+            for recipe, requirement in [("usb-c-5v-sink@1", sink), ("ap63203-3v3@1", regulator)]
+        ],
+    )
+    compiled = probe_architecture_construction({"architecture": architecture.model_dump(mode="json")})
+    assert compiled is not None
+    result = validation.check_reviewed_input_operating_ranges(architecture, BOM.model_validate(compiled))
+    sink_errors = [row for row in result.offenders if row.startswith("E_RECIPE_SUPPLY_RANGE sink.vbus:")]
+    if nominal == 5.0:
+        assert result.ok, result.offenders
+    elif nominal == 9.0:
+        assert not result.ok
+        assert any("'RAW_VBUS' is typed 9 V" in row for row in sink_errors), result.offenders
+    else:
+        assert not sink_errors, result.offenders
+        assert "E_RECIPE_SUPPLY_RANGE reg.input: actual supply 'RAW_VBUS' has no typed voltage" in result.offenders
 
 
 def test_selectable_pd_peak_is_shared_by_capacitor_gate_and_reselection_reader(monkeypatch):
