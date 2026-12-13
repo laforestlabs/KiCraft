@@ -1,0 +1,14 @@
+{
+  "copper_layers": 2,
+  "example_sha256": "1d5eaa7cce0bd0acea5c6b8c5b87d6a016c9fbfcfc0615fe2cfa952c8ac03ec1",
+  "files": {
+    "BLOCK.kicad_sch": "a6983c0b28dba5a976a4d03febb940daab149ca35226247b8053b3db0a0c2122",
+    "BOUNDARY.kicad_sch": "621f9820ae4df7e7018126ad51e30d00433f83d8186c51f95582fc510b5203fb",
+    "reference.kicad_pcb": "109b68d13034ff2a02e555aa2f608cdd96fc1d4e11314fa9ef156691de29d2b6",
+    "reference.kicad_pro": "ddecd0e12f93670596834f3d46d4232070070ab0a1bdf787267f187b0e587eae",
+    "reference.kicad_sch": "86e8fe7fb40f1583fa906d3ae7d430df7ed437e21d46b313dcd3a20c8596634e"
+  },
+  "height_mm": 44.134999,
+  "recipe": "a4988-carrier-socket@1",
+  "width_mm": 30.374999
+}

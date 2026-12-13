@@ -1,0 +1,14 @@
+{
+  "copper_layers": 2,
+  "example_sha256": "140a2e0c13ca5cd9875ba5df1d69dd2f385529a30ff75fd66b0eedd7c7628561",
+  "files": {
+    "BLOCK.kicad_sch": "6f723f7cc38d9f8846af0f4c07ef476a3866165bb2d38c8c290cb148306e6f14",
+    "BOUNDARY.kicad_sch": "05151adf9860135e44ae71cc673827861d0b65c0ff6c8bfb8d94a81b0d54f4c9",
+    "reference.kicad_pcb": "6ee47e8bb6f9177affcfb522ac58c5ae35e95de8f3304c82340449429ccaf163",
+    "reference.kicad_pro": "bb4b06d5a535bf6374ca77177053c0e4975c9b7e8b1cc87cca49c2eb7e4012e1",
+    "reference.kicad_sch": "ee9b9ebc0e4d0a2392890a481fbbae58ce6705834c7d786bb85007713cad13cd"
+  },
+  "height_mm": 11.345441,
+  "recipe": "sn65hvd230-can-node@1",
+  "width_mm": 12.985
+}

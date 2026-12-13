@@ -1916,7 +1916,7 @@ def _normalize_stage_response(
                 raise refusal from exc
             from kicraft.design.usb_identity import canonicalize_usb_identity
 
-            response = canonicalize_usb_identity(response)
+            response = canonicalize_usb_identity(response, draft=True)
             _validate_lowerer_parameter_contracts(response)
             canonical = response.model_dump(exclude_none=True)
             _validate_power_requirement_contracts(canonical, prompt_state)
@@ -1944,7 +1944,7 @@ def _normalize_stage_response(
                     }
                 )
                 raise StageSchemaError(str(exc), diagnostic=diagnostic) from exc
-            constructed_architecture = resolved.model_dump(exclude_none=True)
+            constructed_architecture = canonicalize_usb_identity(resolved).model_dump(exclude_none=True)
             _validate_converter_ratings(constructed_architecture, prompt_state)
             _validate_conversion_output_contracts(constructed_architecture, prompt_state)
             return constructed_architecture, 0

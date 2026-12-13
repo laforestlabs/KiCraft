@@ -88,12 +88,16 @@ def test_external_ws2812_requires_a_powered_hct_control_path_and_source_terminat
 
 
 def test_four_digit_display_requires_power_current_setting_and_three_translated_controls():
-    parts, names, pads = _expand("max7219-four-digit-seven-segment@1", {
+    parts, names, pads = _expand("max7219-four-digit-seven-segment@2", {
         "vdd_5v": "+5V", "gnd": "GND", "din": "GPIO0", "clk": "GPIO1", "load": "GPIO2",
     })
     mcu, mcu_facts = _mcu_context(3)
     parts.append(mcu)
     assert _facts(parts, names, pads, mcu_facts)["gates"]["external_four_digit_seven_segment_display"] == "pass"
+    display = next(part["ref"] for part in parts if part.get("mpn") == "CC56-12EWA")
+    for a, b in (("3", "11"), ("9", "12")):
+        swapped = {**pads, (display, a): pads[display, b], (display, b): pads[display, a]}
+        assert "external_four_digit_seven_segment_display" not in _facts(parts, names, swapped, mcu_facts)["gates"]
 
     iset = next(part for part in parts if part.get("recipe_role") == "iset")
     iset["value"] = "10k"

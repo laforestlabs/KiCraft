@@ -592,8 +592,8 @@ def test_architecture_exact_esp32_part_resolves_without_model_selection():
     assert selection["port_bindings"] == {
         "gnd": "GND",
         "vdd": "+3V3",
-        "usb_dm": "USB_D_N",
-        "usb_dp": "USB_D_P",
+        "usb_dm": "USB_USB_CONNECTOR_DM",
+        "usb_dp": "USB_USB_CONNECTOR_DP",
     }
     assert any(row["recipe"] == selection["recipe"] for row in canonical["recipe_resolution"])
 
@@ -952,6 +952,7 @@ def test_raw_legacy_recipe_ids_identify_artifacts_needing_regeneration():
 @pytest.mark.parametrize(("old", "new"), [
     ("esp32-c3-mini-1-minimal@1", "esp32-c3-mini-1-minimal@2"),
     ("esp32-c3-mini-1-h4x-minimal@1", "esp32-c3-mini-1-h4x-minimal@2"),
+    ("max7219-four-digit-seven-segment@1", "max7219-four-digit-seven-segment@2"),
     ("tps54331-adjustable@1", "tps54331-adjustable@4"),
     ("tps54331-adjustable@2", "tps54331-adjustable@4"),
     ("tps54331-adjustable@3", "tps54331-adjustable@4"),
@@ -2900,8 +2901,8 @@ def test_mcu_recipe_preserves_valid_gpio_and_rejects_unavailable_contract():
     ]
     canonical, _expanded = _normalize_stage_response("architecture", payload, {})
     assert {net["name"] for net in canonical["inter_sheet_nets"]} == {
-        "USB_D_N",
-        "USB_D_P",
+        "USB_USB_CONNECTOR_DM",
+        "USB_USB_CONNECTOR_DP",
         "GPIO1",
     }
     assert canonical["recipe_selections"][0]["pin_allocations"][0]["net"] == "GPIO1"
@@ -5420,7 +5421,7 @@ def test_hub75_recipe_exposes_named_channels_including_oe_and_d():
     ("recipe", "index", "unused_a_inputs", "unused_b_outputs"),
     (
         ("ws2812-external-strip-interface@1", 0, ("3", "4", "5", "6", "7", "8", "9"), ("11", "12", "13", "14", "15", "16", "17")),
-        ("max7219-four-digit-seven-segment@1", 0, ("5", "6", "7", "8", "9"), ("11", "12", "13", "14", "15")),
+        ("max7219-four-digit-seven-segment@2", 0, ("5", "6", "7", "8", "9"), ("11", "12", "13", "14", "15")),
         ("led-matrix-hub75-interface@1", 1, ("7", "8", "9"), ("11", "12", "13")),
         ("hub75-sn74hct245-interface@2", 1, ("7", "8", "9"), ("11", "12", "13")),
     ),
@@ -6245,7 +6246,7 @@ def test_external_display_recipes_keep_physical_load_topologies():
 def test_four_digit_recipe_has_four_independent_common_cathode_sinks():
     expansion = expand_recipe(
         RecipeSelection(
-            recipe="max7219-four-digit-seven-segment@1",
+            recipe="max7219-four-digit-seven-segment@2",
             instance="digits",
             sheets={"interface": "DISPLAY"},
             port_bindings={"vdd_5v": "+5V", "gnd": "GND", "din": "DIN", "clk": "CLK", "load": "LOAD"},
@@ -6262,11 +6263,11 @@ def test_four_digit_recipe_has_four_independent_common_cathode_sinks():
         nets[driver.ref, pin] for pin in ("1", "13", "12")
     ]
     assert len({nets[level_shifter.ref, pin] for pin in ("2", "3", "4")}) == 3
-    digits = [part for part in expansion.parts if part.recipe_role == "digit"]
-    sinks = {nets[driver.ref, pin] for pin in ("2", "11", "6", "7")}
-    assert len(digits) == 4
-    assert len(sinks) == 4
-    assert {nets[digit.ref, "3"] for digit in digits} == sinks
+    display, = [part for part in expansion.parts if part.recipe_role == "display"]
+    outputs = ("2", "11", "6", "7", "14", "16", "20", "23", "21", "15", "17", "22")
+    terminals = ("12", "9", "8", "6", "11", "7", "4", "2", "1", "10", "5", "3")
+    assert len({nets[display.ref, pin] for pin in terminals}) == 12
+    assert [nets[display.ref, pin] for pin in terminals] == [nets[driver.ref, pin] for pin in outputs]
     assert {(pin.ref, pin.pin) for pin in expansion.no_connect_pins} >= {(driver.ref, "24")}
 
 

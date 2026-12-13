@@ -1,0 +1,14 @@
+{
+  "copper_layers": 2,
+  "example_sha256": "ebe968c54ad96c894c936463b9bc3af9f0b0bfe57c62a6be368bfe361bff38f8",
+  "files": {
+    "BLOCK.kicad_sch": "dbb0e7957372120a1441eb878e06a5968e0d4e6ccbef44dc593f5bf1d1d9a617",
+    "BOUNDARY.kicad_sch": "73f6d920d508f611eaeaba7402464cf75d8026fbab3c5873888f747f1c4c5d6e",
+    "reference.kicad_pcb": "6e569e8a10ebfe67883b8180200e8ae59e32b4862e01a51da5084d469bc47adf",
+    "reference.kicad_pro": "bb4b06d5a535bf6374ca77177053c0e4975c9b7e8b1cc87cca49c2eb7e4012e1",
+    "reference.kicad_sch": "374e3fd733c2d561e3b7edbdd756b0991e743d2ef4b8e2cbf25cc6e9bd1320f5"
+  },
+  "height_mm": 13.077942,
+  "recipe": "24lc256-i2c-eeprom@1",
+  "width_mm": 11.374914
+}

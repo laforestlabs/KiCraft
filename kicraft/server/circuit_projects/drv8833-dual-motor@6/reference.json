@@ -1,0 +1,14 @@
+{
+  "copper_layers": 2,
+  "example_sha256": "7f77a9617616749f8f56e465e4cd79b0c96b5512c977aff85b42b872b980500a",
+  "files": {
+    "BLOCK.kicad_sch": "2e11dfbf618ce3d02af8b99bf4ce04aac4e7766c5d690774648af12346ebce1f",
+    "BOUNDARY.kicad_sch": "304b61a2b8f8bd07420a997816ad3d5c6c688ce3beee4c5ea21f9cdb38f75370",
+    "reference.kicad_pcb": "b2826fa72e1e488d1a829a1b55e300f4a7be776c3e6998902d3227375cd98f97",
+    "reference.kicad_pro": "27b2ede580236c73df276ef36619335c49d8a3f16b97f58fa6b23ddba371660b",
+    "reference.kicad_sch": "2a97beee406616df53559bec7b166d5709b6df1eebbacd2ee686a51effec4ac3"
+  },
+  "height_mm": 29.9,
+  "recipe": "drv8833-dual-motor@6",
+  "width_mm": 30.1
+}

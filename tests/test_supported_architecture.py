@@ -3,7 +3,7 @@ from copy import deepcopy
 
 import pytest
 
-from kicraft.design.architecture_intent import derive_architecture
+from kicraft.design.architecture_intent import ArchitectureIntentError, derive_architecture
 from kicraft.design.lowering import lower_requirement
 from kicraft.design.models import Architecture, BOM
 from kicraft.design.recipes.resolver import resolve_architecture_recipes
@@ -55,6 +55,9 @@ def test_relay_channels_lower_to_real_isolated_contacts(count):
     resolution = resolve_architecture_recipes(architecture, intent)
     assert not resolution.blocking
     req = next(row for row in architecture.requirements if row.family == "relay-output")
+    inlet = next(row for row in architecture.requirements if row.role == "power_input")
+    assert inlet.ports["positive"] == req.ports["vmotor"] == "VIN"
+    assert inlet.ports["negative"] == req.ports["gnd"] == "GND"
     circuit = lower_requirement(req)
     relay = next(group for group in circuit.groups if group.role == "relay")
     terminals = next(group for group in circuit.groups if group.role == "relay_contact_terminal")
@@ -62,6 +65,20 @@ def test_relay_channels_lower_to_real_isolated_contacts(count):
     assert relay.mpn == "SRD-24VDC-SL-C"
     assert len({req.ports[f"control_{i}"] for i in range(1, count + 1)}) == count
     assert len({req.ports[f"relay_{i}_{contact}"] for i in range(1, count + 1) for contact in ("common", "normally_open", "normally_closed")}) == 3 * count
+
+
+@pytest.mark.parametrize(("role", "return_net"), [("connector", "GND"), ("power_input", "+3V3")])
+def test_relay_requires_a_power_entry_with_a_grounded_return(role, return_net):
+    intent = _intent("c3", 2, 24)
+    spec = supported_functional_spec(intent)
+    dto = supported_architecture_intent(intent, spec)
+    inlet = next(row for row in dto["requirements"] if row["id"] == "input")
+    inlet["role"] = role
+    inlet["ties"]["negative"] = return_net
+    with pytest.raises(ArchitectureIntentError) as rejected:
+        derive_architecture(dto, spec)
+    assert any(row.code == "lowerer_supply_source_unspecified" and row.requirement_id == "relay"
+               for row in rejected.value.diagnostics)
 
 
 @pytest.mark.parametrize("count,voltage", [(1, 6), (3, 18), (4, 29)])

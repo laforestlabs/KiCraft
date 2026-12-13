@@ -1,0 +1,14 @@
+{
+  "copper_layers": 2,
+  "example_sha256": "31a6ceba1307f2ba5a235c2a5c94add4b5823d09522f10cbbc30f545e6220316",
+  "files": {
+    "BLOCK.kicad_sch": "e4586c71b212a0d135aa14746d04b150ce4e5c387624722029259224ac9a6b5b",
+    "BOUNDARY.kicad_sch": "e032e3ce375b613705691505b86e88bd4535d8df12356b7604d9a369ce6a74d2",
+    "reference.kicad_pcb": "05f4eeaed5666fec6acf3137bff65c713730a1cdc6effba1c3b5619d8c708d58",
+    "reference.kicad_pro": "bb4b06d5a535bf6374ca77177053c0e4975c9b7e8b1cc87cca49c2eb7e4012e1",
+    "reference.kicad_sch": "8e082550c81ae14e9a142eddab604ba3d174d98dfb15cb4c5179bf965d5e3a27"
+  },
+  "height_mm": 23.849999,
+  "recipe": "pam8302a-pwm-speaker@1",
+  "width_mm": 28.05
+}

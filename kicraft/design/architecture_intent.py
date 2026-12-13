@@ -61,7 +61,7 @@ from .models import (
     is_power_or_ground_name,
     obligation_requires_requirement_owner,
 )
-from .recipe_versions import RP2040_RECIPE_IDS
+from .recipe_versions import MCU_OWNED_USB_SERIES_RECIPES
 from .recipes.models import RegisteredRecipe
 from .recipes.pin_allocator import FIXED_INTERFACES, allocatable_capability_counts, canonical_fixed_i2c_port
 from kicraft.form_factors import get_template
@@ -191,30 +191,7 @@ _USB_DEVICE_CONNECTOR_FAMILY = "usb-c-usb2-device"
 _USB_DEVICE_CONNECTOR_PART = "USB-C-USB2-DEVICE"
 _USB_DEVICE_CONNECTOR_RECIPE = "usb-c-usb2-device@1"
 # Reviewed native-USB families; connector completion follows the selected programming mode.
-_NATIVE_USB_MCU_RECIPES = frozenset(
-    {
-        "esp32-s3-mini-1-minimal@1",
-        "esp32-s3-mini-1u-n4r2-minimal@1",
-        "esp32-s3-wroom-1-minimal@1",
-        "esp32-s3-wroom-1-n16r8-minimal@1",
-        "esp32-c3-mini-1-minimal@2",
-        "esp32-c3-mini-1-h4x-minimal@2",
-        *RP2040_RECIPE_IDS,
-    }
-)
-# Recipes whose own expansion carries the MCU-specific series pair, so the
-# data connector must not add a second one.
-_MCU_OWNED_USB_SERIES_RECIPES = frozenset(
-    {
-        "esp32-s3-mini-1-minimal@1",
-        "esp32-s3-mini-1u-n4r2-minimal@1",
-        "esp32-s3-wroom-1-minimal@1",
-        "esp32-s3-wroom-1-n16r8-minimal@1",
-        "esp32-c3-mini-1-minimal@2",
-        "esp32-c3-mini-1-h4x-minimal@2",
-        *RP2040_RECIPE_IDS,
-    }
-)
+_NATIVE_USB_MCU_RECIPES = MCU_OWNED_USB_SERIES_RECIPES
 _HEADER_FAMILY = "pin-header"
 # Port a requirement's `supply` rail feeds, in preference order: a logic part its vdd, a motor
 # driver its vm, a regulator its input, a socket its vbus.
@@ -3762,7 +3739,7 @@ def derive_architecture(
                 owner = requirements[owner_id]
                 parameters = {
                     **owner.parameters,
-                    "series_resistors": source_recipe_name not in _MCU_OWNED_USB_SERIES_RECIPES,
+                    "series_resistors": source_recipe_name not in MCU_OWNED_USB_SERIES_RECIPES,
                 }
                 requirements[owner_id] = owner.model_copy(update={
                     "family": _USB_DEVICE_CONNECTOR_FAMILY,
@@ -3867,7 +3844,7 @@ def derive_architecture(
                 # socket must not add a second pair in series with the same lines.
                 parameters=(
                     {"series_resistors": False}
-                    if source_recipe_name in _MCU_OWNED_USB_SERIES_RECIPES
+                    if source_recipe_name in MCU_OWNED_USB_SERIES_RECIPES
                     else {}
                 ),
             )
@@ -5252,11 +5229,18 @@ def derive_architecture(
                 owner_id, port = source
                 source_catalog = catalogs[owner_id]
                 lowerer = source_catalog.lowerer
+                owner = requirements[owner_id]
+                # A terminal's positive contact is a source only at a reviewed
+                # power entry with its matching return, not on an arbitrary load.
+                entry_return = (
+                    power_output_source_return_port(owner, port, catalog=source_catalog)
+                    if owner.role == "power_input" and lowerer is not None else None
+                )
                 if (owner_id != identifier and port not in {"input", "vin"}
-                        and (port == "vbus" or not _supply_port_name(port))
+                        and (port == "vbus" or not _supply_port_name(port)
+                             or (entry_return is not None and bindings[owner_id].get(entry_return) == GND_NET))
                         and (lowerer is None or port not in lowerer.supply_port_keys)):
                     if source_catalog.source == "declared":
-                        owner = requirements[owner_id]
                         inputs = bindings[owner_id]
                         _fail(
                             "lowerer_supply_implementation_unreviewed",

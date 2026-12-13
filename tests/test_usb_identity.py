@@ -71,6 +71,33 @@ def test_usb_identity_reaches_owned_copper_chain(original, expected, selection_o
     assert draft.recipe_selections[0].port_bindings["usb_dp"] == original[0]
 
 
+def test_inferred_esp32_pair_reaches_router_with_one_termination_pair():
+    from kicraft.server.stage_contracts import _normalize_stage_response
+
+    draft = circuit("USB_D_P", "USB_D_N")
+    draft.recipe_selections = []
+    core, socket = draft.requirements
+    core.ports = {"vdd": "+3V3", "gnd": "GND"}
+    socket.parameters = {}
+    result, _ = _normalize_stage_response("architecture", draft.model_dump(exclude_none=True), {})
+    arch = Architecture.model_validate(result)
+    contract, = usb_routing_contracts(arch, expand(arch))
+    assert [s.id for s in contract.segments] == ["connector_esd", "connector_mcu_series", "series_mcu"]
+    assert (contract.segments[1].positive_net, contract.segments[1].negative_net) == (
+        "USB_SOCKET_DP", "USB_SOCKET_DM",
+    )
+
+
+def test_draft_without_a_resolvable_phy_cannot_be_committed():
+    from kicraft.server.stage_contracts import StageSchemaError, _normalize_stage_response
+
+    draft = circuit("USB_D_P", "USB_D_N")
+    draft.recipe_selections = []
+    draft.requirements = draft.requirements[1:]
+    with pytest.raises(StageSchemaError, match="expected exactly one reviewed native PHY"):
+        _normalize_stage_response("architecture", draft.model_dump(exclude_none=True), {})
+
+
 def test_stm32f103_keeps_existing_connector_owned_series_and_fixed_phy_contacts():
     from kicraft.design.recipes import apply_architecture_recipe_resolution
 

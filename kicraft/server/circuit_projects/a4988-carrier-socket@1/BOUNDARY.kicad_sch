@@ -1,0 +1,701 @@
+(kicad_sch
+	(version 20250114)
+	(generator "eeschema")
+	(generator_version "9.0")
+	(uuid "3d40b069-9b5f-49c2-b7f8-f8cd898e6a5d")
+	(paper "A3")
+
+	(lib_symbols
+		(symbol "Connector:TestPoint"
+		(pin_numbers
+			(hide yes)
+		)
+		(pin_names
+			(offset 0.762)
+			(hide yes)
+		)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(property "Reference" "TP"
+			(at 0 6.858 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Value" "TestPoint"
+			(at 0 5.08 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Footprint" ""
+			(at 5.08 0 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(hide yes)
+			)
+		)
+		(property "Datasheet" "~"
+			(at 5.08 0 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(hide yes)
+			)
+		)
+		(property "Description" "test point"
+			(at 0 0 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(hide yes)
+			)
+		)
+		(property "ki_keywords" "test point tp"
+			(at 0 0 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(hide yes)
+			)
+		)
+		(property "ki_fp_filters" "Pin* Test*"
+			(at 0 0 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(hide yes)
+			)
+		)
+		(symbol "TestPoint_0_1"
+			(circle
+				(center 0 3.302)
+				(radius 0.762)
+				(stroke
+					(width 0)
+					(type default)
+				)
+				(fill
+					(type none)
+				)
+			)
+		)
+		(symbol "TestPoint_1_1"
+			(pin passive line
+				(at 0 0 90)
+				(length 2.54)
+				(name "1"
+					(effects
+						(font
+							(size 1.27 1.27)
+						)
+					)
+				)
+				(number "1"
+					(effects
+						(font
+							(size 1.27 1.27)
+						)
+					)
+				)
+			)
+		)
+		(embedded_fonts no)
+	)
+	)
+
+	(text "BOUNDARY: Schematic validation interface" (at 67.2943 137.02 0) (effects (font (size 1.27 1.27)) (justify left)) (uuid "65173945-c04d-52c1-929d-cf4fb65466bf"))
+	(symbol
+		(lib_id "Connector:TestPoint")
+		(at 69.85 148.59 0)
+		(unit 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(uuid "7146f44c-db5c-50d0-839d-c0ff7239221c")
+		(property "Reference" "TP1"
+			(at 71.628 147.32 0)
+			(effects (font (size 1.27 1.27)) (justify left))
+		)
+		(property "Value" "TEST"
+			(at 71.628 149.86 0)
+			(effects (font (size 1.27 1.27)) (justify left))
+		)
+		(property "Footprint" "TestPoint:TestPoint_Pad_D1.0mm"
+			(at 69.85 155.59 0)
+			(effects (font (size 1.27 1.27)) (hide yes))
+		)
+		(property "Datasheet" ""
+			(at 69.85 148.59 0)
+			(effects (font (size 1.27 1.27)) (hide yes))
+		)
+		(property "Description" ""
+			(at 69.85 148.59 0)
+			(effects (font (size 1.27 1.27)) (hide yes))
+		)
+		(instances
+			(project "reference"
+				(path "/3d40b069-9b5f-49c2-b7f8-f8cd898e6a5d"
+					(reference "TP1")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(symbol
+		(lib_id "Connector:TestPoint")
+		(at 171.45 148.59 0)
+		(unit 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(uuid "d7ec2162-526c-5e10-a16d-da4e7f47f7c5")
+		(property "Reference" "TP2"
+			(at 173.228 147.32 0)
+			(effects (font (size 1.27 1.27)) (justify left))
+		)
+		(property "Value" "TEST"
+			(at 173.228 149.86 0)
+			(effects (font (size 1.27 1.27)) (justify left))
+		)
+		(property "Footprint" "TestPoint:TestPoint_Pad_D1.0mm"
+			(at 171.45 155.59 0)
+			(effects (font (size 1.27 1.27)) (hide yes))
+		)
+		(property "Datasheet" ""
+			(at 171.45 148.59 0)
+			(effects (font (size 1.27 1.27)) (hide yes))
+		)
+		(property "Description" ""
+			(at 171.45 148.59 0)
+			(effects (font (size 1.27 1.27)) (hide yes))
+		)
+		(instances
+			(project "reference"
+				(path "/3d40b069-9b5f-49c2-b7f8-f8cd898e6a5d"
+					(reference "TP2")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(symbol
+		(lib_id "Connector:TestPoint")
+		(at 196.85 148.59 0)
+		(unit 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(uuid "50ff3698-1717-5243-9b9c-3bc0e9d5adfe")
+		(property "Reference" "TP3"
+			(at 198.628 147.32 0)
+			(effects (font (size 1.27 1.27)) (justify left))
+		)
+		(property "Value" "TEST"
+			(at 198.628 149.86 0)
+			(effects (font (size 1.27 1.27)) (justify left))
+		)
+		(property "Footprint" "TestPoint:TestPoint_Pad_D1.0mm"
+			(at 196.85 155.59 0)
+			(effects (font (size 1.27 1.27)) (hide yes))
+		)
+		(property "Datasheet" ""
+			(at 196.85 148.59 0)
+			(effects (font (size 1.27 1.27)) (hide yes))
+		)
+		(property "Description" ""
+			(at 196.85 148.59 0)
+			(effects (font (size 1.27 1.27)) (hide yes))
+		)
+		(instances
+			(project "reference"
+				(path "/3d40b069-9b5f-49c2-b7f8-f8cd898e6a5d"
+					(reference "TP3")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(symbol
+		(lib_id "Connector:TestPoint")
+		(at 222.25 148.59 0)
+		(unit 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(uuid "7c4ebf08-e4f7-510a-a730-e75339a8457d")
+		(property "Reference" "TP4"
+			(at 224.028 147.32 0)
+			(effects (font (size 1.27 1.27)) (justify left))
+		)
+		(property "Value" "TEST"
+			(at 224.028 149.86 0)
+			(effects (font (size 1.27 1.27)) (justify left))
+		)
+		(property "Footprint" "TestPoint:TestPoint_Pad_D1.0mm"
+			(at 222.25 155.59 0)
+			(effects (font (size 1.27 1.27)) (hide yes))
+		)
+		(property "Datasheet" ""
+			(at 222.25 148.59 0)
+			(effects (font (size 1.27 1.27)) (hide yes))
+		)
+		(property "Description" ""
+			(at 222.25 148.59 0)
+			(effects (font (size 1.27 1.27)) (hide yes))
+		)
+		(instances
+			(project "reference"
+				(path "/3d40b069-9b5f-49c2-b7f8-f8cd898e6a5d"
+					(reference "TP4")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(symbol
+		(lib_id "Connector:TestPoint")
+		(at 247.65 148.59 0)
+		(unit 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(uuid "c53f2108-c00d-5c98-9d56-5f6eed4aa36d")
+		(property "Reference" "TP5"
+			(at 249.428 147.32 0)
+			(effects (font (size 1.27 1.27)) (justify left))
+		)
+		(property "Value" "TEST"
+			(at 249.428 149.86 0)
+			(effects (font (size 1.27 1.27)) (justify left))
+		)
+		(property "Footprint" "TestPoint:TestPoint_Pad_D1.0mm"
+			(at 247.65 155.59 0)
+			(effects (font (size 1.27 1.27)) (hide yes))
+		)
+		(property "Datasheet" ""
+			(at 247.65 148.59 0)
+			(effects (font (size 1.27 1.27)) (hide yes))
+		)
+		(property "Description" ""
+			(at 247.65 148.59 0)
+			(effects (font (size 1.27 1.27)) (hide yes))
+		)
+		(instances
+			(project "reference"
+				(path "/3d40b069-9b5f-49c2-b7f8-f8cd898e6a5d"
+					(reference "TP5")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(symbol
+		(lib_id "Connector:TestPoint")
+		(at 273.05 148.59 0)
+		(unit 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(uuid "4f55e171-9e4c-53de-b274-6a1f91a412fc")
+		(property "Reference" "TP6"
+			(at 274.828 147.32 0)
+			(effects (font (size 1.27 1.27)) (justify left))
+		)
+		(property "Value" "TEST"
+			(at 274.828 149.86 0)
+			(effects (font (size 1.27 1.27)) (justify left))
+		)
+		(property "Footprint" "TestPoint:TestPoint_Pad_D1.0mm"
+			(at 273.05 155.59 0)
+			(effects (font (size 1.27 1.27)) (hide yes))
+		)
+		(property "Datasheet" ""
+			(at 273.05 148.59 0)
+			(effects (font (size 1.27 1.27)) (hide yes))
+		)
+		(property "Description" ""
+			(at 273.05 148.59 0)
+			(effects (font (size 1.27 1.27)) (hide yes))
+		)
+		(instances
+			(project "reference"
+				(path "/3d40b069-9b5f-49c2-b7f8-f8cd898e6a5d"
+					(reference "TP6")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(symbol
+		(lib_id "Connector:TestPoint")
+		(at 298.45 148.59 0)
+		(unit 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(uuid "c58c55df-07fa-5359-9aaf-1f06a69bbecc")
+		(property "Reference" "TP7"
+			(at 300.228 147.32 0)
+			(effects (font (size 1.27 1.27)) (justify left))
+		)
+		(property "Value" "TEST"
+			(at 300.228 149.86 0)
+			(effects (font (size 1.27 1.27)) (justify left))
+		)
+		(property "Footprint" "TestPoint:TestPoint_Pad_D1.0mm"
+			(at 298.45 155.59 0)
+			(effects (font (size 1.27 1.27)) (hide yes))
+		)
+		(property "Datasheet" ""
+			(at 298.45 148.59 0)
+			(effects (font (size 1.27 1.27)) (hide yes))
+		)
+		(property "Description" ""
+			(at 298.45 148.59 0)
+			(effects (font (size 1.27 1.27)) (hide yes))
+		)
+		(instances
+			(project "reference"
+				(path "/3d40b069-9b5f-49c2-b7f8-f8cd898e6a5d"
+					(reference "TP7")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(symbol
+		(lib_id "Connector:TestPoint")
+		(at 323.85 148.59 0)
+		(unit 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(uuid "3af7e9ce-2dfc-5bf9-a7cd-f5f9d52222ff")
+		(property "Reference" "TP8"
+			(at 325.628 147.32 0)
+			(effects (font (size 1.27 1.27)) (justify left))
+		)
+		(property "Value" "TEST"
+			(at 325.628 149.86 0)
+			(effects (font (size 1.27 1.27)) (justify left))
+		)
+		(property "Footprint" "TestPoint:TestPoint_Pad_D1.0mm"
+			(at 323.85 155.59 0)
+			(effects (font (size 1.27 1.27)) (hide yes))
+		)
+		(property "Datasheet" ""
+			(at 323.85 148.59 0)
+			(effects (font (size 1.27 1.27)) (hide yes))
+		)
+		(property "Description" ""
+			(at 323.85 148.59 0)
+			(effects (font (size 1.27 1.27)) (hide yes))
+		)
+		(instances
+			(project "reference"
+				(path "/3d40b069-9b5f-49c2-b7f8-f8cd898e6a5d"
+					(reference "TP8")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(symbol
+		(lib_id "Connector:TestPoint")
+		(at 349.25 148.59 0)
+		(unit 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(uuid "1c37422c-854e-5f72-a715-1569429ce720")
+		(property "Reference" "TP9"
+			(at 351.028 147.32 0)
+			(effects (font (size 1.27 1.27)) (justify left))
+		)
+		(property "Value" "TEST"
+			(at 351.028 149.86 0)
+			(effects (font (size 1.27 1.27)) (justify left))
+		)
+		(property "Footprint" "TestPoint:TestPoint_Pad_D1.0mm"
+			(at 349.25 155.59 0)
+			(effects (font (size 1.27 1.27)) (hide yes))
+		)
+		(property "Datasheet" ""
+			(at 349.25 148.59 0)
+			(effects (font (size 1.27 1.27)) (hide yes))
+		)
+		(property "Description" ""
+			(at 349.25 148.59 0)
+			(effects (font (size 1.27 1.27)) (hide yes))
+		)
+		(instances
+			(project "reference"
+				(path "/3d40b069-9b5f-49c2-b7f8-f8cd898e6a5d"
+					(reference "TP9")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(symbol
+		(lib_id "Connector:TestPoint")
+		(at 95.25 148.59 0)
+		(unit 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(uuid "84c8ac52-be09-5078-a1af-8809f7d9dbc1")
+		(property "Reference" "TP10"
+			(at 97.028 147.32 0)
+			(effects (font (size 1.27 1.27)) (justify left))
+		)
+		(property "Value" "TEST"
+			(at 97.028 149.86 0)
+			(effects (font (size 1.27 1.27)) (justify left))
+		)
+		(property "Footprint" "TestPoint:TestPoint_Pad_D1.0mm"
+			(at 95.25 155.59 0)
+			(effects (font (size 1.27 1.27)) (hide yes))
+		)
+		(property "Datasheet" ""
+			(at 95.25 148.59 0)
+			(effects (font (size 1.27 1.27)) (hide yes))
+		)
+		(property "Description" ""
+			(at 95.25 148.59 0)
+			(effects (font (size 1.27 1.27)) (hide yes))
+		)
+		(instances
+			(project "reference"
+				(path "/3d40b069-9b5f-49c2-b7f8-f8cd898e6a5d"
+					(reference "TP10")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(symbol
+		(lib_id "Connector:TestPoint")
+		(at 120.65 148.59 0)
+		(unit 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(uuid "3ff5c7d0-f642-5323-8409-f4536159c214")
+		(property "Reference" "TP11"
+			(at 122.428 147.32 0)
+			(effects (font (size 1.27 1.27)) (justify left))
+		)
+		(property "Value" "TEST"
+			(at 122.428 149.86 0)
+			(effects (font (size 1.27 1.27)) (justify left))
+		)
+		(property "Footprint" "TestPoint:TestPoint_Pad_D1.0mm"
+			(at 120.65 155.59 0)
+			(effects (font (size 1.27 1.27)) (hide yes))
+		)
+		(property "Datasheet" ""
+			(at 120.65 148.59 0)
+			(effects (font (size 1.27 1.27)) (hide yes))
+		)
+		(property "Description" ""
+			(at 120.65 148.59 0)
+			(effects (font (size 1.27 1.27)) (hide yes))
+		)
+		(instances
+			(project "reference"
+				(path "/3d40b069-9b5f-49c2-b7f8-f8cd898e6a5d"
+					(reference "TP11")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(symbol
+		(lib_id "Connector:TestPoint")
+		(at 146.05 148.59 0)
+		(unit 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(uuid "bd3b435d-f1d8-5a2a-9ba7-7d08d2f5351b")
+		(property "Reference" "TP12"
+			(at 147.828 147.32 0)
+			(effects (font (size 1.27 1.27)) (justify left))
+		)
+		(property "Value" "TEST"
+			(at 147.828 149.86 0)
+			(effects (font (size 1.27 1.27)) (justify left))
+		)
+		(property "Footprint" "TestPoint:TestPoint_Pad_D1.0mm"
+			(at 146.05 155.59 0)
+			(effects (font (size 1.27 1.27)) (hide yes))
+		)
+		(property "Datasheet" ""
+			(at 146.05 148.59 0)
+			(effects (font (size 1.27 1.27)) (hide yes))
+		)
+		(property "Description" ""
+			(at 146.05 148.59 0)
+			(effects (font (size 1.27 1.27)) (hide yes))
+		)
+		(instances
+			(project "reference"
+				(path "/3d40b069-9b5f-49c2-b7f8-f8cd898e6a5d"
+					(reference "TP12")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(wire
+		(pts (xy 69.85 148.59) (xy 69.85 151.13))
+		(stroke (width 0) (type default))
+		(uuid "28999825-440b-5811-bd37-80193e609fa1")
+	)
+	(wire
+		(pts (xy 171.45 148.59) (xy 171.45 151.13))
+		(stroke (width 0) (type default))
+		(uuid "cae92663-a86d-57d6-acce-1b2023994277")
+	)
+	(wire
+		(pts (xy 196.85 148.59) (xy 196.85 151.13))
+		(stroke (width 0) (type default))
+		(uuid "797771e1-0b96-5329-a4bd-9bea7c553058")
+	)
+	(wire
+		(pts (xy 222.25 148.59) (xy 222.25 151.13))
+		(stroke (width 0) (type default))
+		(uuid "f3f6f975-2fcf-54c8-937a-e4a687d0bb81")
+	)
+	(wire
+		(pts (xy 247.65 148.59) (xy 247.65 151.13))
+		(stroke (width 0) (type default))
+		(uuid "9d5147e1-717e-5d37-8f81-1bc894f1ca74")
+	)
+	(wire
+		(pts (xy 273.05 148.59) (xy 273.05 151.13))
+		(stroke (width 0) (type default))
+		(uuid "9c1c4ac1-fb54-5f05-b886-15c9d6da5de8")
+	)
+	(wire
+		(pts (xy 298.45 148.59) (xy 298.45 151.13))
+		(stroke (width 0) (type default))
+		(uuid "c913b6fd-b4f0-5875-87dd-9aea44bebf02")
+	)
+	(wire
+		(pts (xy 323.85 148.59) (xy 323.85 151.13))
+		(stroke (width 0) (type default))
+		(uuid "293c4603-614f-5a78-819c-fe1b35059417")
+	)
+	(wire
+		(pts (xy 349.25 148.59) (xy 349.25 151.13))
+		(stroke (width 0) (type default))
+		(uuid "8f8551bc-f999-5667-82da-a46d7b9f758a")
+	)
+	(wire
+		(pts (xy 95.25 148.59) (xy 95.25 151.13))
+		(stroke (width 0) (type default))
+		(uuid "ec2306a8-4f5f-526d-b1a0-c644652856d1")
+	)
+	(wire
+		(pts (xy 120.65 148.59) (xy 120.65 151.13))
+		(stroke (width 0) (type default))
+		(uuid "9f2495ff-ed29-5af9-b33c-c04a1154fccf")
+	)
+	(wire
+		(pts (xy 146.05 148.59) (xy 146.05 151.13))
+		(stroke (width 0) (type default))
+		(uuid "db183362-c866-5444-ac55-0a90a900ae3c")
+	)
+	(hierarchical_label "COIL_1A" (shape passive)
+		(at 69.85 151.13 270)
+		(effects (font (size 1.27 1.27)) (justify right))
+		(uuid "30ad3c0e-dbe4-5fe7-9109-1ea694f31370")
+	)
+	(hierarchical_label "COIL_1B" (shape passive)
+		(at 171.45 151.13 270)
+		(effects (font (size 1.27 1.27)) (justify right))
+		(uuid "0b9e6db6-5546-5db3-b987-495824315288")
+	)
+	(hierarchical_label "COIL_2A" (shape passive)
+		(at 196.85 151.13 270)
+		(effects (font (size 1.27 1.27)) (justify right))
+		(uuid "6668aa96-ee54-57bc-9b1c-9bae6aa1146b")
+	)
+	(hierarchical_label "COIL_2B" (shape passive)
+		(at 222.25 151.13 270)
+		(effects (font (size 1.27 1.27)) (justify right))
+		(uuid "fe7ff776-928f-5626-bde2-2f5bc330c85b")
+	)
+	(hierarchical_label "DIR" (shape passive)
+		(at 247.65 151.13 270)
+		(effects (font (size 1.27 1.27)) (justify right))
+		(uuid "2cbe35a0-1231-5251-ac9e-ec0b42f3f377")
+	)
+	(hierarchical_label "ENABLE_N" (shape passive)
+		(at 273.05 151.13 270)
+		(effects (font (size 1.27 1.27)) (justify right))
+		(uuid "fe835526-a8f1-5dd4-86ba-6f02a6c03bab")
+	)
+	(hierarchical_label "MS1" (shape passive)
+		(at 298.45 151.13 270)
+		(effects (font (size 1.27 1.27)) (justify right))
+		(uuid "3a689560-d849-51f8-84fe-06cf8d4ef91b")
+	)
+	(hierarchical_label "MS2" (shape passive)
+		(at 323.85 151.13 270)
+		(effects (font (size 1.27 1.27)) (justify right))
+		(uuid "d85aa854-a3a6-552a-98ee-3d73fc261f12")
+	)
+	(hierarchical_label "MS3" (shape passive)
+		(at 349.25 151.13 270)
+		(effects (font (size 1.27 1.27)) (justify right))
+		(uuid "eb8ecfce-728e-5a6c-84e5-5ceb43b401c5")
+	)
+	(hierarchical_label "RESET_N" (shape passive)
+		(at 95.25 151.13 270)
+		(effects (font (size 1.27 1.27)) (justify right))
+		(uuid "5970c734-ce3b-50da-87ac-08f617f6e322")
+	)
+	(hierarchical_label "SLEEP_N" (shape passive)
+		(at 120.65 151.13 270)
+		(effects (font (size 1.27 1.27)) (justify right))
+		(uuid "33541274-2631-5c64-ac88-f69cde2cdc1d")
+	)
+	(hierarchical_label "STEP" (shape passive)
+		(at 146.05 151.13 270)
+		(effects (font (size 1.27 1.27)) (justify right))
+		(uuid "8488f5f3-0cf1-525b-9a88-448373d113ae")
+	)
+
+	(sheet_instances
+		(path "/b486e31c-5678-4b18-a1c8-b757f5fdc3dc"
+			(page "BOUNDARY")
+		)
+	)
+)

@@ -260,11 +260,26 @@ def _ws2812_strip(parts, pad_nets, supply_voltage, sources) -> bool:
     return False
 
 
+def four_digit_wiring(parts, pad_nets, driver_ref: str) -> bool:
+    """Verify DIG0..3, A..G and DP in order, not just the set of nets."""
+    outputs = ("2", "11", "6", "7", "14", "16", "20", "23", "21", "15", "17", "22")
+    nets = [_net(pad_nets, driver_ref, pin) for pin in outputs]
+    if not all(nets) or len(set(nets)) != len(outputs):
+        return False
+    for part in parts:
+        record = _record(part)
+        if record is None or record.identity != "cc56-12ewa":
+            continue
+        terminals = ("cathode_1", "cathode_2", "cathode_3", "cathode_4",
+                     "segment_a", "segment_b", "segment_c", "segment_d",
+                     "segment_e", "segment_f", "segment_g", "decimal_point")
+        if [_net(pad_nets, part["ref"], record.port_pins[key]) for key in terminals] == nets:
+            return True
+    return False
+
+
 def _four_digit_display(parts, pad_nets, supply_voltage, sources) -> bool:
     translations = _hct245_paths(parts, pad_nets, supply_voltage, sources)
-    digit_pins = ("2", "11", "6", "7")
-    segment_pins = ("14", "16", "20", "23", "21", "15", "17", "22")
-    digit_segments = ("1", "2", "4", "5", "6", "7", "9", "10")
     for driver in (part for part in parts if _identity(part) == "max7219cwg"):
         ref = str(driver.get("ref") or "")
         vdd = _net(pad_nets, ref, "19")
@@ -286,18 +301,7 @@ def _four_digit_display(parts, pad_nets, supply_voltage, sources) -> bool:
         controls: set[str] = set()
         if not all(_translated_control(net, translations, sources, rail=vdd, ground=ground, distinct=controls) for net in serial_inputs):
             continue
-        digit_nets = [_net(pad_nets, ref, pin) for pin in digit_pins]
-        segment_nets = {_net(pad_nets, ref, pin) for pin in segment_pins}
-        if None in digit_nets or len(set(digit_nets)) != 4 or None in segment_nets or len(segment_nets) != 8:
-            continue
-        attached = []
-        for digit in (part for part in parts if _identity(part) == "cc56-12ewa"):
-            dref = str(digit.get("ref") or "")
-            cathodes = {_net(pad_nets, dref, pin) for pin in ("3", "8")}
-            segments = {_net(pad_nets, dref, pin) for pin in digit_segments}
-            if len(cathodes) == 1 and None not in cathodes and next(iter(cathodes)) in digit_nets and segments == segment_nets:
-                attached.append(next(iter(cathodes)))
-        if len(attached) == 4 and set(attached) == set(digit_nets):
+        if four_digit_wiring(parts, pad_nets, ref):
             return True
     return False
 

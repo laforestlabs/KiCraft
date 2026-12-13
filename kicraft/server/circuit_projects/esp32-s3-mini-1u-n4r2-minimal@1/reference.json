@@ -1,0 +1,14 @@
+{
+  "copper_layers": 2,
+  "example_sha256": "ca86e867a85737052fcfadefb051c70d065dc55285e53c35d6a29dcbc72a3ded",
+  "files": {
+    "BLOCK.kicad_sch": "223e32404259c8b708ca30e87136e6bf7b9dda31c5389485c3c4b0b6f48e7b15",
+    "BOUNDARY.kicad_sch": "0a329d29098ff3ce897820d1e642126a1394eaa0cf08486db3b05c8b2ae613e9",
+    "reference.kicad_pcb": "3711f7c839dc76a37925dc98cabbf77cf34359299d26579047ca65946ca11337",
+    "reference.kicad_pro": "bb4b06d5a535bf6374ca77177053c0e4975c9b7e8b1cc87cca49c2eb7e4012e1",
+    "reference.kicad_sch": "9ca29519c4d55d290d810979f11a56bd10254844fdfc4b2e792662055aadc7eb"
+  },
+  "height_mm": 27.349999,
+  "recipe": "esp32-s3-mini-1u-n4r2-minimal@1",
+  "width_mm": 33.607366
+}

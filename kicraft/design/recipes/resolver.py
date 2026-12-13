@@ -37,6 +37,7 @@ from kicraft.design.part_identity import (
 from kicraft.design.recipe_versions import (
     K7803M_PRODUCTION_RECIPE,
     K7803M_REVERSE_BLOCKED_RECIPE,
+    MCU_OWNED_USB_SERIES_RECIPES,
     RP2040_ACTIVE_RECIPE,
     RP2040_PINNED_RECIPE,
     RP2040_RECIPE_IDS,
@@ -3317,12 +3318,11 @@ def resolve_architecture_recipes(
             )
         )
     _coalesce_mcu_support_requirements(result, requirements, definitions)
-    # A native RP2040 expansion already owns the 27-ohm termination pair.
-    # Direct callers of the resolver must not add the connector's 22-ohm pair.
-    rp2040_pairs = {
-        (row.port_bindings["usb_dm"], row.port_bindings["usb_dp"])
+    # Resolved legacy drafts need the same single termination pair as intent-built designs.
+    series_owners = {
+        (row.port_bindings["usb_dm"], row.port_bindings["usb_dp"]): row.recipe
         for row in result.selections
-        if row.recipe in RP2040_RECIPE_IDS
+        if row.recipe in MCU_OWNED_USB_SERIES_RECIPES
         and row.parameters.get("native_usb") is True
         and {"usb_dm", "usb_dp"} <= row.port_bindings.keys()
     }
@@ -3331,7 +3331,8 @@ def resolve_architecture_recipes(
         if selection.recipe != "usb-c-usb2-device@1":
             continue
         pair = (selection.port_bindings.get("usb_dm"), selection.port_bindings.get("usb_dp"))
-        if pair not in rp2040_pairs:
+        owner = series_owners.get(pair)
+        if not owner:
             continue
         requirement = requirements_by_id[selection.requirement_ids[0]]
         if requirement.parameters.get("series_resistors") is True:
@@ -3339,7 +3340,7 @@ def resolve_architecture_recipes(
                 code="conflicting_recipe_parameter",
                 requirement_id=requirement.id,
                 recipe=selection.recipe,
-                message="RP2040 already owns USB termination; connector series_resistors=True would duplicate it",
+                message=f"{owner} already owns USB termination; connector series_resistors=True would duplicate it",
             ))
             continue
         result.selections[index] = selection.model_copy(update={
@@ -3352,7 +3353,7 @@ def resolve_architecture_recipes(
                 })
                 break
         result.assumptions.append(
-            f"{requirement.id}: connector USB series pair omitted because the RP2040 owns it"
+            f"{requirement.id}: connector USB series pair omitted because {owner} owns it"
         )
     # A USB-UART bridge is itself the one device-side USB PHY.  Native-USB MCU
     # pins may still implement UART programming, but MUST NOT share the bridge's
