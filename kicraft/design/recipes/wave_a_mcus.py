@@ -615,8 +615,8 @@ ESP32_C3_MINI_1_MINIMAL = _module_recipe(
 # land and bypass requirements are identical.
 _C3_LOCAL_SUPPORT = {
     "bulk_decoupling": (
-        "CL05A106MP5NUNC",
-        "https://media.digikey.com/pdf/Data%20Sheets/Samsung%20PDFs/CL05A106MP5NUNC_Spec.pdf",
+        "GRM155R61A106ME11D",
+        "https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8588893771849748480",
     ),
     "local_decoupling": (
         "CL05A104KA5NNNC",
