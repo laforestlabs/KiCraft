@@ -145,11 +145,48 @@ def _matched_edges(board, net, points):
     return found
 
 
+def _stage_two_layer(board, segments, geometry):
+    """Escape the USBLC6 centre VBUS pad before starting a full-width pair."""
+    contact, main, series = segments
+    profile = geometry["geometry_by_layer"]["F.Cu"]
+    if (profile["width_mm"], profile["gap_mm"], geometry["launch_policy"]["width_mm"]) != (1.02, .18, .17):
+        return None
+    ends = {side: [_single(board, main, p, side) for p in _POLARITIES] for side in ("from", "to")}
+    clamp = ends["from"][0].GetParentFootprint()
+    if (clamp.GetValue() != "USBLC6-2SC6" or clamp.GetOrientationDegrees() != 0
+            or [p.GetNumber() for p in ends["from"]] != ["4", "6"]
+            or ends["from"][1].GetParentFootprint().GetReference() != clamp.GetReference()
+            or any(p.GetNumber() != "2" or p.GetParentFootprint().GetValue() != "22R"
+                   or p.GetParentFootprint().GetOrientationDegrees() != -90 for p in ends["to"])
+            or any(p.GetParentFootprint().GetLayer() != pcbnew.F_Cu for pads in ends.values() for p in pads)):
+        return None
+    nets = [main[f"{pol}_net"] for pol in _POLARITIES]
+    if any(t.GetNetname() in nets for t in board.GetTracks()):
+        raise ValueError("cannot replace existing main-pair copper")
+    grid, pitch = _MM(.1), _MM(1.2)
+    for side, direction in (("from", -1), ("to", 1)):
+        p, n = [_position(pad.GetPosition()) for pad in ends[side]]
+        if abs(p[1] - n[1]) > 2 or not pitch <= p[0] - n[0] <= 2 * pitch:
+            return None
+        x = round((p[0] + n[0]) / (2 * grid)) * grid
+        y = round((p[1] + direction * _MM(1.5)) / grid) * grid
+        for net, pad, sign in zip(nets, (p, n), (1, -1), strict=True):
+            joint = (x + sign * (pitch // 2), y)
+            _track(board, net, pad, joint, _MM(.17))
+            _track(board, net, joint, (joint[0], y + direction * pitch), _MM(1.02))
+    if any(_certify_stamped_local_usb(board, s, geometry) is None for s in (contact, series)):
+        return None
+    return {"grid_mm": pcbnew.ToMM(grid), "pitch_mm": pcbnew.ToMM(pitch)}
+
+
 def _stage_stock_parent(board, contract, geometry, zone_name):
     """Build a private, independently certified stock parent routing input."""
     segments = contract["segments"]
-    if ([segment["id"] for segment in segments] !=
-            ["connector_esd", "connector_mcu_series", "series_mcu"] or _profile(geometry) is None):
+    if [segment["id"] for segment in segments] != ["connector_esd", "connector_mcu_series", "series_mcu"]:
+        return None
+    if board.GetCopperLayerCount() == 2:
+        return _stage_two_layer(board, segments, geometry)
+    if _profile(geometry) is None:
         return None
     contact, main, series = segments
     if ([str(p["pin"]) for p in contact["positive_from"]] != ["A6", "B6"]
@@ -274,6 +311,8 @@ def _stage_stock_parent(board, contract, geometry, zone_name):
 
 def _finish_stock_parent(seed, board, contract, geometry, zone_name):
     contact, main, series = contract["segments"]
+    if seed.GetCopperLayerCount() == 2:
+        return _finish_two_layer(seed, board, main, geometry, contract)
     proof = _smooth_joins(seed, board, main, geometry, reference=contract["reference_net"])
     segments = (contact, main, series)
     cache = {}
@@ -321,6 +360,82 @@ def _walk(graph, start, previous=None, limit=8):
         previous = points[-1]
         points.append(nxt[0])
     return points
+
+
+def _finish_two_layer(seed, board, main, geometry, contract):
+    """Remove KRT setback jogs at the two starter tips, not on the routed trunk."""
+    profile = geometry["geometry_by_layer"]["F.Cu"]
+    width = _MM(profile["width_mm"])
+    pitch = width + _MM(profile["gap_mm"])
+    nets = [main[f"{pol}_net"] for pol in _POLARITIES]
+    for side, direction in (("from", -1), ("to", 1)):
+        paths = []
+        for net, pol in zip(nets, _POLARITIES, strict=True):
+            start = _position(_single(seed, main, pol, side).GetPosition())
+            _, joint, tip = _walk(_track_graph(seed, net)[0], start)
+            graph, items = _track_graph(board, net)
+            points = _walk(graph, tip, previous=joint, limit=12)
+            # KRT can double back at the end of its setback, necking the
+            # preceding diagonal. Collapse only the collinear part of the jog.
+            i = 0
+            while i + 1 < len(points) and points[i+1][0] == tip[0]:
+                i += 1
+            if i and (points[i][1] - tip[1]) * direction > 0:
+                if i > 1:
+                    for edge in zip(points[:i], points[1:i+1]):
+                        board.Delete(items[frozenset(edge)])
+                    _track(board, net, tip, points[i], width)
+                    if i + 1 < len(points):
+                        items[frozenset(points[i:i+2])].SetWidth(width)
+                    points = [tip]
+            paths.append((net, points, items))
+        # An angled setback may end at a laterally displaced parallel pair.
+        # Replace the short fan with two exact 45-degree mitres. Only join
+        # forward tangent runs, and only within the two-pitch escape region
+        # plus the router's two-pitch setback.
+        candidates = []
+        for _, points, _ in paths:
+            candidates.append([(i, a) for i, (a, b) in enumerate(zip(points, points[1:]))
+                               if a[0] == b[0] and direction * (b[1] - a[1]) >= pitch
+                               and math.dist(points[0], a) <= 4 * pitch])
+        for (i, p), (j, n) in product(*candidates):
+            if p[0] - n[0] != pitch or not i or not j:
+                continue
+            shift = p[0] - paths[0][1][0][0]
+            if not shift or abs(shift) > 2 * pitch or n[0] - paths[1][1][0][0] != shift:
+                continue
+            centre = paths[0][1][0][1] + direction * (pitch // 2 - _MM(.1))
+            inset = round(pitch * (math.sqrt(2) - 1) / 2)
+            for (net, points, items), index, sign in zip(paths, (i, j), (1, -1), strict=True):
+                a, b = points[0], points[index+1]
+                corner = (a[0], centre - direction * sign * (1 if shift > 0 else -1) * inset)
+                end = (b[0], corner[1] + direction * abs(shift))
+                if direction * (corner[1] - a[1]) <= 0 or direction * (b[1] - end[1]) <= 0:
+                    raise ValueError("USB starter lacks room for a paired turn")
+                for edge in zip(points[:index+1], points[1:index+2]):
+                    board.Delete(items[frozenset(edge)])
+                for first, last in ((a, corner), (corner, end), (end, b)):
+                    _track(board, net, first, last, width)
+            break
+    # Restore the nominal width only where the native copper can carry it.
+    # Clearance against foreign pads/tracks and pair clearance are independent.
+    others = [item for item in (*board.GetTracks(), *(pad for fp in board.GetFootprints() for pad in fp.Pads()))
+              if item.IsOnLayer(pcbnew.F_Cu) and item.GetNetname() not in nets]
+    for net in nets:
+        _, tracks = _track_graph(board, net)
+        for track in tracks.values():
+            halo = _shape_polygon(track, pcbnew.F_Cu, _MM(.17), outside=True)
+            for item in others:
+                if halo.BBox().Intersects(item.GetBoundingBox()) and _overlap(
+                        halo, _shape_polygon(item, pcbnew.F_Cu, outside=True)):
+                    raise ValueError(f"{net}: main-pair escape conflicts with {item.GetNetname()}")
+    cache = {}
+    lengths = {pol: _segment_path(board, main, pol, cache)[0] for pol in _POLARITIES}
+    paired, _, spans, joins, _ = _bounded_review_segment(board, main, cache, None, geometry)
+    if not paired or abs(lengths["positive"] - lengths["negative"]) > min(.5, contract.get("max_skew_mm", .5)):
+        raise ValueError("two-layer USB main lacks a matched full-width coupled corridor")
+    return {"length_mm": lengths, "main_geometry": "coupled", "paired_spans": paired,
+            "uncontrolled_spans": spans, "contact_join_bounds": joins}
 
 
 def _corner_choices(seed, route, pad, pitch):
