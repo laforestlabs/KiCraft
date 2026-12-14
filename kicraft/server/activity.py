@@ -1038,6 +1038,49 @@ def _evidence_list(value) -> list[str]:
     return [str(value)]
 
 
+def _sourcing_issue(diagnostic: dict) -> tuple[str, list[str]] | None:
+    """Summarize typed BOM refusals without changing the evidence used for repair."""
+    defects = diagnostic.get("defects")
+    if not isinstance(defects, dict) or {k for k, v in defects.items() if v} != {"unresolved-sourcing"}:
+        return None
+    rows = defects["unresolved-sourcing"]
+    if not isinstance(rows, list):
+        return None
+    groups: dict[str, list[str]] = {}
+    details: dict[str, list[str]] = {}
+    for raw in rows:
+        if not isinstance(raw, str):
+            return None
+        try:
+            row = json.loads(raw)
+        except ValueError:
+            return None
+        if not isinstance(row, dict) or row.get("field") != "sourcing":
+            return None
+        part, group, detail = (row.get(k) for k in ("rejected_identifier", "group_id", "detail"))
+        candidates = row.get("candidates", [])
+        if not all(isinstance(x, str) and x.strip() for x in (part, group, detail)):
+            return None
+        if not isinstance(candidates, list) or not all(isinstance(x, str) for x in candidates):
+            return None
+        groups.setdefault(part, []).append(group)
+        # The gate uses a temporary ref for each group. Show the actual group
+        # instead, and separate the refusal from instructions for the model.
+        reason = re.sub(r"^[A-Z]+\d+: ", "", detail.partition(" — ")[0])
+        reason = reason.replace(f"MPN '{part}'", "Part").replace(f"'{part}'", "this part")
+        if candidates:
+            reason += ". Alternatives to verify (not approved): " + ", ".join(candidates)
+        details.setdefault(part, []).append(reason)
+
+    evidence = []
+    for part, roles in groups.items():
+        evidence.append(f"{part} · affected groups: {', '.join(dict.fromkeys(roles))}")
+        evidence.extend(dict.fromkeys(details[part]))
+    evidence.extend(line for line in _evidence_list(diagnostic.get("evidence"))
+                    if not line.startswith("unresolved-sourcing:"))
+    return "Parts availability could not be verified. Review sourcing before continuing.", evidence
+
+
 def diagnostic_issues(stage: str | None, diagnostic: dict | None, *, severity: str) -> list[dict]:
     """Project nested diagnostic leaves without inventing structure from prose."""
     if not isinstance(diagnostic, dict):
@@ -1051,7 +1094,12 @@ def diagnostic_issues(stage: str | None, diagnostic: dict | None, *, severity: s
     message = diagnostic.get("message") or diagnostic.get("code")
     if not message:
         return []
-    evidence = _evidence_list(diagnostic.get("evidence"))
+    sourcing = (_sourcing_issue(diagnostic) if stage == "bom"
+                and diagnostic.get("code") == "unresolved_sourcing" else None)
+    if sourcing:
+        message, evidence = sourcing
+    else:
+        evidence = _evidence_list(diagnostic.get("evidence"))
     for key in ("requirement_id", "sheet"):
         if diagnostic.get(key):
             evidence.append(f"{key}={diagnostic[key]}")
