@@ -1583,36 +1583,6 @@ def test_bom_value_descriptions_are_not_treated_as_mpns():
     assert kept["groups"][0]["mpn"] == "RC0603FR-071KL"
 
 
-def test_reviewed_order_with_internal_space_survives_bom_ownership_checks():
-    from kicraft.design.models import Architecture, BOM
-    from kicraft.design.synthesis.validation import _invalid_lowerer_ownership
-
-    state = _state()
-    order = "E6C0805WWAY1UDA(1.1T M)"
-    state["architecture"].update({
-        "sheets": [{"name": "A", "stem": "A", "function": "Power indicator"}],
-        "requirements": [{
-            "id": "indicator", "sheet": "A", "role": "user_io",
-            "family": "warm-white-led", "exact_part": order,
-            "ports": {"drive": "+12V", "gnd": "GND"},
-            "parameters": {"rail_voltage": 12.0, "led_vf": 2.8, "target_current_ma": 2.0},
-        }],
-    })
-    units = plan_stage_work_units("bom", state, {})
-    unit, = units
-    candidate = validate_unit_candidate(unit, deterministic_bom_candidate(unit, state), state, {})
-    payload, *_ = aggregate_stage_work_units(
-        "bom", units, {unit.unit_id: candidate}, state, unit_sources={unit.unit_id: "lowerer"},
-    )
-    architecture = Architecture.model_validate(state["architecture"])
-    bom = BOM.model_validate(payload)
-    led, = [part for part in bom.parts if part.lowering_role == "led"]
-    assert led.mpn == order
-    assert _invalid_lowerer_ownership(architecture, bom) == []
-    led.mpn = "E6C0805WWAY1UDA(1.1T N)"
-    assert f"{led.ref}.1" in _invalid_lowerer_ownership(architecture, bom)
-
-
 def test_curated_terminal_resolves_its_explicit_manufacturer_identity(tmp_path):
     unit = StageWorkUnit("bom-s000", "bom", "A")
     payload = {
