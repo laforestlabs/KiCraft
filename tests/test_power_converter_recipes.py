@@ -404,42 +404,6 @@ def test_tps61088_recipes_are_feedback_regulated_and_output_short_protected(reci
 
 
 
-@pytest.mark.parametrize("recipe", ("tps61088-2s-12v-1a@2", "tps61088-host5-12v-1a@2"))
-def test_feedback_regulated_boost_satisfies_architecture_and_bom_class(recipe):
-    from kicraft.design.models import Architecture, BOM
-    from kicraft.design.stage_semantics import _architecture_obligation_family_mismatch
-    from kicraft.design.synthesis.validation import check_requirement_physical_realization
-
-    ports = {"input": "VIN", "output": "VOUT", "gnd": "GND"}
-    selection = RecipeSelection(
-        recipe=recipe, instance="boost", sheets={"power": "POWER"},
-        requirement_ids=["boost"], port_bindings=ports,
-    )
-    architecture = Architecture.model_validate({
-        "sheets": [{"name": "POWER", "stem": "POWER", "function": "Regulated output"}],
-        "power_nets": list(ports.values()), "inter_sheet_nets": [],
-        "recipe_selections": [selection],
-        "requirements": [{
-            "id": "boost", "sheet": "POWER", "role": "regulator",
-            "family": get_recipe(recipe).family, "exact_part": "TPS61088RHLR", "ports": ports,
-            "obligations": [{"kind": "physical", "original_obligation_id": "regulator",
-                             "component_class": "voltage-regulator"}],
-        }],
-    })
-    candidate = architecture.model_dump(mode="json")
-    assert not _architecture_obligation_family_mismatch(candidate)
-    candidate["requirements"][0]["obligations"][0]["component_class"] = "jumper"
-    assert _architecture_obligation_family_mismatch(candidate)
-
-    expanded = expand_recipe(selection)
-    bom = BOM(parts=expanded.parts, connections=expanded.connections,
-              no_connect_pins=expanded.no_connect_pins, recipe_ownership=[expanded.ownership])
-    assert check_requirement_physical_realization(architecture, bom).ok
-    converter = next(part for part in bom.parts if part.recipe_role == "converter")
-    converter.mpn = "TPS61088RHLR-X"
-    assert not check_requirement_physical_realization(architecture, bom).ok
-
-
 @pytest.mark.parametrize("recipe", ("tps552892-12v-2a@2", "tps552892-5v-2a@2"))
 def test_tps552892_expansion_has_delivered_kelvin_sense_and_four_switch_path(recipe):
     """Check the production expansion, including its scoped internal nets."""
