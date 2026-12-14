@@ -1516,10 +1516,13 @@ def _normalize_bom_optional_metadata(raw_group: object) -> object:
             # put a value description here ("47uH power inductor"), which the
             # §9.26 sourcing gate then rejects as a non-orderable MPN and turns
             # into a hard unit failure. A real order code may equal the value
-            # (for example, a connector's printed MPN), so equality is not
-            # descriptive evidence; whitespace is.
+            # (for example, a connector's printed MPN). Some reviewed order
+            # codes also contain spaces that are significant to BOM ownership.
             if re.search(r"\s", value.strip()):
-                group[field] = None
+                from kicraft.design.part_identity import reviewed_identity_for_order_code, reviewed_part
+
+                if reviewed_part(reviewed_identity_for_order_code(value)) is None:
+                    group[field] = None
     return group
 
 
