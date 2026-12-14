@@ -1,0 +1,14 @@
+{
+  "copper_layers": 2,
+  "example_sha256": "e2ddf6a56fae549689600cc5596d7f6d40123c9db35eaa5731930adf82bf4472",
+  "files": {
+    "BLOCK.kicad_sch": "e3f2eb9dd2d0cef44ebb32f3d9193d6a5107f8a2d29204d116f8fa3d0dc340b6",
+    "BOUNDARY.kicad_sch": "2282af8779f514a31e9c0d8c4c299c33fe6b7bb1c73815bf35e2bf9539e3b712",
+    "reference.kicad_pcb": "143e85ff5cf8cf61f7ece16f802e193631d2494c54d1da86926bdc33045d987c",
+    "reference.kicad_pro": "bb4b06d5a535bf6374ca77177053c0e4975c9b7e8b1cc87cca49c2eb7e4012e1",
+    "reference.kicad_sch": "e7b47eaedd89e04ed8fa0353e198f00f9b4f8266e20109df8740a48d444bc411"
+  },
+  "height_mm": 12.9,
+  "recipe": "max3485-rs485-node@2",
+  "width_mm": 20.1
+}

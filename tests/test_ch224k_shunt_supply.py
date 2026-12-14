@@ -18,7 +18,7 @@ def _expanded(recipe):
     ))
 
 
-@pytest.mark.parametrize("recipe", ["ch224k-pd-trigger@2", "ch224k-pd-selectable@1"])
+@pytest.mark.parametrize("recipe", ["ch224k-pd-trigger@3", "ch224k-pd-selectable@2"])
 @pytest.mark.parametrize("defect", [None, "overvoltage", "undervoltage", "untyped", "missing_feed",
                                     "undersized_feed", "wrong_feed", "missing_bypass", "unrated_bypass",
                                     "wrong_sense", "extra_vdd_load", "selected_undersized",
@@ -72,7 +72,7 @@ def test_expanded_shunt_supply_is_proved_from_actual_connections(recipe, defect)
 
 
 def test_fixed_trigger_is_nine_volt_pd_only_and_old_graph_requires_regeneration():
-    expansion = _expanded("ch224k-pd-trigger@2")
+    expansion = _expanded("ch224k-pd-trigger@3")
     parts = {part.recipe_role: part for part in expansion.parts}
     nets = {(ep.ref, ep.pin): row.net_name for row in expansion.connections for ep in row.endpoints}
     controller = parts["controller"].ref
@@ -83,4 +83,4 @@ def test_fixed_trigger_is_nine_volt_pd_only_and_old_graph_requires_regeneration(
     nc = {(pin.ref, pin.pin) for pin in expansion.no_connect_pins}
     assert {(controller, "2"), (controller, "3")} <= nc
     assert all(nets[parts["connector"].ref, str(pin)] == "GND" for pin in range(1, 5))
-    assert legacy_recipe_replacement("ch224k-pd-trigger@1") == "ch224k-pd-trigger@2"
+    assert legacy_recipe_replacement("ch224k-pd-trigger@1") == "ch224k-pd-trigger@3"

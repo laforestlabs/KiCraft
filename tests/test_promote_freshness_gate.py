@@ -339,11 +339,11 @@ def _thermal_recipe_state():
 
     selections = [
         RecipeSelection(
-            recipe="ap63203-3v3@1", instance="buck", sheets={"power": "POWER"},
+            recipe="ap63203-3v3@2", instance="buck", sheets={"power": "POWER"},
             port_bindings={"input": "VIN", "output": "VOUT", "gnd": "GND"},
         ),
         RecipeSelection(
-            recipe="tps26631-pd-inrush-power-path@1", instance="entry",
+            recipe="tps26631-pd-inrush-power-path@2", instance="entry",
             sheets={"power": "POWER"},
             port_bindings={"input": "RAW", "output": "VIN", "gnd": "GND"},
         ),

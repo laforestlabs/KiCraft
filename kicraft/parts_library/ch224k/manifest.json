@@ -1,7 +1,7 @@
 {
-  "content_hash": "sha256:e383d4611fce82a1c6c8d856891c27ecb7cead124f1d6862e4e10b9f173f4ff0",
-  "datasheet_url": "https://www.lcsc.com/datasheet/C970725.pdf",
-  "description": "WCH CH224K \u2014 USB PD 3.0 sink controller, negotiates 5V/9V/12V/15V/20V from USB-C PD source. ESSOP-10 package. Single-resistor voltage selection. Ideal for replacing barrel jacks.",
+  "content_hash": "sha256:a28860cd451069c6c8f1989e295de61b11da30f3b66861070b11a2827ac8a179",
+  "datasheet_url": "https://file.wch.cn/download/file?id=301",
+  "description": "WCH CH224K USB PD sink controller in ESSOP-10. In PD-only resistor selection, use the K-specific table and shunt-supply circuit; the A, Q and D variants are not drop-in replacements.",
   "footprint_name": "ESSOP-10_L4.9-W3.9-P1.0-LS6.0-TL-EP",
   "kicad_version_min": "9.0.0",
   "maturity": "production",
@@ -26,5 +26,5 @@
     "essop-10"
   ],
   "version": "0.1.0",
-  "watch_out_for": "Only negotiates 5V/9V/12V/20V PD profiles \u2014 does NOT support PPS. Requires USB-C PD source; won't work with USB-A-to-C cable on a dumb 5V port. 10\u00b5F output cap minimum."
+  "watch_out_for": "The exposed pad is the chip ground and must be soldered. The reference footprint uses split paste apertures; inspect wetting with the chosen stencil and part lot. No PPS or independent load gating: raw VBUS starts at 5 V, can stay at fallback, and an open CFG1 requests 20 V. Check the actual source contract before loading the port."
 }

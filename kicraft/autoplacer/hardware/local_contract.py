@@ -670,6 +670,7 @@ def _audit_ground_return(board, spec, get_pad, regions_cache, graph_cache):
 def audit_local_copper(board, specs):
     """Audit real routed geometry; return human-readable fabrication violations."""
     cache, regions_cache, errors = {}, {}, []
+    current_floors = {}
     def pad(ref, number):
         fp = board.FindFootprintByReference(ref)
         matches = [] if fp is None else [p for p in fp.Pads() if p.GetNumber() == str(number)]
@@ -706,9 +707,12 @@ def audit_local_copper(board, specs):
                 elif length > float(spec["max_route_length_mm"]) + 1e-6:
                     errors.append(f"local contract {ref}.{pin}/{dest_ref}.{dest_pin}: copper path {length:.3f} mm exceeds "
                                   f"{float(spec['max_route_length_mm']):.3f} mm")
-        net = spec.get("current_carrying_net")
-        if net:
-            graph, _, pads = _copper_graph(board, net, redundant_contact_floor=0.5)
-            if _unqualified_narrow_run(graph, pads, 0.5):
-                errors.append(f"current net {net}: narrow copper exceeds 1.5 mm pad escape")
+        if net := spec.get("current_carrying_net"):
+            current_floors[net] = max(current_floors.get(net, 0.5), spec.get("min_net_width_mm", 0.5))
+    # Local bypass checks alone cannot see an undersized upstream supply run.
+    # Audit each entire rail once, using the strictest attached requirement.
+    for net, floor in current_floors.items():
+        graph, _, pads = _copper_graph(board, net, redundant_contact_floor=floor)
+        if _unqualified_narrow_run(graph, pads, floor):
+            errors.append(f"current net {net}: narrow copper exceeds 1.5 mm pad escape")
     return errors

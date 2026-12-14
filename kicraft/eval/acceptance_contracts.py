@@ -1306,7 +1306,7 @@ _REVIEWED_ASSUMPTIONS: dict[str, tuple[str, ...]] = {
     "round-led-ring": (
             "J1 (S2B-PH-SM4-TB(LF)(SN)) is an interior side-entry 2-pin JST PH inlet: pin 1 = regulated 5 V, pin 2 = GND. Pads 3 and 4 are the mechanical mounting tabs and are explicitly not electrical nets.",
             "The inlet carries the 12-pixel full-white budget of 12 x 60 mA = 720 mA, so the external source and harness must be rated for at least 1 A continuous; the vendored JST PH asset records a 1.0 A design source requirement and a 4.75-5.25 V input window.",
-            "ATtiny412 (ATTINY412-SSN) runs from the same 5 V rail, well inside its 1.8-5.5 V operating range, and is programmed through UPDI on PA0 (pin 7).",
+            "ATtiny412 (ATTINY412-SSN) runs from the same 5 V rail, well inside its 1.8-5.5 V operating range, and is programmed through UPDI on PA0 (pin 6).",
             "The twelve WS2812B pixels are one recipe instance: ws2812-output@1 with quantity 12 cascades D1..D12 through the recipe's own 330 ohm series resistor and per-pixel 100 nF decoupling, leaving D12.DOUT as a no-connect.",
             "No edge connector exists anywhere in the reference: the JST PH inlet and the UPDI header are interior parts of a 60 mm circular outline, and the architecture declares no edge: signal.",
     ),

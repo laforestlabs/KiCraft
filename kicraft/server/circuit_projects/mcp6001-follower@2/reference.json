@@ -1,0 +1,14 @@
+{
+  "copper_layers": 2,
+  "example_sha256": "a4dbaa7949d3bb9ffeaf1436f3093aee3d6adc3fb6170a4d9c87d8f0951b5842",
+  "files": {
+    "BLOCK.kicad_sch": "60b9ec2eaf22b9be760ba064f69628180944155e5674e2b9b5914ea0ada3f0ad",
+    "BOUNDARY.kicad_sch": "6f5df6d0c453826532ad11a97e2910fd46a5fc95e6c27bbad497703d7a7b5429",
+    "reference.kicad_pcb": "0dee6281a3990852bfbfc61706a778e5aa89b9f257cbee8461755a188ea5f677",
+    "reference.kicad_pro": "bb4b06d5a535bf6374ca77177053c0e4975c9b7e8b1cc87cca49c2eb7e4012e1",
+    "reference.kicad_sch": "ec8d98f74bc592961390fba634f6ec1bd82e306fba33289691ea72323079bd06"
+  },
+  "height_mm": 9.119999,
+  "recipe": "mcp6001-follower@2",
+  "width_mm": 4.8
+}

@@ -26,5 +26,5 @@
     "tsot-26"
   ],
   "version": "0.1.0",
-  "watch_out_for": "3.8-32V in, fixed 5V out. Needs 0.1uF bootstrap (BST-SW) + 22uF out; keep the SW node small for EMI."
+  "watch_out_for": "This buck cannot regulate 5 V from a nominal 5 V source. Allow input headroom and evaluate peak-current margin at high line. Use 100 nF from BST to SW and two 22 µF output capacitors as in the datasheet."
 }

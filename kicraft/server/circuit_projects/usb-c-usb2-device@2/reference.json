@@ -1,0 +1,14 @@
+{
+  "copper_layers": 4,
+  "example_sha256": "26cae32827e3c39a784b5f16377a0ccb407f274a0b34aab1d562c8b45fed4368",
+  "files": {
+    "BLOCK.kicad_sch": "15a70d49c99fc4c1ad6406df422646c6bebcfa011cbaa74e5e37e5b59a9bd396",
+    "BOUNDARY.kicad_sch": "796b69f6c83b277b3c9323efecafb90bc85075ed6ff8f65f06259954cdb3d3ed",
+    "reference.kicad_pcb": "a2325db8c9b2dae0801b861b7d983a543e52ad2f9e72fb599d8b856d042faff9",
+    "reference.kicad_pro": "98b4d24ec8e016a10ae68a87a742b8ce321855fc76569b737974e17622ba3550",
+    "reference.kicad_sch": "67bbc9e6e6f4776df2aa98a3a5db261a5ddf0c1841b2f75e827218361bed893f"
+  },
+  "height_mm": 15.6,
+  "recipe": "usb-c-usb2-device@2",
+  "width_mm": 12.85
+}

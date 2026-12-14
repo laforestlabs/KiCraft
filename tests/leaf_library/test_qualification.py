@@ -13,7 +13,7 @@ from kicraft.leaf_library import qualification as q
 def _usb_request(tmp_path, *, instance, rail, voltage=5.0, start=1, stackup='two-layer', physical=None):
     sheet = Sheet(name='POWER INPUT', stem='POWER_INPUT', function='private project text')
     selection = RecipeSelection(
-        recipe='usb-c-5v-sink@1', instance=instance, sheets={'power': sheet.name},
+        recipe='usb-c-5v-sink@2', instance=instance, sheets={'power': sheet.name},
         port_bindings={'vbus': rail, 'gnd': 'GND'},
     )
     exp = expand_recipe(selection, next_reference={'J': start, 'R': start})
@@ -116,7 +116,7 @@ def test_custom_native_rules_block_catalogue_lookup_and_publication(tmp_path, pc
     root = tmp_path / 'board.kicad_sch'
     for path in (pcb, pro, ap, root):
         path.write_text(path.name)
-    contract = {'owner': 'usb-c-5v-sink@1', 'method': q.METHOD}
+    contract = {'owner': 'usb-c-5v-sink@2', 'method': q.METHOD}
     checked = ['/instance', '/other']
     request = {'contract': contract, 'identity': q._digest(contract),
                'schematic': root.name, 'schematic_sha256': q._sha(root)}
@@ -277,7 +277,7 @@ def test_quantitative_requirements_cannot_inherit_unrated_layout():
     current = {'kind': 'quantitative', 'original_obligation_id': 'current',
                'quantity': 'output current', 'value': .5, 'relation': 'minimum', 'unit': 'A'}
     required_current = CircuitRequirement.model_validate({**requirement.model_dump(), 'obligations': [current]})
-    for owner in ('pin-header@1', 'usb-c-5v-sink@1'):
+    for owner in ('pin-header@1', 'usb-c-5v-sink@2'):
         with pytest.raises(q.QualificationError, match='lacks evidence.*output current'):
             q._require_supported_obligations(owner, [required_current], contacts)
     required_voltage = CircuitRequirement.model_validate({**requirement.model_dump(), 'obligations': [
@@ -285,7 +285,7 @@ def test_quantitative_requirements_cannot_inherit_unrated_layout():
          'minimum': 5.0, 'maximum': 9.0, 'relation': 'range', 'unit': 'V'},
     ]})
     with pytest.raises(q.QualificationError, match='voltage envelope exceeds'):
-        q._require_supported_obligations('usb-c-5v-sink@1', [required_voltage], contacts)
+        q._require_supported_obligations('usb-c-5v-sink@2', [required_voltage], contacts)
 
 
 def test_independent_drc_rejects_dangling_via_until_proven_private_escape_cleanup(tmp_path):

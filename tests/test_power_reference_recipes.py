@@ -25,7 +25,7 @@ def test_5v_host_powers_indicator_without_driving_ctrl_or_thermal_pad(tmp_path):
     from kicraft.design.synthesis.validation import check_erc, check_netlist_faithfulness
 
     boost_selection = RecipeSelection(
-        recipe="lm2577t-adj-12v-boost@1", instance="led_supply",
+        recipe="lm2577t-adj-12v-boost@2", instance="led_supply",
         sheets={"power": "INDICATOR"},
         port_bindings={"input": "HOST_5V", "output": "+12V", "gnd": "GND"},
     )

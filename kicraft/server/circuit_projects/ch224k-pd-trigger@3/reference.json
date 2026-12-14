@@ -1,0 +1,13 @@
+{
+  "copper_layers": 2,
+  "example_sha256": "3078b99ceaebe96dad30e63a9eaed68adcc697d9284ba7f8eaeef40b475cecf3",
+  "files": {
+    "BLOCK.kicad_sch": "9ef81e7295acd6638d68f5c36bc3850ff245a93b6aa1506a9c5bd73351c24e6a",
+    "reference.kicad_pcb": "1498604d01d5e1de77836eeb26ccdfe65d1f1706cf8c0571443389f2905ee31a",
+    "reference.kicad_pro": "98b4d24ec8e016a10ae68a87a742b8ce321855fc76569b737974e17622ba3550",
+    "reference.kicad_sch": "c5711af4578077245a6fa4f8b84188bb51da9d541e496e5ccb9ea173fddd3f9d"
+  },
+  "height_mm": 20.41,
+  "recipe": "ch224k-pd-trigger@3",
+  "width_mm": 16.53
+}

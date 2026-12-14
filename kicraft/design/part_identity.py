@@ -272,6 +272,7 @@ REVIEWED_PARTS: tuple[ReviewedPart, ...] = (
             "https://jlcpcb.com/partdetail/MicrochipTech-ATTINY402SSN/C1339884",
         ),
         lcsc="C1339884",
+        port_pins={"vdd": "1", "gnd": "8", "updi": "6", "i2c_sda": "4", "i2c_scl": "5"},
         operating_limits={
             "supply_min_v": 1.8,
             "supply_max_v": 5.5,
@@ -296,6 +297,7 @@ REVIEWED_PARTS: tuple[ReviewedPart, ...] = (
             "https://jlcpcb.com/partdetail/MicrochipTech-ATTINY402SSNR/C616056",
         ),
         lcsc="C616056",
+        port_pins={"vdd": "1", "gnd": "8", "updi": "6", "i2c_sda": "4", "i2c_scl": "5"},
         operating_limits={
             "supply_min_v": 1.8,
             "supply_max_v": 5.5,
@@ -826,6 +828,8 @@ REVIEWED_PARTS: tuple[ReviewedPart, ...] = (
         contacts=tuple(str(number) for number in range(1, 49)),
         manufacturer_sources=("https://www.st.com/resource/en/datasheet/stm32f103c8.pdf",),
         lcsc="C8734",
+        port_pins={"swdio": "34", "swclk": "37", "nrst": "7", "boot0": "44", "boot1": "20",
+                   "uart_tx": "30", "uart_rx": "31", "i2c_sda": "43", "i2c_scl": "42"},
     ),
     ReviewedPart(
         identity="e6c0805wway1uda(1.1t m)",
@@ -1470,7 +1474,7 @@ REVIEWED_PARTS: tuple[ReviewedPart, ...] = (
                 },
                 "rectifier": {
                     "anode_port": "switch", "cathode_relation": "regulated_output",
-                    "mpn": "1N5821RLG", "forward_current_min_a": 3.0,
+                    "mpns": ("1N5821RLG", "B340A-13-F"), "forward_current_min_a": 3.0,
                     "reverse_voltage_min_v": 30.0,
                 },
                 "output_bulk": {
@@ -1540,7 +1544,7 @@ REVIEWED_PARTS: tuple[ReviewedPart, ...] = (
                 "inductor": {
                     "between_ports": ("buck_switch", "boost_switch"),
                     "mpn": "XAL7070-472MEC", "inductance_uh": 4.7,
-                    "rms_current_40c_rise_a": 13.6,
+                    "rms_current_40c_rise_a": 10.5,
                     "saturation_current_typ_a": 15.2,
                 },
                 "output_bank": {
@@ -1553,18 +1557,18 @@ REVIEWED_PARTS: tuple[ReviewedPart, ...] = (
                 },
                 "vcc": {
                     "converter_port": "vcc", "return_port": "analog_ground",
-                    "mpn": "GRM31CR71E106KA12L", "nominal_capacitance_uf": 10.0,
+                    "mpn": "CGA6P3X7R1E226MT000N", "nominal_capacitance_uf": 22.0,
                     "voltage_min_v": 25.0,
                     "required_nominal_capacitance_strictly_gt_uf": 4.7,
                     "effective_capacitance_status": "unverified_delivery_mpn",
                 },
                 "boost_bootstrap": {
                     "converter_port": "boost_bootstrap", "peer_port": "boost_switch",
-                    "mpn": "CL10B104KO8NNNC", "capacitance_uf": 0.1,
+                    "mpn": "GRM155R71H104KE14D", "capacitance_uf": 0.1,
                 },
                 "buck_bootstrap": {
                     "converter_port": "buck_bootstrap", "peer_port": "buck_switch",
-                    "mpn": "CL10B104KO8NNNC", "capacitance_uf": 0.1,
+                    "mpn": "GRM155R71H104KE14D", "capacitance_uf": 0.1,
                 },
                 "current_sense": {
                     "between_ports": (
@@ -1572,23 +1576,31 @@ REVIEWED_PARTS: tuple[ReviewedPart, ...] = (
                     ),
                     "mpn": "WSL2512R0220FEA", "resistance_ohm": 0.022,
                     "tolerance_fraction": 0.01, "power_min_w": 1.0,
+                    "series_filter": {
+                        "resistor_mpn": "CRCW060310R0FKEA",
+                        "resistance_ohm_each": 10.0, "tolerance_fraction": 0.01,
+                        "capacitor_mpn": "GRM155R71H104KE14D",
+                        "capacitance_uf": 0.1,
+                    },
                 },
                 "compensation": {
                     "converter_port": "compensation", "return_port": "analog_ground",
                     "variants": (
                         {
-                            "series_resistance_ohm": 75.0,
-                            "capacitor_mpn": "GRM188Z71E225KE43D",
-                            "capacitance_uf": 2.2,
-                            "hf_capacitor_mpn": "GRM1885C1H222JA01J",
-                            "hf_capacitance_pf": 2200.0,
+                            "output_voltage_v": 12.0,
+                            "series_resistance_ohm": 3830.0,
+                            "capacitor_mpn": "CL10B473KB8NNNC",
+                            "capacitance_uf": 0.047,
+                            "hf_capacitor_mpn": "CL10C220JB8NNNC",
+                            "hf_capacitance_pf": 22.0,
                         },
                         {
-                            "series_resistance_ohm": 221.0,
-                            "capacitor_mpn": "CC0603KRX7R8BB334",
-                            "capacitance_uf": 0.33,
-                            "hf_capacitor_mpn": "CGA3E2C0G1H821JT0Y0N",
-                            "hf_capacitance_pf": 820.0,
+                            "output_voltage_v": 5.0,
+                            "series_resistance_ohm": 825.0,
+                            "capacitor_mpn": "CL10B104KB8NNNC",
+                            "capacitance_uf": 0.1,
+                            "hf_capacitor_mpn": "GRM1885C1H181JA01D",
+                            "hf_capacitance_pf": 180.0,
                         },
                     ),
                 },
@@ -1743,15 +1755,18 @@ REVIEWED_PARTS: tuple[ReviewedPart, ...] = (
     ReviewedPart(
         identity="jnj-ltjw0115w120/63mil/6500-7000k",
         family="high-power-led",
-        package="JNJOPTO 3535 three-pad high-power white LED, 2.8–3.6 V, 1 A nominal",
+        package="JNJOPTO 3535 three-pad high-power white LED, 3.4 V typical at 1 A",
         bundle="jnj-ltjw0115w120-63mil-6500-7000k",
         symbol="jnj-ltjw0115w120-63mil-6500-7000k:JNJ-LTJW0115W120_63MIL_6500-7000K",
         footprint="jnj-ltjw0115w120-63mil-6500-7000k:LED-SMD_3P-L3.5-W3.5-RD-C",
         physical_features=frozenset({"led", "high-power-led", "thermal-pad-led"}),
         contacts=("1", "2", "3"),
-        manufacturer_sources=("https://www.lcsc.com/datasheet/C19185884.pdf",),
+        manufacturer_sources=("https://atta.szlcsc.com/upload/public/pdf/source/20260612/76B34D4641C08A45FB8AFF7DB841CA41.pdf",),
         lcsc="C19185884",
-        operating_limits={"forward_voltage_min_v": 2.8, "forward_voltage_max_v": 3.6, "forward_current_a": 1.0, "power_w": 3.0},
+        operating_limits={
+            "forward_voltage_typ_v": 3.4, "forward_voltage_max_v": 4.0,
+            "forward_current_a": 1.0, "junction_max_c": 115.0, "power_w": 3.0,
+        },
         port_pins={"cathode": "1", "anode": "2", "thermal_cathode": "3"},
         support_network={"thermal_pad": "3", "thermal_copper_required": True},
     ),
@@ -1766,6 +1781,19 @@ REVIEWED_PARTS: tuple[ReviewedPart, ...] = (
         contacts=("1", "2"),
         manufacturer_sources=("https://www.lcsc.com/datasheet/C2837270.pdf",),
         lcsc="C2837270",
+        operating_limits={"reverse_voltage_v": 40.0, "forward_current_a": 1.0},
+        port_pins={"anode": "2", "cathode": "1"},
+    ),
+    ReviewedPart(
+        identity="ss14-e3/61t",
+        family="schottky-diode",
+        package="Vishay SS14-E3/61T SMA (DO-214AC) Schottky diode",
+        bundle="ss14",
+        symbol="ss14:SS14",
+        footprint="ss14:SMA_L4.3-W2.6-LS5.0-RD",
+        physical_features=frozenset({"schottky-diode"}),
+        contacts=("1", "2"),
+        manufacturer_sources=("https://www.vishay.com/docs/88746/ss12.pdf",),
         operating_limits={"reverse_voltage_v": 40.0, "forward_current_a": 1.0},
         port_pins={"anode": "2", "cathode": "1"},
     ),
@@ -1949,8 +1977,9 @@ REVIEWED_PARTS: tuple[ReviewedPart, ...] = (
             "artifact_requirements": {
                 "input_bypass": {
                     "converter_port": "input", "return_port": "ground",
-                    "mpn": "GRM31CR71H475KA12L", "quantity": 2,
-                    "capacitance_uf_each": 4.7, "voltage_min_v": 50.0,
+                    "mpn": "C3225X7R1H226M250AC", "quantity": 2,
+                    "capacitance_uf_each": 22.0, "voltage_min_v": 50.0,
+                    "effective_capacitance_status": "unverified_delivery_mpn",
                 },
                 "inductor": {
                     "switch_port": "switch", "regulated_output_relation": True,
@@ -1976,8 +2005,8 @@ REVIEWED_PARTS: tuple[ReviewedPart, ...] = (
                 },
                 "output_bank": {
                     "converter_port": "output", "return_port": "ground",
-                    "mpns": ("CL31A476MQHNNNE", "HGC1210R5476M250NSVK"),
-                    "quantity": 2, "capacitance_uf_each": 47.0,
+                    "mpns": ("C3225X7R1H226M250AC",),
+                    "quantity": 2, "capacitance_uf_each": 22.0,
                     "effective_capacitance_status": "unverified_delivery_mpn",
                 },
             },
@@ -2348,6 +2377,20 @@ REVIEWED_PARTS: tuple[ReviewedPart, ...] = (
         contacts=tuple(str(number) for number in range(1, 9)),
         manufacturer_sources=(
             "https://www.winbond.com/hq/support/documentation/levelOne.jsp?__locale=en&DocNo=DA00-W25Q16JV.1",
+        ),
+    ),
+    ReviewedPart(
+        identity="w25q16rvcsjq",
+        family="spi-flash",
+        package="Winbond W25Q16RV-Q, 16 Mbit, CS 208-mil SOIC-8, 5.3 x 5.3 mm",
+        bundle="kicad-standard",
+        symbol="Memory_Flash:W25Q16JVSS",
+        footprint="Package_SO:SOIC-8_5.3x5.3mm_P1.27mm",
+        physical_features=frozenset({"flash-memory"}),
+        contacts=tuple(str(number) for number in range(1, 9)),
+        manufacturer_sources=(
+            "https://www.winbond.com/hq/product/code-storage-flash/qspi-nor/w25q-rv"
+            "?__locale=en&partNo=W25Q16RVCSJQ",
         ),
     ),
     ReviewedPart(
@@ -2885,7 +2928,7 @@ REVIEWED_PARTS: tuple[ReviewedPart, ...] = (
     ReviewedPart(
         identity="a4988-carrier-socket",
         family="a4988-driver-socket",
-        package="Pololu 1182-compatible A4988 carrier mating socket, 2x8 2.54 mm rows, 15.24 mm row separation, 15.2 x 20.3 mm carrier keepout",
+        package="Pololu 1182-compatible A4988 carrier mating socket, 2x8 2.54 mm rows, 12.70 mm row separation, 15.2 x 20.3 mm carrier keepout",
         bundle="a4988-carrier-socket",
         symbol="a4988-carrier-socket:A4988_CARRIER_SOCKET",
         footprint="a4988-carrier-socket:A4988_CARRIER_SOCKET_POLolu_1182",
@@ -2895,7 +2938,7 @@ REVIEWED_PARTS: tuple[ReviewedPart, ...] = (
             "https://www.pololu.com/product-info-merged/1182",
             "https://www.pololu.com/file/0J1082/a4988-stepper-motor-driver-carrier-dimension-diagram.pdf",
         ),
-        operating_limits={"carrier_width_mm": 15.2, "carrier_length_mm": 20.3, "row_pitch_mm": 15.24},
+        operating_limits={"carrier_width_mm": 15.2, "carrier_length_mm": 20.3, "row_pitch_mm": 12.70},
         port_pins={
             "enable": "1", "ms1": "2", "ms2": "3", "ms3": "4",
             "reset": "5", "sleep": "6", "step": "7", "dir": "8",
@@ -3018,7 +3061,7 @@ REVIEWED_PARTS: tuple[ReviewedPart, ...] = (
         },
     ),
     # The fixed-output synchronous bucks the corpus's higher-voltage briefs resolve to
-    # (`ap63203-3v3@1` for 3V3, `ap63205-5v@2` for 5V).  Both are rows of the same Diodes
+    # (`ap63203-3v3@2` for 3V3, `ap63205-5v@3` for 5V).  Both are rows of the same Diodes
     # datasheet and the same TSOT-26 pin table (FB 1, EN 2, VIN 3, GND 4, SW 5, BST 6),
     # and both are catalog parts (C780769 / C2071056), so each order code carries its own
     # record -- neither is inferred from the other, and the 5 V part deliberately does NOT
@@ -3150,6 +3193,8 @@ REVIEWED_PARTS: tuple[ReviewedPart, ...] = (
             "https://ww1.microchip.com/downloads/en/DeviceDoc/ATtiny1614-16-17-DataSheet-DS40002204A.pdf",
             "https://ww1.microchip.com/downloads/aemDocuments/documents/MCU08/ProductDocuments/DataSheets/ATtiny1614-16-17-DataSheet-DS40002204.pdf",
         ),
+        lcsc="C481364",
+        port_pins={"vdd": "1", "gnd": "14", "updi": "10", "uart_tx": "7", "uart_rx": "6", "i2c_sda": "8", "i2c_scl": "9"},
         operating_limits={
             "supply_min_v": 1.8,
             "supply_max_v": 5.5,
@@ -3170,6 +3215,7 @@ REVIEWED_PARTS: tuple[ReviewedPart, ...] = (
         manufacturer_sources=(
             "https://ww1.microchip.com/downloads/aemDocuments/documents/MCU08/ProductDocuments/DataSheets/ATtiny212-214-412-414-416-DataSheet-DS40002287A.pdf",
         ),
+        port_pins={"vdd": "1", "gnd": "8", "updi": "6", "i2c_sda": "4", "i2c_scl": "5"},
         operating_limits={
             "supply_min_v": 1.8,
             "supply_max_v": 5.5,
@@ -3200,6 +3246,7 @@ REVIEWED_PARTS: tuple[ReviewedPart, ...] = (
             "https://lcsc.com/product-detail/C614830.html",
         ),
         lcsc="C614830",
+        port_pins={"vdd": "1", "gnd": "14", "updi": "10", "uart_tx": "7", "uart_rx": "6", "i2c_sda": "8", "i2c_scl": "9"},
         operating_limits={
             "supply_min_v": 1.8,
             "supply_max_v": 5.5,
@@ -3561,14 +3608,14 @@ REVIEWED_PARTS: tuple[ReviewedPart, ...] = (
     ReviewedPart(
         identity="esp32-s3-mini-1-n8",
         family="esp32-s3-mini-1",
-        package="Espressif ESP32-S3-MINI-1 61-contact SMD module, 15.8 x 20.3 mm, 3.0 to 3.6 V supply, 8 MB flash",
+        package="Espressif ESP32-S3-MINI-1 65-contact SMD module, 15.4 x 20.5 mm, 3.0 to 3.6 V supply, 8 MB flash",
         bundle="esp32-s3-mini-1",
         symbol="esp32-s3-mini-1:ESP32-S3-MINI-1-N8",
         footprint="esp32-s3-mini-1:BULETM-SMD_ESP32-S3-MINI-1-N8",
         physical_features=frozenset(
             {"microcontroller", "wifi-module", "bluetooth-le-soc", "esp32-s3-module"}
         ),
-        contacts=tuple(str(number) for number in range(1, 61)) + ("GND",),
+        contacts=tuple(str(number) for number in range(1, 66)),
         manufacturer_sources=(
             "https://www.lcsc.com/datasheet/C2913206.pdf",
             "https://documentation.espressif.com/esp32-s3-mini-1_mini-1u_datasheet_en.pdf",
@@ -3711,6 +3758,36 @@ REVIEWED_PARTS: tuple[ReviewedPart, ...] = (
             "sda": "5", "scl": "6", "wp": "7", "vdd": "8",
         },
     ),
+    *(
+        ReviewedPart(
+            identity=mpn.casefold(),
+            family="resistor-0603",
+            package="Yageo RT 0603 thin-film precision resistor",
+            bundle="kicad-standard",
+            symbol="Device:R",
+            footprint="Resistor_SMD:R_0603_1608Metric",
+            physical_features=frozenset({"resistor-0603"}),
+            contacts=("1", "2"),
+            manufacturer_sources=(f"https://yageogroup.com/component-documentation/download/specsheet/{mpn}",),
+            operating_limits={"resistance_ohm": resistance, "tolerance_fraction": 0.001},
+        )
+        for mpn, resistance in (("RT0603BRD071K1L", 1100.0), ("RT0603BRD072KL", 2000.0))
+    ),
+    ReviewedPart(
+        identity="tps3702cx33ddct",
+        family="voltage-supervisor",
+        package="Texas Instruments DDC SOT-23-6",
+        bundle="kicad-standard",
+        symbol="Power_Supervisor:TPS3702",
+        footprint="Package_TO_SOT_SMD:SOT-23-6",
+        physical_features=frozenset({"undervoltage-monitor", "overvoltage-monitor"}),
+        contacts=("1", "2", "3", "4", "5", "6"),
+        manufacturer_sources=("https://www.ti.com/lit/ds/symlink/tps3702.pdf",),
+        port_pins={
+            "undervoltage": "1", "ground": "2", "sense": "3",
+            "threshold_select": "4", "supply": "5", "overvoltage": "6",
+        },
+    ),
     ReviewedPart(
         identity="tps2113apwr",
         family="auto-switching-power-mux",
@@ -3761,9 +3838,9 @@ REVIEWED_PARTS: tuple[ReviewedPart, ...] = (
         port_pins={
             "vdd": "6", "vss": "4", "vss_ep": "21", "nrst": "1", "swio": "15",
             "uart_tx": "19", "uart_rx": "20", "i2c_sda": "8", "i2c_scl": "9",
-            "spi_cs0": "8", "spi_sck": "12", "spi_mosi": "13", "spi_miso": "14",
+            "spi_cs0": "7", "spi_sck": "12", "spi_mosi": "13", "spi_miso": "14",  # GPIO CS
             "adc0": "3", "adc1": "2", "adc2": "11", "adc3": "16",
-            "adc4": "17", "adc5": "18", "adc6": "19", "adc7": "20",
+            "adc4": "17", "adc5": "19", "adc6": "20", "adc7": "18",
         },
         support_network={
             "gpio_output_test_conditions": {
@@ -3792,7 +3869,7 @@ REVIEWED_PARTS: tuple[ReviewedPart, ...] = (
         port_pins={
             "vdd": "9", "vss": "7", "nrst": "4", "swio": "18",
             "uart_tx": "2", "uart_rx": "3", "i2c_sda": "11", "i2c_scl": "12",
-            "spi_cs0": "11", "spi_sck": "15", "spi_mosi": "16", "spi_miso": "17",
+            "spi_cs0": "10", "spi_sck": "15", "spi_mosi": "16", "spi_miso": "17",  # GPIO CS
             "adc0": "6", "adc1": "5", "adc2": "14", "adc3": "19",
             "adc4": "20", "adc5": "2", "adc6": "3", "adc7": "1",
         },
@@ -3812,15 +3889,16 @@ REVIEWED_PARTS: tuple[ReviewedPart, ...] = (
         bundle="ch32v003j4m6",
         symbol="ch32v003j4m6:CH32V003J4M6",
         footprint="ch32v003j4m6:SOP-8_L4.9-W3.8-P1.27-LS6.0-BL",
-        physical_features=frozenset({"microcontroller"}),
+        physical_features=frozenset({"microcontroller", "swio-programmable", "ch32v003"}),
         contacts=tuple(str(number) for number in range(1, 9)),
-        manufacturer_sources=("https://www.lcsc.com/datasheet/C5346354.pdf",),
+        manufacturer_sources=("https://www.wch-ic.com/download/file?id=359",),
         lcsc="C5346354",
         operating_limits={
             "supply_min_v": 2.7, "supply_max_v": 5.5, "maximum_cpu_mhz": 48,
             "output_high_min_v_at_3v3": 2.3, "output_low_max_v_at_3v3": 0.4,
         },
-        port_pins={"vdd": "4", "vss": "2", "swio": "8"},
+        port_pins={"vdd": "4", "vss": "2", "swio": "8", "uart_rx": "1", "i2c_sda": "5", "i2c_scl": "6",
+                   "adc0": "3", "adc1": "1", "adc2": "7", "adc6": "1"},
         support_network={
             "gpio_output_test_conditions": {
                 "supply_min_exclusive_v": 2.7, "supply_max_exclusive_v": 5.5,
@@ -3892,7 +3970,7 @@ REVIEWED_PARTS: tuple[ReviewedPart, ...] = (
         package="Silicon Labs CP2102N-A02-GQFN28, 5 x 5 mm 28-QFN with exposed ground pad",
         bundle="kicad-standard",
         symbol="Interface_USB:CP2102N-Axx-xQFN28",
-        footprint="Package_DFN_QFN:QFN-28-1EP_5x5mm_P0.5mm_EP3.35x3.35mm",
+        footprint="cp2102n:QFN-28-1EP_5x5mm_P0.5mm_EP3.35x3.35mm_SiliconLabs",
         physical_features=frozenset({"usb-uart-bridge", "usb-full-speed-phy"}),
         contacts=tuple(str(number) for number in range(1, 30)),
         manufacturer_sources=(
@@ -4418,6 +4496,8 @@ def reviewed_part(identity: str) -> ReviewedPart | None:
 # reviewed part) before accepting either spelling, so a coincidental catalog
 # code cannot bless another part.
 _REVIEWED_ORDER_CODE_IDENTITIES: dict[str, str] = {
+    # TI D (SOIC-8) package on tape and reel, SN65HVD230 ordering addendum.
+    "sn65hvd230dr": "sn65hvd230",
     # Keystone Electronics 8734 miniature metric PCB binding post.
     # kicraft/parts_library/keystone-8734-binding-post/manifest.json
     "8734": "keystone-8734",
@@ -4429,6 +4509,8 @@ _REVIEWED_ORDER_CODE_IDENTITIES: dict[str, str] = {
     # equivalent spellings.
     # https://www.analog.com/en/products/max31855.html
     "max31855kasa+t": "max31855kasa+",
+    # ADI MAX7219 order table: same commercial grade wide SO, lead-free finish.
+    "max7219cwg+": "max7219cwg",
     # Microchip DS20001733L, Product Identification System: T changes only
     # the shipping carrier to tape-and-reel; I and SN retain the industrial
     # temperature grade and 8-lead, 3.90 mm SOIC package. E, MS and MC are
@@ -5037,6 +5119,20 @@ _STANDARD_LIBRARY_PARTS: tuple[ReviewedPart, ...] = (
         },
     ),
     ReviewedPart(
+        identity="mmbt3904lt1g",
+        family="npn-transistor",
+        package="onsemi SOT-23 NPN bipolar transistor",
+        bundle="kicad-standard",
+        symbol="Transistor_BJT:MMBT3904",
+        footprint="Package_TO_SOT_SMD:SOT-23",
+        physical_features=frozenset({"npn-transistor", "bjt"}),
+        contacts=("1", "2", "3"),
+        manufacturer_sources=("https://www.onsemi.com/pdf/datasheet/mmbt3904lt1-d.pdf",),
+        lcsc="C81464",
+        operating_limits={"vceo_v": 40.0, "collector_current_a": 0.2},
+        port_pins={"base": "1", "emitter": "2", "collector": "3"},
+    ),
+    ReviewedPart(
         identity="mmbt3904",
         family="npn-transistor",
         package="SOT-23 NPN bipolar transistor (row manufacturer string: ST Semtech)",
@@ -5555,6 +5651,30 @@ _STANDARD_LIBRARY_PARTS: tuple[ReviewedPart, ...] = (
         manufacturer_sources=("https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8590166435147653120",),
         lcsc="C385906",
         operating_limits={"capacitance_f": 22e-6, "tolerance_fraction": 0.20, "voltage_max_v": 16.0},
+    ),
+    ReviewedPart(
+        identity="msase31lbb7226mtna01",
+        family="capacitor-1206",
+        package="Taiyo Yuden 1206 X7R MLCC",
+        bundle="kicad-standard",
+        symbol="Device:C",
+        footprint="Capacitor_SMD:C_1206_3216Metric",
+        physical_features=frozenset({"capacitor", "capacitor-1206"}),
+        contacts=("1", "2"),
+        manufacturer_sources=("https://ds.yuden.co.jp/TYCOMPAS/or/detail?pn=MSASE31LBB7226MTNA01&u=M",),
+        operating_limits={"capacitance_f": 22e-6, "tolerance_fraction": 0.20, "voltage_max_v": 16.0},
+    ),
+    ReviewedPart(
+        identity="c0805c475k4ractu",
+        family="capacitor-0805",
+        package="KEMET 0805 X7R MLCC",
+        bundle="kicad-standard",
+        symbol="Device:C",
+        footprint="Capacitor_SMD:C_0805_2012Metric",
+        physical_features=frozenset({"capacitor", "capacitor-0805"}),
+        contacts=("1", "2"),
+        manufacturer_sources=("https://www.digikey.com/en/products/detail/kemet/C0805C475K4RACTU/3317621",),
+        operating_limits={"capacitance_f": 4.7e-6, "tolerance_fraction": 0.10, "voltage_max_v": 16.0},
     ),
     ReviewedPart(
         identity="spz1am471e08o00raxxx",
@@ -6263,7 +6383,7 @@ _DEMANDED_CLASS_ALIASES: dict[str, frozenset[str]] = {
     # `hang-hole`, `capacitive-touch-pad`, `ground-connector`, ...) are deliberately NOT
     # aliased: they are board fabrication features, package descriptors or wiring facts, not a
     # part the library carries.
-    # -- QSPI NOR flash: W25Q16JVSS is the reviewed QSPI part ----------------------
+    # -- QSPI NOR flash ----------------------------------------------------------
     "qspi-flash": frozenset({"flash-memory"}),
     "qspi-flash-memory": frozenset({"flash-memory"}),
     "qspi-nor-flash": frozenset({"flash-memory"}),
@@ -6432,7 +6552,7 @@ _TRUSTED_LOWERER_PHYSICAL_WITNESSES = frozenset(
         # spellings, so `lowerer_witnesses_physical_class` and `_FAMILIES` agree.
         ("r2r-ladder@1", "r2rresistorladder"),
         ("screw-terminal@1", "thermocoupleinput"),
-        ("reverse-polarity-pmos@1", "reversepolarityprotection"),
+        ("reverse-polarity-pmos@2", "reversepolarityprotection"),
         ("fused-power-distribution@1", "fusedpowerdistribution"),
         # A momentary-switch input builds its button: `_switch_input` emits the SW_Push symbol on
         # the tactile-button footprint, with the pull the requirement asks for. Live seed-43 run
@@ -7316,7 +7436,7 @@ _DEVICE_MEMBERS: dict[str, frozenset[str]] = {
     "temt6000": frozenset({"temt6000x01"}),
     "drv5055": frozenset({"drv5055a3qdbzr"}),
     # ME6211C33M5G-N and TLV62569DBVR are the exact order codes the reviewed
-    # me6211-3v3@2 and tlv62569-3v3@3 recipes emit for their published
+    # me6211-3v3@3 and tlv62569-3v3@4 recipes emit for their published
     # families; AP2112K-3.3TRG1 is the 3.3 V order code of the AP2112K device.
     "me6211-3v3": frozenset({"me6211c33m5g-n"}),
     "tlv62569": frozenset({"tlv62569dbvr"}),

@@ -29,6 +29,81 @@ _NATIVE_USB_UART_PINS: dict[str, tuple[str, str]] = {}
 _DOWNLOAD_BOOT_HIGH_PINS: dict[str, tuple[str, ...]] = {}
 _AUTO_RESET_SCHEMATIC = "https://dl.espressif.com/dl/schematics/esp32_devkitc_v4-sch-20180607a.pdf"
 _AUTO_RESET_TRANSISTOR_DATASHEET = "https://www.onsemi.com/pdf/datasheet/mmbt3904lt1-d.pdf"
+_ESP_USB_HOST = (
+    "The core ends at matched series-resistor pads. For programming, route both "
+    "to one physical USB data connector over solid GND, with 90 ohm ±10% "
+    "differential impedance, connector-side ESD protection and correct attach/power wiring."
+)
+_ESP_UART_HEADER = (
+    "J1: 3.3 V, GND, target TX, target RX, EN, BOOT. Cross TX/RX; use 3.3 V logic. "
+    "Use J1.1 only as a voltage reference with separate board power or as the sole "
+    "regulated 3.3 V source; never connect 5 V or parallel supplies. Leave RTS/DTR "
+    "disconnected for manual programming."
+)
+
+
+def _esp_cap(
+    role: str, value: str, mpn: str, datasheet: str, note: str,
+    *, footprint: str = _PASSIVE_CAP[1],
+) -> Group:
+    return Group(
+        role=role, reference_prefix="C", value=value, symbol=_PASSIVE_CAP[0],
+        footprint=footprint, sheet_role="mcu", mpn=mpn, datasheet=datasheet, sourcing_note=note,
+    )
+
+
+_ESP_CAPACITORS = (
+    _esp_cap("bulk_decoupling", "22uF", "GRM188R60J226MEA0D",
+             "https://pim.murata.com/en-us/pim/details?partNum=GRM188R60J226MEA0",
+             "6.3 V X5R ±20%. Use the manufacturer's DC-bias curve; provide upstream "
+             "bulk as needed to meet the module's supply-transient limits."),
+    _esp_cap("local_decoupling", "100nF", "CL10B104KO8NNNC",
+             "https://product.samsungsem.com/mlcc/CL10B104KO8NNN.do", "16 V X7R ±10%."),
+    _esp_cap("en_capacitor", "1uF", "CL05B105KO5NNNC",
+             "https://product.samsungsem.com/mlcc/CL05B105KO5NNN.do",
+             "16 V X7R ±10%. Confirm EN timing on slow ramps and rapid power cycling.",
+             footprint="Capacitor_SMD:C_0402_1005Metric"),
+)
+
+
+def _esp_en_placement(en_pin: str, ground_pin: str) -> PlacementConstraint:
+    return PlacementConstraint(kind="owned_pin_local", role="en_capacitor", parameters={
+        "anchor_role": "mcu", "owner_pin": en_pin, "member_pin": "1",
+        "plane_owner_pin": ground_pin, "plane_member_pin": "2", "plane_net": "gnd",
+        "max_plane_via_mm": 3.0, "max_mm": 4.0,
+        "max_route_length_mm": 5.0, "min_route_width_mm": 0.2,
+    })
+
+
+def _esp_uart_series(value: str, mpn: str) -> Group:
+    return Group(role="uart_tx_series", reference_prefix="R", value=value, mpn=mpn,
+                 symbol=_PASSIVE_RES[0], footprint=_PASSIVE_RES[1], sheet_role="mcu")
+
+
+def _esp_uart_programming(series: Group) -> tuple[Group, ...]:
+    return (
+        Group(
+            role="program_header", reference_prefix="J", value="UART PROGRAM",
+            symbol="Connector_Generic:Conn_01x06",
+            footprint="amphenol-68000-406hlf:HDR-TH_6P-P2.54-V-M-1",
+            sheet_role="mcu", mpn="68000-406HLF",
+            datasheet="https://www.amphenol-cs.com/product/68000406hlf.html",
+            sourcing_note=_ESP_UART_HEADER,
+        ),
+        series,
+    )
+
+
+def _esp_uart_programming_pins(tx: str, rx: str) -> tuple[Pin, ...]:
+    return (
+        Pin(role="mcu", pin=tx, net="uart_tx_raw"),
+        Pin(role="uart_tx_series", pin="1", net="uart_tx_raw"),
+        Pin(role="uart_tx_series", pin="2", net="uart_tx"),
+        Pin(role="mcu", pin=rx, net="uart_rx"),
+        *(Pin(role="program_header", pin=str(index), net=net) for index, net in enumerate(
+            ("vdd", "gnd", "uart_tx", "uart_rx", "en", "boot"), start=1
+        )),
+    )
 
 
 def _gpio_capabilities(*, adc: bool = True) -> tuple[str, ...]:
@@ -80,12 +155,17 @@ def _module_recipe(
     reset_no_pull_up_gpios: frozenset[int] = frozenset(),
     reset_pull_up_gpios: frozenset[int] = frozenset(),
     family_aliases: tuple[str, ...] = (),
- ) -> RecipeDefinition:
+    module_note: str | None = None,
+    rf_assertion: str = (
+        "Preserve the antenna overhang and keep copper, components, batteries, metal and cables "
+        "out of its keepout; allow 15 mm clearance in the housing and validate installed RF performance."
+    ),
+) -> RecipeDefinition:
     fixed = {boot_gpio}
     native_usb = usb_pins is not None
     if usb_pins:
         fixed.update(gpio for gpio, pin in gpio_to_pin.items() if pin in usb_pins)
-    internal_nets = ["en", "boot"] if native_usb else ["en", "boot", "uart_tx", "uart_rx"]
+    internal_nets = ["en", "boot"] if native_usb else ["en", "boot", "uart_tx_raw", "uart_tx", "uart_rx"]
     parts = [
         Group(
             role="mcu",
@@ -96,31 +176,9 @@ def _module_recipe(
             sheet_role="mcu",
             mpn=exact_part,
             datasheet=datasheet,
+            sourcing_note=module_note,
         ),
-        Group(
-            role="bulk_decoupling",
-            reference_prefix="C",
-            value="10uF",
-            symbol=_PASSIVE_CAP[0],
-            footprint=_PASSIVE_CAP[1],
-            sheet_role="mcu",
-        ),
-        Group(
-            role="local_decoupling",
-            reference_prefix="C",
-            value="100nF",
-            symbol=_PASSIVE_CAP[0],
-            footprint=_PASSIVE_CAP[1],
-            sheet_role="mcu",
-        ),
-        Group(
-            role="en_capacitor",
-            reference_prefix="C",
-            value="1uF",
-            symbol=_PASSIVE_CAP[0],
-            footprint=_PASSIVE_CAP[1],
-            sheet_role="mcu",
-        ),
+        *_ESP_CAPACITORS,
         Group(
             role="en_pullup",
             reference_prefix="R",
@@ -155,34 +213,14 @@ def _module_recipe(
             sheet_role="mcu",
             mpn="KMR232NGULCLFS",
         ),
-        *(
-            ()
-            if native_usb
-            else (
-                Group(
-                    role="program_header",
-                    reference_prefix="J",
-                    value="UART PROGRAM",
-                    symbol="Connector_Generic:Conn_01x06",
-                    footprint="Connector_PinHeader_2.54mm:PinHeader_1x06_P2.54mm_Vertical",
-                    sheet_role="mcu",
-                ),
-            )
-        ),
+        *(() if native_usb else _esp_uart_programming(_esp_uart_series("499R", "RC0603FR-07499RL"))),
     ]
     pins = [
         Pin(role="mcu", pin=vdd_pin, net="vdd"),
         *(Pin(role="mcu", pin=pin, net="gnd") for pin in ground_pins),
         Pin(role="mcu", pin=en_pin, net="en"),
         Pin(role="mcu", pin=gpio_to_pin[boot_gpio], net="boot"),
-        *(
-            ()
-            if native_usb
-            else (
-                Pin(role="mcu", pin=uart_tx_pin, net="uart_tx"),
-                Pin(role="mcu", pin=uart_rx_pin, net="uart_rx"),
-            )
-        ),
+        *(() if native_usb else _esp_uart_programming_pins(uart_tx_pin, uart_rx_pin)),
         Pin(role="bulk_decoupling", pin="1", net="vdd"),
         Pin(role="bulk_decoupling", pin="2", net="gnd"),
         Pin(role="local_decoupling", pin="1", net="vdd"),
@@ -197,21 +235,9 @@ def _module_recipe(
         Pin(role="reset_button", pin="2", net="gnd"),
         Pin(role="boot_button", pin="1", net="boot"),
         Pin(role="boot_button", pin="2", net="gnd"),
-        *(
-            ()
-            if native_usb
-            else (
-                Pin(role="program_header", pin="1", net="vdd"),
-                Pin(role="program_header", pin="2", net="gnd"),
-                Pin(role="program_header", pin="3", net="uart_tx"),
-                Pin(role="program_header", pin="4", net="uart_rx"),
-                Pin(role="program_header", pin="5", net="en"),
-                Pin(role="program_header", pin="6", net="boot"),
-            )
-        ),
     ]
     ports = [
-        Port(name="vdd", direction="power"),
+        Port(name="vdd", direction="power", supply_voltage_range_v=(3.0, 3.6)),
         Port(name="gnd", direction="power"),
         Port(name="uart_tx", direction="output", required=False),
         Port(name="uart_rx", direction="input", required=False),
@@ -246,6 +272,7 @@ def _module_recipe(
         protected_aliases=(family, exact_part, *family_aliases),
         identity_aliases=aliases,
         required_sheet_roles=("mcu",),
+        supply_current_reservations_a={"vdd": 0.5},
         parameter_defaults=parameters,
         allowed_parameters=allowed,
         ports=tuple(ports),
@@ -284,21 +311,15 @@ def _module_recipe(
                 "plane_net": "gnd", "max_plane_via_mm": 3.0, "max_mm": 3.0,
             })
             for role in ("local_decoupling", "bulk_decoupling")
-        ),
+        ) + (_esp_en_placement(en_pin, ground_pins[0]),),
         electrical_assertions=(
-            Assertion(
-                code="mcu_supply_3v3",
-                message="Module supply remains within its 3.0 V to 3.6 V rating",
-            ),
-            Assertion(
-                code="mcu_programming_access",
-                message=(
-                    "Native USB D-/D+ reach one physical USB data connector, "
-                    "with enable and boot recovery access"
-                    if native_usb
-                    else "UART, enable, boot, power, and ground reach a physical header"
-                ),
-            ),
+            Assertion(code="mcu_supply_3v3", message=(
+                "Supply regulated 3.3 V with at least 500 mA available and keep VDD at the "
+                "module within 3.0–3.6 V including startup and RF bursts."
+            )),
+            Assertion(code="mcu_programming_access",
+                      message=_ESP_USB_HOST if native_usb else _ESP_UART_HEADER),
+            Assertion(code="mcu_antenna_integration", message=rf_assertion),
         ),
         source_documents=(
             SourceDocument(
@@ -389,7 +410,7 @@ def _module_recipe(
 # Datasheet v1.7 Tables 1-1 and 3-1: the U N4R2 has 4 MB flash and
 # 2 MB PSRAM; IO26 is used internally. GPIO45 is left unconnected so its
 # internal pull-down selects the 3.3 V VDD_SPI default (section 4.2).
-_S3U_RECIPE = "esp32-s3-mini-1u-n4r2-minimal@1"
+_S3U_RECIPE = "esp32-s3-mini-1u-n4r2-minimal@2"
 ESP32_S3_MINI_1U_N4R2_MINIMAL = _module_recipe(
     recipe=_S3U_RECIPE,
     family="esp32-s3-module",
@@ -417,6 +438,16 @@ ESP32_S3_MINI_1U_N4R2_MINIMAL = _module_recipe(
     usb_pins=("23", "24"),
     strapping=frozenset({0, 3, 45, 46}),
     no_connect_pins=("7", "26", "41", "44"),
+    module_note=(
+        "External antenna is not included. Before enabling RF procure a 2.4 GHz, 50 ohm "
+        "assembly approved for the product, e.g. certification antenna TFPD08H10060011 "
+        "(2.33 dBi); requires W.FL/MHF III-class mating plug, not U.FL/MHF I."
+    ),
+    rf_assertion=(
+        "Install the approved external antenna before enabling RF. Reserve module connector "
+        "mating height and strain relief; follow the cable's bend radius, keep it clear of "
+        "switches/headers, and validate RF in the enclosure."
+    ),
 )
 ESP32_S3_MINI_1U_N4R2_MINIMAL = ESP32_S3_MINI_1U_N4R2_MINIMAL.model_copy(update={
     "default_for_family": True,
@@ -452,7 +483,7 @@ _S3_WROOM_RESET_NO_PULL_UP = frozenset({1, 2, *range(4, 19), 21, 38})
 
 
 ESP32_S3_WROOM_1_MINIMAL = _module_recipe(
-    recipe="esp32-s3-wroom-1-minimal@1",
+    recipe="esp32-s3-wroom-1-minimal@2",
     family="esp32-s3-wroom-1-module",
     exact_part="ESP32-S3-WROOM-1-N8R8",
     aliases=("ESP32-S3-WROOM-1-N8R8", "esp32-s3-wroom-1:ESP32-S3-WROOM-1"),
@@ -475,10 +506,11 @@ ESP32_S3_WROOM_1_MINIMAL = _module_recipe(
     reset_no_pull_up_gpios=_S3_WROOM_RESET_NO_PULL_UP,
     # N8R8 uses these module pads for its internal Octal SPI PSRAM.
     no_connect_pins=("28", "29", "30"),
+    module_note="8 MB QSPI flash, 8 MB Octal PSRAM. +65 °C max, or +85 °C with PSRAM ECC and 1/16 less usable PSRAM.",
 )
 
 ESP32_S3_WROOM_1_N16R8_MINIMAL = _module_recipe(
-    recipe="esp32-s3-wroom-1-n16r8-minimal@1",
+    recipe="esp32-s3-wroom-1-n16r8-minimal@2",
     family="esp32-s3-wroom-1-module",
     exact_part="ESP32-S3-WROOM-1-N16R8",
     aliases=("ESP32-S3-WROOM-1-N16R8", "esp32-s3-wroom-1-n16r8:ESP32-S3-WROOM-1"),
@@ -501,10 +533,11 @@ ESP32_S3_WROOM_1_N16R8_MINIMAL = _module_recipe(
     reset_no_pull_up_gpios=_S3_WROOM_RESET_NO_PULL_UP,
     # R8 modules use these pads for internal Octal SPI PSRAM.
     no_connect_pins=("28", "29", "30"),
+    module_note="16 MB QSPI flash, 8 MB Octal PSRAM. +65 °C max, or +85 °C with PSRAM ECC and 1/16 less usable PSRAM.",
 )
 
 ESP32_WROOM_32E_MINIMAL = _module_recipe(
-    recipe="esp32-wroom-32e-minimal@1",
+    recipe="esp32-wroom-32e-minimal@2",
     family="esp32-wroom-32e-module",
     exact_part="ESP32-WROOM-32E-N4",
     aliases=("ESP32-WROOM-32E-N4", "esp32-wroom-32e-n4:ESP32-WROOM-32E"),
@@ -538,7 +571,8 @@ ESP32_WROOM_32E_MINIMAL = _module_recipe(
         22: "36",
         23: "37",
     },
-    adc_gpios=frozenset({0, 2, 4, 12, 13, 14, 15, 25, 26, 27, 32, 33, 34, 35, 36, 39}),
+    # Reserve ADC allocations for ADC1; ADC2 acquisition conflicts with Wi-Fi.
+    adc_gpios=frozenset({32, 33, 34, 35, 36, 39}),
     adc_input_max_v=2.45,
     ground_pins=("1", "15", "38", "39"),
     vdd_pin="2",
@@ -553,11 +587,15 @@ ESP32_WROOM_32E_MINIMAL = _module_recipe(
 )
 
 ESP32_C3_MINI_1_MINIMAL = _module_recipe(
-    recipe="esp32-c3-mini-1-minimal@2",
+    recipe="esp32-c3-mini-1-minimal@3",
     family="esp32-c3-mini-1-module",
     exact_part="ESP32-C3-MINI-1-N4",
     aliases=("ESP32-C3-MINI-1-N4", "esp32-c3-mini-1-n4:ESP32-C3-MINI-1-N4"),
     family_aliases=("ESP32-C3 module",),
+    module_note=(
+        "Espressif lists N4 as not recommended for new designs; for new designs select "
+        "the separate H4X recipe and check ESP-IDF support. Do not substitute a preprogrammed -A module."
+    ),
     symbol="esp32-c3-mini-1-n4:ESP32-C3-MINI-1-N4",
     footprint="esp32-c3-mini-1-n4:WIFIM-SMD_ESP32-C3-MINI-1",
     datasheet="https://www.espressif.com/sites/default/files/documentation/esp32-c3-mini-1_datasheet_en.pdf",
@@ -614,21 +652,21 @@ ESP32_C3_MINI_1_MINIMAL = _module_recipe(
 # These reviewed 0402 parts are shared by the C3 variants, whose module
 # land and bypass requirements are identical.
 _C3_LOCAL_SUPPORT = {
-    "bulk_decoupling": (
-        "CL05A106MP5NUNC",
-        "https://media.digikey.com/pdf/Data%20Sheets/Samsung%20PDFs/CL05A106MP5NUNC_Spec.pdf",
-    ),
-    "local_decoupling": (
-        "CL05A104KA5NNNC",
-        "https://product.samsungsem.com/mlcc/CL05A104KA5NNN.do",
-    ),
+    "bulk_decoupling": {
+        "value": "10uF", "mpn": "CL05A106MP6NUNC",
+        "datasheet": "https://product.samsungsem.com/mlcc/CL05A106MP6NUN.do",
+        "sourcing_note": "10 V X5R ±20%; 10 µF nominal, not effective. Provide upstream bulk for RF transients.",
+    },
+    "local_decoupling": {
+        "mpn": "CL05A104KA5NNNC", "datasheet": "https://product.samsungsem.com/mlcc/CL05A104KA5NNN.do",
+        "sourcing_note": "25 V X5R ±10%.",
+    },
 }
 ESP32_C3_MINI_1_MINIMAL = ESP32_C3_MINI_1_MINIMAL.model_copy(update={
     "parts": tuple(
         part.model_copy(update={
-            "mpn": _C3_LOCAL_SUPPORT[part.role][0],
+            **_C3_LOCAL_SUPPORT[part.role],
             "footprint": "Capacitor_SMD:C_0402_1005Metric",
-            "datasheet": _C3_LOCAL_SUPPORT[part.role][1],
         }) if part.role in _C3_LOCAL_SUPPORT else part
         for part in ESP32_C3_MINI_1_MINIMAL.parts
     ),
@@ -642,7 +680,7 @@ ESP32_C3_MINI_1_MINIMAL = ESP32_C3_MINI_1_MINIMAL.model_copy(update={
 # numbered pins and 0.8 mm-pitch 0.4 x 0.8 mm perimeter lands match the
 # Espressif pin table and figure 11-1. RF performance and assembly remain
 # product-level obligations.
-_C3_H4X_RECIPE = "esp32-c3-mini-1-h4x-minimal@2"
+_C3_H4X_RECIPE = "esp32-c3-mini-1-h4x-minimal@3"
 ESP32_C3_MINI_1_H4X_MINIMAL = ESP32_C3_MINI_1_MINIMAL.model_copy(
     update={
         "recipe": _C3_H4X_RECIPE,
@@ -658,6 +696,7 @@ ESP32_C3_MINI_1_H4X_MINIMAL = ESP32_C3_MINI_1_MINIMAL.model_copy(
                     "symbol": "esp32-c3-mini-1-h4x:ESP32-C3-MINI-1-H4X",
                     "footprint": "esp32-c3-mini-1-h4x:WIFIM-SMD_ESP32-C3-MINI-1",
                     "datasheet": "https://documentation.espressif.com/esp32-c3_mini_1_datasheet_en.pdf",
+                    "sourcing_note": "Use ESP-IDF with chip rev v1.1 support. Assembled caps and switches cap the BOM at +85 °C.",
                 }
             ),
             *ESP32_C3_MINI_1_MINIMAL.parts[1:],
@@ -699,12 +738,11 @@ _NATIVE_USB_UART_PINS[_C3_H4X_RECIPE] = _NATIVE_USB_UART_PINS[ESP32_C3_MINI_1_MI
 _DOWNLOAD_BOOT_HIGH_PINS[_C3_H4X_RECIPE] = _DOWNLOAD_BOOT_HIGH_PINS[ESP32_C3_MINI_1_MINIMAL.recipe]
 
 def _rom_uart_variant(base: RecipeDefinition, recipe: str, tx: str, rx: str,
-                      usb_pins: tuple[str, str]) -> RecipeDefinition:
-    """Canary manual-download construction for the same exact module.
+                      usb_pins: tuple[str, str], series: Group) -> RecipeDefinition:
+    """Use the same exact module, but expose manual ROM UART instead of USB.
 
-    The separate recipe has no USB ports: it cannot realize a native USB
-    contract.  Keep the USB recipe's reviewed module, support and placement
-    constraints, and expose the ROM UART and both recovery controls.
+    Keep the reviewed power, RF and reset constraints and expose both
+    recovery controls. Do not export USB ports or USB placement rules.
     """
     _DOWNLOAD_BOOT_HIGH_PINS[recipe] = _DOWNLOAD_BOOT_HIGH_PINS[base.recipe]
     return base.model_copy(update={
@@ -714,30 +752,20 @@ def _rom_uart_variant(base: RecipeDefinition, recipe: str, tx: str, rx: str,
         "family": base.family,
         "exact_part": None,
         "default_for_family": False,
-        "maturity": "canary",
         "protected_aliases": (),
         "identity_aliases": (),
         "parameter_defaults": {k: v for k, v in base.parameter_defaults.items() if k != "native_usb"},
         "allowed_parameters": {k: v for k, v in base.allowed_parameters.items() if k != "native_usb"},
         "ports": tuple(port for port in base.ports if port.name not in {"usb_dm", "usb_dp"}),
-        "internal_nets": (*base.internal_nets, "uart_tx", "uart_rx"),
-        "parts": (*base.parts, Group(
-            role="program_header", reference_prefix="J", value="UART PROGRAM",
-            symbol="Connector_Generic:Conn_01x06",
-            footprint="amphenol-68000-406hlf:HDR-TH_6P-P2.54-V-M-1",
-            sheet_role="mcu", mpn="68000-406HLF",
-            datasheet="https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8588895884876242944",
-        )),
-        "pins": (*base.pins,
-            Pin(role="mcu", pin=tx, net="uart_tx"),
-            Pin(role="mcu", pin=rx, net="uart_rx"),
-            *(Pin(role="program_header", pin=str(index), net=net) for index, net in enumerate(
-                ("vdd", "gnd", "uart_tx", "uart_rx", "en", "boot"), start=1
-            )),
+        "internal_nets": (*base.internal_nets, "uart_tx_raw", "uart_tx", "uart_rx"),
+        "parts": (*base.parts, *_esp_uart_programming(series)),
+        "pins": (*base.pins, *_esp_uart_programming_pins(tx, rx)),
+        "placement_constraints": tuple(
+            rule for rule in base.placement_constraints if rule.kind != "usb_differential_pair"
         ),
         "no_connects": (*base.no_connects, *(NoConnect(role="mcu", pin=pin) for pin in usb_pins)),
         "electrical_assertions": tuple(
-            assertion.model_copy(update={"message": "ROM UART, enable, boot, power, and ground reach a physical header"})
+            assertion.model_copy(update={"message": _ESP_UART_HEADER})
             if assertion.code == "mcu_programming_access" else assertion
             for assertion in base.electrical_assertions
         ),
@@ -751,15 +779,55 @@ def _rom_uart_variant(base: RecipeDefinition, recipe: str, tx: str, rx: str,
 
 
 ESP32_S3_MINI_1U_N4R2_UART = _rom_uart_variant(
-    ESP32_S3_MINI_1U_N4R2_MINIMAL, "esp32-s3-mini-1u-n4r2-uart-minimal@1",
-    "39", "40", ("23", "24"),
-).model_copy(update={"maturity": "production"})
+    ESP32_S3_MINI_1U_N4R2_MINIMAL, "esp32-s3-mini-1u-n4r2-uart-minimal@2",
+    "39", "40", ("23", "24"), _esp_uart_series("499R", "RC0603FR-07499RL"),
+)
 ESP32_C3_MINI_1_H4X_UART = _rom_uart_variant(
-    ESP32_C3_MINI_1_H4X_MINIMAL, "esp32-c3-mini-1-h4x-uart-minimal@1",
-    "31", "30", ("26", "27"),
-).model_copy(update={"maturity": "production"})
+    ESP32_C3_MINI_1_H4X_MINIMAL, "esp32-c3-mini-1-h4x-uart-minimal@2",
+    "31", "30", ("26", "27"), _esp_uart_series("499R", "RC0603FR-07499RL"),
+)
 
 
+
+
+_MCU_GPIO = ("gpio", "input", "output", "interrupt")
+_100NF_MPN = "C0603C104K5RACTU"  # 50 V, X7R, ±10%
+_1UF_MPN = "GRM188R71C105KA12D"  # 16 V, X7R, ±10%
+_4U7_MPN = "GRM188R61E475KE11D"  # 25 V, X5R, ±10%
+_10K_MPN = "RC0603FR-0710KL"
+_HDR_4_MPN = "68000-404HLF"
+_HDR_6_MPN = "68000-406HLF"
+_SWD_HEADER = ("Connector_Generic:Conn_01x06", "Connector_PinHeader_2.54mm:PinHeader_1x06_P2.54mm_Vertical")
+
+
+def _mcu_ports(pins: dict[str, str]) -> tuple[Port, ...]:
+    return tuple(Port(
+        name=name,
+        direction="bidirectional" if name.startswith("i2c") else
+        "input" if name in {"spi_miso", "uart_rx"} else "output",
+        required=False,
+    ) for name in pins)
+
+
+_MCU_PORT_CAPABILITIES = {
+    "uart_tx": "uart-tx", "uart_rx": "uart-rx",
+    "i2c_sda": "i2c-sda", "i2c_scl": "i2c-scl",
+    "spi_sck": "spi-sclk", "spi_mosi": "spi-mosi", "spi_miso": "spi-miso", "spi_cs0": "spi-cs",
+}
+
+
+def _mcu_pins(
+    gpios: tuple[str, ...],
+    functions: dict[str, tuple[str, ...]],
+    fixed_ports: dict[str, str],
+) -> tuple[AllocatablePin, ...]:
+    return tuple(AllocatablePin(
+        role="mcu", pin=pin,
+        capabilities=(
+            *_MCU_GPIO, *functions.get(pin, ()),
+            *(_MCU_PORT_CAPABILITIES[port] for port, pad in fixed_ports.items() if pad == pin),
+        ),
+    ) for pin in gpios)
 
 
 def _tinyavr_recipe(
@@ -769,14 +837,15 @@ def _tinyavr_recipe(
     symbol: str,
     pins: dict[str, str],
     datasheet: str,
+    fixed_ports: dict[str, str],
+    pwm_pins: tuple[str, ...],
+    adc_pins: tuple[str, ...],
     touch_pins: tuple[str, ...] = (),
     footprint: str | None = None,
     default_for_family: bool = False,
 ) -> RecipeDefinition:
     updi_pin = pins["PA0"]
-    gpio_rows = [
-        (name, pin) for name, pin in pins.items() if name.startswith(("PA", "PB")) and name != "PA0"
-    ]
+    gpio_pins = tuple(pin for name, pin in pins.items() if name.startswith(("PA", "PB")) and name != "PA0")
     return RecipeDefinition(
         recipe=recipe,
         family=part.lower().split("-")[0],
@@ -787,10 +856,12 @@ def _tinyavr_recipe(
         identity_aliases=(part, symbol),
         required_sheet_roles=("mcu",),
         ports=(
-            Port(name="vdd", direction="power"),
+            Port(name="vdd", direction="power", supply_voltage_range_v=(1.8, 5.5)),
             Port(name="gnd", direction="power"),
             Port(name="updi", direction="bidirectional", required=False),
+            *_mcu_ports(fixed_ports),
         ),
+        fixed_port_pins=fixed_ports,
         internal_nets=("updi",),
         parts=(
             Group(
@@ -811,6 +882,7 @@ def _tinyavr_recipe(
                 role="decoupling",
                 reference_prefix="C",
                 value="100nF",
+                mpn=_100NF_MPN,
                 symbol=_PASSIVE_CAP[0],
                 footprint=_PASSIVE_CAP[1],
                 sheet_role="mcu",
@@ -819,6 +891,7 @@ def _tinyavr_recipe(
                 role="updi_header",
                 reference_prefix="J",
                 value="UPDI",
+                mpn=_HDR_4_MPN,
                 symbol=_PROGRAM_HEADER[0],
                 footprint=_PROGRAM_HEADER[1],
                 sheet_role="mcu",
@@ -835,25 +908,27 @@ def _tinyavr_recipe(
             Pin(role="updi_header", pin="3", net="gnd"),
         ),
         no_connects=(NoConnect(role="updi_header", pin="4"),),
-        allocatable_pins=tuple(
-            AllocatablePin(
-                role="mcu",
-                pin=pin,
-                capabilities=_gpio_capabilities() + (("touch",) if name in touch_pins else ()),
-            )
-            for name, pin in gpio_rows
-        ),
+        allocatable_pins=_mcu_pins(gpio_pins, {
+            pin: (
+                *(("adc",) if name in adc_pins else ()),
+                *(("pwm",) if name in pwm_pins else ()),
+                *(("touch",) if name in touch_pins else ()),
+            ) for name, pin in pins.items()
+        }, fixed_ports),
         placement_constraints=(
-            PlacementConstraint(
-                kind="decoupling_proximity",
-                role="decoupling",
-                parameters={"anchor_role": "mcu", "max_mm": 3.0},
-            ),
+            PlacementConstraint(kind="owned_bypass", role="decoupling", parameters={
+                "anchor_role": "mcu", "power_net": "vdd", "ground_net": "gnd", "max_mm": 3.0,
+            }),
         ),
         electrical_assertions=(
-            Assertion(
-                code="tinyavr_updi_access", message="PA0/UPDI reaches a physical programming header"
-            ),
+            Assertion(code="tinyavr_updi_access", message=(
+                "J1 pins 1–4 are target VDD sense, UPDI, GND, NC; use a mapped UPDI adapter, "
+                "power the target independently and preserve the factory UPDI fuse"
+            )),
+            Assertion(code="tinyavr_clock_limits", message=(
+                "Use the internal oscillator and verify the speed grade: at least 1.8 V "
+                "for 5 MHz, 2.7 V for 10 MHz, and 4.5 V for 20 MHz"
+            )),
         ),
         source_documents=(
             SourceDocument(
@@ -861,7 +936,7 @@ def _tinyavr_recipe(
                 title=f"{part} data sheet",
                 revision="current",
                 reviewed_date=_REVIEW_DATE,
-                sections=("Pinout", "UPDI", "Hardware Guidelines"),
+                sections=("SOIC pinout", "PORT function multiplexing", "UPDI", "Operating speed grades"),
             ),
         ),
     )
@@ -873,46 +948,54 @@ _ATTINY402_PINS = {
     "PA7": "3",
     "PA1": "4",
     "PA2": "5",
-    "PA3": "6",
-    "PA0": "7",
+    "PA0": "6",
+    "PA3": "7",
     "GND": "8",
 }
+# Use default USART, TWI and SPI locations. The native SS is on reserved
+# PA0/UPDI; host mode uses software CS on PA7 instead of the hardware SS.
+_TINYAVR_SOIC8_PORTS = {
+    "uart_tx": "2", "uart_rx": "3", "i2c_sda": "4", "i2c_scl": "5",
+    "spi_mosi": "4", "spi_miso": "5", "spi_sck": "7", "spi_cs0": "3",
+}
+_TINYAVR_SOIC8_ADC = ("PA6", "PA7", "PA1", "PA2", "PA3")
+_TINYAVR_SOIC8_PWM = ("PA6", "PA1", "PA2", "PA3")
 
 ATTINY402_UPDI_MINIMAL = _tinyavr_recipe(
     part="ATTINY402-SSN",
-    recipe="attiny402-updi-minimal@1",
+    recipe="attiny402-updi-minimal@2",
     symbol="MCU_Microchip_ATtiny:ATtiny402-SS",
     pins=_ATTINY402_PINS,
+    fixed_ports=_TINYAVR_SOIC8_PORTS,
+    pwm_pins=_TINYAVR_SOIC8_PWM,
+    adc_pins=_TINYAVR_SOIC8_ADC,
     datasheet="https://ww1.microchip.com/downloads/aemDocuments/documents/MCU08/ProductDocuments/DataSheets/ATtiny202-204-402-404-406-DataSheet-DS40002318A.pdf",
 )
 ATTINY402_SSNR_UPDI_MINIMAL = _tinyavr_recipe(
     part="ATTINY402-SSNR",
-    recipe="attiny402-ssnr-updi-minimal@1",
+    recipe="attiny402-ssnr-updi-minimal@2",
     symbol="attiny402-ssnr:ATTINY402-SSNR",
     footprint="attiny402-ssnr:SOIC-8_L5.0-W4.0-P1.27-LS6.0-BL",
     pins=_ATTINY402_PINS,
+    fixed_ports=_TINYAVR_SOIC8_PORTS,
+    pwm_pins=_TINYAVR_SOIC8_PWM,
+    adc_pins=_TINYAVR_SOIC8_ADC,
     datasheet="https://ww1.microchip.com/downloads/aemDocuments/documents/MCU08/ProductDocuments/DataSheets/ATtiny202-204-402-404-406-DataSheet-DS40002318A.pdf",
     default_for_family=True,
 )
 ATTINY412_UPDI_MINIMAL = _tinyavr_recipe(
     part="ATTINY412-SSN",
-    recipe="attiny412-updi-minimal@1",
+    recipe="attiny412-updi-minimal@2",
     symbol="MCU_Microchip_ATtiny:ATtiny412-SS",
-    pins={
-        "VDD": "1",
-        "PA6": "2",
-        "PA7": "3",
-        "PA1": "4",
-        "PA2": "5",
-        "PA3": "6",
-        "PA0": "7",
-        "GND": "8",
-    },
+    pins=_ATTINY402_PINS,
+    fixed_ports=_TINYAVR_SOIC8_PORTS,
+    pwm_pins=_TINYAVR_SOIC8_PWM,
+    adc_pins=_TINYAVR_SOIC8_ADC,
     datasheet="https://ww1.microchip.com/downloads/aemDocuments/documents/MCU08/ProductDocuments/DataSheets/ATtiny212-214-412-414-416-DataSheet-DS40002287A.pdf",
 )
 ATTINY1614_UPDI_MINIMAL = _tinyavr_recipe(
     part="ATTINY1614-SSNR",
-    recipe="attiny1614-updi-minimal@1",
+    recipe="attiny1614-updi-minimal@2",
     symbol="MCU_Microchip_ATtiny:ATtiny1614-SS",
     pins={
         "VDD": "1",
@@ -931,6 +1014,14 @@ ATTINY1614_UPDI_MINIMAL = _tinyavr_recipe(
         "GND": "14",
     },
     datasheet="https://ww1.microchip.com/downloads/en/DeviceDoc/ATtiny1614-16-17-DataSheet-DS40002204A.pdf",
+    fixed_ports={
+        "uart_tx": "7", "uart_rx": "6", "i2c_sda": "8", "i2c_scl": "9",
+        "spi_mosi": "11", "spi_miso": "12", "spi_sck": "13", "spi_cs0": "2",
+    },
+    # Default TCA0 assignments keep PB0/WO0 instead of also advertising
+    # PB3's mutually exclusive alternate WO0.
+    pwm_pins=("PA3", "PA4", "PA5", "PB2", "PB1", "PB0"),
+    adc_pins=("PA1", "PA2", "PA3", "PA4", "PA5", "PA6", "PA7", "PB1", "PB0"),
     # SOIC14 PTC Y-lines for self-capacitance; application firmware must configure
     # and link the QTouch Library (DS40002204A, sections 32.1 and 32.6).
     touch_pins=("PA4", "PA5", "PA6", "PA7", "PB1", "PB0"),
@@ -967,14 +1058,21 @@ def _simple_programmed_mcu(
     power_pins: tuple[str, ...],
     ground_pins: tuple[str, ...],
     program_pins: tuple[tuple[str, str], ...],
+    header_nets: tuple[str, ...],
+    supply_range: tuple[float, float],
     gpio_pins: tuple[str, ...],
+    fixed_ports: dict[str, str],
+    pin_capabilities: dict[str, tuple[str, ...]],
+    programming_notes: str,
     extra_parts: tuple[Group, ...] = (),
     extra_pins: tuple[Pin, ...] = (),
     extra_ports: tuple[Port, ...] = (),
     internal_nets: tuple[str, ...] = (),
-    pin_capabilities: dict[str, tuple[str, ...]] | None = None,
+    reserved_nc: tuple[str, ...] = (),
+    header_sourcing: str | None = None,
 ) -> RecipeDefinition:
     program_nets = tuple(dict.fromkeys(net for _pin, net in program_pins))
+    header = _SWD_HEADER if len(header_nets) > 4 else _PROGRAM_HEADER
     return RecipeDefinition(
         recipe=recipe,
         family=family,
@@ -984,12 +1082,14 @@ def _simple_programmed_mcu(
         identity_aliases=(part, symbol),
         required_sheet_roles=("mcu",),
         ports=(
-            Port(name="vdd", direction="power"),
+            Port(name="vdd", direction="power", supply_voltage_range_v=supply_range),
             Port(name="gnd", direction="power"),
             *(Port(name=net, direction="bidirectional", required=False) for net in program_nets),
+            *_mcu_ports(fixed_ports),
             *extra_ports,
         ),
-        internal_nets=tuple(net for net in internal_nets if net not in program_nets),
+        fixed_port_pins=fixed_ports,
+        internal_nets=internal_nets,
         parts=(
             Group(
                 role="mcu",
@@ -1004,8 +1104,9 @@ def _simple_programmed_mcu(
             Group(
                 role="decoupling",
                 reference_prefix="C",
-                quantity=max(1, len(power_pins)),
+                quantity=len(power_pins),
                 value="100nF",
+                mpn=_100NF_MPN,
                 symbol=_PASSIVE_CAP[0],
                 footprint=_PASSIVE_CAP[1],
                 sheet_role="mcu",
@@ -1014,8 +1115,10 @@ def _simple_programmed_mcu(
                 role="program_header",
                 reference_prefix="J",
                 value="PROGRAM",
-                symbol=_PROGRAM_HEADER[0],
-                footprint=_PROGRAM_HEADER[1],
+                mpn=_HDR_6_MPN if len(header_nets) > 4 else _HDR_4_MPN,
+                sourcing_note=header_sourcing,
+                symbol=header[0],
+                footprint=header[1],
                 sheet_role="mcu",
             ),
             *extra_parts,
@@ -1025,33 +1128,25 @@ def _simple_programmed_mcu(
             *(Pin(role="mcu", pin=pin, net="gnd") for pin in ground_pins),
             *(
                 Pin(role="decoupling", index=index, pin="1", net="vdd")
-                for index in range(max(1, len(power_pins)))
+                for index in range(len(power_pins))
             ),
             *(
                 Pin(role="decoupling", index=index, pin="2", net="gnd")
-                for index in range(max(1, len(power_pins)))
+                for index in range(len(power_pins))
             ),
             *(Pin(role="mcu", pin=pin, net=net) for pin, net in program_pins),
             *(
-                Pin(role="program_header", index=0, pin=str(index + 1), net=net)
-                for index, (_, net) in enumerate(program_pins)
+                Pin(role="program_header", pin=str(index + 1), net=net)
+                for index, net in enumerate(header_nets)
             ),
             *extra_pins,
         ),
-        no_connects=tuple(
-            NoConnect(role="program_header", pin=str(index))
-            for index in range(len(program_pins) + 1, 5)
+        no_connects=(
+            *(NoConnect(role="program_header", pin=str(index))
+              for index in range(len(header_nets) + 1, 7 if header == _SWD_HEADER else 5)),
+            *(NoConnect(role="mcu", pin=pin) for pin in reserved_nc),
         ),
-        allocatable_pins=tuple(
-            AllocatablePin(
-                role="mcu",
-                pin=pin,
-                capabilities=(*_gpio_capabilities(), *(pin_capabilities or {}).get(pin, ())),
-            )
-            for pin in gpio_pins
-            if pin not in {row[0] for row in program_pins}
-            and pin not in {row.pin for row in extra_pins if row.role == "mcu"}
-        ),
+        allocatable_pins=_mcu_pins(gpio_pins, pin_capabilities, fixed_ports),
         placement_constraints=(
             PlacementConstraint(
                 kind="decoupling_proximity",
@@ -1062,7 +1157,7 @@ def _simple_programmed_mcu(
         electrical_assertions=(
             Assertion(
                 code="mcu_programming_access",
-                message="The reviewed programming interface reaches a physical header",
+                message=programming_notes,
             ),
         ),
         source_documents=(
@@ -1085,7 +1180,7 @@ _ATTINY1604_DATASHEET = (
 
 
 STM32G030F6P6_MINIMAL = RecipeDefinition(
-    recipe="stm32g030f6p6-minimal@2",
+    recipe="stm32g030f6p6-minimal@3",
     family="stm32g0",
     exact_part="STM32G030F6P6",
     default_for_family=False,
@@ -1107,7 +1202,7 @@ STM32G030F6P6_MINIMAL = RecipeDefinition(
         "consumer_input_max_v": (3.3,),
     },
     ports=(
-        Port(name="vdd", direction="power"),
+        Port(name="vdd", direction="power", supply_voltage_range_v=(3.3, 3.3)),
         Port(name="gnd", direction="power"),
         Port(name="swdio", direction="bidirectional", required=False),
         Port(name="swclk_boot0", direction="bidirectional", required=False),
@@ -1146,13 +1241,14 @@ STM32G030F6P6_MINIMAL = RecipeDefinition(
             mpn="STM32G030F6P6",
             datasheet=_STM32G030F6P6_DATASHEET,
         ),
-        Group(role="local_decoupling", reference_prefix="C", value="100nF", symbol=_PASSIVE_CAP[0], footprint=_PASSIVE_CAP[1], sheet_role="mcu"),
-        Group(role="bulk_decoupling", reference_prefix="C", value="4.7uF", symbol=_PASSIVE_CAP[0], footprint=_PASSIVE_CAP[1], sheet_role="mcu"),
-        Group(role="reset_capacitor", reference_prefix="C", value="100nF", symbol=_PASSIVE_CAP[0], footprint=_PASSIVE_CAP[1], sheet_role="mcu"),
-        Group(role="reset_pullup", reference_prefix="R", value="10k", symbol=_PASSIVE_RES[0], footprint=_PASSIVE_RES[1], sheet_role="mcu"),
-        Group(role="boot0_pulldown", reference_prefix="R", value="10k", symbol=_PASSIVE_RES[0], footprint=_PASSIVE_RES[1], sheet_role="mcu"),
+        Group(role="local_decoupling", reference_prefix="C", value="100nF", mpn=_100NF_MPN, symbol=_PASSIVE_CAP[0], footprint=_PASSIVE_CAP[1], sheet_role="mcu"),
+        Group(role="bulk_decoupling", reference_prefix="C", value="4.7uF", mpn=_4U7_MPN, symbol=_PASSIVE_CAP[0], footprint=_PASSIVE_CAP[1], sheet_role="mcu",
+              sourcing_note="Bottom-side SMT in the reference; check effective capacitance at 3.3 V"),
+        Group(role="reset_capacitor", reference_prefix="C", value="100nF", mpn=_100NF_MPN, symbol=_PASSIVE_CAP[0], footprint=_PASSIVE_CAP[1], sheet_role="mcu"),
+        Group(role="reset_pullup", reference_prefix="R", value="10k", mpn=_10K_MPN, symbol=_PASSIVE_RES[0], footprint=_PASSIVE_RES[1], sheet_role="mcu"),
+        Group(role="boot0_pulldown", reference_prefix="R", value="10k", mpn=_10K_MPN, symbol=_PASSIVE_RES[0], footprint=_PASSIVE_RES[1], sheet_role="mcu"),
         Group(role="reset_button", reference_prefix="SW", value="RESET", symbol="kmr232ngulclfs:KMR232NGULCLFS", footprint="kmr232ngulclfs:KMR232NGULCLFS", sheet_role="mcu", mpn="KMR232NGULCLFS"),
-        Group(role="swd_header", reference_prefix="J", value="SWD", symbol="Connector_Generic:Conn_01x06", footprint="Connector_PinHeader_2.54mm:PinHeader_1x06_P2.54mm_Vertical", sheet_role="mcu"),
+        Group(role="swd_header", reference_prefix="J", value="SWD", mpn=_HDR_6_MPN, symbol=_SWD_HEADER[0], footprint=_SWD_HEADER[1], sheet_role="mcu"),
     ),
     pins=(
         Pin(role="mcu", pin="4", net="vdd"),
@@ -1182,18 +1278,18 @@ STM32G030F6P6_MINIMAL = RecipeDefinition(
     allocatable_pins=(
         AllocatablePin(role="mcu", pin="1", capabilities=("gpio", "input", "output", "interrupt", "i2c-scl")),
         AllocatablePin(role="mcu", pin="2", capabilities=("gpio", "input", "output", "interrupt", "i2c-sda")),
-        AllocatablePin(role="mcu", pin="7", gpio=0, capabilities=("gpio", "input", "output", "pwm", "interrupt", "adc")),
-        AllocatablePin(role="mcu", pin="8", gpio=1, capabilities=("gpio", "input", "output", "pwm", "interrupt", "adc")),
-        AllocatablePin(role="mcu", pin="9", gpio=2, capabilities=("gpio", "input", "output", "pwm", "interrupt", "adc", "uart-tx")),
-        AllocatablePin(role="mcu", pin="10", gpio=3, capabilities=("gpio", "input", "output", "pwm", "interrupt", "adc", "uart-rx")),
+        AllocatablePin(role="mcu", pin="7", gpio=0, capabilities=("gpio", "input", "output", "interrupt", "adc")),
+        AllocatablePin(role="mcu", pin="8", gpio=1, capabilities=("gpio", "input", "output", "interrupt", "adc")),
+        AllocatablePin(role="mcu", pin="9", gpio=2, capabilities=("gpio", "input", "output", "interrupt", "adc", "uart-tx")),
+        AllocatablePin(role="mcu", pin="10", gpio=3, capabilities=("gpio", "input", "output", "interrupt", "adc", "uart-rx")),
         AllocatablePin(role="mcu", pin="11", gpio=4, capabilities=("gpio", "input", "output", "pwm", "interrupt", "adc", "spi-cs")),
-        AllocatablePin(role="mcu", pin="12", gpio=5, capabilities=("gpio", "input", "output", "pwm", "interrupt", "adc", "spi-sclk")),
+        AllocatablePin(role="mcu", pin="12", gpio=5, capabilities=("gpio", "input", "output", "interrupt", "adc", "spi-sclk")),
         AllocatablePin(role="mcu", pin="13", gpio=6, capabilities=("gpio", "input", "output", "pwm", "interrupt", "adc", "spi-miso")),
         AllocatablePin(role="mcu", pin="14", gpio=7, capabilities=("gpio", "input", "output", "pwm", "interrupt", "adc", "spi-mosi")),
-        AllocatablePin(role="mcu", pin="3", capabilities=("gpio", "input", "output", "interrupt")),
-        AllocatablePin(role="mcu", pin="15", capabilities=("gpio", "input", "output", "pwm", "interrupt")),
-        AllocatablePin(role="mcu", pin="16", capabilities=("gpio", "input", "output", "pwm", "interrupt")),
-        AllocatablePin(role="mcu", pin="17", capabilities=("gpio", "input", "output", "pwm", "interrupt")),
+        AllocatablePin(role="mcu", pin="3", capabilities=("gpio", "input", "interrupt"), input_only=True),
+        AllocatablePin(role="mcu", pin="15", capabilities=(*_MCU_GPIO, "pwm", "adc")),  # PB0 / TIM3_CH3 / ADC_IN8
+        AllocatablePin(role="mcu", pin="16", capabilities=(*_MCU_GPIO, "pwm", "adc")),  # PA11 / TIM1_CH4 / ADC_IN15
+        AllocatablePin(role="mcu", pin="17", capabilities=(*_MCU_GPIO, "adc")),  # PA12 / ADC_IN16; TIM1_ETR is input
         AllocatablePin(role="mcu", pin="20", capabilities=("gpio", "input", "output", "pwm", "interrupt")),
     ),
     placement_constraints=tuple(
@@ -1211,21 +1307,31 @@ STM32G030F6P6_MINIMAL = RecipeDefinition(
     ),
     electrical_assertions=(
         Assertion(code="stm32g0_supply_3v3", message="STM32G030F6P6 VDD/VDDA is a 3.3 V rail within its 2.0–3.6 V operating range"),
-        Assertion(code="stm32g0_swd_reset_access", message="SWDIO, SWCLK/BOOT0, NRST, VTREF, and ground reach the physical SWD header"),
-        Assertion(code="stm32g0_boot_low", message="PA14/BOOT0 has a 10 kΩ pulldown and no default bootloader switch"),
+        Assertion(code="stm32g0_swd_reset_access", message=(
+            "Use a mapped SWD adapter on J1: VTref (sense only), GND, SWDIO, SWCLK/BOOT0, NRST, NC. "
+            "Keep PF2 as NRST for connect-under-reset."
+        )),
+        Assertion(code="stm32g0_boot_low", message=(
+            "PA14/BOOT0 has a 10 kΩ pulldown; the pin selects boot only when nBOOT_SEL=0. "
+            "If selected, do not drive SWCLK high as reset releases."
+        )),
+        Assertion(code="stm32g030f6_shared_pads", message=(
+            "Use PB8/PB9 for I²C and PA14 for SWCLK; keep shared PB7, PC14/LSE and PA15 inactive. "
+            "Use PB0 on contact 15 and leave PB1, PB2 and PA8 inactive there; do not remap PA9/PA10 over PA11/PA12."
+        )),
     ),
     source_documents=(
-        SourceDocument(url=_STM32G030F6P6_DATASHEET, title="STM32G030x6/x8 data sheet", revision="DS12991 Rev. 4", reviewed_date=_REVIEW_DATE, sections=("Figure 5 TSSOP20 pinout", "Tables 12–14 alternate functions", "Table 19 I/O limits", "Table 21 operating conditions")),
+        SourceDocument(url=_STM32G030F6P6_DATASHEET, title="STM32G030x6/x8 data sheet", revision="DS12991 Rev. 6", reviewed_date="2026-12-14", sections=("Figure 4 TSSOP20 pinout", "Tables 12–14 alternate functions", "I/O limits and operating conditions")),
         SourceDocument(url="https://www.st.com/resource/en/application_note/an5096-getting-started-with-stm32g0-mcus-hardware-development-stmicroelectronics.pdf", title="STM32G0 hardware development", revision="AN5096 Rev. 4", reviewed_date=_REVIEW_DATE, sections=("Figure 5 reset", "Figure 9 decoupling", "boot modes", "debug")),
     ),
 )
 
 
-# DS12991 Figure 4 and Tables 12–14 describe the KxT package separately
+# DS12991 Figure 5 and Tables 12–14 describe the KxT package separately
 # from the F6 TSSOP: notably SWD and I2C are on different contacts.
-_STM32G030K6T6_DATASHEET = "https://www.st.com/resource/en/datasheet/stm32g030k8.pdf"
+_STM32G030K6T6_DATASHEET = _STM32G030F6P6_DATASHEET
 STM32G030K6T6_MINIMAL = STM32G030F6P6_MINIMAL.model_copy(update={
-    "recipe": "stm32g030k6t6-minimal@3",
+    "recipe": "stm32g030k6t6-minimal@4",
     "exact_part": "STM32G030K6T6",
     "default_for_family": True,
     "protected_aliases": ("STM32G0", "STM32G030"),
@@ -1282,11 +1388,10 @@ STM32G030K6T6_MINIMAL = STM32G030F6P6_MINIMAL.model_copy(update={
     ),
     "electrical_assertions": (
         Assertion(code="stm32g0_supply_3v3", message="STM32G030K6T6 VDD/VDDA is supplied at 3.3 V"),
-        Assertion(code="stm32g0_swd_reset_access", message="SWDIO, SWCLK/BOOT0, NRST, VTREF, and ground reach the physical SWD header"),
-        Assertion(code="stm32g0_boot_low", message="PA14/BOOT0 has a 10 kΩ pulldown and no default bootloader switch"),
+        *STM32G030F6P6_MINIMAL.electrical_assertions[1:3],
     ),
     "source_documents": (
-        SourceDocument(url="https://datasheet.lcsc.com/datasheet/pdf/753f35401d4598e355b1dd55569495e1.pdf?productCode=C529331", title="STM32G030x6/x8 data sheet (ST document, distributor mirror)", revision="DS12991 Rev. 3", reviewed_date="2026-11-04", sections=("Figure 4 LQFP32 pinout", "Tables 12–14 pin and alternate functions", "Figure 9 supply decoupling", "Table 21 operating conditions")),
+        SourceDocument(url=_STM32G030K6T6_DATASHEET, title="STM32G030x6/x8 data sheet", revision="DS12991 Rev. 6", reviewed_date="2026-12-14", sections=("Figure 5 LQFP32 pinout", "Tables 12–14 pin and alternate functions", "I/O limits and operating conditions")),
         STM32G030F6P6_MINIMAL.source_documents[1],
         SourceDocument(url="https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8588895884876242944", title="Amphenol BERGSTIK II 68000 customer drawing", revision="DC", reviewed_date="2026-11-04", sections=("Recommended hole pattern", "Product number", "Pin detail")),
     ),
@@ -1294,7 +1399,7 @@ STM32G030K6T6_MINIMAL = STM32G030F6P6_MINIMAL.model_copy(update={
 
 
 ATTINY1604_SSN_MINIMAL = RecipeDefinition(
-    recipe="attiny1604-ssn-minimal@1",
+    recipe="attiny1604-ssn-minimal@2",
     family="attiny1604",
     exact_part="ATTINY1604-SSN",
     default_for_family=True,
@@ -1319,7 +1424,7 @@ ATTINY1604_SSN_MINIMAL = RecipeDefinition(
         "consumer_input_max_v": (3.3,),
     },
     ports=(
-        Port(name="vdd", direction="power"),
+        Port(name="vdd", direction="power", supply_voltage_range_v=(3.3, 3.3)),
         Port(name="gnd", direction="power"),
         Port(name="updi", direction="bidirectional", required=False),
         Port(name="uart_tx", direction="output", required=False),
@@ -1335,10 +1440,10 @@ ATTINY1604_SSN_MINIMAL = RecipeDefinition(
         *(Port(name=f"parallel_{index}", direction="output", required=False) for index in range(16)),
     ),
     fixed_port_pins={
-        "uart_tx": "11",
-        "uart_rx": "12",
-        "i2c_sda": "12",
-        "i2c_scl": "13",
+        "uart_tx": "7",  # PB2: default USART0
+        "uart_rx": "6",  # PB3: default USART0
+        "i2c_sda": "8",  # PB1: TWI0
+        "i2c_scl": "9",  # PB0: TWI0
         "spi_mosi": "11",
         "spi_miso": "12",
         "spi_sck": "13",
@@ -1352,10 +1457,10 @@ ATTINY1604_SSN_MINIMAL = RecipeDefinition(
             footprint="Package_SO:SOIC-14_3.9x8.7mm_P1.27mm", sheet_role="mcu",
             mpn="ATTINY1604-SSN", datasheet=_ATTINY1604_DATASHEET, sourcing_note="LCSC C614830",
         ),
-        Group(role="local_decoupling", reference_prefix="C", value="100nF", symbol=_PASSIVE_CAP[0], footprint=_PASSIVE_CAP[1], sheet_role="mcu"),
-        Group(role="bulk_decoupling", reference_prefix="C", value="1uF", symbol=_PASSIVE_CAP[0], footprint=_PASSIVE_CAP[1], sheet_role="mcu"),
-        Group(role="updi_pullup", reference_prefix="R", value="10k", symbol=_PASSIVE_RES[0], footprint=_PASSIVE_RES[1], sheet_role="mcu"),
-        Group(role="updi_header", reference_prefix="J", value="UPDI", symbol=_PROGRAM_HEADER[0], footprint=_PROGRAM_HEADER[1], sheet_role="mcu"),
+        Group(role="local_decoupling", reference_prefix="C", value="100nF", mpn=_100NF_MPN, symbol=_PASSIVE_CAP[0], footprint=_PASSIVE_CAP[1], sheet_role="mcu"),
+        Group(role="bulk_decoupling", reference_prefix="C", value="1uF", mpn=_1UF_MPN, symbol=_PASSIVE_CAP[0], footprint=_PASSIVE_CAP[1], sheet_role="mcu"),
+        Group(role="updi_pullup", reference_prefix="R", value="10k", mpn=_10K_MPN, symbol=_PASSIVE_RES[0], footprint=_PASSIVE_RES[1], sheet_role="mcu"),
+        Group(role="updi_header", reference_prefix="J", value="UPDI", mpn=_HDR_4_MPN, symbol=_PROGRAM_HEADER[0], footprint=_PROGRAM_HEADER[1], sheet_role="mcu"),
     ),
     pins=(
         Pin(role="mcu", pin="1", net="vdd"),
@@ -1375,22 +1480,27 @@ ATTINY1604_SSN_MINIMAL = RecipeDefinition(
     allocatable_pins=(
         AllocatablePin(role="mcu", pin="2", gpio=4, capabilities=("gpio", "input", "output", "pwm", "interrupt", "adc", "spi-cs")),
         AllocatablePin(role="mcu", pin="3", gpio=5, capabilities=("gpio", "input", "output", "pwm", "interrupt", "adc")),
-        AllocatablePin(role="mcu", pin="4", gpio=6, capabilities=("gpio", "input", "output", "pwm", "interrupt", "adc")),
-        AllocatablePin(role="mcu", pin="5", gpio=7, capabilities=("gpio", "input", "output", "pwm", "interrupt", "adc")),
-        AllocatablePin(role="mcu", pin="6", capabilities=("gpio", "input", "output", "pwm", "interrupt", "uart-rx")),
-        AllocatablePin(role="mcu", pin="7", capabilities=("gpio", "input", "output", "pwm", "interrupt", "uart-tx")),
-        AllocatablePin(role="mcu", pin="8", capabilities=("gpio", "input", "output", "pwm", "interrupt")),
-        AllocatablePin(role="mcu", pin="9", capabilities=("gpio", "input", "output", "pwm", "interrupt")),
-        AllocatablePin(role="mcu", pin="11", gpio=1, capabilities=("gpio", "input", "output", "pwm", "interrupt", "adc", "uart-tx", "spi-mosi")),
-        AllocatablePin(role="mcu", pin="12", gpio=2, capabilities=("gpio", "input", "output", "pwm", "interrupt", "adc", "uart-rx", "spi-miso", "i2c-sda")),
-        AllocatablePin(role="mcu", pin="13", gpio=3, capabilities=("gpio", "input", "output", "pwm", "interrupt", "adc", "spi-sclk", "i2c-scl")),
+        AllocatablePin(role="mcu", pin="4", gpio=6, capabilities=(*_MCU_GPIO, "adc")),
+        AllocatablePin(role="mcu", pin="5", gpio=7, capabilities=(*_MCU_GPIO, "adc")),
+        AllocatablePin(role="mcu", pin="6", capabilities=(*_MCU_GPIO, "uart-rx")),
+        AllocatablePin(role="mcu", pin="7", capabilities=(*_MCU_GPIO, "pwm", "uart-tx")),
+        AllocatablePin(role="mcu", pin="8", capabilities=(*_MCU_GPIO, "pwm", "adc", "i2c-sda")),
+        AllocatablePin(role="mcu", pin="9", capabilities=(*_MCU_GPIO, "pwm", "adc", "i2c-scl")),
+        AllocatablePin(role="mcu", pin="11", gpio=1, capabilities=(*_MCU_GPIO, "adc", "spi-mosi")),
+        AllocatablePin(role="mcu", pin="12", gpio=2, capabilities=(*_MCU_GPIO, "adc", "spi-miso")),
+        AllocatablePin(role="mcu", pin="13", gpio=3, capabilities=(*_MCU_GPIO, "pwm", "adc", "spi-sclk")),
     ),
     placement_constraints=(
-        PlacementConstraint(kind="decoupling_proximity", role="local_decoupling", parameters={"anchor_role": "mcu", "max_mm": 3.0}),
+        PlacementConstraint(kind="owned_bypass", role="local_decoupling", parameters={
+            "anchor_role": "mcu", "power_net": "vdd", "ground_net": "gnd", "max_mm": 3.0,
+        }),
     ),
     electrical_assertions=(
         Assertion(code="attiny1604_supply_3v3", message="ATtiny1604 VDD is a 3.3 V rail and the configured clock is limited to 10 MHz"),
-        Assertion(code="attiny1604_updi_access", message="PA0/UPDI reaches the physical header through an optional 10 kΩ pull-up with no pull-down"),
+        Assertion(code="attiny1604_updi_access", message=(
+            "J1 pins 1–4 are target VDD sense, UPDI (pulled up by 10 kΩ), GND, NC. "
+            "Use a mapped UPDI adapter and independently power the target."
+        )),
         Assertion(code="attiny1604_no_pa0_reset", message="UPDI remains the default RSTPINCFG; user reset needs the separately owned power-cycle composition"),
     ),
     source_documents=(
@@ -1401,7 +1511,7 @@ ATTINY1604_SSN_MINIMAL = RecipeDefinition(
 
 
 STM32F103C8T6_MINIMAL = _simple_programmed_mcu(
-    recipe="stm32f103c8t6-minimal@1",
+    recipe="stm32f103c8t6-minimal@2",
     family="stm32f103c8",
     part="STM32F103C8T6",
     symbol="stm32f103c8t6:STM32F103C8T6",
@@ -1410,13 +1520,31 @@ STM32F103C8T6_MINIMAL = _simple_programmed_mcu(
     power_pins=("1", "9", "24", "36", "48"),
     ground_pins=("8", "23", "35", "47"),
     program_pins=(("34", "swdio"), ("37", "swclk"), ("7", "nrst"), ("44", "boot0")),
-    gpio_pins=tuple(
-        str(pin) for pin in range(2, 49) if pin not in {5, 6, 8, 9, 23, 24, 35, 36, 47, 48}
+    header_nets=("swdio", "swclk", "nrst", "boot0", "gnd", "vdd"),
+    supply_range=(2.0, 3.6),
+    programming_notes=(
+        "SWD adapter J1 pins 1–6: SWDIO, SWCLK, NRST, BOOT0, GND, VTref. "
+        "Power the target independently; VTref is sense only. Assert BOOT0 during "
+        "reset release for system memory boot (PB2/BOOT1 is pulled low)."
     ),
-    # ST STM32F103x8/xB Table 5: LQFP48 PB8=45 CANRX, PB9=46 CANTX
-    # (remapped functions). PA11/PA12 remain reserved by this recipe for USB.
-    pin_capabilities={"45": ("can-rx",), "46": ("can-tx",)},
-    internal_nets=("swdio", "swclk", "nrst", "boot0", "hse_in", "hse_out"),
+    # Keep the low-drive backup-domain contacts, boot straps, HSE and both
+    # SWD and reset-default JTAG pins out of the application allocator.
+    gpio_pins=("10", "11", "12", "13", "14", "15", "16", "17", "18", "19",
+               "21", "22", "25", "26", "27", "28", "29", "30", "31", "41", "42", "43", "45", "46"),
+    reserved_nc=("2", "3", "4", "38", "39", "40"),
+    fixed_ports={
+        "uart_tx": "30", "uart_rx": "31",
+        "i2c_sda": "43", "i2c_scl": "42",
+        "spi_sck": "15", "spi_mosi": "17", "spi_miso": "16", "spi_cs0": "14",
+    },
+    # DS5319 Table 5: ADC_IN0–9, default timer outputs, and CAN AFIO remap 2.
+    pin_capabilities={
+        **{str(pin): ("adc", "pwm") for pin in (10, 11, 12, 13, 16, 17, 18, 19)},
+        "14": ("adc",), "15": ("adc",),
+        **{str(pin): ("pwm",) for pin in (21, 22, 29, 30, 31, 42, 43)},
+        "45": ("can-rx", "pwm"), "46": ("can-tx", "pwm"),
+    },
+    internal_nets=("hse_in", "hse_out", "boot1", "nrst"),
     extra_ports=(
         Port(name="usb_dm", direction="bidirectional", required=False),
         Port(name="usb_dp", direction="bidirectional", required=False),
@@ -1426,6 +1554,7 @@ STM32F103C8T6_MINIMAL = _simple_programmed_mcu(
             role="boot0_pulldown",
             reference_prefix="R",
             value="10k",
+            mpn=_10K_MPN,
             symbol=_PASSIVE_RES[0],
             footprint=_PASSIVE_RES[1],
             sheet_role="mcu",
@@ -1434,10 +1563,13 @@ STM32F103C8T6_MINIMAL = _simple_programmed_mcu(
             role="reset_pullup",
             reference_prefix="R",
             value="10k",
+            mpn=_10K_MPN,
             symbol=_PASSIVE_RES[0],
             footprint=_PASSIVE_RES[1],
             sheet_role="mcu",
         ),
+        Group(role="boot1_pulldown", reference_prefix="R", value="10k", mpn=_10K_MPN,
+              symbol=_PASSIVE_RES[0], footprint=_PASSIVE_RES[1], sheet_role="mcu"),
         Group(
             role="hse_crystal",
             reference_prefix="Y",
@@ -1445,24 +1577,42 @@ STM32F103C8T6_MINIMAL = _simple_programmed_mcu(
             mpn="X32258MSB4SI",
             symbol="crystal-8mhz-3225:X32258MSB4SI",
             footprint="crystal-8mhz-3225:CRYSTAL-SMD_4P-L3.2-W2.5-BL",
-            datasheet="https://www.lcsc.com/datasheet/C2682774.pdf",
+            datasheet="https://www.yxc.hk/uploadfiles/2025/07/YXC-YSX321SL.pdf",
+            sourcing_note="YXC orderable X32258MSB4SI (C2682774), 8 MHz, CL 20 pF; verify orderable availability before substitution",
             sheet_role="mcu",
         ),
         Group(
             role="hse_caps",
             reference_prefix="C",
             quantity=2,
-            value="18pF",
+            # CL ≈ (33 pF / 2) + 3.5 pF aggregate MCU/PCB stray.
+            value="33pF",
+            mpn="C0603C330J5GACTU",
             symbol=_PASSIVE_CAP[0],
             footprint=_PASSIVE_CAP[1],
             sheet_role="mcu",
         ),
+        Group(role="digital_bulk", reference_prefix="C", value="10uF", mpn="GRM21BR71A106KE51L",
+              symbol=_PASSIVE_CAP[0], footprint="Capacitor_SMD:C_0805_2012Metric", sheet_role="mcu"),
+        Group(role="analog_bulk", reference_prefix="C", value="1uF", mpn=_1UF_MPN,
+              symbol=_PASSIVE_CAP[0], footprint=_PASSIVE_CAP[1], sheet_role="mcu"),
+        Group(role="reset_capacitor", reference_prefix="C", value="100nF", mpn=_100NF_MPN,
+              symbol=_PASSIVE_CAP[0], footprint=_PASSIVE_CAP[1], sheet_role="mcu"),
     ),
     extra_pins=(
         Pin(role="boot0_pulldown", pin="1", net="boot0"),
         Pin(role="boot0_pulldown", pin="2", net="gnd"),
         Pin(role="reset_pullup", pin="1", net="vdd"),
         Pin(role="reset_pullup", pin="2", net="nrst"),
+        Pin(role="mcu", pin="20", net="boot1"),
+        Pin(role="boot1_pulldown", pin="1", net="boot1"),
+        Pin(role="boot1_pulldown", pin="2", net="gnd"),
+        Pin(role="digital_bulk", pin="1", net="vdd"),
+        Pin(role="digital_bulk", pin="2", net="gnd"),
+        Pin(role="analog_bulk", pin="1", net="vdd"),
+        Pin(role="analog_bulk", pin="2", net="gnd"),
+        Pin(role="reset_capacitor", pin="1", net="nrst"),
+        Pin(role="reset_capacitor", pin="2", net="gnd"),
         Pin(role="mcu", pin="5", net="hse_in"),
         Pin(role="mcu", pin="6", net="hse_out"),
         Pin(role="mcu", pin="32", net="usb_dm"),
@@ -1481,7 +1631,25 @@ STM32F103C8T6_MINIMAL = STM32F103C8T6_MINIMAL.model_copy(
     update={
         "parameter_defaults": {"can_remap": "pb8-pb9"},
         "allowed_parameters": {"can_remap": ("pb8-pb9",)},
-        "placement_constraints": (*STM32F103C8T6_MINIMAL.placement_constraints, usb_pair_placement("mcu")),
+        "placement_constraints": (
+            *STM32F103C8T6_MINIMAL.placement_constraints,
+            PlacementConstraint(kind="owned_bypass", role="reset_capacitor", parameters={
+                "anchor_role": "mcu", "power_net": "nrst", "ground_net": "gnd", "max_mm": 3.0,
+            }),
+            usb_pair_placement("mcu"),
+        ),
+        "electrical_assertions": (
+            *STM32F103C8T6_MINIMAL.electrical_assertions,
+            Assertion(code="stm32f103_hse_load", message=(
+                "Y1 is an 8 MHz/20 pF crystal; use 33 pF C0G loads with an estimated 3.5 pF stray. "
+                "Measure frequency, startup margin and drive at voltage/temperature extremes before relying on HSE."
+            )),
+            Assertion(code="stm32f103_application_supply", message=(
+                "ADC requires at least 2.4 V; USB requires 3.0–3.6 V and a controlled 90 Ω "
+                "differential route in the composed design. Binding both USB lines installs "
+                "the permanent 1.5 kΩ full-speed D+ pull-up; this assumes the MCU is USB bus powered."
+            )),
+        ),
         "source_documents": (
             *STM32F103C8T6_MINIMAL.source_documents,
             SourceDocument(
@@ -1492,31 +1660,70 @@ STM32F103C8T6_MINIMAL = STM32F103C8T6_MINIMAL.model_copy(
                 sections=("Table 5: PB8 pin 45 CANRX and PB9 pin 46 CANTX remap",),
             ),
             SourceDocument(
-                url="https://abracon.com/Resonators/abm8.pdf",
-                title="ABM8 four-pad ceramic crystal mechanical outline",
-                revision="2020-07-29",
-                reviewed_date="2026-09-11",
-                sections=("Outline drawing: resonator terminals 1/3, grounded case 2/4",),
+                url="https://www.yxc.hk/uploadfiles/2025/07/YXC-YSX321SL.pdf",
+                title="YXC YSX321SL four-pad crystal",
+                revision="current",
+                reviewed_date="2026-12-14",
+                sections=("Land pattern and grounded case contacts 2/4", "ESR, shunt capacitance and drive"),
+            ),
+            SourceDocument(
+                url="https://item.szlcsc.com/2777871.html",
+                title="YXC X32258MSB4SI exact orderable",
+                revision="C2682774",
+                reviewed_date="2026-12-14",
+                sections=("8 MHz, 20 pF load capacitance",),
+            ),
+            SourceDocument(
+                url="https://www.st.com/resource/en/application_note/an2586-stm32-hardware-design-guidelines-stmicroelectronics.pdf",
+                title="STM32F10xxx hardware development",
+                revision="AN2586",
+                reviewed_date="2026-12-14",
+                sections=("Power supply and decoupling", "Reset", "Boot modes", "Debug"),
+            ),
+            SourceDocument(
+                url="https://www.st.com/resource/en/application_note/an2867-guidelines-for-oscillator-design-on-stm8afals-and-stm32-mcusmpus-stmicroelectronics.pdf",
+                title="ST oscillator design guidelines",
+                revision="AN2867",
+                reviewed_date="2026-12-14",
+                sections=("Crystal load and gain margin", "PCB layout"),
             ),
         ),
     }
 )
 
+_CH32V003_DATASHEET = "https://www.wch-ic.com/download/file?id=359"
+_WCH_LINK_NOTES = (
+    "Use a mapped WCH-LinkE/LinkW SDI harness no longer than 30 cm with levels matching target VDD. "
+    "Use one target supply; disable probe power when the board is powered independently."
+)
+_WCH_RESET_NOTES = (
+    "Preserve reset-enabled PD7 option bytes for SW1 and connect-under-reset. "
+    "Use a probe output that only sinks NRST."
+)
+
 CH32V003J4M6_MINIMAL = _simple_programmed_mcu(
-    recipe="ch32v003j4m6-minimal@1",
+    recipe="ch32v003j4m6-minimal@2",
     family="ch32v003",
     part="CH32V003J4M6",
     symbol="ch32v003j4m6:CH32V003J4M6",
     footprint="ch32v003j4m6:SOP-8_L4.9-W3.8-P1.27-LS6.0-BL",
-    datasheet="https://www.wch-ic.com/downloads/CH32V003DS0_PDF.html",
+    datasheet=_CH32V003_DATASHEET,
     power_pins=("4",),
     ground_pins=("2",),
     program_pins=(("8", "swio"),),
+    # Preserve the old SWIO contact and add GND and VDD beside it.
+    header_nets=("swio", "gnd", "vdd"),
+    supply_range=(2.7, 5.5),
     gpio_pins=("1", "3", "5", "6", "7"),
-    internal_nets=("swio",),
+    fixed_ports={"i2c_sda": "5", "i2c_scl": "6", "uart_rx": "1"},
+    pin_capabilities={"1": ("adc",), "3": ("adc",), "7": ("adc",)},
+    header_sourcing="Use a mapped WCH-LinkE/LinkW SDI cable; not a keyed probe connector",
+    programming_notes=(
+        "J1 pins 1–4: SWIO, GND, target VDD, NC. "
+        + _WCH_LINK_NOTES + " Use the internal HSI; leave other die outputs "
+        "bonded to PA1/PD6 or PD1/SWIO in high impedance."
+    ),
 )
-
-_CH32V003_DATASHEET = "https://www.wch-ic.com/download/file?id=359"
 
 
 # CH32V003F4P6 is the 20-lead family member: unlike the SOP-8 J4M6, its
@@ -1526,7 +1733,7 @@ _CH32V003_DATASHEET = "https://www.wch-ic.com/download/file?id=359"
 # remaining pads are only tagged with peripheral capabilities documented for
 # that physical pad, rather than treating every GPIO as ADC/SPI/I2C/UART.
 CH32V003F4P6_MINIMAL = RecipeDefinition(
-    recipe="ch32v003f4p6-minimal@1",
+    recipe="ch32v003f4p6-minimal@2",
     family="ch32v003",
     exact_part="CH32V003F4P6",
     # C5187096 is currently retail-dry; preserve exact support but leave the
@@ -1543,7 +1750,7 @@ CH32V003F4P6_MINIMAL = RecipeDefinition(
         "consumer_input_max_v": (3.3,),
     },
     ports=(
-        Port(name="vdd", direction="power"),
+        Port(name="vdd", direction="power", supply_voltage_range_v=(2.7, 5.5)),
         Port(name="gnd", direction="power"),
         Port(name="swio", direction="bidirectional", required=False),
         Port(name="uart_tx", direction="output", required=False),
@@ -1564,7 +1771,7 @@ CH32V003F4P6_MINIMAL = RecipeDefinition(
         "uart_rx": "3",  # PD6 / USART1_RX
         "i2c_sda": "11",  # PC1 / I2C1_SDA
         "i2c_scl": "12",  # PC2 / I2C1_SCL
-        "spi_cs0": "11",  # PC1 / SPI1_NSS; mutually exclusive with I2C SDA
+        "spi_cs0": "10",  # PC0 GPIO chip select; use SPI software NSS
         "spi_sck": "15",  # PC5 / SPI1_SCK
         "spi_mosi": "16",  # PC6 / SPI1_MOSI
         "spi_miso": "17",  # PC7 / SPI1_MISO
@@ -1581,10 +1788,10 @@ CH32V003F4P6_MINIMAL = RecipeDefinition(
             mpn="CH32V003F4P6",
             datasheet=_CH32V003_DATASHEET,
         ),
-        Group(role="local_decoupling", reference_prefix="C", value="100nF", symbol=_PASSIVE_CAP[0], footprint=_PASSIVE_CAP[1], sheet_role="mcu"),
-        Group(role="reset_pullup", reference_prefix="R", value="10k", symbol=_PASSIVE_RES[0], footprint=_PASSIVE_RES[1], sheet_role="mcu"),
+        Group(role="local_decoupling", reference_prefix="C", value="100nF", mpn=_100NF_MPN, symbol=_PASSIVE_CAP[0], footprint=_PASSIVE_CAP[1], sheet_role="mcu"),
+        Group(role="reset_pullup", reference_prefix="R", value="10k", mpn=_10K_MPN, symbol=_PASSIVE_RES[0], footprint=_PASSIVE_RES[1], sheet_role="mcu"),
         Group(role="reset_button", reference_prefix="SW", value="RESET", symbol="kmr232ngulclfs:KMR232NGULCLFS", footprint="kmr232ngulclfs:KMR232NGULCLFS", sheet_role="mcu", mpn="KMR232NGULCLFS"),
-        Group(role="program_header", reference_prefix="J", value="WCH-LINK", symbol=_PROGRAM_HEADER[0], footprint=_PROGRAM_HEADER[1], sheet_role="mcu"),
+        Group(role="program_header", reference_prefix="J", value="WCH-LINK", mpn=_HDR_4_MPN, symbol=_PROGRAM_HEADER[0], footprint=_PROGRAM_HEADER[1], sheet_role="mcu"),
     ),
     pins=(
         Pin(role="mcu", pin="9", net="vdd"),  # VDD
@@ -1609,8 +1816,8 @@ CH32V003F4P6_MINIMAL = RecipeDefinition(
         AllocatablePin(role="mcu", pin="5", capabilities=("gpio", "input", "output", "interrupt", "adc")),  # PA1 / AIN1
         AllocatablePin(role="mcu", pin="6", capabilities=("gpio", "input", "output", "interrupt", "adc")),  # PA2 / AIN0
         AllocatablePin(role="mcu", pin="8", capabilities=("gpio", "input", "output", "interrupt")),  # PD0
-        AllocatablePin(role="mcu", pin="10", capabilities=("gpio", "input", "output", "interrupt")),  # PC0
-        AllocatablePin(role="mcu", pin="11", capabilities=("gpio", "input", "output", "interrupt", "i2c-sda", "spi-cs")),  # PC1
+        AllocatablePin(role="mcu", pin="10", capabilities=(*_MCU_GPIO, "spi-cs")),  # PC0 GPIO CS
+        AllocatablePin(role="mcu", pin="11", capabilities=(*_MCU_GPIO, "i2c-sda")),  # PC1
         AllocatablePin(role="mcu", pin="12", capabilities=("gpio", "input", "output", "interrupt", "i2c-scl")),  # PC2
         AllocatablePin(role="mcu", pin="13", capabilities=("gpio", "input", "output", "interrupt")),  # PC3
         AllocatablePin(role="mcu", pin="14", capabilities=("gpio", "input", "output", "interrupt", "adc")),  # PC4 / AIN2
@@ -1625,8 +1832,9 @@ CH32V003F4P6_MINIMAL = RecipeDefinition(
     ),
     electrical_assertions=(
         Assertion(code="ch32v003f4p6_supply_3v3", message="CH32V003F4P6 VDD is supplied from the reviewed 3.3 V logic rail, within the datasheet 2.7–5.5 V operating range"),
-        Assertion(code="ch32v003f4p6_sdi_access", message="PD1/SWIO, VDD, ground, and NRST reach the physical WCH-Link header"),
-        Assertion(code="ch32v003f4p6_reset_default", message="PD7/NRST has a 10 kΩ pull-up and reset switch to ground"),
+        Assertion(code="ch32v003f4p6_sdi_access", message="J1 pins 1–4: target VDD, GND, SWIO, NRST. " + _WCH_LINK_NOTES),
+        Assertion(code="ch32v003f4p6_reset_default", message=_WCH_RESET_NOTES),
+        Assertion(code="ch32v003_gpio_cs", message="Use PC0 GPIO chip select with SPI software NSS; PC1 remains available for I²C SDA."),
     ),
     source_documents=(
         SourceDocument(
@@ -1654,7 +1862,7 @@ CH32V003F4P6_MINIMAL = RecipeDefinition(
 
 
 CH32V003F4U6_MINIMAL = RecipeDefinition(
-    recipe="ch32v003f4u6-minimal@1",
+    recipe="ch32v003f4u6-minimal@2",
     family="ch32v003",
     exact_part="CH32V003F4U6",
     default_for_family=True,
@@ -1669,7 +1877,7 @@ CH32V003F4U6_MINIMAL = RecipeDefinition(
         "consumer_input_max_v": (3.3,),
     },
     ports=(
-        Port(name="vdd", direction="power"),
+        Port(name="vdd", direction="power", supply_voltage_range_v=(2.7, 5.5)),
         Port(name="gnd", direction="power"),
         Port(name="swio", direction="bidirectional", required=False),
         Port(name="uart_tx", direction="output", required=False),
@@ -1690,7 +1898,7 @@ CH32V003F4U6_MINIMAL = RecipeDefinition(
         "uart_rx": "20",  # PD6 / USART1_RX
         "i2c_sda": "8",  # PC1 / I2C1_SDA
         "i2c_scl": "9",  # PC2 / I2C1_SCL
-        "spi_cs0": "8",  # PC1 / SPI1_NSS; mutually exclusive with I2C SDA
+        "spi_cs0": "7",  # PC0 GPIO chip select; use SPI software NSS
         "spi_sck": "12",  # PC5 / SPI1_SCK
         "spi_mosi": "13",  # PC6 / SPI1_MOSI
         "spi_miso": "14",  # PC7 / SPI1_MISO
@@ -1707,10 +1915,10 @@ CH32V003F4U6_MINIMAL = RecipeDefinition(
             mpn="CH32V003F4U6",
             datasheet=_CH32V003_DATASHEET,
         ),
-        Group(role="local_decoupling", reference_prefix="C", value="100nF", symbol=_PASSIVE_CAP[0], footprint=_PASSIVE_CAP[1], sheet_role="mcu"),
-        Group(role="reset_pullup", reference_prefix="R", value="10k", symbol=_PASSIVE_RES[0], footprint=_PASSIVE_RES[1], sheet_role="mcu"),
+        Group(role="local_decoupling", reference_prefix="C", value="100nF", mpn=_100NF_MPN, symbol=_PASSIVE_CAP[0], footprint=_PASSIVE_CAP[1], sheet_role="mcu"),
+        Group(role="reset_pullup", reference_prefix="R", value="10k", mpn=_10K_MPN, symbol=_PASSIVE_RES[0], footprint=_PASSIVE_RES[1], sheet_role="mcu"),
         Group(role="reset_button", reference_prefix="SW", value="RESET", symbol="kmr232ngulclfs:KMR232NGULCLFS", footprint="kmr232ngulclfs:KMR232NGULCLFS", sheet_role="mcu", mpn="KMR232NGULCLFS"),
-        Group(role="program_header", reference_prefix="J", value="WCH-LINK", symbol=_PROGRAM_HEADER[0], footprint=_PROGRAM_HEADER[1], sheet_role="mcu"),
+        Group(role="program_header", reference_prefix="J", value="WCH-LINK", mpn=_HDR_4_MPN, symbol=_PROGRAM_HEADER[0], footprint=_PROGRAM_HEADER[1], sheet_role="mcu"),
     ),
     pins=(
         Pin(role="mcu", pin="6", net="vdd"),  # VDD
@@ -1733,8 +1941,8 @@ CH32V003F4U6_MINIMAL = RecipeDefinition(
         AllocatablePin(role="mcu", pin="2", capabilities=("gpio", "input", "output", "interrupt", "adc")),  # PA1 / AIN1
         AllocatablePin(role="mcu", pin="3", capabilities=("gpio", "input", "output", "interrupt", "adc")),  # PA2 / AIN0
         AllocatablePin(role="mcu", pin="5", capabilities=("gpio", "input", "output", "interrupt")),  # PD0
-        AllocatablePin(role="mcu", pin="7", capabilities=("gpio", "input", "output", "interrupt")),  # PC0
-        AllocatablePin(role="mcu", pin="8", capabilities=("gpio", "input", "output", "interrupt", "i2c-sda", "spi-cs")),  # PC1
+        AllocatablePin(role="mcu", pin="7", capabilities=(*_MCU_GPIO, "spi-cs")),  # PC0 GPIO CS
+        AllocatablePin(role="mcu", pin="8", capabilities=(*_MCU_GPIO, "i2c-sda")),  # PC1
         AllocatablePin(role="mcu", pin="9", capabilities=("gpio", "input", "output", "interrupt", "i2c-scl")),  # PC2
         AllocatablePin(role="mcu", pin="10", capabilities=("gpio", "input", "output", "interrupt")),  # PC3
         AllocatablePin(role="mcu", pin="11", capabilities=("gpio", "input", "output", "interrupt", "adc")),  # PC4 / AIN2
@@ -1752,8 +1960,9 @@ CH32V003F4U6_MINIMAL = RecipeDefinition(
     ),
     electrical_assertions=(
         Assertion(code="ch32v003f4u6_supply_3v3", message="CH32V003F4U6 VDD is supplied from the reviewed 3.3 V logic rail, within the datasheet 2.7–5.5 V operating range"),
-        Assertion(code="ch32v003f4u6_sdi_access", message="PD1/SWIO, VDD, both VSS contacts, and NRST reach the physical WCH-Link header"),
-        Assertion(code="ch32v003f4u6_reset_default", message="PD7/NRST has a 10 kΩ pull-up and reset switch to ground"),
+        Assertion(code="ch32v003f4u6_sdi_access", message="J1 pins 1–4: target VDD, GND, SWIO, NRST. " + _WCH_LINK_NOTES),
+        Assertion(code="ch32v003f4u6_reset_default", message=_WCH_RESET_NOTES),
+        Assertion(code="ch32v003_gpio_cs", message="Use PC0 GPIO chip select with SPI software NSS; PC1 remains available for I²C SDA."),
     ),
     source_documents=(
         SourceDocument(
@@ -1823,12 +2032,18 @@ def expand_wave_a_mcu(resolved):
             pins.append(Pin(role="mcu", pin=pin, net=port))
         else:
             no_connects.append(NoConnect(role="mcu", pin=pin))
+    allocated_pins = {allocation.pin: allocation.net for allocation in resolved.selection.pin_allocations}
     if definition.fixed_port_pins is not None:
-        allocated_pins = {allocation.pin for allocation in resolved.selection.pin_allocations}
+        fixed_pads: dict[str, str] = {}
         for port, pin in definition.fixed_port_pins.items():
-            if port in bindings and pin not in allocated_pins:
+            if port not in bindings:
+                continue
+            if pin in fixed_pads or (pin in allocated_pins and allocated_pins[pin] != bindings[port]):
+                raise ValueError(f"recipe {definition.recipe} has conflicting functions on MCU pad {pin}")
+            fixed_pads[pin] = port
+            if pin not in allocated_pins:
                 pins.append(Pin(role="mcu", pin=pin, net=port))
-    if definition.recipe in {"stm32g030f6p6-minimal@2", "stm32g030k6t6-minimal@3", "attiny1604-ssn-minimal@1"}:
+    if definition.recipe in {"stm32g030f6p6-minimal@3", "stm32g030k6t6-minimal@4", "attiny1604-ssn-minimal@2"}:
         i2c_ports = {"i2c_scl", "i2c_sda"}
         bound_i2c = i2c_ports.intersection(bindings)
         ads_enabled = resolved.parameters.get("adc_expansion") == "ads1115x2"
@@ -1846,7 +2061,10 @@ def expand_wave_a_mcu(resolved):
             }
             internal_nets.extend(i2c_nets.values())
             for port, net in i2c_nets.items():
-                pins.append(Pin(role="mcu", pin=definition.fixed_port_pins[port], net=net))
+                pad = definition.fixed_port_pins[port]
+                if pad in allocated_pins:
+                    raise ValueError(f"recipe {definition.recipe} internal I2C uses allocated MCU pad {pad}")
+                pins.append(Pin(role="mcu", pin=pad, net=net))
         else:
             i2c_nets = {}
         for port, net in sorted(i2c_nets.items()):
@@ -1901,6 +2119,15 @@ def expand_wave_a_mcu(resolved):
                 pin = str(21 + index) if index < 8 else str(index - 7)
                 (pins.append(Pin(role="mcp23017", pin=pin, net=net)) if net else no_connects.append(NoConnect(role="mcp23017", pin=pin)))
             no_connects.extend((NoConnect(role="mcp23017", pin="11"), NoConnect(role="mcp23017", pin="14"), NoConnect(role="mcp23017", pin="19"), NoConnect(role="mcp23017", pin="20")))
+    if definition.exact_part == "STM32F103C8T6":
+        usb = {"usb_dm", "usb_dp"} & bindings.keys()
+        if usb and len(usb) != 2:
+            raise ValueError(f"recipe {definition.recipe} requires usb_dm and usb_dp together")
+        if usb:
+            role = "usb_attach_pullup"
+            parts.append(Group(role=role, reference_prefix="R", value="1.5k", mpn="RC0603FR-071K5L",
+                               symbol=_PASSIVE_RES[0], footprint=_PASSIVE_RES[1], sheet_role="mcu"))
+            pins.extend((Pin(role=role, pin="1", net="vdd"), Pin(role=role, pin="2", net="usb_dp")))
     if "auto_reset" in definition.parameter_defaults:
         auto_reset = resolved.parameters["auto_reset"]
         if auto_reset and not {"uart_tx", "uart_rx", "dtr_n", "rts_n"} <= bindings.keys():
@@ -2006,18 +2233,18 @@ def expand_wave_a_mcu(resolved):
                         role="usb_dm_series",
                         reference_prefix="R",
                         value="22R",
-                        mpn="RC0603FR-0722RL",
+                        mpn="RC0402FR-0722RL",
                         symbol=_PASSIVE_RES[0],
-                        footprint=_PASSIVE_RES[1],
+                        footprint="Resistor_SMD:R_0402_1005Metric",
                         sheet_role="mcu",
                     ),
                     Group(
                         role="usb_dp_series",
                         reference_prefix="R",
                         value="22R",
-                        mpn="RC0603FR-0722RL",
+                        mpn="RC0402FR-0722RL",
                         symbol=_PASSIVE_RES[0],
-                        footprint=_PASSIVE_RES[1],
+                        footprint="Resistor_SMD:R_0402_1005Metric",
                         sheet_role="mcu",
                     ),
                 )
@@ -2036,6 +2263,19 @@ def expand_wave_a_mcu(resolved):
             for pin in usb_pins:
                 if pin not in allocated_pins:
                     no_connects.append(NoConnect(role="mcu", pin=pin))
+    if _DOWNLOAD_BOOT_HIGH_PINS.get(definition.recipe):
+        # Espressif recommends a GPIO2 pull-up to avoid glitches during reset.
+        # Preserve the GPIO allocation when used and keep the strap biased either way.
+        allocation = next((row for row in resolved.selection.pin_allocations if row.pin == "5"), None)
+        net = allocation.net if allocation else "gpio2_reset_bias"
+        role = "gpio2_reset_pullup"
+        parts.append(Group(role=role, reference_prefix="R", value="10k",
+                           symbol=_PASSIVE_RES[0], footprint=_PASSIVE_RES[1], sheet_role="mcu",
+                           mpn="RC0603FR-0710KL"))
+        pins.extend((Pin(role=role, pin="1", net="vdd"), Pin(role=role, pin="2", net=net)))
+        if allocation is None:
+            internal_nets.append(net)
+            pins.append(Pin(role="mcu", pin="5", net=net))
     return expand_static_definition(
         definition.model_copy(
             update={

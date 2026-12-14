@@ -1,5 +1,5 @@
 {
-  "content_hash": "sha256:4dd46f5d1a7c0f78d77163fd90d28bc2420a452541a6e331e263b3bcda79d46d",
+  "content_hash": "sha256:61dfbfdd5bc11b8abe135811482ebd5e534f55a123290f8779f15c304cb30a6f",
   "datasheet_url": "https://www.espressif.com/sites/default/files/documentation/esp32-c3-mini-1_datasheet_en.pdf",
   "description": "ESP32-C3-MINI-1-N4 Wi-Fi and BLE module",
   "footprint_name": "WIFIM-SMD_ESP32-C3-MINI-1",

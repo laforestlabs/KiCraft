@@ -1,0 +1,13 @@
+{
+  "copper_layers": 2,
+  "example_sha256": "e892f86e0dfa41d3b94f9ba93f5f9c4bb891b1d39ed925d7481eb39404516da8",
+  "files": {
+    "BLOCK.kicad_sch": "ab0a40f009806468a647b7babff8d2a3c9f8b533995b2e344b3251fa195ce307",
+    "reference.kicad_pcb": "f8fa259722b88818292bf3eeb0b4b8eb49094e06d477f8c30fffb22e7ec05a4c",
+    "reference.kicad_pro": "bb4b06d5a535bf6374ca77177053c0e4975c9b7e8b1cc87cca49c2eb7e4012e1",
+    "reference.kicad_sch": "62c71289aa320ba32f1abd8481cdb1b3187b3367dc873b4bbb3c277e0b2ea908"
+  },
+  "height_mm": 28.025,
+  "recipe": "attiny1614-updi-minimal@2",
+  "width_mm": 14.99
+}

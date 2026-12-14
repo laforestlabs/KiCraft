@@ -12,7 +12,11 @@ from kicraft.design.models import BomPart
 from kicraft.server.circuit_catalog import Circuit, reference_bom
 
 _SEVERITIES = {"error", "warning", "exclusion"}
-_BLOCKING_TYPES = {"shorting_items", "tracks_crossing", "track_dangling", "via_dangling"}
+_BLOCKING_TYPES = {
+    "shorting_items", "tracks_crossing", "track_dangling", "via_dangling",
+    "holes_co_located", "hole_to_hole", "isolated_copper",
+    "silk_edge_clearance", "silk_over_copper", "silk_overlap", "text_height", "text_thickness",
+}
 
 
 def _load_board(pcbnew, pcb: Path):
@@ -23,9 +27,16 @@ def _load_board(pcbnew, pcb: Path):
 
 
 def _pad_set(footprint) -> Counter:
-    # Repeated pads, unnamed drills and NCs must survive a manual layout too.
-    return Counter((p.GetNumber(), p.GetAttribute(), p.GetShape(), p.GetSize().x, p.GetSize().y,
-                    p.GetDrillSize().x, p.GetDrillSize().y) for p in footprint.Pads())
+    # Pad dimensions alone miss an unmateable row pitch or swapped contacts.
+    # Compare in footprint coordinates, independent of board side and rotation.
+    result = Counter()
+    y_sign = -1 if footprint.IsFlipped() else 1
+    for p in footprint.Pads():
+        pos = p.GetFPRelativePosition()
+        size, drill = p.GetSize(), p.GetDrillSize()
+        result[(p.GetNumber(), p.GetAttribute(), p.GetShape(), size.x, size.y,
+                drill.x, drill.y, round(pos.x / 1000), y_sign * round(pos.y / 1000))] += 1
+    return result
 
 
 def _check_inventory(board, parts: dict[str, BomPart], expected: dict[tuple[str, str], str],

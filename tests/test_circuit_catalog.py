@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import shutil
 
@@ -9,7 +10,7 @@ from kicraft.design.models import BOMAccessory
 from kicraft.design.recipes.registry import recipe_summaries
 from kicraft.server import circuit_catalog as catalog
 
-HALL = 'ah49entr-g1-analog-hall@1'
+HALL = 'ah49entr-g1-analog-hall@2'
 
 
 def test_catalog_covers_active_recipes():
@@ -27,7 +28,22 @@ def test_catalog_covers_active_recipes():
 
 
 def test_released_coverage():
-    assert {p.name for p in catalog.PROJECTS.iterdir()} == {r['recipe'] for r in recipe_summaries()}
+    from kicraft.design.recipe_versions import is_legacy_recipe_id
+
+    # During a rolling upgrade an older web process still reads its immutable
+    # bundles. Never advertise them as current or accept unknown directories.
+    active = {r['recipe'] for r in recipe_summaries()}
+    released = {p.name for p in catalog.PROJECTS.iterdir()}
+    assert active <= released
+    for retired in released - active:
+        assert is_legacy_recipe_id(retired)
+        assert catalog.get_circuit(retired) is None
+        directory = catalog.PROJECTS / retired
+        manifest = json.loads((directory / catalog.MANIFEST).read_text())
+        assert manifest['recipe'] == retired
+        assert {p.name for p in directory.iterdir()} == {*manifest['files'], catalog.MANIFEST}
+        for name, digest in manifest['files'].items():
+            assert hashlib.sha256((directory / name).read_bytes()).hexdigest() == digest
     for circuit in catalog.circuit_catalog():
         assert catalog.reference_assets(circuit) is not None, circuit.recipe
 
@@ -35,19 +51,50 @@ def test_released_coverage():
 def test_custom_expansion_and_default_ties():
     assert catalog.get_circuit('rp2040-minimal@4') is None
     assert catalog.get_circuit('rp2040-minimal') is None
-    rp = catalog.get_circuit('rp2040-minimal@5').expansion
-    assert [p.ref for p in rp.parts if p.value == '27R'] == ['R4', 'R5']
+    from kicraft.design.synthesis.validation import check_mcu_programming_access
+
+    rp = catalog.get_circuit('rp2040-minimal@6').expansion
+    assert check_mcu_programming_access(catalog.reference_bom(rp)).ok
+    for role in ('usb_dm_series', 'usb_dp_series'):
+        (resistor,) = (p for p in rp.parts if p.recipe_role == role)
+        assert resistor.value == '27R'
     assert not rp.edge_interfaces and rp.parameters['breakout_style'] == 'none'
     assert set(rp.selection.sheets) == {'mcu', 'io'}
-    assert {c.net_name for c in rp.connections} >= {'USB_DP', 'USB_DM'}
-    assert next(r.refs for r in catalog.bom_rows(rp) if r.part.value == '100nF') == tuple(f'C{i}' for i in range(1, 9))
+    assert {"usb_dm", "usb_dp", "vdd"}.isdisjoint(rp.selection.port_bindings)
+    refs = {p.recipe_role: p.ref for p in rp.parts}
+    nets = {(p.ref, p.pin): c.net_name for c in rp.connections for p in c.endpoints}
+    assert nets[refs['usb_receptacle'], '1'] == nets[refs['usb_regulator'], '1']
+    assert nets[refs['usb_regulator'], '5'] == nets[refs['mcu'], '44']
+    assert nets[refs['usb_receptacle'], '1'] != nets[refs['usb_regulator'], '5']
 
     def pins(recipe, net):
         c = catalog.get_circuit(recipe)
         return {(p.ref, p.pin) for n in c.expansion.connections if n.net_name == net for p in n.endpoints}
 
-    assert {('U1', '1'), ('U1', '4')} <= pins('mcp6001-follower@1', 'OUTPUT')
-    assert {('U1', pin) for pin in '1237'} <= pins('24lc256-i2c-eeprom@1', 'GND')
+    assert {('U1', '1'), ('U1', '4')} <= pins('mcp6001-follower@2', 'OUTPUT')
+    assert {('U1', pin) for pin in '1237'} <= pins('24lc256-i2c-eeprom@2', 'GND')
+
+
+def test_rp2040_reference_usb_pair_skew_and_layers():
+    pcbnew = pytest.importorskip('pcbnew')
+    circuit = catalog.get_circuit('rp2040-minimal@6')
+    board = pcbnew.LoadBoard(str(catalog.reference_assets(circuit).board))
+    parts = {part.recipe_role: part.ref for part in circuit.expansion.parts}
+
+    def length(role, pin):
+        footprint = board.FindFootprintByReference(parts[role])
+        net = next(p.GetNetCode() for p in footprint.Pads() if p.GetNumber() == pin)
+        tracks = [t for t in board.GetTracks() if t.GetNetCode() == net]
+        assert tracks and all(not isinstance(t, pcbnew.PCB_VIA) and t.GetLayer() == pcbnew.F_Cu
+                              for t in tracks)
+        return sum(pcbnew.ToMM(t.GetLength()) for t in tracks)
+
+    for negative, positive in [
+        (('mcu', '46'), ('mcu', '47')),
+        (('usb_dm_series', '2'), ('usb_dp_series', '2')),
+        (('usb_receptacle', '2'), ('usb_receptacle', '3')),
+    ]:
+        assert abs(length(*negative) - length(*positive)) <= 0.5
 
 
 def test_quantities_keep_roles_features_and_accessories_separate():

@@ -1231,7 +1231,7 @@ def test_architecture_rejects_false_pd_dac_provenance_and_missing_load_budget():
 
     # The bounded reviewed buck is enough for this producer check.
     complete_regulator = {
-        **_with_3v3_producer("tlv62569-3v3@3"),
+        **_with_3v3_producer("tlv62569-3v3@4"),
         "topologies": {"MCU": "ESP32-S3-WROOM-1 with native USB"},
     }
     complete_codes = _regulator_codes(complete_regulator)
@@ -1464,7 +1464,7 @@ def test_architecture_rejects_source_without_headroom_for_external_loads():
                 "ports": {"input": "VBUS", "output": "+3V3", "gnd": "GND"},
             }
         ],
-        "recipe_resolution": [{"requirement_id": "buck", "recipe": "tlv62569-3v3@3"}],
+        "recipe_resolution": [{"requirement_id": "buck", "recipe": "tlv62569-3v3@4"}],
         "inter_sheet_nets": [
             {
                 "name": "VBUS",
@@ -2256,7 +2256,7 @@ def test_selected_converter_is_checked_in_authoring_normalization_and_direct_acc
     assert "7 V to 18 V" in supply_error.evidence[0]
     assert "24 V" in supply_error.evidence[0]
     assert "'VOUT', 5 V" in supply_error.evidence[0]
-    assert any("qualified_candidate=ap63205-5v@2: AP63205WU-7" in row for row in supply_error.evidence)
+    assert any("qualified_candidate=ap63205-5v@3: AP63205WU-7" in row for row in supply_error.evidence)
     mandatory, = architecture_converter_rating_diagnostics(authored, {"named_parts": ["L7805CV"]})
     assert not any(row.startswith("qualified_candidate=") for row in mandatory.evidence)
     assert "do not substitute" in mandatory.message
@@ -2267,10 +2267,10 @@ def test_selected_converter_is_checked_in_authoring_normalization_and_direct_acc
     assert normalize_failure.value.diagnostic == direct_failure.value.diagnostic
     assert direct_failure.value.diagnostic["code"] == expected_code
     assert "remove the old device's declared_ports" in direct_failure.value.diagnostic["message"]
-    summary = next(row for row in architecture_recipe_summaries({}) if row["recipe"] == "ap63205-5v@2")
+    summary = next(row for row in architecture_recipe_summaries({}) if row["recipe"] == "ap63205-5v@3")
     assert summary["conversion_operating_contract"] == {
-        "input_operating_range_v": [3.8, 32.0], "output_voltages_v": [5.0],
-        "output_current_ceiling_a": 2.0, "topology": "step-down",
+        "input_operating_range_v": [6.0, 28.0], "output_voltages_v": [5.0],
+        "output_current_ceiling_a": 1.5, "topology": "step-down",
     }
 
 
@@ -3056,7 +3056,7 @@ def test_the_selected_recipes_own_reviewed_part_realizes_the_demand():
     """A bound recipe that emits a reviewed part of the class is a realization, not a substitute.
 
     Live walkthrough (usb-pd-trigger, 2026-09-29): the `pd_trigger` requirement claimed a
-    `switch` and the audit refused its bound `ch224k-pd-selectable@1` family, although the
+    `switch` and the audit refused its bound `ch224k-pd-selectable@2` family, although the
     recipe's own reviewed SS13D07VG4 selector is that switch. Only the recipe the architecture
     actually selected counts, and only its own exact parts.
     """
@@ -3078,7 +3078,7 @@ def test_the_selected_recipes_own_reviewed_part_realizes_the_demand():
         }
 
     selection = {
-        "recipe": "ch224k-pd-selectable@1",
+        "recipe": "ch224k-pd-selectable@2",
         "instance": "pd",
         "requirement_ids": ["pd_trigger"],
     }
@@ -3263,7 +3263,7 @@ def test_the_rp2040_recipes_own_bootsel_button_realizes_a_pushbutton_demand():
                     "family": "tlv62569-3v3", "exact_part": "TLV62569DBVR",
                 }],
                 "recipe_selections": [
-                    {"recipe": "tlv62569-3v3@3", "instance": "rp2040",
+                    {"recipe": "tlv62569-3v3@4", "instance": "rp2040",
                      "requirement_ids": ["rp2040"]}
                 ],
             }
@@ -4511,10 +4511,10 @@ def _bound_led_budget_candidate(current="0.25 A", *, shared_logic=False):
         "recipe_resolution": [
             {"requirement_id": identifier, "recipe": recipe}
             for identifier, recipe in (
-                ("main", "tps552892-5v-2a@1"), ("logic", "ap63203-3v3@1"),
-                ("panel", "hub75-sn74hct245-interface@2"),
-                ("strip", "ws2812-external-strip-header-interface@1"),
-                ("speaker", "pam8302a-pwm-speaker@1"),
+                ("main", "tps552892-5v-2a@2"), ("logic", "ap63203-3v3@2"),
+                ("panel", "hub75-sn74hct245-interface@3"),
+                ("strip", "ws2812-external-strip-header-interface@2"),
+                ("speaker", "pam8302a-pwm-speaker@2"),
             )
         ],
         "assumptions": [
@@ -4543,6 +4543,37 @@ def test_bound_led_output_budget_reserves_onboard_and_downstream_loads(shared_lo
     assert "external" in failure.message and "reserve" in failure.message
 
 
+@pytest.mark.parametrize(("quantity", "insufficient"), [(1, False), (21, False), (22, True)])
+def test_onboard_pixel_budget_reserves_each_pixel_on_its_converter(quantity, insufficient):
+    candidate = _bound_led_budget_candidate()
+    candidate["rail_voltages"]["PD"] = 5.0
+    candidate["requirements"] = [
+        req for req in candidate["requirements"] if req["id"] != "strip"
+    ]
+    candidate["requirements"].append({
+        "id": "pixels", "family": "ws2812-output", "ports": {"vdd": "+5V"},
+        "parameters": {"quantity": quantity},
+    })
+    codes = {d.code for d in _bound_budget_diagnostics(candidate)}
+    # 0.7 A concurrent speaker/panel logic plus 20 mA + 60 mA/pixel.
+    assert ("architecture_pixel_rail_has_no_headroom" in codes) is insufficient
+
+
+def test_onboard_pixel_budget_uses_resolved_quantity_in_shared_strip_rail():
+    candidate = _bound_led_budget_candidate()
+    candidate["rail_voltages"]["PD"] = 5.0
+    candidate["requirements"].append({
+        "id": "pixels", "family": "ws2812-output", "ports": {"vdd": "+5V"},
+    })
+    candidate["recipe_selections"] = [{
+        "recipe": "ws2812-output@2", "requirement_ids": ["pixels"],
+        "parameters": {"quantity": 18},
+    }]
+    assert "architecture_5v_converter_has_no_headroom" in {
+        d.code for d in _bound_budget_diagnostics(candidate)
+    }
+
+
 def test_bound_led_budget_rejects_equal_capacity_and_preserves_explicit_load():
     # 0.1 A panel buffer + 0.02 A strip buffer + 0.6 A speaker = 0.72 A.
     equal = _bound_led_budget_candidate("1.28 A")
@@ -4554,6 +4585,13 @@ def test_bound_led_budget_rejects_equal_capacity_and_preserves_explicit_load():
         d.code for d in _bound_budget_diagnostics(defaulted, "Drive an LED strip drawing 2 A.")
     }
     assert "0.25 A" in defaulted["assumptions"][1]
+
+
+def test_external_strip_current_limit_is_independent_of_converter_headroom():
+    candidate = _bound_led_budget_candidate("0.50 A")
+    codes = {d.code for d in _bound_budget_diagnostics(candidate)}
+    assert "architecture_external_strip_exceeds_recipe_load" in codes
+    assert "architecture_5v_converter_has_no_headroom" not in codes
 
 
 def test_bound_led_budget_aggregates_outputs():
@@ -4642,12 +4680,16 @@ def test_bound_led_budget_does_not_take_unowned_typed_load():
 
 
 def test_bound_led_budget_reserves_linear_regulator_input_current():
-    candidate = _bound_led_budget_candidate("0.8 A", shared_logic=True)
+    candidate = _bound_led_budget_candidate("1.25 A", shared_logic=True)
     candidate["requirements"][1]["family"] = "me6211-3v3"
-    candidate["recipe_resolution"][1]["recipe"] = "me6211-3v3@2"
-    failure = next(d for d in _bound_budget_diagnostics(candidate)
-                   if d.code == "architecture_5v_converter_has_no_headroom")
-    assert "reserves total 1.245 A" in failure.message
+    candidate["recipe_resolution"][1]["recipe"] = "me6211-3v3@3"
+    assert any(d.code == "architecture_5v_converter_has_no_headroom"
+               for d in _bound_budget_diagnostics(candidate))
+    # With the regulator on a separate valid input, the same strip fits +5 V.
+    candidate["rail_voltages"]["AUX_5V"] = 5.0
+    candidate["requirements"][1]["ports"]["input"] = "AUX_5V"
+    assert not any(d.code == "architecture_5v_converter_has_no_headroom"
+                   for d in _bound_budget_diagnostics(candidate))
 
 
 def test_bound_led_budget_reads_restored_requirement_obligations():
@@ -4666,13 +4708,13 @@ def _selectable_pd_budget_candidate():
         family="ap63205-5v", exact_part="AP63205WU-7"
     )
     candidate["requirements"][1]["exact_part"] = "AP63203WU-7"
-    candidate["recipe_resolution"][0]["recipe"] = "ap63205-5v@2"
+    candidate["recipe_resolution"][0]["recipe"] = "ap63205-5v@3"
     candidate["requirements"].append({
         "id": "pd", "role": "power_input", "family": "usb-pd-selectable-trigger",
         "ports": {"vbus": "PD", "gnd": "GND"},
     })
     candidate["recipe_resolution"].append({
-        "requirement_id": "pd", "recipe": "ch224k-pd-selectable@1",
+        "requirement_id": "pd", "recipe": "ch224k-pd-selectable@2",
     })
     candidate["assumptions"].extend([
         "PD source 9 V 2 A is the assumed operating allocation.",
@@ -4691,7 +4733,7 @@ def test_pd_series_path_propagates_actual_planning_reserve_and_iq():
         "ports": {"input": "PD_RAW", "output": "PD", "gnd": "GND"},
     })
     candidate["recipe_resolution"].append({
-        "requirement_id": "path", "recipe": "tps26631-pd-inrush-power-path@1",
+        "requirement_id": "path", "recipe": "tps26631-pd-inrush-power-path@2",
     })
     candidate["assumptions"][-1] = "The power path is off during 5 V fallback."
     codes = {d.code for d in _bound_budget_diagnostics(candidate)}
@@ -4702,18 +4744,35 @@ def test_pd_series_path_propagates_actual_planning_reserve_and_iq():
     assert "architecture_pd_source_allocation_invalid" in {
         d.code for d in _bound_budget_diagnostics(candidate)
     }
-    candidate["assumptions"][-2] = "PD source 9 V 2 A is assumed."
+    candidate["assumptions"][-2] = "PD source 9 V 1.3 A is assumed."
+    assert "architecture_pd_source_allocation_invalid" not in {
+        d.code for d in _bound_budget_diagnostics(candidate)
+    }
     candidate["requirements"].append({
         "id": "unknown", "family": "unreviewed-load", "ports": {"vdd": "+5V"},
     })
-    failures = _bound_budget_diagnostics(candidate)
-    assert "architecture_power_path_capacity_insufficient" in {d.code for d in failures}
+    # An unknown load behind the buck restores its full rated planning reserve;
+    # the PD source can now be undersized even when the series device is not.
+    assert "architecture_pd_source_allocation_invalid" in {
+        d.code for d in _bound_budget_diagnostics(candidate)
+    }
+    candidate["requirements"].pop()
+    candidate["assumptions"][-2] = "PD source 9 V 2 A is assumed."
+    candidate["rail_voltages"]["AUX_3V3"] = 3.3
+    candidate["requirements"].append({
+        "id": "aux_buck", "role": "regulator", "family": "ap63203-3v3",
+        "exact_part": "AP63203WU-7",
+        "ports": {"input": "PD", "output": "AUX_3V3", "gnd": "GND"},
+    })
+    assert "architecture_power_path_capacity_insufficient" in {
+        d.code for d in _bound_budget_diagnostics(candidate)
+    }
 
 
 @pytest.mark.parametrize("allocations", [
     ["strip draws 0.25 A", "strip_two draws 0.25 A"],
-    ["strip draws 0.1 A, strip_two draws 0.7 A"],
-    ["strip draws 0.1 A; budget 0.2 A maximum, strip_two draws 0.7 A"],
+    ["strip draws 0.1 A, strip_two draws 0.55 A"],
+    ["strip draws 0.1 A; budget 0.2 A maximum, strip_two draws 0.55 A"],
 ])
 def test_pd_known_parallel_led_branches_are_not_double_counted(allocations):
     candidate = _selectable_pd_budget_candidate()
@@ -4724,7 +4783,7 @@ def test_pd_known_parallel_led_branches_are_not_double_counted(allocations):
         "ports": {"input": "PD_RAW", "output": "PD"},
     })
     candidate["recipe_resolution"].append({
-        "requirement_id": "path", "recipe": "tps26631-pd-inrush-power-path@1",
+        "requirement_id": "path", "recipe": "tps26631-pd-inrush-power-path@2",
     })
     candidate["requirements"].append({
         "id": "strip_two", "family": "ws2812-external-strip-header",
@@ -4790,6 +4849,17 @@ def test_selectable_pd_checks_positions_transients_and_startup():
     }
 
 
+@pytest.mark.parametrize(("external", "blocked"), [("0.76 A", False), ("0.80 A", True)])
+def test_ap63205_derating_includes_concurrent_onboard_load(external, blocked):
+    candidate = _selectable_pd_budget_candidate()
+    candidate["assumptions"][1] = (
+        "External addressable LED load current is unspecified; "
+        f"5 V output is budgeted to {external} maximum (defaulted)"
+    )
+    assert any(d.code == "architecture_5v_converter_has_no_headroom"
+               for d in _bound_budget_diagnostics(candidate)) is blocked
+
+
 def test_selectable_pd_preserves_larger_explicit_led_load():
     candidate = _selectable_pd_budget_candidate()
     failure = next(d for d in _bound_budget_diagnostics(
@@ -4803,7 +4873,7 @@ def test_selected_recipe_port_envelope_applies_without_exact_part():
     candidate["requirements"][0]["exact_part"] = None
     failures = _bound_budget_diagnostics(candidate)
     failure = next(d for d in failures if d.code == "architecture_supply_outside_recipe_envelope")
-    assert "tps552892-5v-2a@1" in failure.evidence[0]
+    assert "tps552892-5v-2a@2" in failure.evidence[0]
     candidate["rail_voltages"]["PD"] = 5.0
     assert "architecture_supply_outside_recipe_envelope" not in {
         d.code for d in _bound_budget_diagnostics(candidate)
@@ -4825,12 +4895,12 @@ def test_selectable_pd_checks_recipe_envelope_without_exact_part():
     candidate["requirements"][0].update(
         family="tps552892-autonomous-5v-buck-boost", exact_part=None
     )
-    candidate["recipe_resolution"][0]["recipe"] = "tps552892-5v-2a@1"
+    candidate["recipe_resolution"][0]["recipe"] = "tps552892-5v-2a@2"
     assert "architecture_pd_selectable_supply_exceeds_recipe_envelope" in {
         d.code for d in _bound_budget_diagnostics(candidate)
     }
     candidate["requirements"][0].update(family="ap63205-5v", exact_part=None)
-    candidate["recipe_resolution"][0]["recipe"] = "ap63205-5v@2"
+    candidate["recipe_resolution"][0]["recipe"] = "ap63205-5v@3"
     assert "architecture_pd_selectable_supply_exceeds_recipe_envelope" not in {
         d.code for d in _bound_budget_diagnostics(candidate)
     }
@@ -4857,7 +4927,7 @@ def _two_pd_sources(aux_voltage=12):
              "ports": {"vbus": "PD_AUX"}},
         ],
         "recipe_resolution": [
-            {"requirement_id": source, "recipe": "ch224k-pd-selectable@1"}
+            {"requirement_id": source, "recipe": "ch224k-pd-selectable@2"}
             for source in ("main_source", "aux_source")
         ],
         "assumptions": [
@@ -4909,10 +4979,10 @@ def test_multiple_pd_sources_do_not_share_startup_disclosure():
 
 
 @pytest.mark.parametrize(("recipe", "family", "allocation", "accepted"), [
-    ("ch224k-pd-trigger@2", "usb-pd-fixed-trigger", 1.20, False),
-    ("ch224k-pd-trigger@2", "usb-pd-fixed-trigger", 1.21, True),
-    ("ch224k-pd-selectable@1", "usb-pd-selectable-trigger", 1.21, False),
-    ("ch224k-pd-selectable@1", "usb-pd-selectable-trigger", 1.23, True),
+    ("ch224k-pd-trigger@3", "usb-pd-fixed-trigger", 1.20, False),
+    ("ch224k-pd-trigger@3", "usb-pd-fixed-trigger", 1.21, True),
+    ("ch224k-pd-selectable@2", "usb-pd-selectable-trigger", 1.21, False),
+    ("ch224k-pd-selectable@2", "usb-pd-selectable-trigger", 1.23, True),
 ])
 def test_pd_source_margin_includes_controller_vdd_feed(recipe, family, allocation, accepted):
     candidate = _selectable_pd_budget_candidate()
@@ -4926,7 +4996,7 @@ def test_pd_source_margin_includes_controller_vdd_feed(recipe, family, allocatio
         "ports": {"input": "PD_RAW", "output": "PD", "gnd": "GND"},
     })
     candidate["recipe_resolution"].append({
-        "requirement_id": "path", "recipe": "tps26631-pd-inrush-power-path@1",
+        "requirement_id": "path", "recipe": "tps26631-pd-inrush-power-path@2",
     })
     candidate["assumptions"][-2] = f"PD source 9 V {allocation} A is assumed."
     codes = {d.code for d in _bound_budget_diagnostics(candidate)}
@@ -4936,14 +5006,14 @@ def test_pd_source_margin_includes_controller_vdd_feed(recipe, family, allocatio
 @pytest.mark.parametrize(("allocation", "accepted"), [(0.1, False), (2.0, True)])
 def test_converter_before_another_series_path_retains_downstream_load(allocation, accepted):
     rows = [
-        ("pd", "usb-pd-selectable-trigger", "ch224k-pd-selectable@1", {"vbus": "RAW"}),
-        ("entry", "tps26631-pd-power-path", "tps26631-pd-inrush-power-path@1",
+        ("pd", "usb-pd-selectable-trigger", "ch224k-pd-selectable@2", {"vbus": "RAW"}),
+        ("entry", "tps26631-pd-power-path", "tps26631-pd-inrush-power-path@2",
          {"input": "RAW", "output": "PROTECTED"}),
-        ("reg12", "tps54331-12v", "tps54331-12v-1a@2",
+        ("reg12", "tps54331-12v", "tps54331-12v-1a@3",
          {"input": "PROTECTED", "output": "12V"}),
-        ("second", "tps26631-pd-power-path", "tps26631-pd-inrush-power-path@1",
+        ("second", "tps26631-pd-power-path", "tps26631-pd-inrush-power-path@2",
          {"input": "12V", "output": "12V_GATED"}),
-        ("reg3", "ap63203-3v3", "ap63203-3v3@1",
+        ("reg3", "ap63203-3v3", "ap63203-3v3@2",
          {"input": "12V_GATED", "output": "+3V3"}),
         ("mcu", "unreviewed-logic", None, {"vdd": "+3V3"}),
     ]

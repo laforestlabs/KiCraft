@@ -194,7 +194,7 @@ def apply_authoritative_standard_form_factor(
 _USB_DATA_PORTS = frozenset({"usb_dm", "usb_dp"})
 _USB_DEVICE_CONNECTOR_FAMILY = "usb-c-usb2-device"
 _USB_DEVICE_CONNECTOR_PART = "USB-C-USB2-DEVICE"
-_USB_DEVICE_CONNECTOR_RECIPE = "usb-c-usb2-device@1"
+_USB_DEVICE_CONNECTOR_RECIPE = "usb-c-usb2-device@2"
 # Reviewed native-USB families; connector completion follows the selected programming mode.
 _NATIVE_USB_MCU_RECIPES = MCU_OWNED_USB_SERIES_RECIPES
 _HEADER_FAMILY = "pin-header"
@@ -1824,7 +1824,7 @@ def _complete_driver_logic_supplies(payload: dict) -> None:
 def _complete_pd_power_paths(intent: ArchitectureIntent) -> ArchitectureIntent:
     """Separate each unambiguous reviewed PD entry from its board loads."""
     recipes = [r.definition for r in registered_recipes()
-               if r.definition.recipe == "tps26631-pd-inrush-power-path@1"]
+               if r.definition.recipe == "tps26631-pd-inrush-power-path@2"]
     if len(recipes) != 1:
         return intent
     path = recipes[0]
@@ -3812,7 +3812,7 @@ def derive_architecture(
                 owner_id for owner_id, owner in requirements.items()
                 if owner_id in models_by_id and models_by_id[owner_id].exact_part is None
                 and catalogs[owner_id].recipe is not None
-                and catalogs[owner_id].recipe.definition.recipe == "usb-c-5v-sink@1"
+                and catalogs[owner_id].recipe.definition.recipe == "usb-c-5v-sink@2"
                 and vbus is not None
                 and (
                     bindings.get(owner_id, {}).get("vbus") == vbus
@@ -4446,7 +4446,7 @@ def derive_architecture(
     }
     for requirement_id, catalog in sorted(catalogs.items()):
         if (catalog.recipe is None or
-                catalog.recipe.definition.recipe != "hub75-sn74hct245-interface@2" or
+                catalog.recipe.definition.recipe != "hub75-sn74hct245-interface@3" or
                 bindings.get(requirement_id, {}).get("enable")):
             continue
         channel_nets = {
@@ -5202,7 +5202,7 @@ def derive_architecture(
             or bound.get("gnd") != bindings[target_id].get("gnd")
             or peers != {(requirement_id, "signal"), (target_id, "enable")}
         ):
-            if recipe == "al8860-3w-power-led@1" and envelope is None:
+            if recipe == "al8860-3w-power-led@2" and envelope is None:
                 message = (
                     "AL8860 CTRL controls only the power LED, not the controller. "
                     "This recipe has no reviewed direct-drive jumper range. For LED-only "
@@ -5252,7 +5252,7 @@ def derive_architecture(
         )
     }
     for pd_id, catalog in sorted(tuple(catalogs.items())):
-        if catalog.recipe is None or catalog.recipe.definition.recipe != "ch224k-pd-selectable@1":
+        if catalog.recipe is None or catalog.recipe.definition.recipe != "ch224k-pd-selectable@2":
             continue
         bound = bindings.get(pd_id, {})
         if any(bound.get(port) for port in ("cc1", "cc2")):

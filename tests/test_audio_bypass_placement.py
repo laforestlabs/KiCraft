@@ -41,7 +41,7 @@ def _outline(board):
 
 def test_pam8302a_joint_caps_require_actual_ground_copper(tmp_path):
     selection = RecipeSelection(
-        recipe="pam8302a-pwm-speaker@1", instance="speaker",
+        recipe="pam8302a-pwm-speaker@2", instance="speaker",
         sheets={"interface": "INTERFACE"},
         port_bindings={"vdd": "VDD", "gnd": "GND", "pwm": "PWM"},
     )

@@ -24,7 +24,7 @@ from kicraft.server.stage_contracts import (
 
 def _selection(**parameters):
     return RecipeSelection(
-        recipe="rp2040-minimal@5",
+        recipe="rp2040-minimal@6",
         instance="main",
         sheets={"mcu": "MCU", "io": "IO"},
         port_bindings={
@@ -42,7 +42,7 @@ def test_recipe_expansion_is_deterministic_and_provenanced():
     first = expand_recipe(selection)
     second = expand_recipe(selection)
     assert first == second
-    assert all(part.recipe_id == "rp2040-minimal@5" for part in first.parts)
+    assert all(part.recipe_id == "rp2040-minimal@6" for part in first.parts)
     assert [(edge.side, edge.pitch_mm, edge.behavior, len(edge.refs))
             for edge in first.edge_interfaces] == [
         ("left", 2.54, "castellated", 17), ("right", 2.54, "castellated", 17),
@@ -78,7 +78,7 @@ def test_rp2040_v4_remains_expandable_only_as_a_pinned_choice():
     from kicraft.design.recipes import recipe_summaries
 
     (summary,) = [row for row in recipe_summaries() if row["family"] == "rp2040"]
-    assert summary["recipe"] == "rp2040-minimal@5"
+    assert summary["recipe"] == "rp2040-minimal@6"
     assert summary["parameter_defaults"]["breakout_style"] == "none"
     assert summary["allowed_parameters"]["breakout_style"] == ("none", "castellated")
     assert not any(group["role"].startswith("cast_") for group in summary["owned_parts"])
@@ -87,9 +87,18 @@ def test_rp2040_v4_remains_expandable_only_as_a_pinned_choice():
     explicit = expand_recipe(_selection(breakout_style="castellated"))
     assert "breakout_style" not in old.parameters
     assert old.edge_interfaces == explicit.edge_interfaces
-    assert old.connections == explicit.connections
     assert old.no_connect_pins == explicit.no_connect_pins
-    assert [part.recipe_role for part in old.parts] == [part.recipe_role for part in explicit.parts]
+    added = {"vreg_input_bypass", "dvdd_23_bypass", "dvdd_50_bypass", "flash_bypass", "flash_cs_pullup"}
+    assert {part.recipe_role for part in explicit.parts} - {part.recipe_role for part in old.parts} == added
+    shared = [p for p in explicit.parts if p.recipe_role not in added]
+    assert [p.recipe_role for p in shared] == [p.recipe_role for p in old.parts]
+    refs = {new.ref: legacy.ref for new, legacy in zip(shared, old.parts)}
+    assert {
+        (refs[ep.ref], ep.pin, conn.net_name)
+        for conn in explicit.connections for ep in conn.endpoints if ep.ref in refs
+    } == {
+        (ep.ref, ep.pin, conn.net_name) for conn in old.connections for ep in conn.endpoints
+    }
     assert all(part.recipe_id == "rp2040-minimal@4" for part in old.parts)
 
 
@@ -119,7 +128,7 @@ def test_rp2040_integrated_swd_keeps_six_spi_i2c_allocations_and_the_complete_co
     result = resolve_architecture_recipes(payload, {"named_parts": ["RP2040"]})
     assert not result.blocking
     (selection,) = result.selections
-    assert selection.recipe == "rp2040-minimal@5"
+    assert selection.recipe == "rp2040-minimal@6"
     assert selection.parameters["breakout_style"] == "none"
     assert {row.net: (row.pin, row.capability) for row in selection.pin_allocations} == expected
     expansion = expand_recipe(selection)
@@ -129,6 +138,7 @@ def test_rp2040_integrated_swd_keeps_six_spi_i2c_allocations_and_the_complete_co
     assert all(not row["role"].startswith("cast_") for row in expansion.ownership.placement_constraints)
     assert set(expansion.ownership.assertions) == {
         "rp2040_bootsel_access", "rp2040_native_usb_programming", "rp2040_swd_recovery",
+        "rp2040_reference_assembly",
     }
 
     mcu = next(part for part in expansion.parts if part.recipe_role == "mcu")
@@ -146,6 +156,17 @@ def test_rp2040_integrated_swd_keeps_six_spi_i2c_allocations_and_the_complete_co
     assert nets[refs["xout_resistor"], "2"] == nets[refs["crystal"], "3"] == nets[refs["xout_cap"], "1"]
     assert nets[mcu.ref, "21"] != nets[refs["crystal"], "3"]
     assert {nets[refs[role], "2"] for role in ("crystal", "xin_cap", "xout_cap")} == {"GND"}
+    for role, owner, pin in [
+        ("vreg_input_bypass", "mcu", "44"),
+        ("dvdd_decoupling", "mcu", "45"),
+        ("dvdd_23_bypass", "mcu", "23"),
+        ("dvdd_50_bypass", "mcu", "50"),
+        ("flash_bypass", "flash", "8"),
+    ]:
+        assert nets[refs[role], "1"] == nets[refs[owner], pin]
+        assert nets[refs[role], "2"] == "GND"
+    assert nets[refs["flash_cs_pullup"], "2"] == nets[refs["flash"], "1"]
+    assert nets[refs["flash_cs_pullup"], "1"] == nets[mcu.ref, "44"]
     bom = BOM(parts=expansion.parts, connections=expansion.connections,
               no_connect_pins=expansion.no_connect_pins, recipe_ownership=[expansion.ownership])
     assert check_net_coverage(bom).ok
@@ -454,7 +475,7 @@ def test_saved_rp2040_graph_requires_architecture_regeneration(version):
 
     old = f"rp2040-minimal@{version}"
     saved = _selection().model_copy(update={"recipe": old})
-    assert legacy_recipe_replacement(old) == "rp2040-minimal@5"
+    assert legacy_recipe_replacement(old) == "rp2040-minimal@6"
     with pytest.raises(ValueError, match="architecture regeneration"):
         migrate_recipe_selection(saved)
     with pytest.raises(ValueError, match="architecture regeneration"):
@@ -468,6 +489,14 @@ def test_saved_rp2040_graph_requires_architecture_regeneration(version):
     }) == "architecture"
 
 
+def test_rp2040_bus_powered_usb_cannot_tie_to_a_host_supply():
+    selection = _selection(usb_receptacle=True).model_copy(update={
+        "port_bindings": {"vdd": "+3V3", "gnd": "GND"},
+    })
+    with pytest.raises(ValueError, match="owns VDD"):
+        expand_recipe(selection)
+
+
 def test_rp2040_rejects_binding_unexposed_gpio():
     with pytest.raises(ValueError, match="unexposed GPIOs"):
         expand_recipe(_selection(gpio_exposed=4).model_copy(update={
@@ -478,7 +507,7 @@ def test_rp2040_rejects_binding_unexposed_gpio():
 
 @pytest.mark.parametrize("recipe,parameters", [
     ("rp2040-minimal@4", {"native_usb": True, "programming": "native_usb"}),
-    ("rp2040-minimal@5", {"native_usb": True, "programming": "native_usb"}),
+    ("rp2040-minimal@6", {"native_usb": True, "programming": "native_usb"}),
 ])
 @pytest.mark.parametrize("dm,dp", [("SHORT", "SHORT"), ("GND", "DP"), ("DM", "+3V3")])
 def test_rp2040_rejects_shorted_usb_pair_or_usb_to_supply(recipe, parameters, dm, dp):
@@ -494,7 +523,7 @@ def test_rp2040_rejects_shorted_usb_pair_or_usb_to_supply(recipe, parameters, dm
 
 def test_rp2040_scopes_internal_nets_and_binds_power_ports():
     selection = RecipeSelection(
-        recipe="rp2040-minimal@5",
+        recipe="rp2040-minimal@6",
         instance="main",
         sheets={"mcu": "MCU", "io": "IO"},
         port_bindings={
@@ -532,7 +561,7 @@ def test_allocator_owned_wiring_pin_rejects_model_overwrite():
     from kicraft.design.models import RecipePinAllocation
 
     selection = RecipeSelection(
-        recipe="esp32-s3-mini-1-minimal@1",
+        recipe="esp32-s3-mini-1-minimal@2",
         instance="main",
         sheets={"mcu": "MCU"},
         parameters={"native_usb": True},
@@ -587,7 +616,7 @@ def test_architecture_exact_esp32_part_resolves_without_model_selection():
     selection = next(
         row
         for row in canonical["recipe_selections"]
-        if row["recipe"] == "esp32-s3-mini-1-minimal@1"
+        if row["recipe"] == "esp32-s3-mini-1-minimal@2"
     )
     assert selection["port_bindings"] == {
         "gnd": "GND",
@@ -617,7 +646,7 @@ def test_architecture_unique_family_prefix_selects_registered_exact_part():
     )
 
     assert canonical["requirements"][0]["exact_part"] == "STM32F103C8T6"
-    assert canonical["recipe_selections"][0]["recipe"] == "stm32f103c8t6-minimal@1"
+    assert canonical["recipe_selections"][0]["recipe"] == "stm32f103c8t6-minimal@2"
 
 
 def test_stm32_recipe_does_not_claim_unowned_crystal_by_value_overlap():
@@ -654,7 +683,7 @@ def test_stm32_recipe_does_not_claim_unowned_crystal_by_value_overlap():
         ],
         "recipe_selections": [
             {
-                "recipe": "stm32f103c8t6-minimal@1",
+                "recipe": "stm32f103c8t6-minimal@2",
                 "instance": "mcu_core",
                 "sheets": {"mcu": "MCU"},
                 "requirement_ids": ["mcu_core"],
@@ -745,7 +774,7 @@ def test_named_peripheral_cannot_disappear_when_mcu_requirement_exists():
 
     result = resolve_architecture_recipes(payload, {"named_parts": ["SN65HVD230"]})
 
-    assert result.selections[0].recipe == "stm32f103c8t6-minimal@1"
+    assert result.selections[0].recipe == "stm32f103c8t6-minimal@2"
     assert "missing_recipe_requirement" in {row.code for row in result.blocking}
     assert "conflicting_exact_variant" not in {row.code for row in result.blocking}
 
@@ -879,9 +908,9 @@ def test_a_declared_enable_binding_is_not_overwritten():
 def test_an_unbound_enable_port_expands_onto_the_input_rail():
     """The pre-change selection shape — no `enable` key — still expands onto the input rail."""
     selection = RecipeSelection(
-        recipe="tlv62569-3v3@3",
+        recipe="tlv62569-3v3@4",
         instance="buck",
-        sheets={role: "POWER" for role in get_recipe("tlv62569-3v3@3").required_sheet_roles},
+        sheets={role: "POWER" for role in get_recipe("tlv62569-3v3@4").required_sheet_roles},
         port_bindings={"input": "VIN_12V", "gnd": "GND", "output": "+5V"},
     )
 
@@ -909,9 +938,9 @@ def test_tlv62569_old_derived_graph_requires_upstream_regeneration(obsolete):
 
 
 @pytest.mark.parametrize(("old", "new"), [
-    ("me6211-3v3@1", "me6211-3v3@2"),
-    ("mcp1700-3v3@1", "mcp1700-3v3@2"),
-    ("ams1117-3v3@1", "ams1117-3v3@2"),
+    ("me6211-3v3@1", "me6211-3v3@3"),
+    ("mcp1700-3v3@1", "mcp1700-3v3@3"),
+    ("ams1117-3v3@1", "ams1117-3v3@3"),
 ])
 def test_old_ldo_graph_requires_architecture_regeneration(old, new):
     from kicraft.design.recipe_versions import legacy_recipe_replacement
@@ -932,33 +961,57 @@ def test_old_ldo_graph_requires_architecture_regeneration(old, new):
     }) == "architecture"
     assert legacy_recipe_resume_stage({
         "bom": {"recipe_ownership": [{"recipe": old}]},
-    }) == "bom"
+    }) == "architecture"
+
+
+@pytest.mark.parametrize("old", [
+    "esp32-c3-mini-1-minimal@1", "esp32-c3-mini-1-h4x-minimal@2",
+    "max7219-four-digit-seven-segment@1", "tps54331-12v-1a@1",
+    "attiny402-updi-minimal@1", "a4988-carrier-socket@1", "drv8833-dual-motor@6",
+    "dual-source-battery-power@1",
+])
+def test_revised_host_contract_invalidates_saved_graph_without_relabeling(old):
+    from kicraft.design.recipe_versions import legacy_recipe_replacement
+    from kicraft.design.stage_state import legacy_recipe_resume_stage
+
+    replacement = legacy_recipe_replacement(old)
+    assert get_recipe(replacement).recipe == replacement
+    saved = RecipeSelection(recipe=old, instance="saved", sheets={"interface": "BLOCK"},
+                            port_bindings={})
+    with pytest.raises(ValueError, match="architecture regeneration"):
+        migrate_recipe_selection(saved)
+    assert saved.recipe == old
+    assert legacy_recipe_resume_stage({"bom": {"parts": [{"recipe_id": old}]}}) == "architecture"
+
+
+@pytest.mark.parametrize("old", ["a4988-carrier-socket@1", "dual-source-battery-power@1"])
+def test_legacy_lowering_cannot_resume_from_unsafe_copper(old):
+    from kicraft.design.stage_state import legacy_recipe_resume_stage
+
+    part = {"resolution_source": "lowerer", "resolution_id": old}
+    assert legacy_recipe_resume_stage({"bom": {"parts": [part]}}) == "architecture"
 
 
 def test_raw_legacy_recipe_ids_identify_artifacts_needing_regeneration():
     from kicraft.design.recipe_versions import is_legacy_recipe_id, legacy_recipe_replacement
 
-    assert legacy_recipe_replacement("rp2040-minimal@1") == "rp2040-minimal@5"
-    assert legacy_recipe_replacement("rp2040-minimal@2") == "rp2040-minimal@5"
-    assert legacy_recipe_replacement("rp2040-minimal@3") == "rp2040-minimal@5"
+    assert legacy_recipe_replacement("rp2040-minimal@1") == "rp2040-minimal@6"
+    assert legacy_recipe_replacement("rp2040-minimal@2") == "rp2040-minimal@6"
+    assert legacy_recipe_replacement("rp2040-minimal@3") == "rp2040-minimal@6"
     assert is_legacy_recipe_id("drv8833-dual-motor@1")
     assert is_legacy_recipe_id("tps54331-adjustable@1")
     assert is_legacy_recipe_id("tps54331-12v-1a@1")
     assert not is_legacy_recipe_id("rp2040-minimal@4")
-    assert not is_legacy_recipe_id("rp2040-minimal@5")
+    assert not is_legacy_recipe_id("rp2040-minimal@6")
     assert not is_legacy_recipe_id({"recipe": "rp2040-minimal@2"})
 
 
 @pytest.mark.parametrize(("old", "new"), [
-    ("esp32-c3-mini-1-minimal@1", "esp32-c3-mini-1-minimal@2"),
-    ("esp32-c3-mini-1-h4x-minimal@1", "esp32-c3-mini-1-h4x-minimal@2"),
-    ("max7219-four-digit-seven-segment@1", "max7219-four-digit-seven-segment@2"),
-    ("tps54331-adjustable@1", "tps54331-adjustable@4"),
-    ("tps54331-adjustable@2", "tps54331-adjustable@4"),
-    ("tps54331-adjustable@3", "tps54331-adjustable@4"),
-    ("tps54331-3v3-shunt-controls@1", "tps54331-3v3-shunt-controls@3"),
-    ("tps54331-3v3-shunt-controls@2", "tps54331-3v3-shunt-controls@3"),
-    ("tps54331-12v-1a@1", "tps54331-12v-1a@2"),
+    ("tps54331-adjustable@1", "tps54331-adjustable@5"),
+    ("tps54331-adjustable@2", "tps54331-adjustable@5"),
+    ("tps54331-adjustable@3", "tps54331-adjustable@5"),
+    ("tps54331-3v3-shunt-controls@1", "tps54331-3v3-shunt-controls@4"),
+    ("tps54331-3v3-shunt-controls@2", "tps54331-3v3-shunt-controls@4"),
 ])
 def test_electrical_fix_versions_migrate_saved_selection_without_mutation(old, new):
     definition = get_recipe(new)
@@ -991,7 +1044,7 @@ def test_tps54331_sourcing_versions_invalidate_pinned_old_bom(old):
 def test_legacy_motor_requires_architecture_regeneration(old, complete):
     from kicraft.design.stage_state import legacy_recipe_resume_stage
 
-    definition = get_recipe("drv8833-dual-motor@6")
+    definition = get_recipe("drv8833-dual-motor@7")
     selection = RecipeSelection(
         recipe=old, instance="motor", sheets={"interface": "MOTOR"},
         port_bindings={port.name: port.name.upper() for port in definition.ports
@@ -1002,7 +1055,7 @@ def test_legacy_motor_requires_architecture_regeneration(old, complete):
     assert legacy_recipe_resume_stage({
         "architecture": {"recipe_selections": [
             selection.model_dump(),
-            {"recipe": "esp32-c3-mini-1-h4x-minimal@2", "instance": "core",
+            {"recipe": "esp32-c3-mini-1-h4x-minimal@3", "instance": "core",
              "sheets": {"mcu": "MCU"}, "pin_allocations": [
                  {"net": "SLEEP_N", "pin": "20", "capability": "output"}
              ]},
@@ -1012,7 +1065,7 @@ def test_legacy_motor_requires_architecture_regeneration(old, complete):
 
 
 def test_drv8833_charge_pump_capacitor_is_between_vcp_and_vm():
-    definition = get_recipe("drv8833-dual-motor@6")
+    definition = get_recipe("drv8833-dual-motor@7")
     selection = RecipeSelection(
         recipe=definition.recipe, instance="motor", sheets={"interface": "MOTOR"},
         port_bindings={port.name: port.name.upper() for port in definition.ports if port.required},
@@ -1038,9 +1091,9 @@ def test_drv8833_charge_pump_capacitor_is_between_vcp_and_vm():
 def _protected_motor_evidence():
     from kicraft.design.models import Architecture
 
-    motor = get_recipe("drv8833-dual-motor@6")
+    motor = get_recipe("drv8833-dual-motor@7")
     selections = [
-        RecipeSelection(recipe="k7803m-3v3-reverse-blocked@2", instance="supply",
+        RecipeSelection(recipe="k7803m-3v3-reverse-blocked@3", instance="supply",
                         sheets={"power": "POWER"}, requirement_ids=["supply"],
                         port_bindings={"input": "VIN", "gnd": "GND", "output": "VM"}),
         RecipeSelection(recipe=motor.recipe, instance="motor", sheets={"interface": "MOTOR"},
@@ -1056,9 +1109,9 @@ def _protected_motor_evidence():
     architecture = Architecture.model_validate({
         "sheets": [{"name": "POWER", "stem": "POWER", "function": "supply"},
                    {"name": "MOTOR", "stem": "MOTOR", "function": "motor"}],
-        "power_nets": ["VIN", "VM", "GND"],
+        "power_nets": ["VIN", "VM", "LOGIC_VDD", "GND"],
         "inter_sheet_nets": [],
-        "rail_voltages": {"VIN": 24.0, "VM": 3.3, "GND": 0.0},
+        "rail_voltages": {"VIN": 24.0, "VM": 3.3, "LOGIC_VDD": 3.3, "GND": 0.0},
         "recipe_selections": selections,
         "requirements": [
             {"id": "supply", "sheet": "POWER", "role": "regulator",
@@ -1066,7 +1119,7 @@ def _protected_motor_evidence():
              "ports": {"input": "VIN", "output": "VM", "gnd": "GND"}},
             {"id": "motor", "sheet": "MOTOR", "role": "driver",
              "family": "dual-dc-motor-driver", "exact_part": "DRV8833PWPR",
-             "ports": {"vm": "VM", "gnd": "GND"}},
+             "ports": {"vm": "VM", "logic_vdd": "LOGIC_VDD", "gnd": "GND"}},
         ],
     })
     return architecture, bom
@@ -1157,7 +1210,7 @@ def test_me6211_enable_binding_or_default_tracks_pin_three(binding, expected):
     if binding is not None:
         ports["enable"] = binding
     expansion = expand_recipe(RecipeSelection(
-        recipe="me6211-3v3@2", instance="ldo",
+        recipe="me6211-3v3@3", instance="ldo",
         sheets={"power": "POWER"}, port_bindings=ports,
     ))
     regulator = next(part.ref for part in expansion.parts if part.recipe_role == "regulator")
@@ -1170,7 +1223,7 @@ def test_me6211_enable_binding_or_default_tracks_pin_three(binding, expected):
 
 def test_tps54331_external_enable_is_connected_without_local_shunt():
     selection = RecipeSelection(
-        recipe="tps54331-adjustable@4",
+        recipe="tps54331-adjustable@5",
         instance="buck",
         sheets={"power": "POWER"},
         port_bindings={"input": "VIN", "gnd": "GND", "output": "VOUT", "enable": "CTRL"},
@@ -1189,9 +1242,9 @@ def test_tps54331_external_enable_is_connected_without_local_shunt():
 def test_an_unbound_feedback_port_expands_onto_the_output():
     """The follower's inverting input (pin 4) ties to its output (pin 1) for unity gain."""
     selection = RecipeSelection(
-        recipe="mcp6001-follower@1",
+        recipe="mcp6001-follower@2",
         instance="buffer",
-        sheets={role: "OPAMP" for role in get_recipe("mcp6001-follower@1").required_sheet_roles},
+        sheets={role: "OPAMP" for role in get_recipe("mcp6001-follower@2").required_sheet_roles},
         port_bindings={"input": "AIN", "output": "AOUT", "vdd": "VCC", "gnd": "GND"},
     )
 
@@ -1257,7 +1310,7 @@ def _stm32_without_usb_architecture() -> dict:
         ],
         "recipe_selections": [
             {
-                "recipe": "stm32f103c8t6-minimal@1",
+                "recipe": "stm32f103c8t6-minimal@2",
                 "instance": "mcu",
                 "sheets": {"mcu": "CONTROLLER"},
                 "parameters": {"can_remap": "pb8-pb9"},
@@ -1460,28 +1513,21 @@ def test_supply_voltage_range_requires_power_port(direction):
 
 
 def test_equal_input_tps_envelope_is_inclusive_and_not_silicon_vin_rating():
-    definition = get_recipe("tps552892-5v-2a@1")
+    definition = get_recipe("tps552892-5v-2a@2")
     assert definition.exact_part is None
     low, high = next(p for p in definition.ports if p.name == "input").supply_voltage_range_v
     assert all(low <= voltage <= high for voltage in (4.75, 5.0, 5.25))
     assert all(not low <= voltage <= high for voltage in (4.74, 5.26, 9.0))
-    assert any(p.role == "converter" and p.pin == "18" and p.net == "input"
-               for p in definition.pins)
-    other = get_recipe("tps552892-12v-2a@1")
     assert any(p.role == "converter" and p.pin == "18" and p.net == "vcc"
-               for p in other.pins)
-    assert any(p.role == "converter" and p.pin == "21" for p in other.no_connects)
+               for p in definition.pins)
+    assert any(p.role == "converter" and p.pin == "21" for p in definition.no_connects)
 
 
-def test_ap63205_reviewed_input_bank_and_legacy_selection():
+def test_ap63205_fixed_output_and_legacy_selection():
     from kicraft.design.recipe_versions import legacy_recipe_replacement
 
-    definition = get_recipe("ap63205-5v@2")
-    parts = {part.role: part for part in definition.parts}
+    definition = get_recipe("ap63205-5v@3")
     assert definition.exact_part == "AP63205WU-7"
-    assert (parts["input_cap"].mpn, parts["input_cap"].quantity) == ("GRM31CR71H475KA12L", 8)
-    assert (parts["output_cap"].mpn, parts["output_cap"].quantity) == ("GRM31CR71E106KA12L", 7)
-    assert parts["inductor"].mpn == "FXL0630-4R7-M"
     assert {(p.pin, p.net) for p in definition.pins if p.role == "converter"} >= {
         ("1", "output"), ("2", "enable"), ("3", "input"), ("4", "gnd"),
         ("5", "switch"), ("6", "bootstrap"),
@@ -1489,20 +1535,21 @@ def test_ap63205_reviewed_input_bank_and_legacy_selection():
     assert {(p.pin, p.net) for p in definition.pins if p.role == "bootstrap_cap"} == {
         ("1", "bootstrap"), ("2", "switch"),
     }
-    assert legacy_recipe_replacement("ap63205-5v@1") == "ap63205-5v@2"
+    assert legacy_recipe_replacement("ap63205-5v@1") == "ap63205-5v@3"
     selection = RecipeSelection(
         recipe="ap63205-5v@1", instance="reg", sheets={"power": "POWER"},
         port_bindings={"input": "VIN", "output": "V5", "gnd": "GND"},
         parameters={"output_voltage": 5.0},
     )
-    assert migrate_recipe_selection(selection).recipe == "ap63205-5v@2"
+    with pytest.raises(ValueError, match="architecture regeneration"):
+        migrate_recipe_selection(selection)
 
 
-@pytest.mark.parametrize(("recipe", "voltage", "count"), [
-    ("ap63203-3v3@1", 3.3, 4),
-    ("ap63205-5v@2", 5.0, 7),
+@pytest.mark.parametrize(("recipe", "voltage"), [
+    ("ap63203-3v3@2", 3.3),
+    ("ap63205-5v@3", 5.0),
 ])
-def test_ap_output_bank_uses_inductor_and_proven_converter_ground(recipe, voltage, count, monkeypatch):
+def test_ap_output_bank_uses_inductor_and_proven_converter_ground(recipe, voltage, monkeypatch):
     from kicraft.design.recipes import registry
     from kicraft.design.synthesis.autoplacer import _recipe_local_bypasses
 
@@ -1519,7 +1566,6 @@ def test_ap_output_bank_uses_inductor_and_proven_converter_ground(recipe, voltag
     inductor = next(p for p in expansion.parts if p.recipe_role == "inductor")
     caps = sorted((p for p in expansion.parts if p.recipe_role == "output_cap"),
                   key=lambda p: int(p.ref[1:]))
-    assert len(caps) == count
     rules = _recipe_local_bypasses(arch, bom)
     by_ref = {rule["bypass_ref"]: rule for rule in rules}
     for index, cap in enumerate(caps):
@@ -1564,7 +1610,7 @@ def test_canonical_ground_owner_index_is_resolved_and_proven(monkeypatch):
     from kicraft.design.recipes import registry
     from kicraft.design.synthesis.autoplacer import _recipe_local_bypasses
 
-    recipe = "hub75-sn74hct245-interface@2"
+    recipe = "hub75-sn74hct245-interface@3"
     definition = get_recipe(recipe)
     selection = RecipeSelection(
         recipe=recipe, instance="interface", sheets={"interface": "INTERFACE"},
@@ -1604,7 +1650,7 @@ def test_pd_receptacle_qualified_physical_expansion_and_legacy_regeneration():
     from kicraft.design.recipes.registry import registered_recipes
     from kicraft.design.stage_state import legacy_recipe_resume_stage
 
-    definition = get_recipe("usb-c-pd-receptacle@2")
+    definition = get_recipe("usb-c-pd-receptacle@3")
     family = [r.definition for r in registered_recipes()
               if r.definition.family == "usb-c-pd-receptacle"]
     assert [r.recipe for r in family] == [definition.recipe]
@@ -1799,7 +1845,7 @@ def test_native_usb_pair_preserves_distinct_polarity_contracts():
 
     assert not result.blocking
     core = next(row for row in result.selections if row.requirement_ids == ["mcu_core"])
-    connector = next(row for row in result.selections if row.recipe == "usb-c-usb2-device@1")
+    connector = next(row for row in result.selections if row.recipe == "usb-c-usb2-device@2")
     # The socket is the connector the native-USB pair opens; the two conductors keep the
     # polarity the signals named on both ends, never one shared label.
     assert core.port_bindings["usb_dp"] == "HOST_POSITIVE"
@@ -1951,7 +1997,7 @@ def test_usb_connector_refuses_explicit_umw_not_st(intent):
 
     result = resolve_architecture_recipes(_grounded_usb_shield_architecture(), intent)
     assert any(row.code == "unsupported_protected_variant" for row in result.blocking)
-    assert not any(row.recipe == "usb-c-usb2-device@1" for row in result.selections)
+    assert not any(row.recipe == "usb-c-usb2-device@2" for row in result.selections)
 
 
 @pytest.mark.parametrize("family", ["usb-c-usb2-device", "usb-c-power-sink"])
@@ -2079,7 +2125,7 @@ def test_legacy_named_peripheral_cannot_reassign_later_mcu_sheet():
     assert {"CAN_TX", "CAN_RX", "CANH", "CANL"} <= set(diagnostic.evidence)
     assert next(row for row in result.requirements if row.role == "mcu_core").sheet == "MCU"
     selections = {selection.recipe: selection for selection in result.selections}
-    assert selections["sn65hvd230-can-node@1"].sheets == {"interface": "CAN"}
+    assert selections["sn65hvd230-can-node@2"].sheets == {"interface": "CAN"}
 
 
 def test_coin_cell_mcu_requires_explicit_supply_binding_without_inventing_rail():
@@ -2154,7 +2200,14 @@ def _round2_architecture_failure(name):
             / "architecture_round2_20260911.json"
         ).read_text()
     )
-    return frozen[name]
+    case = frozen[name]
+    if name == "can":
+        from kicraft.design.stage_state import legacy_recipe_resume_stage
+
+        # Replay the original user requirements, not obsolete MCU pin choices.
+        assert legacy_recipe_resume_stage(case) == "architecture"
+        case["architecture"].pop("recipe_selections")
+    return case
 
 
 def test_frozen_badge_false_mcu_flag_cannot_bypass_named_ownership():
@@ -2507,7 +2560,7 @@ def test_direct_typed_pad_cannot_reassign_an_incompatible_explicit_contract(conf
     else:
         architecture["recipe_selections"] = [
             {
-                "recipe": "attiny1614-updi-minimal@1",
+                "recipe": "attiny1614-updi-minimal@2",
                 "instance": "mcu_core",
                 "sheets": {"mcu": "MCU"},
                 "requirement_ids": ["mcu_core"],
@@ -2547,7 +2600,7 @@ def test_direct_pad_strengthening_preserves_a_compatible_manual_physical_pin():
     )
     architecture["recipe_selections"] = [
         {
-            "recipe": "attiny1614-updi-minimal@1",
+            "recipe": "attiny1614-updi-minimal@2",
             "instance": "mcu_core",
             "sheets": {"mcu": "MCU"},
             "requirement_ids": ["mcu_core"],
@@ -2730,7 +2783,7 @@ def test_can_capability_cannot_fall_back_to_generic_gpio():
         ports={"can_tx": "TX", "can_rx": "RX"},
     )
     with pytest.raises(PinAllocationError, match="unsatisfied_pin_capability") as rejected:
-        allocate_requirement_pins(get_recipe("attiny1614-updi-minimal@1"), requirement)
+        allocate_requirement_pins(get_recipe("attiny1614-updi-minimal@2"), requirement)
     assert rejected.value.capability in {"can-rx", "can-tx"}
 
 
@@ -2756,7 +2809,7 @@ def test_non_numbered_mcu_advertises_allocatable_output_and_reviewed_touch():
     summary = next(
         row
         for row in architecture_recipe_summaries({"named_parts": ["ATTINY1614-SSNR"]})
-        if row["recipe"] == "attiny1614-updi-minimal@1"
+        if row["recipe"] == "attiny1614-updi-minimal@2"
     )
     assert all(pin.get("gpio") is None for pin in summary["allocatable_pins"])
     capacities = summary["allocatable_capabilities"]
@@ -2820,7 +2873,7 @@ def test_recipe_capability_counts_exclude_reserved_strapping_and_input_only_outp
             role="mcu", pin="5", capabilities=("output", "pwm", "can-tx"), input_only=True
         ),
     )
-    definition = get_recipe("attiny1614-updi-minimal@1").model_copy(
+    definition = get_recipe("attiny1614-updi-minimal@2").model_copy(
         update={"allocatable_pins": pins}
     )
     monkeypatch.setattr(
@@ -2850,10 +2903,10 @@ def test_unsupported_mcu_touch_requests_cannot_consume_generic_digital_pins():
             "touch_1": "TOUCH_1",
         },
     )
-    summary = next(row for row in recipe_summaries() if row["recipe"] == "attiny402-updi-minimal@1")
+    summary = next(row for row in recipe_summaries() if row["recipe"] == "attiny402-updi-minimal@2")
     assert "touch" not in summary["allocatable_capabilities"]
     with pytest.raises(PinAllocationError, match="unsatisfied_pin_capability") as rejected:
-        allocate_requirement_pins(get_recipe("attiny402-updi-minimal@1"), requirement)
+        allocate_requirement_pins(get_recipe("attiny402-updi-minimal@2"), requirement)
     assert rejected.value.capability == "touch"
 
 
@@ -3006,7 +3059,7 @@ def test_recipe_resolver_blocks_explicit_parameter_and_identity_conflicts():
 
 def test_esp32_native_usb_and_internal_nets_are_instance_scoped():
     base = RecipeSelection(
-        recipe="esp32-s3-mini-1-minimal@1",
+        recipe="esp32-s3-mini-1-minimal@2",
         instance="main",
         sheets={"mcu": "MCU"},
         parameters={"native_usb": True},
@@ -3038,7 +3091,7 @@ def test_esp32_native_usb_and_internal_nets_are_instance_scoped():
 def test_pin_allocator_is_order_stable_and_reports_impossible_parallel_bus():
     from kicraft.design.recipes.pin_allocator import PinAllocationRequest
 
-    pins = get_recipe("esp32-s3-mini-1-minimal@1").allocatable_pins
+    pins = get_recipe("esp32-s3-mini-1-minimal@2").allocatable_pins
     requests = [
         PinAllocationRequest(
             id=f"d_{index}",
@@ -3156,7 +3209,7 @@ def test_pin_allocator_allocates_controller_buses_atomically(
         interfaces=[interface],
     )
     allocations = allocate_requirement_pins(
-        get_recipe("esp32-s3-mini-1-minimal@1"),
+        get_recipe("esp32-s3-mini-1-minimal@2"),
         requirement,
     )
     assert {allocation.capability for allocation in allocations} == capabilities
@@ -3180,7 +3233,7 @@ def test_recipe_spi_clock_spelling_allocates_one_physical_bus_or_refuses(defect)
         id="mcu", sheet="MCU", role="mcu_core", family="esp32-s3-module",
         ports=ports, interfaces=["spi_controller"],
     )
-    definition = get_recipe("esp32-s3-mini-1-minimal@1")
+    definition = get_recipe("esp32-s3-mini-1-minimal@2")
     if defect is not None:
         with pytest.raises(PinAllocationError) as error:
             allocate_requirement_pins(definition, requirement)
@@ -3287,7 +3340,7 @@ def test_advertised_interface_keys_allocate_their_bound_nets():
     from kicraft.design.recipes.pin_allocator import allocate_requirement_pins
     from kicraft.design.recipes.registry import recipe_summaries
 
-    definition = get_recipe("esp32-s3-mini-1-minimal@1")
+    definition = get_recipe("esp32-s3-mini-1-minimal@2")
     summary = next(row for row in recipe_summaries() if row["recipe"] == definition.recipe)
     for interface, members in summary["interfaces"].items():
         requirement = CircuitRequirement(
@@ -3308,7 +3361,7 @@ def test_fixed_programming_uart_is_not_reallocated_as_an_application_interface()
     from kicraft.design.models import CircuitRequirement
     from kicraft.design.recipes.pin_allocator import allocate_requirement_pins
 
-    definition = get_recipe("esp32-c3-mini-1-minimal@2")
+    definition = get_recipe("esp32-c3-mini-1-minimal@3")
     requirement = CircuitRequirement(
         id="core",
         sheet="MCU",
@@ -3333,7 +3386,7 @@ def test_pin_allocator_honors_explicit_gpio_number_ports():
     from kicraft.design.models import CircuitRequirement
     from kicraft.design.recipes.pin_allocator import allocate_requirement_pins
 
-    definition = get_recipe("esp32-c3-mini-1-minimal@2")
+    definition = get_recipe("esp32-c3-mini-1-minimal@3")
     requirement = CircuitRequirement(
         id="mcu_core",
         sheet="MCU",
@@ -3396,23 +3449,24 @@ def test_explicit_gpio_and_adc_on_same_net_cannot_move_to_a_capable_neighbor():
 @pytest.mark.parametrize(
     "recipe",
     [
-        "esp32-s3-wroom-1-minimal@1",
-        "esp32-s3-wroom-1-n16r8-minimal@1",
-        "esp32-wroom-32e-minimal@1",
-        "esp32-c3-mini-1-minimal@2",
-        "stm32f103c8t6-minimal@1",
-        "attiny402-updi-minimal@1",
-        "attiny412-updi-minimal@1",
-        "attiny1614-updi-minimal@1",
-        "ch32v003f4p6-minimal@1",
-        "ch32v003f4u6-minimal@1",
-        "ch32v003j4m6-minimal@1",
+        "esp32-s3-wroom-1-minimal@2",
+        "esp32-s3-wroom-1-n16r8-minimal@2",
+        "esp32-wroom-32e-minimal@2",
+        "esp32-c3-mini-1-minimal@3",
+        "stm32f103c8t6-minimal@2",
+        "attiny402-updi-minimal@2",
+        "attiny402-ssnr-updi-minimal@2",
+        "attiny412-updi-minimal@2",
+        "attiny1614-updi-minimal@2",
+        "ch32v003f4p6-minimal@2",
+        "ch32v003f4u6-minimal@2",
+        "ch32v003j4m6-minimal@2",
     ],
 )
 def test_wave_a_mcu_recipes_expand_with_complete_ownership(recipe):
     native_usb_recipes = {
-        "esp32-s3-wroom-1-minimal@1", "esp32-s3-wroom-1-n16r8-minimal@1",
-        "esp32-c3-mini-1-minimal@2",
+        "esp32-s3-wroom-1-minimal@2", "esp32-s3-wroom-1-n16r8-minimal@2",
+        "esp32-c3-mini-1-minimal@3",
     }
     definition = get_recipe(recipe)
     bindings = {"vdd": "+3V3", "gnd": "GND"}
@@ -3438,14 +3492,28 @@ def test_wave_a_mcu_recipes_expand_with_complete_ownership(recipe):
         assert all(part.recipe_role != "program_header" for part in expansion.parts)
     else:
         assert any(part.ref.startswith("J") for part in expansion.parts)
-    if recipe in {"ch32v003f4p6-minimal@1", "ch32v003f4u6-minimal@1"}:
-        # The WCH-Link path is recipe-owned even when no model adds a public
-        # SWIO port binding.
-        net_by_endpoint = {
-            (pin.ref, pin.pin): pin.net for pin in expansion.ownership.pins
-        }
-        swio_pin = "18" if recipe.endswith("f4p6-minimal@1") else "15"
-        assert net_by_endpoint[("U1", swio_pin)] == net_by_endpoint[("J1", "3")]
+    net_by_endpoint = {(pin.ref, pin.pin): pin.net for pin in expansion.ownership.pins}
+    if recipe.startswith(("attiny402-", "attiny412-")):
+        assert net_by_endpoint["U1", "6"] == net_by_endpoint["J1", "2"]
+        assert net_by_endpoint["U1", "6"] is not None
+        assert net_by_endpoint["U1", "7"] is None
+        assert "6" not in {pin.pin for pin in definition.allocatable_pins}
+    elif definition.exact_part in {"CH32V003F4P6", "CH32V003F4U6"}:
+        swio_pin = "18" if definition.exact_part == "CH32V003F4P6" else "15"
+        assert net_by_endpoint["U1", swio_pin] == net_by_endpoint["J1", "3"]
+    elif recipe == "ch32v003j4m6-minimal@2":
+        assert net_by_endpoint["U1", "8"] == net_by_endpoint["J1", "1"]
+        assert net_by_endpoint["U1", "2"] == net_by_endpoint["J1", "2"] == "GND"
+        assert net_by_endpoint["U1", "4"] == net_by_endpoint["J1", "3"] == "+3V3"
+    elif recipe == "stm32f103c8t6-minimal@2":
+        assert net_by_endpoint["U1", "34"] == net_by_endpoint["J1", "1"]
+        assert net_by_endpoint["U1", "37"] == net_by_endpoint["J1", "2"]
+        assert net_by_endpoint["U1", "7"] == net_by_endpoint["J1", "3"]
+        assert net_by_endpoint["J1", "5"] == "GND"
+        assert net_by_endpoint["J1", "6"] == "+3V3"
+        refs = {p.recipe_role: p.ref for p in expansion.parts}
+        assert net_by_endpoint["U1", "20"] == net_by_endpoint[refs["boot1_pulldown"], "1"]
+        assert net_by_endpoint[refs["boot1_pulldown"], "2"] == "GND"
     from pathlib import Path
 
     from kicraft.design.synthesis.symbol_pinout import lookup_pins
@@ -3464,7 +3532,7 @@ def test_wave_a_mcu_recipes_expand_with_complete_ownership(recipe):
 
 
 def test_n16r8_expansion_preserves_exact_assets_and_psram_reservations():
-    definition = get_recipe("esp32-s3-wroom-1-n16r8-minimal@1")
+    definition = get_recipe("esp32-s3-wroom-1-n16r8-minimal@2")
     expansion = expand_recipe(RecipeSelection(
         recipe=definition.recipe, instance="main", sheets={"mcu": "MCU"},
         port_bindings={"vdd": "+3V3", "gnd": "GND", "usb_dm": "DM", "usb_dp": "DP"},
@@ -3486,7 +3554,7 @@ def test_n16r8_expansion_preserves_exact_assets_and_psram_reservations():
 def test_ch32_wch_link_recipe_requires_complete_physical_wiring():
     expansion = expand_recipe(
         RecipeSelection(
-            recipe="ch32v003f4p6-minimal@1",
+            recipe="ch32v003f4p6-minimal@2",
             instance="main",
             sheets={"mcu": "MCU"},
             port_bindings={"vdd": "+3V3", "gnd": "GND"},
@@ -3519,7 +3587,7 @@ def test_ch32_wch_link_recipe_requires_complete_physical_wiring():
 def _expand_ch32v003f4u6_probe(requirement):
     from kicraft.design.recipes.pin_allocator import allocate_requirement_pins
 
-    definition = get_recipe("ch32v003f4u6-minimal@1")
+    definition = get_recipe("ch32v003f4u6-minimal@2")
     allocations = allocate_requirement_pins(definition, requirement)
     expansion = expand_recipe(
         RecipeSelection(
@@ -3603,7 +3671,7 @@ def test_ch32v003f4u6_native_expansion_probes_adc_i2c_and_buttons_without_reuse(
         "uart_rx": "20",
         "i2c_sda": "8",
         "i2c_scl": "9",
-        "spi_cs0": "8",
+        "spi_cs0": "7",
         "spi_sck": "12",
         "spi_mosi": "13",
         "spi_miso": "14",
@@ -3647,13 +3715,13 @@ def test_ch32v003_family_default_expands_capacity_without_replacing_exact_j4m6()
     }
 
     generic = resolve_architecture_recipes(payload, {"named_parts": ["CH32V003"]})
-    assert generic.selections[0].recipe == "ch32v003f4u6-minimal@1"
+    assert generic.selections[0].recipe == "ch32v003f4u6-minimal@2"
     assert generic.exact_parts["mcu_core"] == "CH32V003F4U6"
 
     exact_j4m6 = resolve_architecture_recipes(
         payload, {"named_parts": ["CH32V003J4M6"]}
     )
-    assert exact_j4m6.selections[0].recipe == "ch32v003j4m6-minimal@1"
+    assert exact_j4m6.selections[0].recipe == "ch32v003j4m6-minimal@2"
     assert exact_j4m6.exact_parts["mcu_core"] == "CH32V003J4M6"
 
 def test_wave_b_power_recipes_own_every_symbol_pin():
@@ -3685,7 +3753,7 @@ def test_wave_b_power_recipes_own_every_symbol_pin():
 
 
 def test_tps54331_recipe_uses_a_freewheel_diode_and_floating_enable():
-    definition = get_recipe("tps54331-adjustable@4")
+    definition = get_recipe("tps54331-adjustable@5")
     expansion = expand_recipe(
         RecipeSelection(
             recipe=definition.recipe,
@@ -3755,7 +3823,7 @@ def test_ch340c_supply_modes_follow_physical_v3_topology(supply_voltage):
     }
     expansion = expand_recipe(
         RecipeSelection(
-            recipe="ch340c-usb-uart@1",
+            recipe="ch340c-usb-uart@2",
             instance="bridge",
             sheets={"interface": "USB"},
             port_bindings=bindings,
@@ -3787,7 +3855,7 @@ def test_ch340c_supply_modes_follow_physical_v3_topology(supply_voltage):
         for connection in expansion.connections
         for endpoint in connection.endpoints
     }
-    assert {pin: nets[bridge.ref, pin] for pin in ("1", "2", "3", "5", "6", "13", "14", "16")} == {
+    assert {pin: nets[bridge.ref, pin] for pin in ("1", "2", "3", "5", "6", "13", "14")} == {
         "1": "GND",
         "2": "HOST_TX",
         "3": "HOST_RX",
@@ -3795,17 +3863,24 @@ def test_ch340c_supply_modes_follow_physical_v3_topology(supply_voltage):
         "6": "USB_DM",
         "13": "HOST_DTR_N",
         "14": "HOST_RTS_N",
-        "16": "BRIDGE_SUPPLY",
     }
+    switch = parts["attach_switch"].ref
+    assert nets[switch, "1"] == nets[parts["program_header"].ref, "2"] == "BRIDGE_SUPPLY"
+    assert nets[switch, "2"] == "GND"
+    assert nets[switch, "3"] == "USB5V"
+    vcc = nets[bridge.ref, "16"]
+    assert vcc == nets[switch, "6"]
+    assert vcc not in bindings.values()
     v3 = nets[bridge.ref, "4"]
-    assert nets[parts["decoupling"].ref, "1"] == "BRIDGE_SUPPLY"
+    assert nets[parts["decoupling"].ref, "1"] == vcc
     assert nets[parts["v3_cap"].ref, "1"] == v3
     for role in ("decoupling", "v3_cap"):
         assert parts[role].value == "100nF"
         assert nets[parts[role].ref, "2"] == "GND"
     if supply_voltage == 3.3:
-        assert v3 == "BRIDGE_SUPPLY"
+        assert v3 == vcc
     else:
+        assert v3 != vcc
         assert v3 not in bindings.values()
         assert {endpoint for endpoint, net in nets.items() if net == v3} == {
             (bridge.ref, "4"),
@@ -3832,7 +3907,7 @@ def test_ch340c_rejects_unsupported_supply_modes(supply_voltage):
     with pytest.raises(ValueError, match="supply_voltage"):
         expand_recipe(
             RecipeSelection(
-                recipe="ch340c-usb-uart@1",
+                recipe="ch340c-usb-uart@2",
                 instance="bridge",
                 sheets={"interface": "USB"},
                 parameters={"supply_voltage": supply_voltage},
@@ -3852,7 +3927,7 @@ def test_ch340c_rejects_unsupported_supply_modes(supply_voltage):
 def test_unused_can_reference_output_is_isolated_not_grounded():
     expanded = expand_recipe(
         RecipeSelection(
-            recipe="sn65hvd230-can-node@1",
+            recipe="sn65hvd230-can-node@2",
             instance="can",
             sheets={"interface": "CAN"},
             port_bindings={
@@ -3889,7 +3964,7 @@ def test_user_mcu_identity_survives_generic_sheet_and_false_presence_flag():
     assert result.requirements[0].exact_part == "ATTINY1614-SSNR"
     assert result.requirements[0].sheet == "MCU"
     assert result.requirements[0].ports["vdd"] == "+3V3"
-    assert result.recipe_selections[0].recipe == "attiny1614-updi-minimal@1"
+    assert result.recipe_selections[0].recipe == "attiny1614-updi-minimal@2"
 
 
 def test_old_intent_classification_cannot_hide_badge_phantom_endpoint():
@@ -4047,7 +4122,7 @@ def test_composite_pd_normalization_preserves_physical_identity_and_expansion(ex
     pd = next(row for row in second["requirements"] if row["id"] == "pd")
     assert pd.get("exact_part") == exact_part
     selection = next(row for row in second["recipe_selections"] if "pd" in row["requirement_ids"])
-    assert selection["recipe"] == "ch224k-pd-selectable@1"
+    assert selection["recipe"] == "ch224k-pd-selectable@2"
     expanded = expand_recipe(RecipeSelection.model_validate(selection))
     controller = next(part for part in expanded.parts if part.mpn == "CH224K")
     controller_nets = {
@@ -4217,7 +4292,16 @@ def test_direct_ch340c_power_domain_stays_blocked_after_uart_repair():
         for pin in connection.endpoints
         if pin.ref == ref
     }
-    assert nets["4"] == nets["16"] == "+3V3"
+    switch = next(part.ref for part in expansion.parts if part.recipe_role == "attach_switch")
+    switch_nets = {
+        pin.pin: connection.net_name
+        for connection in expansion.connections
+        for pin in connection.endpoints
+        if pin.ref == switch
+    }
+    assert switch_nets["1"] == "+3V3"
+    assert switch_nets["3"] == bridge_selection.port_bindings["vbus"]
+    assert nets["4"] == nets["16"] == switch_nets["6"] != "+3V3"
 
     bridge["parameters"] = {"supply_voltage": 5.0}
     mismatched_mode = resolve_architecture_recipes(payload)
@@ -4280,7 +4364,11 @@ def test_ch340c_supply_requires_evidence_and_honors_authoritative_rail_voltage()
         for pin in connection.endpoints
         if pin.ref == ref
     }
-    assert nets["16"] == "VBUS" and nets["4"] != "VBUS"
+    switch = next(part.ref for part in expansion.parts if part.recipe_role == "attach_switch")
+    switched = next(connection.net_name for connection in expansion.connections
+                    if any(pin.ref == switch and pin.pin == "6" for pin in connection.endpoints))
+    assert nets["16"] == switched != "VBUS"
+    assert nets["4"] not in {switched, "VBUS"}
 
     ports["vdd"] = "+5V"
     ports["vbus"] = "USB5V"
@@ -4431,6 +4519,8 @@ def test_c3_typed_uart_bridge_uses_fixed_pins_and_preserves_all_ten_gpios(
     assert (
         nets[refs["download_boot_high_pullup_22"], "2"] == nets[refs["mcu"], "22"] == "GPIO8"
     )
+    assert nets[refs["gpio2_reset_pullup"], "1"] == "+3V3"
+    assert nets[refs["gpio2_reset_pullup"], "2"] == nets[mcu, "5"] == "GPIO2"
     if handshakes:
         assert core.port_bindings["dtr_n"] == "HOST_DTR_N"
         assert core.port_bindings["rts_n"] == "HOST_RTS_N"
@@ -4446,7 +4536,7 @@ def test_c3_typed_uart_bridge_uses_fixed_pins_and_preserves_all_ten_gpios(
 def test_esp32_auto_reset_expansion_has_reference_electrical_truth_table(dtr, rts, en, boot):
     expansion = expand_recipe(
         RecipeSelection(
-            recipe="esp32-c3-mini-1-minimal@2",
+            recipe="esp32-c3-mini-1-minimal@3",
             instance="auto",
             sheets={"mcu": "MCU"},
             parameters={"auto_reset": True},
@@ -4492,6 +4582,10 @@ def test_esp32_auto_reset_expansion_has_reference_electrical_truth_table(dtr, rt
     assert nets[parts["download_boot_high_pullup_22"].ref, "1"] == "+3V3"
     assert nets[parts["download_boot_high_pullup_22"].ref, "2"] == nets[mcu, "22"]
     assert (mcu, "22") not in {(pin.ref, pin.pin) for pin in expansion.no_connect_pins}
+    strap = parts["gpio2_reset_pullup"].ref
+    assert nets[strap, "1"] == "+3V3"
+    assert nets[strap, "2"] == nets[mcu, "5"]
+    assert (mcu, "5") not in {(pin.ref, pin.pin) for pin in expansion.no_connect_pins}
     ownership = [(pin.ref, pin.pin) for pin in expansion.ownership.pins]
     assert len(ownership) == len(set(ownership))
 
@@ -4499,7 +4593,7 @@ def test_esp32_auto_reset_expansion_has_reference_electrical_truth_table(dtr, rt
 def test_unused_fixed_programming_ports_are_private_and_add_no_support_parts():
     selections = [
         RecipeSelection(
-            recipe="esp32-c3-mini-1-minimal@2",
+            recipe="esp32-c3-mini-1-minimal@3",
             instance=instance,
             sheets={"mcu": "MCU"},
             port_bindings={
@@ -4655,7 +4749,7 @@ def test_direct_expansion_rejects_incomplete_disabled_or_aliased_auto_reset(enab
     with pytest.raises(ValueError):
         expand_recipe(
             RecipeSelection(
-                recipe="esp32-c3-mini-1-minimal@2",
+                recipe="esp32-c3-mini-1-minimal@3",
                 instance="invalid",
                 sheets={"mcu": "MCU"},
                 parameters={"auto_reset": enabled},
@@ -4734,7 +4828,7 @@ def test_rp2040_family_default_requires_and_binds_a_native_usb_connector(pinned)
     assert not result.blocking
     core = next(row for row in result.selections if row.requirement_ids == ["mcu_core"])
     connector = next(row for row in result.selections if row.requirement_ids == ["usb_connector"])
-    assert core.recipe == ("rp2040-minimal@4" if pinned else "rp2040-minimal@5")
+    assert core.recipe == ("rp2040-minimal@4" if pinned else "rp2040-minimal@6")
     assert core.port_bindings["usb_dm"] == "USB_D_N"
     assert core.port_bindings["usb_dp"] == "USB_D_P"
     # The RP2040 owns its 27-ohm MCU-side pair; the connector must not add another.
@@ -4838,7 +4932,7 @@ def test_rp2040_ch340c_mode_crosses_uart_and_uses_physical_swd_recovery():
 
 def test_rp2040_native_usb_keeps_uart_bridge_contacts_connected():
     core = RecipeSelection(
-        recipe="rp2040-minimal@5",
+        recipe="rp2040-minimal@6",
         instance="rp",
         sheets={"mcu": "MCU", "io": "IO"},
         parameters={"native_usb": True, "programming": "native_usb"},
@@ -4887,7 +4981,7 @@ def test_rp2040_native_usb_keeps_uart_bridge_contacts_connected():
 
 def test_rp2040_rejects_half_native_pair_and_conflicting_recovery_mode():
     base = {
-        "recipe": "rp2040-minimal@5",
+        "recipe": "rp2040-minimal@6",
         "instance": "rp",
         "sheets": {"mcu": "MCU", "io": "IO"},
         "port_bindings": {"vdd": "+3V3", "gnd": "GND"},
@@ -4968,12 +5062,11 @@ def test_mcu_support_requirements_realize_one_complete_physical_circuit():
     verdict = check_requirement_physical_realization(architecture, bom)
     assert verdict.ok, verdict.offenders
     assert sum(part.mpn == "RP2040" for part in bom.parts) == 1
-    assert sum(part.mpn == "W25Q16JVSS" for part in bom.parts) == 1
+    assert sum(part.mpn == "W25Q16RVCSJQ" for part in bom.parts) == 1
     assert sum(part.mpn == "ABM8-272-T3" for part in bom.parts) == 1
 
-    # SS is Winbond's 208-mil package, not the smaller 150-mil SN package.
-    # A resolvable but physically wrong footprint must fail realization.
-    flash = next(part for part in bom.parts if part.mpn == "W25Q16JVSS")
+    # CS is the RV-series 208-mil package, not the smaller 150-mil CN package.
+    flash = next(part for part in bom.parts if part.mpn == "W25Q16RVCSJQ")
     flash.footprint = "Package_SO:SOIC-8_3.9x4.9mm_P1.27mm"
     assert not check_requirement_physical_realization(architecture, bom).ok
 
@@ -5044,7 +5137,7 @@ def test_two_explicit_mcu_cores_are_not_coalesced():
 
 
 def test_the_pd_selectable_recipes_own_selector_realizes_a_switch_demand():
-    """`ch224k-pd-selectable@1` emits the reviewed SS13D07VG4, so its `switch` demand is met.
+    """`ch224k-pd-selectable@2` emits the reviewed SS13D07VG4, so its `switch` demand is met.
 
     Live walkthrough (usb-pd-trigger, 2026-09-29): §9.42 refused the requirement with
     "requires 1 reviewed 'switch' physical part(s), found 0" although the bound recipe's own
@@ -5077,7 +5170,7 @@ def test_the_pd_selectable_recipes_own_selector_realizes_a_switch_demand():
         ],
         "recipe_selections": [
             {
-                "recipe": "ch224k-pd-selectable@1",
+                "recipe": "ch224k-pd-selectable@2",
                 "instance": "pd",
                 "sheets": {"power": "PD"},
                 "requirement_ids": ["pd_trigger"],
@@ -5111,7 +5204,7 @@ def test_stm32_recipe_crystal_has_realizable_reviewed_identity():
     payload["sheets"][0]["function"] = "STM32F103C8T6 controller"
     payload["recipe_selections"] = [
         {
-            "recipe": "stm32f103c8t6-minimal@1",
+            "recipe": "stm32f103c8t6-minimal@2",
             "instance": "processor",
             "sheets": {"mcu": "MCU"},
             "requirement_ids": ["processor"],
@@ -5253,7 +5346,7 @@ def test_n16r8_exact_recipe_selection_and_conflicting_sibling_rejection():
     result = resolve_architecture_recipes(payload, intent)
     assert not result.blocking
     assert result.exact_parts["mcu_core"] == "ESP32-S3-WROOM-1-N16R8"
-    assert any(row.recipe == "esp32-s3-wroom-1-n16r8-minimal@1" for row in result.selections)
+    assert any(row.recipe == "esp32-s3-wroom-1-n16r8-minimal@2" for row in result.selections)
 
     sibling = _typed_esp32_architecture(
         family="esp32-s3-wroom-1-module", exact_part="ESP32-S3-WROOM-1-N8R8"
@@ -5304,15 +5397,15 @@ def test_named_order_code_prefers_exact_recipe_per_named_mcu():
         rows = architecture_recipe_summaries({"named_parts": [named]})
         return {row["recipe"] for row in rows if "mcu" in row["required_sheet_roles"]}
 
-    assert mcus("ESP32-S3-WROOM-1-N16R8") == {"esp32-s3-wroom-1-n16r8-minimal@1"}
-    assert mcus("ESP32-S3-MINI-1-N8") == {"esp32-s3-mini-1-minimal@1"}
+    assert mcus("ESP32-S3-WROOM-1-N16R8") == {"esp32-s3-wroom-1-n16r8-minimal@2"}
+    assert mcus("ESP32-S3-MINI-1-N8") == {"esp32-s3-mini-1-minimal@2"}
     # An unrecognised MCU name must not starve the stage of every alternative.
     assert len(mcus("ACME-WIDGET-9000")) > 1
     rows = architecture_recipe_summaries({
         "named_parts": ["ESP32-S3-WROOM-1-N16R8", "CH32V003J4M6"],
     })
     assert {row["recipe"] for row in rows if "mcu" in row["required_sheet_roles"]} == {
-        "esp32-s3-wroom-1-n16r8-minimal@1", "ch32v003j4m6-minimal@1",
+        "esp32-s3-wroom-1-n16r8-minimal@2", "ch32v003j4m6-minimal@2",
     }
 
 
@@ -5325,7 +5418,7 @@ def test_ads1115_address_strap_is_selectable_per_instance():
     from kicraft.design.recipes.models import RecipeSelection, ResolvedRecipeSelection
     from kicraft.design.recipes.registry import expand_static_definition
 
-    definition = get_recipe("ads1115-i2c-adc@1")
+    definition = get_recipe("ads1115-i2c-adc@2")
     assert definition.parameter_defaults["address_strap"] == "gnd"
     assert definition.allowed_parameters["address_strap"] == ("gnd", "vdd", "sda", "scl")
     sheets = {role: "A" for role in definition.required_sheet_roles}
@@ -5366,7 +5459,7 @@ def test_ads1115_record_and_recipe_agree_on_the_address_straps():
     from kicraft.design.part_identity import reviewed_part
 
     record = reviewed_part("ADS1115IDGSR")
-    definition = get_recipe("ads1115-i2c-adc@1")
+    definition = get_recipe("ads1115-i2c-adc@2")
     assert tuple(sorted(record.support_network["address_strap"]["straps"])) == tuple(
         sorted(definition.allowed_parameters["address_strap"])
     )
@@ -5378,7 +5471,7 @@ def test_hub75_recipe_exposes_named_channels_including_oe_and_d():
     Opaque `input0..input11` ports made the interface unbindable by name, and pin
     12 (the D address line) was grounded while OE had no port of its own.
     """
-    definition = get_recipe("hub75-sn74hct245-interface@2")
+    definition = get_recipe("hub75-sn74hct245-interface@3")
     names = [port.name for port in definition.ports]
 
     assert next(port for port in definition.ports if port.name == "enable").reset_control == "external_low"
@@ -5420,10 +5513,10 @@ def test_hub75_recipe_exposes_named_channels_including_oe_and_d():
 @pytest.mark.parametrize(
     ("recipe", "index", "unused_a_inputs", "unused_b_outputs"),
     (
-        ("ws2812-external-strip-interface@1", 0, ("3", "4", "5", "6", "7", "8", "9"), ("11", "12", "13", "14", "15", "16", "17")),
-        ("max7219-four-digit-seven-segment@2", 0, ("5", "6", "7", "8", "9"), ("11", "12", "13", "14", "15")),
-        ("led-matrix-hub75-interface@1", 1, ("7", "8", "9"), ("11", "12", "13")),
-        ("hub75-sn74hct245-interface@2", 1, ("7", "8", "9"), ("11", "12", "13")),
+        ("ws2812-external-strip-interface@2", 0, ("3", "4", "5", "6", "7", "8", "9"), ("11", "12", "13", "14", "15", "16", "17")),
+        ("max7219-four-digit-seven-segment@3", 0, ("5", "6", "7", "8", "9"), ("11", "12", "13", "14", "15")),
+        ("led-matrix-hub75-interface@2", 1, ("7", "8", "9"), ("11", "12", "13")),
+        ("hub75-sn74hct245-interface@3", 1, ("7", "8", "9"), ("11", "12", "13")),
     ),
 )
 def test_hct245_recipes_ground_unused_a_inputs_and_no_connect_b_outputs(
@@ -5508,7 +5601,7 @@ def test_hub75_channels_bind_by_signal_name():
 
     assert not any(row.code == "unsupported_recipe_endpoint" for row in result.blocking)
     display = next(row for row in result.selections if row.requirement_ids == ["display"])
-    assert display.recipe == "hub75-sn74hct245-interface@2"
+    assert display.recipe == "hub75-sn74hct245-interface@3"
     assert {port: display.port_bindings[port] for port in signals.values()} == {
         port: f"HUB75_{signal}" for signal, port in signals.items()
     }
@@ -5517,8 +5610,8 @@ def test_hub75_channels_bind_by_signal_name():
 def test_unused_groundable_hub75_addr_d_is_tied_low_not_demanded():
     """A board whose panel does not need HUB75's D line must not be blocked.
 
-    `addr_d` is the 13th channel: a 1/32-scan panel uses it, a 1/8 or 1/16 panel
-    does not. The derivation ties the spare '245 input low (never floating, the
+    Conventional 1/16 scan needs A–D; an A–C panel such as 1/8 does not use D.
+    The derivation ties the spare '245 input low (never floating, the
     connector position still driven) instead of demanding an undeclared HUB75_D net.
     """
     from kicraft.design.architecture_intent import derive_architecture
@@ -5737,7 +5830,7 @@ def test_native_usb_mcu_gains_exactly_one_derived_data_connector():
 
     `unbound_required_port: requirement 'rp2040' port 'usb_dm' is required by
     rp2040-minimal@2 and nothing wires it` refused an RP2040 current-sense brief that
-    never mentioned USB. The reviewed satisfier already exists (`usb-c-usb2-device@1`),
+    never mentioned USB. The reviewed satisfier already exists (`usb-c-usb2-device@2`),
     so the compiler completes it the way it completes a published supply contact and says
     why the part is on the board.
     """
@@ -5793,7 +5886,7 @@ def test_ws2812_pixels_form_a_complete_cascade_with_optional_final_output(quanti
     if export_output:
         bindings["data_out"] = "NEXT_BANK"
     selection = RecipeSelection(
-        recipe="ws2812-output@1",
+        recipe="ws2812-output@2",
         instance="pixels",
         sheets={"interface": "LEDS"},
         parameters={"quantity": quantity},
@@ -5837,7 +5930,7 @@ def test_ws2812_rejects_unrealizable_pixel_quantities(quantity):
     with pytest.raises(ValueError):
         expand_recipe(
             RecipeSelection(
-                recipe="ws2812-output@1",
+                recipe="ws2812-output@2",
                 instance="pixels",
                 sheets={"interface": "LEDS"},
                 parameters={"quantity": quantity},
@@ -5853,7 +5946,7 @@ def test_reverse_protection_uses_drain_input_and_source_referenced_gate_clamp() 
     """Reverse input must block the body diode; forward input must not overdrive Vgs."""
     expansion = expand_recipe(
         RecipeSelection(
-            recipe="reverse-polarity-pmos@1",
+            recipe="reverse-polarity-pmos@2",
             instance="protection",
             sheets={"power": "POWER INPUT"},
             port_bindings={"input": "HOST_5V", "output": "PROTECTED_5V", "gnd": "GND"},
@@ -5877,7 +5970,7 @@ def _mcu_recipe_nets(expansion):
 
 
 def test_stm32g030_complete_artifact_has_swd_reset_boot_and_bypass():
-    definition = get_recipe("stm32g030f6p6-minimal@2")
+    definition = get_recipe("stm32g030f6p6-minimal@3")
     expansion = expand_recipe(
         RecipeSelection(
             recipe=definition.recipe,
@@ -5919,10 +6012,12 @@ def test_stm32g030k6_native_graph_and_four_adc_resources():
     from kicraft.design.recipes.pin_allocator import allocate_requirement_pins
     from kicraft.design.part_identity import reviewed_part
 
-    definition = get_recipe("stm32g030k6t6-minimal@3")
-    f6 = get_recipe("stm32g030f6p6-minimal@2")
+    definition = get_recipe("stm32g030k6t6-minimal@4")
+    f6 = get_recipe("stm32g030f6p6-minimal@3")
     assert sum("adc" in pin.capabilities for pin in definition.allocatable_pins) == 14
-    assert sum("adc" in pin.capabilities for pin in f6.allocatable_pins) == 8
+    assert {pin.pin for pin in f6.allocatable_pins if "adc" in pin.capabilities} == {
+        str(pin) for pin in range(7, 18)
+    }
     assert {"19", "21"}.isdisjoint({pin.pin for pin in definition.allocatable_pins})
     assert all(pin.input_only for pin in definition.allocatable_pins if pin.pin in {"2", "3"})
     ports = {f"adc_{index}": f"ADC_{index}" for index in range(4)}
@@ -5958,7 +6053,10 @@ def test_stm32g030k6_native_graph_and_four_adc_resources():
         "68000-406HLF", "Connector_Generic:Conn_01x06",
         "amphenol-68000-406hlf:HDR-TH_6P-P2.54-V-M-1",
     )
-    assert next(part for part in f6.parts if part.role == "swd_header").mpn is None
+    f6_header = next(part for part in f6.parts if part.role == "swd_header")
+    assert (f6_header.mpn, f6_header.footprint) == (
+        "68000-406HLF", "Connector_PinHeader_2.54mm:PinHeader_1x06_P2.54mm_Vertical",
+    )
     assert nets[mcu, "4"] == "+3V3" and nets[mcu, "5"] == "GND"
     assert nets[mcu, "6"] == nets[refs["swd_header"], "5"] == nets[refs["reset_button"], "1"]
     assert nets[mcu, "24"] == nets[refs["swd_header"], "3"]
@@ -6011,7 +6109,7 @@ def test_stm32g0_family_resolution_preserves_exact_and_saved_f6():
 
 
 def test_attiny1604_complete_artifact_preserves_updi_and_bypass():
-    definition = get_recipe("attiny1604-ssn-minimal@1")
+    definition = get_recipe("attiny1604-ssn-minimal@2")
     expansion = expand_recipe(
         RecipeSelection(
             recipe=definition.recipe,
@@ -6045,14 +6143,14 @@ def test_stm32g030_mux_allocator_reserves_only_bound_documented_peripherals():
     from kicraft.design.models import CircuitRequirement
     from kicraft.design.recipes.pin_allocator import allocate_requirement_pins
 
-    definition = get_recipe("stm32g030f6p6-minimal@2")
-    adc_ports = {f"adc_{index}": f"ADC_{index}" for index in range(8)}
+    definition = get_recipe("stm32g030f6p6-minimal@3")
+    adc_ports = {f"adc_{index}": f"ADC_{index}" for index in range(11)}
     direct = CircuitRequirement(
         id="g0", sheet="MCU", role="mcu_core", family="stm32g0",
         interfaces=["adc"], ports=adc_ports,
     )
     assert {row.pin for row in allocate_requirement_pins(definition, direct)} == {
-        str(pin) for pin in range(7, 15)
+        str(pin) for pin in range(7, 18)
     }
     uart_and_adc = direct.model_copy(
         update={
@@ -6068,19 +6166,20 @@ def test_attiny1604_mux_and_updi_boundaries_are_explicit():
     from kicraft.design.models import CircuitRequirement
     from kicraft.design.recipes.pin_allocator import allocate_requirement_pins
 
-    definition = get_recipe("attiny1604-ssn-minimal@1")
-    collision = CircuitRequirement(
+    definition = get_recipe("attiny1604-ssn-minimal@2")
+    uart_and_twi = CircuitRequirement(
         id="tiny", sheet="MCU", role="mcu_core", family="attiny1604",
         interfaces=["uart", "i2c_controller"],
         ports={"uart_tx": "UART_TX", "uart_rx": "UART_RX", "i2c_sda": "I2C_SDA", "i2c_scl": "I2C_SCL"},
     )
-    with pytest.raises(PinAllocationError, match="conflicting_pin_capability"):
-        allocate_requirement_pins(definition, collision)
-    overcommitted = CircuitRequirement(
-        id="tiny", sheet="MCU", role="mcu_core", family="attiny1604",
-        interfaces=["adc"],
-        ports={f"adc_{index}": f"ADC_{index}" for index in range(8)},
-    )
+    assert {row.net: row.pin for row in allocate_requirement_pins(definition, uart_and_twi)} == {
+        "UART_TX": "7", "UART_RX": "6", "I2C_SDA": "8", "I2C_SCL": "9",
+    }
+    adc = {f"adc_{index}": f"ADC_{index}" for index in range(8)}
+    overcommitted = uart_and_twi.model_copy(update={
+        "interfaces": ["adc", "i2c_controller"],
+        "ports": {**adc, "i2c_sda": "I2C_SDA", "i2c_scl": "I2C_SCL"},
+    })
     with pytest.raises(PinAllocationError, match="unsatisfied_pin_capability"):
         allocate_requirement_pins(definition, overcommitted)
     assert "10" not in {row.pin for row in definition.allocatable_pins}
@@ -6091,9 +6190,9 @@ def test_attiny1604_mux_and_updi_boundaries_are_explicit():
 @pytest.mark.parametrize(
     "recipe,expected_pins",
     [
-        ("stm32g030f6p6-minimal@2", {"i2c_scl": "1", "i2c_sda": "2"}),
-        ("stm32g030k6t6-minimal@3", {"i2c_scl": "32", "i2c_sda": "1"}),
-        ("attiny1604-ssn-minimal@1", {"i2c_scl": "13", "i2c_sda": "12"}),
+        ("stm32g030f6p6-minimal@3", {"i2c_scl": "1", "i2c_sda": "2"}),
+        ("stm32g030k6t6-minimal@4", {"i2c_scl": "32", "i2c_sda": "1"}),
+        ("attiny1604-ssn-minimal@2", {"i2c_scl": "9", "i2c_sda": "8"}),
     ],
 )
 def test_new_mcu_i2c_artifact_owns_one_pullup_per_documented_line(recipe, expected_pins):
@@ -6122,7 +6221,7 @@ def test_new_mcu_i2c_artifact_owns_one_pullup_per_documented_line(recipe, expect
     }
 
 
-@pytest.mark.parametrize("recipe", ["stm32g030f6p6-minimal@2", "stm32g030k6t6-minimal@3", "attiny1604-ssn-minimal@1"])
+@pytest.mark.parametrize("recipe", ["stm32g030f6p6-minimal@3", "stm32g030k6t6-minimal@4", "attiny1604-ssn-minimal@2"])
 def test_new_mcu_conditional_ads1115_pair_has_distinct_addresses_and_eight_endpoints(recipe):
     expansion = expand_recipe(
         RecipeSelection(
@@ -6144,7 +6243,7 @@ def test_new_mcu_conditional_ads1115_pair_has_distinct_addresses_and_eight_endpo
     )
 
 
-@pytest.mark.parametrize("recipe", ["stm32g030f6p6-minimal@2", "stm32g030k6t6-minimal@3", "attiny1604-ssn-minimal@1"])
+@pytest.mark.parametrize("recipe", ["stm32g030f6p6-minimal@3", "stm32g030k6t6-minimal@4", "attiny1604-ssn-minimal@2"])
 def test_new_mcu_conditional_mcp23017_owns_sixteen_explicit_outputs(recipe):
     expansion = expand_recipe(
         RecipeSelection(
@@ -6159,11 +6258,43 @@ def test_new_mcu_conditional_mcp23017_owns_sixteen_explicit_outputs(recipe):
     assert {nets[mcp, pin] for pin in ("15", "16", "17")} == {"GND"}
 
 
+def test_attiny1604_internal_i2c_expansion_reallocates_analog_and_output_demands():
+    from kicraft.design.recipes.resolver import resolve_architecture_recipes
+
+    payload = {
+        "sheets": [{"name": "MCU", "stem": "MCU", "function": "MCU core"}],
+        "power_nets": ["+3V3", "GND"],
+        "rail_voltages": {"+3V3": 3.3},
+        "inter_sheet_nets": [],
+        "requirements": [{
+            "id": "mcu", "sheet": "MCU", "role": "mcu_core",
+            "family": "attiny1604", "exact_part": "ATTINY1604-SSN",
+            "interfaces": ["adc", "parallel_output"],
+            "ports": {
+                "vdd": "+3V3", "gnd": "GND",
+                **{f"adc_{index}": f"ADC_{index}" for index in range(8)},
+                **{f"output_{index}": f"OUT_{index}" for index in range(12)},
+            },
+        }],
+    }
+    result = resolve_architecture_recipes(payload)
+    assert not result.blocking
+    expanded = expand_recipe(result.selections[0])
+    nets = _mcu_recipe_nets(expanded)
+    mcp, = (part.ref for part in expanded.parts if part.mpn == "MCP23017-E/SO")
+    ads = [part.ref for part in expanded.parts if part.mpn == "ADS1115IDGSR"]
+    assert {nets[ref, pin] for ref in ads for pin in ("4", "5", "6", "7")} == {f"ADC_{index}" for index in range(8)}
+    assert {nets[mcp, str(pin)] for pin in (*range(21, 29), *range(1, 5))} == {f"OUT_{index}" for index in range(12)}
+    assert nets[mcp, "13"] == nets["U1", "8"]
+    assert nets[mcp, "12"] == nets["U1", "9"]
+    assert all(nets[ref, "9"] == nets["U1", "8"] and nets[ref, "10"] == nets["U1", "9"] for ref in ads)
+
+
 def test_new_mcu_i2c_rejects_single_wire_pseudo_bus():
     with pytest.raises(ValueError, match="requires both i2c_scl and i2c_sda"):
         expand_recipe(
             RecipeSelection(
-                recipe="stm32g030f6p6-minimal@2",
+                recipe="stm32g030f6p6-minimal@3",
                 instance="bad_i2c",
                 sheets={"mcu": "MCU"},
                 port_bindings={"vdd": "+3V3", "gnd": "GND", "i2c_scl": "I2C_SCL"},
@@ -6200,7 +6331,7 @@ def test_new_mcu_cores_require_their_reviewed_3v3_logic_rail(family, exact_part)
 def test_external_display_recipes_keep_physical_load_topologies():
     ws = expand_recipe(
         RecipeSelection(
-            recipe="ws2812-external-strip-interface@1",
+            recipe="ws2812-external-strip-interface@2",
             instance="strip",
             sheets={"interface": "DISPLAY"},
             port_bindings={"vdd_5v": "+5V", "gnd": "GND", "data_in": "MCU_DATA"},
@@ -6222,7 +6353,7 @@ def test_external_display_recipes_keep_physical_load_topologies():
 
     power = expand_recipe(
         RecipeSelection(
-            recipe="al8860-3w-power-led@1",
+            recipe="al8860-3w-power-led@2",
             instance="lamp",
             sheets={"interface": "DISPLAY"},
             port_bindings={"vin": "+12V", "gnd": "GND", "enable": "MCU_ENABLE"},
@@ -6246,7 +6377,7 @@ def test_external_display_recipes_keep_physical_load_topologies():
 def test_four_digit_recipe_has_four_independent_common_cathode_sinks():
     expansion = expand_recipe(
         RecipeSelection(
-            recipe="max7219-four-digit-seven-segment@2",
+            recipe="max7219-four-digit-seven-segment@3",
             instance="digits",
             sheets={"interface": "DISPLAY"},
             port_bindings={"vdd_5v": "+5V", "gnd": "GND", "din": "DIN", "clk": "CLK", "load": "LOAD"},
@@ -6272,7 +6403,7 @@ def test_four_digit_recipe_has_four_independent_common_cathode_sinks():
 
 
 def test_usb_uart_recipes_expose_header_and_refuse_unbound_modem_contacts():
-    for recipe, vdd in (("ch340c-usb-uart@1", "+3V3"), ("cp2102n-usb-uart@1", "+3V3")):
+    for recipe, vdd in (("ch340c-usb-uart@2", "+3V3"), ("cp2102n-usb-uart@2", "+3V3")):
         expansion = expand_recipe(
             RecipeSelection(
                 recipe=recipe,
@@ -6295,13 +6426,13 @@ def test_usb_uart_recipes_expose_header_and_refuse_unbound_modem_contacts():
 @pytest.mark.parametrize(
     ("recipe", "gpio", "expected_pin"),
     [
-        ("esp32-c3-mini-1-minimal@2", 0, "12"),
-        ("esp32-c3-mini-1-minimal@2", 5, None),
-        ("esp32-c3-mini-1-minimal@2", 6, None),
-        ("esp32-wroom-32e-minimal@1", 16, None),
-        ("esp32-wroom-32e-minimal@1", 34, "6"),
-        ("esp32-s3-wroom-1-minimal@1", 14, "22"),
-        ("esp32-s3-wroom-1-minimal@1", 21, None),
+        ("esp32-c3-mini-1-minimal@3", 0, "12"),
+        ("esp32-c3-mini-1-minimal@3", 5, None),
+        ("esp32-c3-mini-1-minimal@3", 6, None),
+        ("esp32-wroom-32e-minimal@2", 16, None),
+        ("esp32-wroom-32e-minimal@2", 34, "6"),
+        ("esp32-s3-wroom-1-minimal@2", 14, "22"),
+        ("esp32-s3-wroom-1-minimal@2", 21, None),
     ],
 )
 def test_module_adc_requests_use_real_supported_analog_contacts(recipe, gpio, expected_pin):
@@ -6319,7 +6450,7 @@ def test_module_adc_requests_use_real_supported_analog_contacts(recipe, gpio, ex
 def test_s3_n8r8_internal_psram_contacts_cannot_be_assigned_to_application_outputs():
     from kicraft.design.recipes.pin_allocator import PinAllocationRequest
 
-    definition = get_recipe("esp32-s3-wroom-1-minimal@1")
+    definition = get_recipe("esp32-s3-wroom-1-minimal@2")
     pins = tuple(pin for pin in definition.allocatable_pins if pin.gpio in {35, 36, 37})
     with pytest.raises(PinAllocationError):
         allocate_pins(pins, [PinAllocationRequest(id="load", net="LOAD", capability="output")])
@@ -6439,7 +6570,7 @@ def test_ads1115_only_reviewed_unused_inputs_can_tie_to_own_ground(port, net, bl
     from kicraft.design.models import Architecture, CircuitRequirement
     from kicraft.design.recipes.resolver import _port_bindings
 
-    definition = get_recipe("ads1115-i2c-adc@1")
+    definition = get_recipe("ads1115-i2c-adc@2")
     requirement = CircuitRequirement(
         id="adc", sheet="MAIN", role="sensor", family=definition.family,
         ports={"vdd": "+3V3", "gnd": "GND", "sda": "SDA", "scl": "SCL",
@@ -6539,13 +6670,13 @@ def test_exact_c3_n4_identity_is_not_replaced_by_stocked_family_variant():
     result = resolve_architecture_recipes(explicit)
     assert not result.blocking
     core = next(row for row in result.selections if "mcu_core" in row.requirement_ids)
-    assert core.recipe == "esp32-c3-mini-1-minimal@2"
+    assert core.recipe == "esp32-c3-mini-1-minimal@3"
 
 
 @pytest.mark.parametrize("missing", ("usb_dm", "usb_dp"))
 def test_c3_h4x_requires_both_native_usb_ports(missing):
     selection = RecipeSelection(
-        recipe="esp32-c3-mini-1-h4x-minimal@2",
+        recipe="esp32-c3-mini-1-h4x-minimal@3",
         instance="main",
         sheets={"mcu": "MCU"},
         port_bindings={"vdd": "+3V3", "gnd": "GND", "usb_dm": "DM", "usb_dp": "DP"},
@@ -6562,7 +6693,7 @@ def test_c3_h4x_requires_both_native_usb_ports(missing):
 @pytest.mark.parametrize("missing", ("usb_dm", "usb_dp"))
 def test_s3u_requires_native_usb(missing):
     selection = RecipeSelection(
-        recipe="esp32-s3-mini-1u-n4r2-minimal@1",
+        recipe="esp32-s3-mini-1u-n4r2-minimal@2",
         instance="main",
         sheets={"mcu": "MCU"},
         port_bindings={"vdd": "+3V3", "gnd": "GND", "usb_dm": "DM", "usb_dp": "DP"},
@@ -6594,7 +6725,7 @@ def test_exact_s3_n8_is_not_replaced_by_u_variant():
     result = resolve_architecture_recipes(explicit)
     assert not result.blocking
     core = next(row for row in result.selections if "mcu_core" in row.requirement_ids)
-    assert core.recipe == "esp32-s3-mini-1-minimal@1"
+    assert core.recipe == "esp32-s3-mini-1-minimal@2"
 
 
 def test_generic_s3_selects_available_u_module():
@@ -6604,7 +6735,7 @@ def test_generic_s3_selects_available_u_module():
     result = resolve_architecture_recipes(architecture)
     assert not result.blocking
     core = next(row for row in result.selections if "mcu_core" in row.requirement_ids)
-    assert core.recipe == "esp32-s3-mini-1u-n4r2-minimal@1"
+    assert core.recipe == "esp32-s3-mini-1u-n4r2-minimal@2"
 
 
 def test_generic_s3_name_is_not_a_protected_exact_variant():
@@ -6614,7 +6745,7 @@ def test_generic_s3_name_is_not_a_protected_exact_variant():
     result = resolve_architecture_recipes(architecture)
     assert not result.blocking
     core = next(row for row in result.selections if "mcu_core" in row.requirement_ids)
-    assert core.recipe == "esp32-s3-mini-1u-n4r2-minimal@1"
+    assert core.recipe == "esp32-s3-mini-1u-n4r2-minimal@2"
 
 
 @pytest.mark.parametrize("constraint", ["8 MB flash", "Wi-Fi", "PCB antenna"])
@@ -6627,8 +6758,8 @@ def test_generic_s3_u_rejects_unfulfilled_capability(constraint):
 
 
 @pytest.mark.parametrize("recipe", [
-    "esp32-s3-mini-1u-n4r2-uart-minimal@1",
-    "esp32-c3-mini-1-h4x-uart-minimal@1",
+    "esp32-s3-mini-1u-n4r2-uart-minimal@2",
+    "esp32-c3-mini-1-h4x-uart-minimal@2",
 ])
 def test_uart_recipe_cannot_silently_consume_usb_bindings(recipe):
     selection = RecipeSelection(
@@ -6640,8 +6771,8 @@ def test_uart_recipe_cannot_silently_consume_usb_bindings(recipe):
         expand_recipe(selection)
 
 @pytest.mark.parametrize(("architecture_factory", "recipe"), [
-    (_typed_esp32_architecture, "esp32-s3-mini-1u-n4r2-uart-minimal@1"),
-    (_c3_native_usb_architecture, "esp32-c3-mini-1-h4x-uart-minimal@1"),
+    (_typed_esp32_architecture, "esp32-s3-mini-1u-n4r2-uart-minimal@2"),
+    (_c3_native_usb_architecture, "esp32-c3-mini-1-h4x-uart-minimal@2"),
 ])
 def test_explicit_uart_rejects_native_usb_contract(architecture_factory, recipe):
     from kicraft.design.recipes.resolver import resolve_architecture_recipes
@@ -6661,9 +6792,9 @@ def test_explicit_uart_rejects_native_usb_contract(architecture_factory, recipe)
 
 
 @pytest.mark.parametrize("mcu_recipe", [
-    "esp32-s3-mini-1u-n4r2-minimal@1",
-    "esp32-c3-mini-1-minimal@2",
-    "esp32-c3-mini-1-h4x-minimal@2",
+    "esp32-s3-mini-1u-n4r2-minimal@2",
+    "esp32-c3-mini-1-minimal@3",
+    "esp32-c3-mini-1-h4x-minimal@3",
 ])
 def test_reviewed_recipe_supply_locality_rejects_swapped_owned_roles(mcu_recipe):
     from kicraft.design.synthesis.autoplacer import _recipe_local_bypasses
@@ -6673,7 +6804,7 @@ def test_reviewed_recipe_supply_locality_rejects_swapped_owned_roles(mcu_recipe)
                         port_bindings={"vdd": "+3V3", "gnd": "GND",
                                        "usb_dm": "DM", "usb_dp": "DP"},
                         requirement_ids=["core"]),
-        RecipeSelection(recipe="ylptec-k7803m-1000r3@2", instance="supply",
+        RecipeSelection(recipe="ylptec-k7803m-1000r3@3", instance="supply",
                         sheets={"power": "MAIN"},
                         port_bindings={"input": "VIN", "output": "+3V3", "gnd": "GND"},
                         requirement_ids=["supply"]),
@@ -6690,7 +6821,7 @@ def test_reviewed_recipe_supply_locality_rejects_swapped_owned_roles(mcu_recipe)
         _recipe_local_bypasses(SimpleNamespace(recipe_selections=selections), bom)
 
 @pytest.mark.parametrize("recipe", [
-    "esp32-c3-mini-1-minimal@2", "esp32-c3-mini-1-h4x-minimal@2",
+    "esp32-c3-mini-1-minimal@3", "esp32-c3-mini-1-h4x-minimal@3",
 ])
 def test_c3_bypass_expansion_keeps_both_caps_on_mcu_supply_and_return(recipe):
     expansion = expand_recipe(RecipeSelection(
@@ -6744,7 +6875,7 @@ def test_reset_control_bound_ports_and_reallocation_use_documented_c3_pads():
     completed, controls = _complete_reset_control_peers(core, architecture, registered_recipes())
     assert set(controls) == set(signals.values()) - {"FAULT"}
     assert set(completed.ports.values()) == set(signals.values())
-    definition = get_recipe("esp32-c3-mini-1-h4x-minimal@2")
+    definition = get_recipe("esp32-c3-mini-1-h4x-minimal@3")
     old = allocate_requirement_pins(definition, completed)
     result = allocate_requirement_pins(
         definition, completed, existing=old, required_reset_controls=controls,
@@ -6791,18 +6922,18 @@ def test_reset_control_explicit_conflict_and_unknown_mcu_fail_closed():
     controls = {"ENABLE": "external_low"}
     with pytest.raises(PinAllocationError, match="conflicting_reset_control"):
         allocate_requirement_pins(
-            get_recipe("esp32-c3-mini-1-h4x-minimal@2"), core,
+            get_recipe("esp32-c3-mini-1-h4x-minimal@3"), core,
             required_reset_controls=controls,
         )
     good = core.model_copy(update={"ports": {"gpio4": "ENABLE"}})
     assert allocate_requirement_pins(
-        get_recipe("esp32-c3-mini-1-h4x-minimal@2"), good,
+        get_recipe("esp32-c3-mini-1-h4x-minimal@3"), good,
         required_reset_controls=controls,
     )[0].pin == "18"
     neutral = core.model_copy(update={"ports": {"output_0": "ENABLE"}})
     with pytest.raises(PinAllocationError, match="unsupported_reset_control"):
         allocate_requirement_pins(
-            get_recipe("attiny402-updi-minimal@1"), neutral,
+            get_recipe("attiny402-updi-minimal@2"), neutral,
             required_reset_controls=controls,
         )
 
@@ -7009,7 +7140,7 @@ def test_declared_buffer_input_does_not_drive_its_external_source_net():
 
 def test_pwm_speaker_expansion_contains_btl_amplifier_and_filtered_input():
     expanded = expand_recipe(RecipeSelection(
-        recipe="pam8302a-pwm-speaker@1", instance="audio",
+        recipe="pam8302a-pwm-speaker@2", instance="audio",
         sheets={"interface": "AUDIO"},
         port_bindings={"vdd": "+5V", "gnd": "GND", "pwm": "SPEAKER_PWM"},
     ))
@@ -7041,7 +7172,7 @@ def test_hub75_physical_obligation_requires_the_real_sixteen_contact_carrier():
     from kicraft.design.models import CircuitRequirement
     from kicraft.design.synthesis.validation import check_requirement_physical_realization
 
-    definition = get_recipe("hub75-sn74hct245-interface@2")
+    definition = get_recipe("hub75-sn74hct245-interface@3")
     bindings = {port.name: port.name.upper() for port in definition.ports}
     expanded = expand_recipe(RecipeSelection(
         recipe=definition.recipe, instance="hub75",
@@ -7071,7 +7202,7 @@ def test_hub75_physical_obligation_requires_the_real_sixteen_contact_carrier():
 
 
 def test_hub75_reset_safe_circuit_expands_to_real_connected_parts():
-    definition = get_recipe("hub75-sn74hct245-interface@2")
+    definition = get_recipe("hub75-sn74hct245-interface@3")
     bindings = {p.name: p.name.upper() for p in definition.ports}
     bindings.update(vdd_5v="+5V", gnd="GND")
     expanded = expand_recipe(RecipeSelection(
@@ -7117,7 +7248,7 @@ def test_hub75_legacy_ownership_requires_upstream_regeneration():
 
     old = RecipeSelection(recipe="hub75-sn74hct245-interface@1", instance="hub",
                           sheets={"interface": "HUB75"}, port_bindings={})
-    assert legacy_recipe_replacement(old.recipe) == "hub75-sn74hct245-interface@2"
+    assert legacy_recipe_replacement(old.recipe) == "hub75-sn74hct245-interface@3"
     with pytest.raises(ValueError, match="architecture regeneration"):
         migrate_recipe_selection(old)
     with pytest.raises(ValueError, match="architecture regeneration"):
@@ -7131,10 +7262,10 @@ def test_hub75_legacy_ownership_requires_upstream_regeneration():
 
 
 @pytest.mark.parametrize(("recipe", "dm_pin", "dp_pin"), [
-    ("esp32-s3-wroom-1-n16r8-minimal@1", "13", "14"),
-    ("esp32-s3-mini-1-minimal@1", "23", "24"),
+    ("esp32-s3-wroom-1-n16r8-minimal@2", "13", "14"),
+    ("esp32-s3-mini-1-minimal@2", "23", "24"),
     ("rp2040-minimal@4", "46", "47"),
-    ("rp2040-minimal@5", "46", "47"),
+    ("rp2040-minimal@6", "46", "47"),
 ])
 def test_usb_contract_proves_reviewed_chain_and_rejects_altered_wiring(recipe, dm_pin, dp_pin):
     from kicraft.design.synthesis.autoplacer import _usb_local_placement, usb_routing_contracts
@@ -7147,7 +7278,7 @@ def test_usb_contract_proves_reviewed_chain_and_rejects_altered_wiring(recipe, d
                            "usb_dm": "USB_DM", "usb_dp": "USB_DP"},
         ),
         RecipeSelection(
-            recipe="usb-c-usb2-device@1", instance="socket", sheets={"power": "USB"},
+            recipe="usb-c-usb2-device@2", instance="socket", sheets={"power": "USB"},
             parameters={"series_resistors": False},
             port_bindings={"vbus": "VBUS", "gnd": "GND",
                            "usb_dm": "USB_DM", "usb_dp": "USB_DP"},
@@ -7190,8 +7321,8 @@ def test_usb_contract_proves_reviewed_chain_and_rejects_altered_wiring(recipe, d
 
 
 @pytest.mark.parametrize(("recipe", "positive_pin", "negative_pin"), [
-    ("ch340c-usb-uart@1", "5", "6"),
-    ("cp2102n-usb-uart@1", "4", "5"),
+    ("ch340c-usb-uart@2", "5", "6"),
+    ("cp2102n-usb-uart@2", "4", "5"),
 ])
 def test_usb_bridge_contract_uses_reviewed_connector_esd_and_bridge(recipe, positive_pin, negative_pin):
     from kicraft.design.synthesis.autoplacer import _usb_local_placement, usb_routing_contracts

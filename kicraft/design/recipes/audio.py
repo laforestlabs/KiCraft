@@ -25,7 +25,7 @@ def _c(role, value):
 
 
 PAM8302A_PWM_SPEAKER = RecipeDefinition(
-    recipe="pam8302a-pwm-speaker@1",
+    recipe="pam8302a-pwm-speaker@2",
     family="pwm-passive-speaker-driver",
     exact_part="PAM8302AADCR",
     default_for_family=True,
@@ -36,7 +36,7 @@ PAM8302A_PWM_SPEAKER = RecipeDefinition(
     required_sheet_roles=("interface",),
     parameter_defaults={"speaker_impedance_ohm": 8, "estimated_low_frequency_output_w": 0.087},
     allowed_parameters={"speaker_impedance_ohm": (8,), "estimated_low_frequency_output_w": (0.087,)},
-    ports=(Port(name="vdd", direction="power"), Port(name="gnd", direction="power"),
+    ports=(Port(name="vdd", direction="power", supply_voltage_range_v=(4.75, 5.25)), Port(name="gnd", direction="power"),
            Port(name="pwm", direction="input")),
     # Conservative concurrent-load planning allocation, not a measured current.
     supply_current_reservations_a={"vdd": 0.6},
@@ -49,9 +49,13 @@ PAM8302A_PWM_SPEAKER = RecipeDefinition(
               "xfcn-pm254v-11-02-h85:PM254V-11-02-H85",
               "xfcn-pm254v-11-02-h85:XFCN_PM254V_11_02_H85", "PM254V-11-02-H85"),
         _r("pwm_series", "100k"), _r("pwm_shunt", "10k"),
-        _c("pwm_filter", "3.3nF"), _c("input_coupling", "1uF"),
-        _c("reference_coupling", "1uF"), _r("shutdown_pullup", "100k"),
-        _c("shutdown_delay", "100nF"), _c("supply_decoupling", "1uF 10V"),
+        _part("pwm_filter", "C", "10nF 50V X7R", "Device:C",
+              "Capacitor_SMD:C_0603_1608Metric", "GCM188R71H103KA37D"),
+        _c("input_coupling", "1uF"), _c("reference_coupling", "1uF"),
+        _r("shutdown_pullup", "100k"),
+        _c("shutdown_delay", "100nF"),
+        _part("supply_decoupling", "C", "1uF 16V X7R", "Device:C",
+              "Capacitor_SMD:C_0603_1608Metric", "GRM188R71C105KA12D"),
         _part("supply_bulk", "C", "10uF 25V X7R", "Device:C",
               "Capacitor_SMD:C_1206_3216Metric", "GRM31CR71E106KA12L"),
         _part("bead_positive", "FB", "BLM18PG221SN1D", "Device:FerriteBead",
@@ -108,7 +112,8 @@ PAM8302A_PWM_SPEAKER = RecipeDefinition(
     ),
     electrical_assertions=(
         Assertion(code="speaker_load", message="5 V +/-5%, 8 ohm passive speaker rated at least 2 W; reserve 0.6 A at 5 V. Output is bridge-tied: neither terminal is ground. Do not attach an externally grounded load."),
-        Assertion(code="pwm_input", message="3.3 V PWM only; use at least 40 kHz carrier and center the audio waveform around 50% duty. Divider and 3.3 nF low-pass limit the amplifier input; 1 uF capacitors AC-couple both inputs."),
+        Assertion(code="pwm_input", message="3.3 V PWM only. Establish 50% idle duty before audio playback; use at least 40 kHz, preferably 80 kHz or faster if the controller retains sufficient duty resolution. The nominal loaded 10 nF filter corner is 3.3 kHz (about 22 dB carrier attenuation at 40 kHz relative to the passband). This is voice-band audio; check residual carrier, intermodulation and actual response with the selected speaker."),
+        Assertion(code="speaker_startup_and_emi", message="R3/C4 only delays /SD release; a fast 5 V ramp can enable the amplifier within about 2.7 ms, not a guaranteed 10 ms mute. Check startup/shutdown noise and idle PWM sequencing on hardware. Keep both BTL traces short and balanced through matched beads and use a short twisted pair to the floating speaker; validate emissions with the final cable and enclosure."),
         Assertion(code="thermal", message="Estimate only, at low audio frequency: 1.65 V peak demodulated PWM into 100k/10k and an assumed 10k IC input gives 0.079 V peak, or about 1.18 V peak after 23.5 dB gain: 0.087 W and 0.104 A RMS into 8 ohms. At an assumed 25% efficiency plus 40 mW quiescent, dissipation is about 0.30 W; 115 C/W gives a 35 C rise, about 85 C junction at 50 C ambient. Efficiency and actual board thermal resistance are not guaranteed by this calculation: validate on hardware. Source reserve is not a thermal proof; shutdown is not a substitute for design."),
     ),
     source_documents=(

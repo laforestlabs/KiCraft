@@ -1,0 +1,14 @@
+{
+  "copper_layers": 4,
+  "example_sha256": "09fc9510d25df2ae6f1914fb4c1fee8a77e6886d3dbdc11b0b01f7f235aa8e81",
+  "files": {
+    "BLOCK.kicad_sch": "23631908a504f08262e794c21579fd42a8f52a7018ecb864939ddb756d859910",
+    "BOUNDARY.kicad_sch": "6b4218d578496b8d08f29e9fc2d028c4af5dd188e9c88541d6a79891cda89548",
+    "reference.kicad_pcb": "4e969756ff82df199fdc94ae3a1932651cabf4d275835e51c474b1ee8313dc60",
+    "reference.kicad_pro": "a082ff20392d3533ca72102e5a1f1811cfc3c604082cff5610b02c951563334b",
+    "reference.kicad_sch": "74f1cdf16ee266f72877e4e91aff9ce1394aa127083f7f656098027d9b2c08b8"
+  },
+  "height_mm": 18.85,
+  "recipe": "cp2102n-usb-uart@2",
+  "width_mm": 23.9
+}

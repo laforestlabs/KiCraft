@@ -259,13 +259,13 @@ def _reviewed_interfaces_state():
     from kicraft.design.recipes.registry import get_recipe
 
     recipes = [
-        ("ch224k-pd-trigger@2", "pd"),
-        ("usb-c-usb2-device@1", "usb"),
-        ("hub75-sn74hct245-interface@2", "display"),
-        ("ws2812-external-strip-header-interface@1", "led"),
-        ("pam8302a-pwm-speaker@1", "audio"),
-        ("esp32-s3-wroom-1-n16r8-minimal@1", "mcu"),
-        ("ap63205-5v@2", "reg"),
+        ("ch224k-pd-trigger@3", "pd"),
+        ("usb-c-usb2-device@2", "usb"),
+        ("hub75-sn74hct245-interface@3", "display"),
+        ("ws2812-external-strip-header-interface@2", "led"),
+        ("pam8302a-pwm-speaker@2", "audio"),
+        ("esp32-s3-wroom-1-n16r8-minimal@2", "mcu"),
+        ("ap63205-5v@3", "reg"),
     ]
     selections = []
     for recipe, instance in recipes:
@@ -275,12 +275,12 @@ def _reviewed_interfaces_state():
         bindings.update({port.name: "GND" for port in definition.ports if port.name == "gnd"})
         if "vdd_5v" in bindings:
             bindings["vdd_5v"] = "LED_5V"
-        if recipe == "ap63205-5v@2":
+        if recipe == "ap63205-5v@3":
             bindings["output"] = "LED_5V"
             bindings["enable"] = "REG_ENABLE"
-        if recipe in {"usb-c-usb2-device@1", "esp32-s3-wroom-1-n16r8-minimal@1"}:
+        if recipe in {"usb-c-usb2-device@2", "esp32-s3-wroom-1-n16r8-minimal@2"}:
             bindings.update(usb_dm="USB_DM", usb_dp="USB_DP")
-        parameters = ({"series_resistors": False} if recipe == "usb-c-usb2-device@1"
+        parameters = ({"series_resistors": False} if recipe == "usb-c-usb2-device@2"
                       else {"native_usb": True} if recipe.startswith("esp32-s3-wroom-1-")
                       else {})
         selections.append(RecipeSelection(recipe=recipe, instance=instance,
@@ -395,9 +395,9 @@ def test_recipe_and_lowered_interfaces_supply_required_physical_labels():
     from kicraft.design.synthesis.silk_plan import required_labels, required_silk_defects
 
     expansions = expand_selections([
-        RecipeSelection(recipe="ch32v003f4u6-minimal@1", instance="core",
+        RecipeSelection(recipe="ch32v003f4u6-minimal@2", instance="core",
                         sheets={"mcu": "BOARD"}, port_bindings={"vdd": "VDD", "gnd": "GND"}),
-        RecipeSelection(recipe="usb-c-5v-sink@1", instance="usb",
+        RecipeSelection(recipe="usb-c-5v-sink@2", instance="usb",
                         sheets={"power": "BOARD"}, port_bindings={"vbus": "VBUS", "gnd": "GND"}),
     ])
     connector = CircuitRequirement(
@@ -469,16 +469,16 @@ def test_ch340c_bridge_labels_are_qualified_by_independent_paths(supply, cut, bl
     native_usb = {"usb_dp": "PROGRAM_DP", "usb_dm": "PROGRAM_DM", "gnd": "GND"}
     bridge, socket, core = expand_selections([
         RecipeSelection(
-            recipe="ch340c-usb-uart@1", instance="bridge", sheets={"interface": "BOARD"},
+            recipe="ch340c-usb-uart@2", instance="bridge", sheets={"interface": "BOARD"},
             port_bindings=bindings, parameters={"supply_voltage": supply},
         ),
         RecipeSelection(
-            recipe="usb-c-usb2-device@1", instance="socket", sheets={"power": "BOARD"},
+            recipe="usb-c-usb2-device@2", instance="socket", sheets={"power": "BOARD"},
             port_bindings={**native_usb, "vbus": "PROGRAM_5V"},
             parameters={"series_resistors": False},
         ),
         RecipeSelection(
-            recipe="rp2040-minimal@5", instance="core", sheets={"mcu": "BOARD", "io": "BOARD"},
+            recipe="rp2040-minimal@6", instance="core", sheets={"mcu": "BOARD", "io": "BOARD"},
             port_bindings={**native_usb, "vdd": "+3V3"},
         ),
     ])
@@ -577,9 +577,9 @@ def test_reviewed_dc_inlet_requires_proven_center_positive_contacts(tmp_path):
 
 
 @pytest.mark.parametrize("recipe", [
-    "esp32-s3-mini-1u-n4r2-minimal@1",
-    "esp32-c3-mini-1-minimal@2",
-    "esp32-c3-mini-1-h4x-minimal@2",
+    "esp32-s3-mini-1u-n4r2-minimal@2",
+    "esp32-c3-mini-1-minimal@3",
+    "esp32-c3-mini-1-h4x-minimal@3",
 ])
 @pytest.mark.parametrize("disconnected_role", ["boot_button", "mcu"])
 def test_esp32_module_silk_proves_reset_and_boot(recipe, disconnected_role):
@@ -620,7 +620,7 @@ def test_esp32_module_silk_proves_reset_and_boot(recipe, disconnected_role):
     assert f"required silk {boot_ref}: control function not verified" in required_silk_defects(state)
 
 
-@pytest.mark.parametrize("recipe", ["attiny1604-ssn-minimal@1", "attiny402-updi-minimal@1"])
+@pytest.mark.parametrize("recipe", ["attiny1604-ssn-minimal@2", "attiny402-updi-minimal@2"])
 def test_attiny_programming_silk_uses_verified_updi_path(recipe):
     from kicraft.design.models import RecipeSelection, SilkPlan
     from kicraft.design.recipes import expand_recipe
@@ -654,7 +654,7 @@ def test_attiny_programming_silk_uses_verified_updi_path(recipe):
     assert f"required silk {header['ref']}: interface function not verified" in required_silk_defects(state)
 
 
-@pytest.mark.parametrize("recipe", ["rp2040-minimal@4", "rp2040-minimal@5"])
+@pytest.mark.parametrize("recipe", ["rp2040-minimal@4", "rp2040-minimal@6"])
 def test_rp2040_swd_silk_requires_actual_run_and_bootsel_circuits(recipe):
     from kicraft.design.models import RecipeSelection, SilkPlan
     from kicraft.design.recipes import expand_recipe
@@ -693,7 +693,7 @@ def test_rp2040_swd_silk_requires_actual_run_and_bootsel_circuits(recipe):
     assert f"required silk {facts['SWD']['ref']}: interface function not verified" in defects
 
 
-@pytest.mark.parametrize("recipe", ["stm32g030f6p6-minimal@2", "stm32g030k6t6-minimal@3"])
+@pytest.mark.parametrize("recipe", ["stm32g030f6p6-minimal@3", "stm32g030k6t6-minimal@4"])
 def test_stm32g030_reset_and_swd_labels_require_owned_circuit(recipe, tmp_path):
     from kicraft.design.models import RecipeSelection, SilkPlan
     from kicraft.design.recipes import expand_recipe

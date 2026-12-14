@@ -1,6 +1,6 @@
 {
-  "content_hash": "sha256:29c30e184de962f2ac722444ae27c6f1cefc2f39fd5d8c5d350d57eed0f2181e",
-  "datasheet_url": "https://lcsc.com/product-detail/Terminal-Blocks_WJ126V-5-0-3P_C8401.html",
+  "content_hash": "sha256:0b85935bc61469fdfbde5085b6d3dba8500d7e8a264e146c1aa4eb8dfdf8ed6f",
+  "datasheet_url": "https://atta.szlcsc.com/upload/public/pdf/source/20260407/79FFCD5903E7D5D4D4E3E9BBE7B4312E.pdf",
   "description": "WJ126V-5.0-3P",
   "footprint_name": "CONN-TH_3P-P5.00_WJ126V-5.0-3P",
   "kicad_version_min": "9.0.0",
@@ -20,5 +20,5 @@
   "symbol_name": "WJ126V-5.0-3P",
   "tags": [],
   "version": "0.1.0",
-  "watch_out_for": "90-deg wire-entry terminal: opening faces +Y at rot 0 (PCB Edge marker on Dwgs.User is authoritative; body overhang is too symmetric for heuristics)"
+  "watch_out_for": "Kangnex drawing specifies 1.50 mm finished holes on 5.00 mm pitch. Wire entry faces +Y at rotation 0 (PCB Edge marker on Dwgs.User). Verify finished-hole tolerance and wire access before assembly."
 }

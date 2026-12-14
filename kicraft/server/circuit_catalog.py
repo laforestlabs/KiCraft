@@ -11,6 +11,7 @@ from functools import cache, lru_cache
 from pathlib import Path
 
 from kicraft.design.models import BOM, BomPart, RecipeSelection
+from kicraft.design.recipe_versions import RP2040_ACTIVE_RECIPE
 from kicraft.design.recipes import expand_recipe
 from kicraft.design.recipes.models import RecipeDefinition, RecipeExpansion
 from kicraft.design.recipes.registry import complete_unused_published_ports, registered_recipes
@@ -21,8 +22,10 @@ def reference_example(definition: RecipeDefinition) -> RecipeExpansion:
     if (definition.recipe.startswith('esp32') and True in definition.allowed_parameters.get('native_usb', ())
             and not any(p.role == 'program_header' for p in definition.parts)):
         parameters['native_usb'] = True
+    if definition.recipe == RP2040_ACTIVE_RECIPE:
+        parameters['usb_receptacle'] = True
     required = {p.name for p in definition.ports if p.required}
-    if parameters.get('native_usb'):
+    if parameters.get('native_usb') and not parameters.get('usb_receptacle'):
         required.update(('usb_dp', 'usb_dm'))
     if parameters.get('auto_reset'):
         required.update(('uart_tx', 'uart_rx', 'dtr_n', 'rts_n'))
@@ -40,7 +43,7 @@ def reference_example(definition: RecipeDefinition) -> RecipeExpansion:
     example, = complete_unused_published_ports([expand_recipe(selection)], declared)
     # TPS2113A STAT is an unused status output, not an external interface.
     # Complete only that known singleton as NC in this standalone configuration.
-    if definition.recipe == 'dual-source-battery-power@1':
+    if definition.recipe == 'dual-source-battery-power@2':
         status = '__KICRAFT_RECIPE__dual_source_battery_power__ref__mux_status'
         connection, = (c for c in example.connections if c.net_name == status)
         endpoint, = connection.endpoints

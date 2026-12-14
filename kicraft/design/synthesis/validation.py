@@ -2395,7 +2395,7 @@ def check_reviewed_device_support_networks(bom) -> CheckResult:
     nets = _nets_by_ref(bom)
     bad: list[str] = []
     for driver in bom.parts:
-        if getattr(driver, "recipe_id", None) != "drv8833-dual-motor@6" or getattr(driver, "recipe_role", None) != "driver":
+        if getattr(driver, "recipe_id", None) != "drv8833-dual-motor@7" or getattr(driver, "recipe_role", None) != "driver":
             continue
         pins = nets.get(driver.ref, {})
         vm, ground = pins.get("12"), pins.get("13")
@@ -2917,7 +2917,7 @@ def _recipe_supply_voltage_analysis(
         if key not in witnesses:
             req = _recipe_requirement_context(architecture, bom, manifest)
             witnesses[key] = _has_trusted_recipe_topology_witness(
-                req, bom, None, manifest=manifest,
+                req, bom, None, manifest=manifest, architecture=architecture,
             )
         return witnesses[key]
 
@@ -3028,7 +3028,7 @@ def check_reviewed_input_operating_ranges(architecture, bom) -> CheckResult:
                 and isinstance(source_v, (int, float)) and 6 <= source_v < 30 and pins.get("3")):
             rail_voltages.setdefault(pins["3"], 3.3)
     for part in bom.parts:
-        if (getattr(part, "recipe_id", None) == "drv8833-dual-motor@6"
+        if (getattr(part, "recipe_id", None) == "drv8833-dual-motor@7"
                 and getattr(part, "recipe_role", None) == "driver"):
             vm = nets.get(part.ref, {}).get("12")
             voltage = rail_voltages.get(vm)
@@ -3840,9 +3840,9 @@ def _recipe_transfer_pairs(requirement, bom) -> list[tuple[str, str]]:
 def _independent_receptacle_sources(architecture, bom, pd_requirement) -> set[str]:
     """Rails physically sourced by a different, fully witnessed input receptacle."""
     source_recipes = {
-        "usb-c-usb2-device@1": "usb-c-usb2-device",
-        "usb-c-5v-sink@1": "usb-c-power-sink",
-        "usb-c-pd-receptacle@2": "usb-c-pd-receptacle",
+        "usb-c-usb2-device@2": "usb-c-usb2-device",
+        "usb-c-5v-sink@2": "usb-c-power-sink",
+        "usb-c-pd-receptacle@3": "usb-c-pd-receptacle",
     }
     sources: set[str] = set()
     input_key = _requirement_input_key(pd_requirement, bom)
@@ -4640,7 +4640,7 @@ def _physical_requirement_parts(requirement, bom, reviewed, support_refs: set[st
 
 
 def _has_trusted_recipe_topology_witness(
-    requirement, bom, component_class: str | None, *, manifest=None
+    requirement, bom, component_class: str | None, *, manifest=None, architecture=None,
 ) -> bool:
     """Reconstruct the selected recipe, then prove its exact parts and pin graph.
 
@@ -4650,7 +4650,7 @@ def _has_trusted_recipe_topology_witness(
     """
     from kicraft.design.models import RecipeSelection
     from kicraft.design.part_identity import lowerer_witnesses_physical_class
-    from kicraft.design.recipes.registry import expand_recipe, get_recipe
+    from kicraft.design.recipes.registry import complete_unused_published_ports, expand_recipe, get_recipe
 
     manifests = [
         row
@@ -4702,6 +4702,10 @@ def _has_trusted_recipe_topology_witness(
                 port_bindings=bindings, requirement_ids=[requirement.id],
                 pin_allocations=list(getattr(manifest, "pin_allocations", ()) or ()),
             ))
+            if architecture is not None:
+                # Compare against the same deterministic no-connect completion
+                # as the BOM compiler, using authored nets rather than BOM claims.
+                canonical, = complete_unused_published_ports((canonical,), architecture)
         except (KeyError, ValueError):
             continue
         actual_roles: dict[str, list[object]] = defaultdict(list)
@@ -5923,7 +5927,7 @@ def _rom_uart_headers(bom, info):
 
 
 def _rom_uart_programming_proven(bom, part, info=None, architecture=None):
-    """Prove all six direct physical connections, never from inventory alone."""
+    """Prove all six physical connections, including a fitted TX series link."""
     module_pins = _rom_uart_module_pins(part)
     if not module_pins or not bom.connections:
         return False
@@ -5973,31 +5977,69 @@ def _rom_uart_programming_proven(bom, part, info=None, architecture=None):
         # declared sheet endpoints; same spelling alone is not proof.
         return is_power_or_ground_name(net) or set(sheets) <= declared.get(net, set())
 
+    def connected(ref, pin, net):
+        return (
+            (ref, pin) not in nc
+            and pin_nets[(ref, pin)] == {net}
+            and pin in info.get(ref, {})
+        )
+
+    def other_end(net, endpoint):
+        pins = [(ep.ref, ep.pin) for group in net_groups[net] for ep in group.endpoints]
+        if len(pins) != 2 or pins.count(endpoint) != 1:
+            return None
+        return pins[1] if pins[0] == endpoint else pins[0]
+
+    def tx_series_link(mcu_endpoint, header_endpoint, mcu_net, header_net):
+        # Only the reviewed, fitted 499 Ω damper is a valid substitute for
+        # direct TX wiring. Neither side may share the net with other loads.
+        inside = other_end(mcu_net, mcu_endpoint)
+        outside = other_end(header_net, header_endpoint)
+        if (inside is None or outside is None or inside[0] != outside[0]
+                or {inside[1], outside[1]} != {"1", "2"}):
+            return False
+        resistor = next((p for p in bom.parts if p.ref == inside[0]), None)
+        return bool(
+            resistor is not None
+            and _ref_prefix(resistor.ref) == "R"
+            and getattr(resistor, "assembly", True)
+            and (getattr(resistor, "mpn", None) or "").upper() == "RC0603FR-07499RL"
+            and (resistor.value or "").strip().upper() == "499R"
+            and (resistor.symbol or "").lower() == "device:r"
+            and getattr(resistor, "footprint", None) == "Resistor_SMD:R_0603_1608Metric"
+            and set(info.get(resistor.ref, {})) == {"1", "2"}
+            and connected(*inside, mcu_net)
+            and connected(*outside, header_net)
+        )
+
     for header in _rom_uart_headers(bom, info):
         shared = []
+        tx_mcu_net = None
         for header_pin, module_pin in zip("123456", module_pins):
-            endpoints = ((header.ref, header_pin), (part.ref, module_pin))
-            if any(ep in nc or len(pin_nets[ep]) != 1 for ep in endpoints):
+            header_endpoint, mcu_endpoint = (header.ref, header_pin), (part.ref, module_pin)
+            if any(ep in nc or len(pin_nets[ep]) != 1 for ep in (header_endpoint, mcu_endpoint)):
                 break
-            header_net = next(iter(pin_nets[endpoints[0]]))
-            if pin_nets[endpoints[1]] != {header_net} or not unambiguous(header_net):
+            header_net = next(iter(pin_nets[header_endpoint]))
+            mcu_net = next(iter(pin_nets[mcu_endpoint]))
+            if not unambiguous(header_net):
+                break
+            if mcu_net != header_net:
+                if (header_pin != "3" or not unambiguous(mcu_net)
+                        or not tx_series_link(mcu_endpoint, header_endpoint, mcu_net, header_net)):
+                    break
+                tx_mcu_net = mcu_net
+            elif header_pin == "3" and other_end(header_net, mcu_endpoint) != header_endpoint:
                 break
             shared.append(header_net)
         if not (
             len(shared) == 6
             and len(set(shared)) == 6
+            and tx_mcu_net not in shared
             and _net_is_positive_rail(shared[0])
             and _net_looks_ground(shared[1])
         ):
             continue
         vdd, ground = shared[:2]
-
-        def connected(ref, pin, net):
-            return (
-                (ref, pin) not in nc
-                and pin_nets[(ref, pin)] == {net}
-                and pin in info.get(ref, {})
-            )
 
         bypass = any(
             _ref_prefix(p.ref) == "C"

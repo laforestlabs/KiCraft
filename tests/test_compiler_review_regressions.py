@@ -17,6 +17,9 @@ def _connection(name, *refs):
 
 
 def _route(monkeypatch, parts, placements, connections, *, flag_nets=frozenset()):
+    bounds = router.placed_graphics_bounds
+    monkeypatch.setattr(router, "placed_graphics_bounds",
+                        lambda symbol, *args: None if symbol == "Fake:Part" else bounds(symbol, *args))
     monkeypatch.setattr(router, "lookup_pins", lambda *a, **k: {"pins": [{
         "number": "1", "position": {"x": 0, "y": 0},
         "orientation": 180, "unit": 1, "length": 2.54,

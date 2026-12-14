@@ -1,0 +1,14 @@
+{
+  "copper_layers": 2,
+  "example_sha256": "20184075a6cd55fbaf48130880b935c178771b6be9676c82d8210c24e2016c72",
+  "files": {
+    "BLOCK.kicad_sch": "88c357de1837371ca1a87e2fb6277cfcfd8b0dd49be5a00aa9ffb960eb6959b5",
+    "BOUNDARY.kicad_sch": "cc539bc63dd3904a3af863ec9d9895e8d5b56a47634692e4a5c7ea6df8c76981",
+    "reference.kicad_pcb": "440e80881d6cb310f78d37b433eda02418f5b3c0d7298644106537f1b9212561",
+    "reference.kicad_pro": "bb4b06d5a535bf6374ca77177053c0e4975c9b7e8b1cc87cca49c2eb7e4012e1",
+    "reference.kicad_sch": "32b37654c14e5e69d3ba01c637ba2e2ff66c1a5558a1a734f4dfb2a69a6e343c"
+  },
+  "height_mm": 17.18,
+  "recipe": "ws2812-output@2",
+  "width_mm": 16.62
+}

@@ -9,7 +9,7 @@ from kicraft.eval.dual_source_power_evidence import observe_dual_source_battery_
 
 def _fixture():
     expanded = expand_recipe(RecipeSelection(
-        recipe="dual-source-battery-power@1", instance="sources",
+        recipe="dual-source-battery-power@2", instance="sources",
         sheets={"power": "POWER"},
         port_bindings={"host_input": "HOST", "battery_input": "RAW", "output": "OUT", "gnd": "GND"},
     ))
@@ -71,6 +71,8 @@ def test_series_zero_ohm_bypass_does_not_prove_isolation():
     ("battery_boost", "2"), ("battery_boost", "3"), ("battery_boost", "10"),
     ("battery_boost", "13"), ("battery_boost", "19"),
     ("host_enable_diode", "2"), ("battery_enable_diode", "2"),
+    ("host_brownout_monitor", "1"), ("host_brownout_monitor", "4"),
+    ("host_brownout_monitor", "5"), ("host_sense_top", "2"),
 ])
 def test_open_source_support_or_control_cannot_pass(role, pin):
     parts, pads, refs = _fixture()
@@ -86,7 +88,14 @@ def test_reversed_polarized_parts_cannot_pass(role):
     assert observe_dual_source_battery_power(parts, pads, source_voltage=_source) is None
 
 
-@pytest.mark.parametrize("role", ["power_mux", "boost_output_cap", "boost_comp_cap"])
+def test_unqualified_host_threshold_divider_cannot_prove_brownout_transfer():
+    parts, pads, refs = _fixture()
+    top = next(part for part in parts if part["ref"] == refs["host_sense_top"][0])
+    top.update(mpn=None, value="1.1k 1%")
+    assert observe_dual_source_battery_power(parts, pads, source_voltage=_source) is None
+
+
+@pytest.mark.parametrize("role", ["power_mux", "boost_output_cap", "boost_comp_cap", "host_brownout_monitor"])
 def test_claimed_mpn_with_wrong_delivered_package_cannot_pass(role):
     parts, pads, refs = _fixture()
     damaged = deepcopy(parts)

@@ -149,7 +149,7 @@ def test_indicator_connects_eight_independent_exports_and_three_rgb_controls(exp
     board = _Assembly()
     board.add_expansion(_switch())
     ldo = board.add_expansion(expand_recipe(RecipeSelection(
-        recipe="me6211-3v3@2", instance="controller_rail", sheets={"power": "POWER"},
+        recipe="me6211-3v3@3", instance="controller_rail", sheets={"power": "POWER"},
         port_bindings={"input": "CTRL5", "output": "LOGIC3V3", "gnd": "GND"},
     )))
     output_nets = tuple(f"CH{index + 1}" for index in range(8))
@@ -188,8 +188,8 @@ def test_indicator_connects_eight_independent_exports_and_three_rgb_controls(exp
     assert board.pads[(mcu, "10")] == board.pads[(updi, "2")]
     assert board.pads[(updi, "2")] not in (*exported, *controlled, "CTRL5", "LOGIC3V3", "GND")
     if expander:
-        assert board.pads[(mcu, "12")] == board.pads[(driver, "13")]
-        assert board.pads[(mcu, "13")] == board.pads[(driver, "12")]
+        assert board.pads[(mcu, "8")] == board.pads[(driver, "13")]  # PB1 / SDA
+        assert board.pads[(mcu, "9")] == board.pads[(driver, "12")]  # PB0 / SCL
         assert board.pads[(driver, "9")] == board.pads[(mcu, "1")] == "LOGIC3V3"
     contacts = {(connector, str(index)): "passive-load" for index in range(1, 9)}
     contacts.update({(updi, "1"): "target-sense", (updi, "2"): "programmer-when-enabled"})

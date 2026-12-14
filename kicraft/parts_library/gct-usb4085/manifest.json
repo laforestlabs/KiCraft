@@ -1,7 +1,7 @@
 {
   "content_hash": "sha256:61c142a4e6b4b711bd548709756271153e1a1c1d3f3221af656aeacb5bcc9731",
-  "datasheet_url": "https://media.onzuu.com/static/datasheets/gct/usb4085-gf-a.pdf",
-  "description": "GCT USB4085-GF-A right-angle USB-C receptacle, 48 V DC and 5 A collective VBUS rating. GCT USB4085 Rev B pages 1-2 document contacts and recommended PCB layout; the PD recipe uses CC and power only.",
+  "datasheet_url": "https://gct.co/files/drawings/usb4085.pdf",
+  "description": "GCT USB4085-GF-A through-hole right-angle USB-C receptacle, 48 V DC and 5 A collective VBUS connector rating. GCT USB4085 Rev B pages 1–2 specify the contact layout and finished plated holes and slots; the PD recipe uses CC and power only.",
   "footprint_name": "USC-C-SMD_USB4085-GF-A",
   "kicad_version_min": "9.0.0",
   "maturity": "reviewed",

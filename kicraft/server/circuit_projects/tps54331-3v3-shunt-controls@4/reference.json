@@ -1,0 +1,13 @@
+{
+  "copper_layers": 2,
+  "example_sha256": "ac5e459c72b30599c57a1e277d7951c75e989339f6d07335ea0f323761850421",
+  "files": {
+    "BLOCK.kicad_sch": "7beab16751ea0ab0947da791af68aa741219500a0a9bc51ee75ac7c87a77f5ad",
+    "reference.kicad_pcb": "62905c8f614bcc6ba2c5e0674066ae9d24ef9c48e17d2acc535df550f8a191d3",
+    "reference.kicad_pro": "b8e1aabfec4a649063d2a68e3d59a99e7ffb3a375ab62f0f93d04f3459b76ace",
+    "reference.kicad_sch": "eb1b56d5fdda1a434e614292697b74fbcca3df7cecc504deac809e691d8544d1"
+  },
+  "height_mm": 30.75,
+  "recipe": "tps54331-3v3-shunt-controls@4",
+  "width_mm": 19.8
+}

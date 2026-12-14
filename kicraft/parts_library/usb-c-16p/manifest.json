@@ -1,7 +1,7 @@
 {
-  "content_hash": "sha256:038de9d421609160608ac959cae47896bf561a90c7457cd5a93dbf1129a37002",
-  "datasheet_url": "https://lcsc.com/product-detail/USB-Type-C_Korean-Hroparts-Elec-TYPE-C-31-M-12_C165948.html",
-  "description": "Korean Hroparts TYPE-C-31-M-12 \u2014 16-pin USB-C receptacle, surface-mount with through-hole shield-retention tabs. 5 A / 20 V rated, 10 000 mating cycles. The most common low-cost USB-C connector for maker boards; KiCad ships a matching footprint as USB_C_Receptacle_HRO_TYPE-C-31-M-12.",
+  "content_hash": "sha256:813f40cace1692398b6ae491a35e63fe07b46379ff2bff104aef7956bdf9af45",
+  "datasheet_url": "https://electronilab.co/wp-content/uploads/2021/05/ConectorUSB_C_Korean-Hroparts-Elec-TYPE-C-31-M-12.pdf",
+  "description": "Korean Hroparts TYPE-C-31-M-12 USB-C receptacle. Twelve surface-mount PCB tails with VBUS and GND contact pairs combined in the connector; four plated shell-retention slots and two non-plated locators.",
   "footprint_name": "USB-C_SMD-TYPE-C-31-M-12_1",
   "kicad_version_min": "9.0.0",
   "maturity": "production",
@@ -26,5 +26,5 @@
     "receptacle"
   ],
   "version": "0.2.0",
-  "watch_out_for": "easyeda2kicad import defects fixed by hand: the 4 power pads (A1B12/B1A12/B4A9/A4B9) were smd-custom gr_poly with a 0.1mm stroke halo that shrank inter-pad clearance to 0.10mm -> now solid rect 0.6x1.3; the two center alignment-post holes were PTH size=drill=0.75 (0 annular) -> now np_thru_hole (NPTH). Re-import will reintroduce both."
+  "watch_out_for": "Match the exact C165948 drawing: signal lands 1.45 mm long, 0.65 mm non-plated locators and 0.60 mm finished plated slots. Verify tab wetting and plug/enclosure fit with the ordered revision. Do not substitute another generic USB-C connector or infer a board current rating from the connector rating."
 }

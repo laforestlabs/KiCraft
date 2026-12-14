@@ -44,12 +44,12 @@ def test_report_classifies_records_and_recipe_parts():
     # Recipe-emitted converters, seen from the other end: AP63203's recipe part now has
     # a transfer, while the LDO chargers still have no reviewed record at all.
     recipe = {(row["recipe"], row["part"]): row for row in summary["recipes"]}
-    assert recipe[("ap63203-3v3@1", "AP63203WU-7")]["transfer"] is True
-    assert recipe[("ap63205-5v@2", "AP63205WU-7")]["transfer"] is True
-    assert recipe[("ams1117-3v3@2", "AMS1117-3.3")]["reviewed"] is False
+    assert recipe[("ap63203-3v3@2", "AP63203WU-7")]["transfer"] is True
+    assert recipe[("ap63205-5v@3", "AP63205WU-7")]["transfer"] is True
+    assert recipe[("ams1117-3v3@3", "AMS1117-3.3")]["reviewed"] is False
     assert {row["part"] for row in summary["unwitnessed_recipe_parts"]} >= {
         "CH224K",
-        "TP4056",
+        "TP4056-42-ESOP8",
         "MCP1700T-3302E/TT",
         "AMS1117-3.3",
     }

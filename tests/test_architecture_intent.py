@@ -5049,8 +5049,8 @@ def test_single_channel_current_breakout_constructs_requested_interfaces():
     assert spi.resolution_id == "pin-header@1"
     spi_nets = ("SPI_SCK", "SPI_MOSI", "SPI_MISO", "SPI_CS")
     assert pads(spi) == dict(zip("123456", (*spi_nets, "+3V3", "GND"), strict=True))
-    # CH32V003F4P6 SPI1 SCK/MOSI/MISO/NSS contacts in that order.
-    assert tuple(pad_nets[mcu.ref, pin] for pin in ("15", "16", "17", "11")) == spi_nets
+    # SPI1 SCK/MOSI/MISO and software chip select on PC0, leaving PC1 for I²C SDA.
+    assert tuple(pad_nets[mcu.ref, pin] for pin in ("15", "16", "17", "10")) == spi_nets
 
     sense = _requirement(architecture, "sense")
     assert {key: net for key, net in sense.ports.items() if key.startswith("analog_out_")
@@ -5172,7 +5172,7 @@ def test_ch340c_usb_bridge_satisfies_external_usb_obligation():
         "kind": "external_interface", "original_obligation_id": "usb_port", "protocol": "usb",
     }]
     assert (
-        "assign obligation usb_port to family usb-uart-bridge (ch340c-usb-uart@1)"
+        "assign obligation usb_port to family usb-uart-bridge (ch340c-usb-uart@2)"
         in reviewed_class_options_block(intent)
     )
 
@@ -5255,7 +5255,7 @@ def test_unspecified_external_strip_selects_header_variant_and_preserves_obligat
         "addressable-led-string-unspecified"
     )
     selection = next(s for s in architecture.recipe_selections if "strip" in s.requirement_ids)
-    assert selection.recipe == "ws2812-external-strip-header-interface@1"
+    assert selection.recipe == "ws2812-external-strip-header-interface@2"
     recipe = get_recipe(selection.recipe)
     header = next(part for part in recipe.parts if part.role == "connector")
     assert header.mpn == "2.54-1*3p针"
@@ -5306,7 +5306,7 @@ def test_unspecified_external_strip_keeps_explicit_screw_terminal_construction()
     ]
     architecture = apply_architecture_recipe_resolution(derive_architecture(intent))
     selection = next(s for s in architecture.recipe_selections if "strip" in s.requirement_ids)
-    assert selection.recipe == "ws2812-external-strip-interface@1"
+    assert selection.recipe == "ws2812-external-strip-interface@2"
     assert next(p for p in get_recipe(selection.recipe).parts if p.role == "connector").mpn == (
         "WJ126V-5.0-03P-14-00A"
     )
@@ -5643,7 +5643,7 @@ def test_selectable_pd_completion_owns_real_cc_contacts_and_is_idempotent():
         assert mapping.ok, mapping.offenders
     path = _requirement(architectures[0], "pd_power_path")
     assert path.sheet in {sheet.name for sheet in architectures[0].sheets}
-    assert any(selection.recipe == "tps26631-pd-inrush-power-path@1"
+    assert any(selection.recipe == "tps26631-pd-inrush-power-path@2"
                and "pd_power_path" in selection.requirement_ids
                for selection in architectures[0].recipe_selections)
     assert path.ports["input"] == "PD9V_RAW"

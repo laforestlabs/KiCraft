@@ -1,0 +1,13 @@
+{
+  "copper_layers": 2,
+  "example_sha256": "89613697b33a3af842cd6a8dc9de2c92264d024c7269d5b516ab387eb9636c2f",
+  "files": {
+    "BLOCK.kicad_sch": "53f9833851c9302d4203f52c96adefd294ef761e2c162014037584ce2d1d5505",
+    "reference.kicad_pcb": "cef020490332ccf221fafbaea61139776c879961b896788c20d135673d87776e",
+    "reference.kicad_pro": "b8e1aabfec4a649063d2a68e3d59a99e7ffb3a375ab62f0f93d04f3459b76ace",
+    "reference.kicad_sch": "f6b1949ff10266750b3af5dd04930d09e63f914a0ad13adf2e9451a6667f1846"
+  },
+  "height_mm": 16.35,
+  "recipe": "ylptec-k7803m-1000r3@3",
+  "width_mm": 15.05
+}

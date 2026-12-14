@@ -56,7 +56,7 @@ def test_al8860_direct_rail_jumper_is_refused_with_ctrl_specific_guidance(rail, 
 
     (diagnostic,) = [row for row in rejected.value.diagnostics if row.code == "unsafe_enable_jumper_control"]
     assert diagnostic.requirement_id == "enable_jumper"
-    assert {"target_recipe=al8860-3w-power-led@1", f"control_voltage={voltage}"} <= set(diagnostic.evidence)
+    assert {"target_recipe=al8860-3w-power-led@2", f"control_voltage={voltage}"} <= set(diagnostic.evidence)
     assert "CTRL" in diagnostic.message
     assert "open-drain" in diagnostic.message
 

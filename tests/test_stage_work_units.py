@@ -174,7 +174,7 @@ def test_empty_standard_connector_sheets_lower_deterministically():
         ),
         (
             "USB-C connector with ESD protection and VBUS detection",
-            {"connector", "cc_pulldown", "esd", "usb_series"},
+            {"connector", "cc_pulldown", "esd", "usb_series", "vbus_clamp_bypass"},
         ),
     ],
 )
@@ -705,7 +705,7 @@ def test_recipe_complete_requirement_omits_bom_work_unit():
     ]
     state["architecture"]["recipe_selections"] = [
         {
-            "recipe": "esp32-s3-mini-1-minimal@1",
+            "recipe": "esp32-s3-mini-1-minimal@2",
             "instance": "mcu_core",
             "sheets": {"mcu": "A"},
             "requirement_ids": ["mcu_core"],
@@ -754,7 +754,7 @@ def test_recipe_internal_role_id_does_not_own_an_unselected_requirement():
     ]
     state["architecture"]["recipe_selections"] = [
         {
-            "recipe": "stm32f103c8t6-minimal@1",
+            "recipe": "stm32f103c8t6-minimal@2",
             "instance": "mcu",
             "sheets": {"mcu": "A"},
             "requirement_ids": ["mcu"],
@@ -784,7 +784,7 @@ def test_mixed_recipe_sheet_plans_only_unresolved_role():
     ]
     state["architecture"]["recipe_selections"] = [
         {
-            "recipe": "esp32-s3-mini-1-minimal@1",
+            "recipe": "esp32-s3-mini-1-minimal@2",
             "instance": "mcu_core",
             "sheets": {"mcu": "A"},
             "requirement_ids": ["mcu_core"],
@@ -796,7 +796,7 @@ def test_mixed_recipe_sheet_plans_only_unresolved_role():
     assert len(units) == 2
     assert units[0].requirement_ids == ("novel_analog",)
     assert units[0].owned_roles == ("analog_block",)
-    assert units[0].recipe_ids == ("esp32-s3-mini-1-minimal@1",)
+    assert units[0].recipe_ids == ("esp32-s3-mini-1-minimal@2",)
     assert units[1].sheet == "B"
 
 
@@ -1308,7 +1308,7 @@ def test_bom_unit_prunes_exact_recipe_duplicate_but_rejects_conflict():
     state = _state()
     state["architecture"]["recipe_selections"] = [
         {
-            "recipe": "esp32-s3-mini-1-minimal@1",
+            "recipe": "esp32-s3-mini-1-minimal@2",
             "instance": "mcu_core",
             "sheets": {"mcu": "A"},
             "port_bindings": {
@@ -1330,7 +1330,8 @@ def test_bom_unit_prunes_exact_recipe_duplicate_but_rejects_conflict():
         "id": "duplicate_bulk_capacitor",
         "reference_prefix": "C",
         "quantity": 1,
-        "value": "10uF",
+        "value": "22uF",
+        "mpn": "GRM188R60J226MEA0D",
         "symbol": "Device:C",
         "footprint": "Capacitor_SMD:C_0603_1608Metric",
         "sheet": "A",
@@ -1368,7 +1369,7 @@ def test_independent_lowerers_keep_same_value_recipe_parts_and_wiring():
              "ports": {"sda": "SDA", "scl": "SCL", "vdd": "+3V3", "gnd": "GND"}},
         ],
         "recipe_selections": [{
-            "recipe": "esp32-s3-mini-1-minimal@1", "instance": "mcu_core",
+            "recipe": "esp32-s3-mini-1-minimal@2", "instance": "mcu_core",
             "sheets": {"mcu": "A"}, "requirement_ids": ["mcu_core"],
             "port_bindings": {"vdd": "+3V3", "gnd": "GND", "usb_dm": "USB_DM", "usb_dp": "USB_DP"},
             "pin_allocations": [
@@ -1403,7 +1404,7 @@ def test_independent_lowerers_keep_same_value_recipe_parts_and_wiring():
 def test_aggregate_refuses_spoofed_lowering_metadata_for_recipe_duplicate():
     state = _state()
     state["architecture"]["recipe_selections"] = [{
-        "recipe": "esp32-s3-mini-1-minimal@1", "instance": "core",
+        "recipe": "esp32-s3-mini-1-minimal@2", "instance": "core",
         "sheets": {"mcu": "A"},
         "port_bindings": {"vdd": "+3V3", "gnd": "GND", "usb_dm": "DM", "usb_dp": "DP"},
     }]
@@ -1876,7 +1877,7 @@ def test_recipe_covered_merged_sheet_rejects_missing_functional_ownership(member
         ],
         recipe_selections=[
             {
-                "recipe": "usb-c-5v-sink@1",
+                "recipe": "usb-c-5v-sink@2",
                 "instance": "usb",
                 "sheets": {"power": "USB BREAKOUT"},
                 "port_bindings": {"vbus": "VBUS", "gnd": "GND"},
@@ -2257,7 +2258,7 @@ def test_pipeline_authored_bank_is_not_wiped_as_a_sibling_header():
     ]
     state["architecture"]["recipe_selections"] = [
         {
-            "recipe": "esp32-s3-mini-1-minimal@1",
+            "recipe": "esp32-s3-mini-1-minimal@2",
             "instance": "mcu_core",
             "sheets": {"mcu": "A"},
             "requirement_ids": ["mcu_core"],
@@ -4234,7 +4235,7 @@ def test_probe_architecture_construction_composes_recipe_and_lowerer_without_mut
         ],
         recipe_selections=[
             {
-                "recipe": "usb-c-5v-sink@1",
+                "recipe": "usb-c-5v-sink@2",
                 "instance": "sink",
                 "sheets": {"power": "POWER"},
                 "port_bindings": {"vbus": "VBUS", "gnd": "GND"},
@@ -4501,7 +4502,7 @@ def test_probe_architecture_construction_composes_recipe_only_without_mutation()
         power_nets=["VBUS", "GND"],
         recipe_selections=[
             {
-                "recipe": "usb-c-5v-sink@1",
+                "recipe": "usb-c-5v-sink@2",
                 "instance": "sink",
                 "sheets": {"power": "POWER"},
                 "port_bindings": {"vbus": "VBUS", "gnd": "GND"},

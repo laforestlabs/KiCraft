@@ -16,7 +16,7 @@ from kicraft.server.circuit_catalog import (
 )
 
 ROOT = Path(__file__).resolve().parents[1]
-BRIDGES = {'ch340c-usb-uart@1', 'cp2102n-usb-uart@1'}
+BRIDGES = {'ch340c-usb-uart@2', 'cp2102n-usb-uart@2'}
 
 
 def seed(circuit: Circuit, directory: Path, fill: float | None = None) -> dict:

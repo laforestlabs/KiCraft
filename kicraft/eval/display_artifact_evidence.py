@@ -172,7 +172,30 @@ def _powered_output_sources(
     return dict(outputs)
 
 
-def _hct245_paths(parts, pad_nets, supply_voltage, sources) -> dict[str, tuple[str, str, str, str]]:
+def _reset_blank_switch(parts, pad_nets, sources, rail, ground, enable_n) -> bool:
+    if not _resistor_between(parts, pad_nets, rail, enable_n, minimum=9_500, maximum=10_500):
+        return False
+    for transistor in parts:
+        if _identity(transistor) != "mmbt3904lt1g":
+            continue
+        ref = str(transistor.get("ref") or "")
+        base, emitter, collector = (_net(pad_nets, ref, pin) for pin in ("1", "2", "3"))
+        if not base or emitter != ground or collector != enable_n:
+            continue
+        if not _resistor_between(parts, pad_nets, base, ground, minimum=95_000, maximum=105_000):
+            continue
+        for source, guarantees in sources.items():
+            if (
+                len(guarantees) == 1
+                and (drive := next(iter(guarantees)))[0] == ground
+                and drive[1] >= 2.64 and drive[2] <= 0.4 and drive[3] >= 0.0006
+                and _resistor_between(parts, pad_nets, source, base, minimum=4_465, maximum=4_935)
+            ):
+                return True
+    return False
+
+
+def _hct245_paths(parts, pad_nets, supply_voltage, sources, *, reset_blank=False) -> dict[str, tuple[str, str, str, str]]:
     """Map a fully safe 3.3-V-to-5-V HCT245 direction from A inputs to B outputs."""
     paths: dict[str, tuple[str, str, str, str]] = {}
     hct = reviewed_part("sn74hct245pwr-jsm")
@@ -184,9 +207,14 @@ def _hct245_paths(parts, pad_nets, supply_voltage, sources) -> dict[str, tuple[s
             continue
         ref = str(part.get("ref") or "")
         vdd, ground, direction, enable = (_net(pad_nets, ref, pin) for pin in ("20", "10", "1", "19"))
-        if not all((vdd, ground, direction, enable)) or len({vdd, ground, direction, enable}) != 2:
+        if not all((vdd, ground, enable)) or ground == vdd or direction != vdd:
             continue
-        if direction != vdd or enable != ground or not _capacitor_refs_between(parts, pad_nets, vdd, ground):
+        if reset_blank:
+            if enable in {ground, vdd} or not _reset_blank_switch(parts, pad_nets, sources, vdd, ground, enable):
+                continue
+        elif enable != ground:
+            continue
+        if not _capacitor_refs_between(parts, pad_nets, vdd, ground):
             continue
         voltage = supply_voltage(vdd, ground)
         if not isinstance(voltage, (int, float)) or not 4.5 <= voltage <= 5.5:
@@ -307,7 +335,7 @@ def _four_digit_display(parts, pad_nets, supply_voltage, sources) -> bool:
 
 
 def _matrix_interface(parts, pad_nets, supply_voltage, sources) -> bool:
-    translations = _hct245_paths(parts, pad_nets, supply_voltage, sources)
+    translations = _hct245_paths(parts, pad_nets, supply_voltage, sources, reset_blank=True)
     for connector in _connector_parts(parts):
         ref = str(connector.get("ref") or "")
         ground = {_net(pad_nets, ref, pin) for pin in ("4", "8", "16")}
@@ -315,8 +343,17 @@ def _matrix_interface(parts, pad_nets, supply_voltage, sources) -> bool:
         if len(ground) != 1 or None in ground or not all(outputs) or len(set(outputs)) != 13:
             continue
         connector_ground = next(iter(ground))
+        oe = outputs[-1]
+        oe_path = translations.get(oe)
+        if not oe_path or not _resistor_between(parts, pad_nets, oe_path[2], oe, minimum=9_500, maximum=10_500):
+            continue
+        bank_enable = _net(pad_nets, oe_path[1], "19")
         controls: set[str] = set()
-        if all(_translated_control(net, translations, sources, rail=None, ground=connector_ground, distinct=controls) for net in outputs):
+        if all(
+            _translated_control(net, translations, sources, rail=oe_path[2], ground=connector_ground, distinct=controls)
+            and _net(pad_nets, translations[net][1], "19") == bank_enable
+            for net in outputs
+        ):
             return True
     return False
 

@@ -539,7 +539,7 @@ def test_expanded_temt6000_ads1115_s3_acquisition_has_real_power_and_bus():
     assert {a.net for a in allocations} >= {"SDA", "SCL"}
     assert all(pads[mcu, a.pin] == a.net for a in allocations if a.net in {"SDA", "SCL"})
     bypass = next(p for p in parts if p.get("recipe_role") == "decoupling"
-                  and p.get("recipe_id") == "ads1115-i2c-adc@1")
+                  and p.get("recipe_id") == "ads1115-i2c-adc@2")
     assert bypass["value"] == "100nF"
     assert {pads[bypass["ref"], "1"], pads[bypass["ref"], "2"]} == {"+3V3", "GND"}
     for line in ("SDA", "SCL"):

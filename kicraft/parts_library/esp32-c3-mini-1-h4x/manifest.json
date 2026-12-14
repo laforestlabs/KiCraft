@@ -1,5 +1,5 @@
 {
-  "content_hash": "sha256:be12435b010440e64ffec1693bf597812adca7d8d8fddd152507f8b50d02f819",
+  "content_hash": "sha256:d276159b074f37ba78395ec6909c04560ee1f6c6f359a77d856abe5306406af2",
   "datasheet_url": "https://documentation.espressif.com/esp32-c3_mini_1_datasheet_en.pdf",
   "description": "ESPRESSIF(\u4e50\u946b) ESP32-C3-MINI-1-H4X",
   "footprint_name": "WIFIM-SMD_ESP32-C3-MINI-1",

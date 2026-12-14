@@ -243,7 +243,7 @@ def test_autoplacer_reserves_a_same_face_pmos_input_exit_only_between_leaves(tmp
     from kicraft.design.synthesis.autoplacer import write_autoplacer_json
 
     selection = RecipeSelection(
-        recipe="reverse-polarity-pmos@1", instance="battery",
+        recipe="reverse-polarity-pmos@2", instance="battery",
         sheets={"power": "PROTECTION"},
         port_bindings={"input": "PACK_PLUS", "output": "LOAD_PLUS", "gnd": "GND"},
     )

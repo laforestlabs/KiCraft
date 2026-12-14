@@ -750,14 +750,14 @@ def test_adjustable_buck_enable_jumper_requires_reviewed_enable_shunt(
     ) is (enable_jumper_defect is None)
 
 
-def _lm2577_power_artifact(*, broken_compensation=False, broken_rectifier=False):
+def _lm2577_power_artifact(*, rectifier_mpn, broken_compensation=False, broken_rectifier=False):
     """Delivered LM2577 reference topology with reviewed support components."""
     from kicraft.design.part_identity import reviewed_part
 
     converter = reviewed_part("LM2577T-ADJ/NOPB")
     limiter = reviewed_part("TPS25940LRVCR")
     inductor = reviewed_part("SRP1770TA-101M")
-    diode = reviewed_part("1N5821RLG")
+    diode = reviewed_part(rectifier_mpn)
     input_bulk = reviewed_part("SPZ1CM221E08O00RAXXX")
     output_bulk = reviewed_part("SPZ1EM681F14000RAXXX")
     comp_cap = reviewed_part("CC0603KRX7R8BB334")
@@ -785,7 +785,7 @@ def _lm2577_power_artifact(*, broken_compensation=False, broken_rectifier=False)
         {"ref": "U1", "mpn": "LM2577T-ADJ/NOPB", "symbol": converter.symbol, "footprint": converter.footprint},
         {"ref": "U2", "mpn": "TPS25940LRVCR", "symbol": limiter.symbol, "footprint": limiter.footprint},
         {"ref": "L1", "mpn": "SRP1770TA-101M", "symbol": inductor.symbol, "footprint": inductor.footprint},
-        {"ref": "D1", "mpn": "1N5821RLG", "symbol": diode.symbol, "footprint": diode.footprint},
+        {"ref": "D1", "mpn": rectifier_mpn, "symbol": diode.symbol, "footprint": diode.footprint},
         {"ref": "C1", "mpn": "SPZ1CM221E08O00RAXXX", "symbol": input_bulk.symbol, "footprint": input_bulk.footprint},
         {"ref": "C2", "mpn": "SPZ1EM681F14000RAXXX", "symbol": output_bulk.symbol, "footprint": output_bulk.footprint},
         {"ref": "C3", "mpn": "CC0603KRX7R8BB334", "symbol": comp_cap.symbol, "footprint": comp_cap.footprint},
@@ -811,15 +811,16 @@ def _lm2577_power_artifact(*, broken_compensation=False, broken_rectifier=False)
     }, _EvidenceBoard([_EvidenceFootprint(*row) for row in rows]), names
 
 
+@pytest.mark.parametrize("rectifier_mpn", ("1N5821RLG", "B340A-13-F"))
 def test_lm2577_artifact_requires_reviewed_bulk_rectifier_and_compensation(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, rectifier_mpn
 ):
     """A complete delivered boost support network may publish voltage, never current."""
     contract = {"obligations": [
         {"check": {"kind": "gate", "gate": "external_18v_dc_input_binding"}},
         {"check": {"kind": "gate", "gate": "external_conversion_to_12v_binding"}},
     ]}
-    state, board, names = _lm2577_power_artifact()
+    state, board, names = _lm2577_power_artifact(rectifier_mpn=rectifier_mpn)
     monkeypatch.setattr(electrical_artifact_evidence, "_pin_names", lambda *_: names)
     facts = electrical_artifact_evidence.extract_electrical_facts(
         tmp_path, state, board, contract
@@ -829,7 +830,7 @@ def test_lm2577_artifact_requires_reviewed_bulk_rectifier_and_compensation(
     assert "external_18v_dc_input_binding" not in facts["gates"]
     assert facts["gates"]["external_conversion_to_12v_binding"] == "pass"
 
-    state, board, names = _lm2577_power_artifact(broken_compensation=True)
+    state, board, names = _lm2577_power_artifact(rectifier_mpn=rectifier_mpn, broken_compensation=True)
     monkeypatch.setattr(electrical_artifact_evidence, "_pin_names", lambda *_: names)
     facts = electrical_artifact_evidence.extract_electrical_facts(
         tmp_path, state, board, contract
@@ -837,7 +838,7 @@ def test_lm2577_artifact_requires_reviewed_bulk_rectifier_and_compensation(
     assert "output_voltage_v" not in facts
     assert "external_conversion_to_12v_binding" not in facts["gates"]
 
-    state, board, names = _lm2577_power_artifact(broken_rectifier=True)
+    state, board, names = _lm2577_power_artifact(rectifier_mpn=rectifier_mpn, broken_rectifier=True)
     monkeypatch.setattr(electrical_artifact_evidence, "_pin_names", lambda *_: names)
     facts = electrical_artifact_evidence.extract_electrical_facts(
         tmp_path, state, board, contract

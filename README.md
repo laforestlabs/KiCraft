@@ -739,12 +739,16 @@ selected memory variant. A separate programming socket has a host-only 5 V VBUS
 domain; it is not tied to the negotiated PD rail or the board's 5 V output.
 The MCU owns its USB series pair when the socket's pair is disabled.
 
-`hub75-sn74hct245-interface@2` buffers all thirteen HUB75 control channels and
+`hub75-sn74hct245-interface@3` buffers all thirteen HUB75 control channels and
 defaults its outputs off through an MCU-controlled open-collector enable.
 Panel OE is pulled high while disabled; MCU-facing channels have pulldowns.
 Configure RGB, address, clock, latch and OE before asserting enable. The
 compiler selects a reset-compatible GPIO, not an unqualified reset pull-up.
 The panel's LED supply is external by default, separate from interface power.
+Both HUB75 interfaces support A–D addressing only, not panels requiring E.
+Configure all signals before enabling the drivers. Size the external pixel
+supply, protection and power injection for the whole string; a logic-level
+buffer does not supply the LEDs.
 
 For an unspecified addressable-string header, the reviewed construction uses
 WS2812-compatible buffered data and a three-pin header, not a screw terminal.
@@ -772,11 +776,12 @@ The 80% figure is an input-power planning allowance, not a guaranteed conversion
 efficiency or a thermal qualification. Estimate device losses separately against
 the actual copper, ambient temperature and manufacturer thermal reference.
 
-The PD input uses `tps26631-pd-inrush-power-path@1` to keep downstream bulk and
+The PD input uses `tps26631-pd-inrush-power-path@2` to keep downstream bulk and
 regulators off the initial 5 V VBUS. Its reviewed 8–22 V operating circuit provides
 hardware UVLO, controlled cold-start slew and PGOOD-controlled AP6320x enables.
-The 9 kΩ limit setting supports a conservative 1.8 A continuous path allocation;
-fault pulses can exceed that allocation. Raw USB capacitance must remain below
+The 9.09 kΩ limit setting allows a 1.65 A continuous path allocation, subject to
+the negotiated contract and temperature. Recovery can bypass the cold-start
+ramp; fault pulses can exceed that allocation. Raw USB capacitance must remain below
 10 µF including tolerances, and downstream input-equivalent capacitance is limited
 to 250 µF. No external blocking FET is fitted: never backfeed the protected rail.
 These are calculated circuit constraints, not measured startup or thermal results.
@@ -786,7 +791,7 @@ and fallback limits. A 5 V buck does not promise regulated 5 V from a 5 V fallba
 input. Nominal and selectable/transient voltages propagate through a controlled
 series path only when its complete actual support and pin graph are proven.
 
-`pam8302a-pwm-speaker@1` provides filtered PWM audio and a bridge-driven header
+`pam8302a-pwm-speaker@2` provides filtered PWM audio and a bridge-driven header
 for a default 8 ohm speaker rated at least 2 W. Neither speaker contact is ground.
 The 2 W figure is the speaker's rating, not delivered audio power. Follow the
 construction's PWM, lead-length, load and thermal constraints; CAD checks are
@@ -811,8 +816,8 @@ parts are checked against their owning manifest instead.
 
 ## ESP32 ROM-UART constructions
 
-`esp32-s3-mini-1u-n4r2-uart-minimal@1` and
-`esp32-c3-mini-1-h4x-uart-minimal@1` are production-eligible after independent
+`esp32-s3-mini-1u-n4r2-uart-minimal@2` and
+`esp32-c3-mini-1-h4x-uart-minimal@2` are production-eligible after independent
 physical and fabrication audits of their four-layer 18 V sensor and two-layer
 24 V relay references, respectively. Otherwise unconstrained matching module
 requirements prefer these constructions; exact selected silicon is preserved.
@@ -849,8 +854,8 @@ Recovery BOOT/RESET controls do not replace requested user buttons. A generated
 board still needs its own routing, manufacturing exports and independent audit.
 
 Generic `STM32G0`/`STM32G030` requests use the reviewed
-`stm32g030k6t6-minimal@3` LQFP-32 construction (C529331). Exact
-`STM32G030F6P6` requests use `stm32g030f6p6-minimal@2` TSSOP-20 rather than
+`stm32g030k6t6-minimal@4` LQFP-32 construction (C529331). Exact
+`STM32G030F6P6` requests use `stm32g030f6p6-minimal@3` TSSOP-20 rather than
 being relabelled K6. Both constructions own supply and NRST bypass placement:
 each capacitor terminal must be within 3 mm of its corresponding MCU pad.
 The reset limit is a conservative engineering bound implementing ST's
@@ -948,11 +953,18 @@ Physical enable-jumper hardware and its control behavior remain separate
 obligations. A fitted shunt is a qualified procured accessory, not merely an
 assembly note; its separate procurement CSV ships in the fabrication package.
 
+The A4988 carrier socket uses two 8-position rows on **12.70 mm** centers.
+Fit the sockets and carrier separately. Match logic VDD to the controller,
+set the current limit before use and keep the 8–24 V supply below 35 V during
+connection and braking. The example uses 1.2 mm coil traces and a 1.5 mm
+feed to the 100 µF/50 V bulk capacitor. The host must also provide a suitable
+return and transient protection; the example is not a 2 A/phase rating.
+
 Exact linear-regulator dissipation limits reject clearly excessive calculated
 loss. Passing that absolute-limit check is not board thermal qualification.
 The DRV8833 land no longer contains unspecified in-pad plated thermal holes;
 ordinary-process assembly does not imply a guaranteed motor stall/current rating.
-DRV8833 `@6` grounds AISEN/BISEN directly when current regulation is not requested;
+DRV8833 `@7` grounds AISEN/BISEN directly when current regulation is not requested;
 it does not claim winding-current regulation or infer a winding limit from the
 shared supply rating. Its externally low-biased control ports require MCU
 reset-pull compatibility. Documented C3 pin facts qualify automatic allocations;
@@ -962,7 +974,7 @@ membership never invents a physical MCU connection. Unregistered MCU cores
 cannot bypass a bound reset-control obligation through model-owned fallback.
 This is a DC reset-bias contract, not a power-ramp or firmware guarantee.
 Its motor-rail bulk capacitor is 100 µF/25 V, not a 6.3 V part below the
-reviewed TVS clamp envelope. The `k7803m-3v3-reverse-blocked@1` composition
+reviewed TVS clamp envelope. The `k7803m-3v3-reverse-blocked@3` composition
 adds a qualified LTC4412/AO3401A reverse-blocking path and local controller
 bypass. Its protected motor output must remain separate from the MCU supply.
 The reviewed input is 6 V to below 30 V and the aggregate output limit is
@@ -974,13 +986,15 @@ capacitor or the separate aluminum bulk as the local ceramic bypass.
 VM ceramic, 100 nF, VINT and VCP capacitors have exact-pin constraints
 within 3 mm; the charge-pump capacitor returns to VM, not GND.
 This establishes the nominal bypass construction, not a guaranteed biased
-capacitance or transient-performance result. Saved driver versions 1–5 require
+capacitance or transient-performance result. Saved driver versions 1–6 require
 architecture regeneration, not a relabel of the old BOM or wiring.
 Board-wide counts already witnessed by distinct physical requirement owners
 remain at board scope even when those owners share a sheet; they are not
 multiplied into every local connector bank.
 
-`tlv62569-3v3@3` is a 0.5 A composition, not the IC's nominal 2 A rating.
+`ap63203-3v3@2` accepts 4.3–28 V at up to 1 A output; `ap63205-5v@3`
+accepts 6–28 V at up to 1.5 A output. These limits include source variation.
+`tlv62569-3v3@4` requires 4.5–5.5 V for its 0.5 A composition, not 2 A.
 It uses the exact Cjiang FXL0630-2R2-M/C167218 2.2 µH land pattern,
 one stocked Samsung CL21A106KAYNNNE/C15850 10 µF/25 V X5R 0805 input
 capacitor pin-owned within 3 mm of VIN/GND, and two 10 µF/25 V output
@@ -988,19 +1002,20 @@ capacitors. The smaller input package makes the declared native pin locality
 physically attainable without relaxing clearance. Nominal capacitance and
 typical inductor current figures are not guaranteed effective capacitance
 or a board-level 2 A qualification.
-`ah49entr-g1-analog-hall@1` owns the AH49ENTR-G1 VCC/OUT/GND pins
+`ah49entr-g1-analog-hall@2` owns the AH49ENTR-G1 VCC/OUT/GND pins
 1/2/3, its manufacturer land pattern and a local 100 nF bypass. STM32G030K6
-`@2` uses a qualified six-contact SWD header; the older pin declaration
+`@4` uses a six-contact SWD header; the older pin declaration
 is not an alternative electrical implementation. Both STM32G030 F6/K6
 constructions enforce the 100 nF local and 4.7 µF bulk capacitors against
 their MCU's actual supply/ground pad centers, each within 3 mm. A local
 100 nF capacitor does not discharge the bulk capacitor's separate obligation.
 
-The `me6211-3v3@2`, `mcp1700-3v3@2` and `ams1117-3v3@2` constructions
+The `me6211-3v3@3`, `mcp1700-3v3@3` and `ams1117-3v3@3` constructions
 compile both input and output capacitors into exact-pin owned-bypass constraints
-within 3 mm. Locality does not establish capacitor ratings, effective biased
-capacitance, ESR or regulator stability. Those remain selected-part obligations;
-in particular, AMS1117's generic nominal capacitors are not blanket qualified.
+within 3 mm. Their output budgets are 50 mA, 75 mA and 250 mA respectively.
+Check effective capacitance, ESR, thermal rise and stability at the actual bias
+and temperature. The TP4056 circuit targets 300 mA nominal with the specified
+Top Power part; it does not provide cell protection or temperature cutoff.
 
 Owned-bypass pin proof uses the canonical expanded recipe, including
 instance-scoped internal nets, not just public port bindings. Saved ownership
@@ -1047,22 +1062,18 @@ than individual rendered pieces. None of these UI states certifies a product.
 
 ## Saved recipe and spend safety
 
-Saved selections migrate explicitly to the current recipe contract:
-`rp2040-minimal@1/@2` → `@3`, TPS54331 `@1` → `@2`, and the changed C3
-native-USB minimal recipes `@1` → `@2`. The already-qualified H4X UART recipe
-remains `@1`. DRV8833 `@1/@2/@3/@4`, TLV62569 `@1/@2` and STM32G031K6
-`@1` instead require architecture regeneration against their current
-electrical and physical contracts. BOM-only relabeling cannot preserve a
-previously unsafe GPIO allocation, supply envelope or connector identity.
-DRV8833's fault pull-up uses an explicit MCU logic supply, never the motor rail.
-Ambiguous legacy parameters are refused rather than guessed.
-Derived BOMs carrying obsolete ownership must be regenerated upstream.
-Changing their recipe labels is not a migration of the electrical graph.
-Saved ME6211, MCP1700 and AMS1117 `@1` graphs likewise require architecture
-regeneration against their `@2` input/output support contracts, not BOM relabeling.
-HUB75 `@1` requires architecture regeneration for its new enable GPIO, including
-ownership-only saved states. Fixed CH224K `@1` resolves to the corrected `@2`
-construction; the old derived BOM must still be regenerated, never relabelled.
+The reviewed library uses new versioned identities for all 67 circuits.
+Existing projects retain their original evidence. Compatible selections are
+migrated when read, but the BOM, wiring and layout must be regenerated.
+Changes to supply limits, programming access, reset behavior or pin assignment
+can require regenerating the architecture itself. Do not relabel old artifacts.
+The explicitly pinned RP2040 `@4` remains available by exact ID only.
+
+Reference boards are engineering examples, not fabrication approvals. Use the
+current catalog version and its matching project rules. Check the specified
+stackup, drill capability, via filling and capping, assembly side and paste
+openings with the manufacturer. Verify thermal rise, startup, load steps and
+interface behavior on hardware before relying on a rating.
 
 Provider admission reserves conservative full-request exposure before dispatch.
 Verified receipt cost is billed spend; failed, cancelled or missing-cost responses

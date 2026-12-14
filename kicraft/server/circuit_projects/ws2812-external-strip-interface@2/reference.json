@@ -1,0 +1,14 @@
+{
+  "copper_layers": 2,
+  "example_sha256": "07ad50356802ccd46af666c276a5776da630b22dfa69c5bf29edaccafc59408a",
+  "files": {
+    "BLOCK.kicad_sch": "bdd8e7ee370aa9ddae1e55e7a889a694c8312cf6c939d8c307591e2f84d1fa64",
+    "BOUNDARY.kicad_sch": "36311662d54bc3da3793271f875bbcf88bc66fbdb57e104cf43549e60faef993",
+    "reference.kicad_pcb": "63f07ce9a46d2f2f4df4bf9f59f07bee589524e5fc0d1ed3e4540d75a2b64253",
+    "reference.kicad_pro": "a86f2ad6f2f2889cc97c8f2a90cdb906e79c792400156b9dde7ad233ea8c9428",
+    "reference.kicad_sch": "f748ba850b619aa10a7ac7dfadc12026678c777a7ccd8317bbbb5a96373d786a"
+  },
+  "height_mm": 22.417,
+  "recipe": "ws2812-external-strip-interface@2",
+  "width_mm": 16.75
+}

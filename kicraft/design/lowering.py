@@ -945,22 +945,24 @@ def _dual_source_battery_power(requirement: CircuitRequirement) -> LoweringArtif
             reason=(
                 "Unconnected connector mounting pad"
                 if pin.role == "battery_connector"
-                else "TPS61088 manufacturer-designated no-connect pin"
+                else "Unused monitor overvoltage indicator"
             ),
         )
         for pin in DUAL_SOURCE_BATTERY_POWER.no_connects
     )
     return _artifact(
-        "dual-source-battery-power@1",
+        "dual-source-battery-power@2",
         requirement,
         groups,
         pins,
         no_connects=no_connects,
         assumptions=(
-            "Unspecified battery chemistry defaults to one external protected single-cell "
-            "Li-ion pack, 3.0 V to 4.2 V. No charger is included.",
-            "Host 5 V is a separate physical interface constrained to 4.75 V to 5.25 V; "
-            "it is not a surrogate battery source.",
+            "Use a correctly polarized external 3.0–4.2V protected single-cell Li-ion "
+            "pack rated at least 1.5A continuously, with independent undervoltage, "
+            "overcurrent and short protection. No charger is included.",
+            "Use a separate 4.75–5.25V host supply rated at least 0.75A at the board. "
+            "The precision host monitor removes host priority before a slow sag at "
+            "rated load; this does not guarantee transient hold-up or no-reset transfer.",
             "The 400 Ohm TPS2113A ILIM resistor has a datasheet-characterized 0.95 A "
             "minimum current limit. The 0.50 A load contract is below that bound; host-path "
             "output remains at least 4.675 V using the 150 mOhm 125 C maximum switch resistance.",
@@ -969,18 +971,19 @@ def _dual_source_battery_power(requirement: CircuitRequirement) -> LoweringArtif
             LoweringCalculation(
                 output="battery_path_output_range",
                 equation=(
-                    "VOUT = VREF * (1 + RTOP / RBOTTOM), then VLOAD = VOUT - "
-                    "0.50 A * 0.150 ohm"
+                    "VOUT = VREF * (1 + RTOP / RBOTTOM) ± IFB * RTOP; then "
+                    "subtract up to 0.50 A * 0.150 ohm"
                 ),
                 inputs={
                     "vref_min_v": 1.186, "vref_max_v": 1.222,
                     "top_resistance_ohm_nominal": 178000.0,
                     "bottom_resistance_ohm_nominal": 56000.0,
                     "resistor_tolerance_fraction": 0.01,
-                    "load_current_a": 0.5, "mux_rds_on_max_ohm": 0.150,
+                    "fb_current_max_ua": 0.1, "load_current_a": 0.5,
+                    "mux_rds_on_max_ohm": 0.150,
                 },
-                chosen_value="4.806 V minimum, 5.188 V maximum",
-                tolerance="TPS61088 VREF min/max and 1% feedback-divider worst case; TPS2113A 125 C maximum RDS(on)",
+                chosen_value="Approximately 4.788 V minimum, 5.203 V maximum",
+                tolerance="Steady-state divider/reference/bias and mux switch limits, excludes board drop and transients",
             ),
             LoweringCalculation(
                 output="boost_compensation_equations",
@@ -990,7 +993,7 @@ def _dual_source_battery_power(requirement: CircuitRequirement) -> LoweringArtif
                 ),
                 inputs={
                     "vout_v": 5.0, "duty_cycle": 0.4, "load_resistance_ohm": 10.0,
-                    "switching_frequency_hz": 600000.0, "selected_crossover_hz": 20000.0,
+                    "switching_frequency_hz": 532000.0, "selected_crossover_hz": 20000.0,
                     "inductance_h": 2.2e-6, "rhpz_hz": 260435.0,
                     "rhpz_crossover_limit_hz": 52087.0,
                     "sense_resistance_ohm": 0.08, "vref_v_typ": 1.204,
@@ -999,7 +1002,7 @@ def _dual_source_battery_power(requirement: CircuitRequirement) -> LoweringArtif
                     "initial_output_capacitance_min_uf": 240.0,
                     "maximum_output_esr_ohm": 0.011667,
                 },
-                chosen_value="R5 69.8 kohm, C5 15 nF C0G, C8 33 pF C0G",
+                chosen_value="69.8 kohm, 15 nF C0G, 33 pF C0G",
                 tolerance="TPS61088 equations 18--20; GEA is datasheet typical, so delivered-graph evidence proves the authored network but cannot prove dynamic phase/gain margin without electrical characterization.",
             ),
             LoweringCalculation(
@@ -1837,7 +1840,7 @@ def _usb_c_breakout(requirement: CircuitRequirement) -> LoweringArtifact | None:
     else:
         from kicraft.design.recipes import get_recipe
 
-        definition = get_recipe("usb-c-5v-sink@1")
+        definition = get_recipe("usb-c-5v-sink@2")
         connector = next(group for group in definition.parts if group.role == "connector")
         group = LoweringGroup(
             role="connector",
@@ -4828,7 +4831,7 @@ for _lowerer in (
         port_patterns=((r"output[1-8]", "output"),),
     ),
     RegisteredLowerer(
-        "dual-source-battery-power@1",
+        "dual-source-battery-power@2",
         frozenset({"dual-source-battery-power"}),
         _dual_source_battery_power,
         (

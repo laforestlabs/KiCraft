@@ -498,12 +498,12 @@
 	)
 	(pad "49" smd custom
 		(at -1.975 -1.975)
-		(size 0.005 0.005)
+		(size 0.8 0.8)
 		(layers "F.Cu" "F.Mask" "F.Paste")
 		(thermal_bridge_angle 90)
 		(options
 			(clearance outline)
-			(anchor circle)
+			(anchor rect)
 		)
 		(primitives
 			(gr_poly

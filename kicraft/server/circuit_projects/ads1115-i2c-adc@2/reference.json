@@ -1,0 +1,14 @@
+{
+  "copper_layers": 2,
+  "example_sha256": "adf0840cc625e2ae3c82d01aaf4d4846e0295cab813e23058a7aebfeac677d30",
+  "files": {
+    "BLOCK.kicad_sch": "ca43915a07c646c732776b6400a39ad9e7d75ddeafbeae6c773cb30621c7f633",
+    "BOUNDARY.kicad_sch": "4c5c14829b49ed96116450b32be3216f87ddee50a235709da80fa4c1ddfd401c",
+    "reference.kicad_pcb": "cd82eead13ec2d5f1ff5ce894f138a90f0c19b38f8a0ef0cd4b2de213f535917",
+    "reference.kicad_pro": "bb4b06d5a535bf6374ca77177053c0e4975c9b7e8b1cc87cca49c2eb7e4012e1",
+    "reference.kicad_sch": "c5694a8acd7f2664ce71788d22905aef0580842d1458017f6160dd2e4d090b3b"
+  },
+  "height_mm": 5.705001,
+  "recipe": "ads1115-i2c-adc@2",
+  "width_mm": 11.159999
+}

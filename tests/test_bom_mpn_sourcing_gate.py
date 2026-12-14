@@ -668,7 +668,7 @@ def test_reviewed_attiny1604_uses_its_exact_listing_and_actual_minimum_buy(
     monkeypatch.setenv("KICRAFT_BOM_STOCK_FLOOR", "100")
     monkeypatch.setenv("KICRAFT_BOM_RETAIL_STOCK_FLOOR", "100")
     expanded = expand_recipe(RecipeSelection(
-        recipe="attiny1604-ssn-minimal@1", instance="controller",
+        recipe="attiny1604-ssn-minimal@2", instance="controller",
         requirement_ids=["controller"], sheets={"mcu": "A"},
         port_bindings={"vdd": "+3V3", "gnd": "GND"},
     ))
@@ -693,7 +693,7 @@ def test_reviewed_attiny1604_uses_its_exact_listing_and_actual_minimum_buy(
 
 
 @pytest.mark.parametrize("dielectric", ["X7R", "X5R"])
-@pytest.mark.parametrize("recipe", ["ylptec-k7803m-1000r3@2", "k7803m-3v3-reverse-blocked@2"])
+@pytest.mark.parametrize("recipe", ["ylptec-k7803m-1000r3@3", "k7803m-3v3-reverse-blocked@3"])
 def test_k7803_production_capacitor_must_match_stocked_reviewed_listing(
     tmp_path, monkeypatch, recipe, dielectric,
 ):

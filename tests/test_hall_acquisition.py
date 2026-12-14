@@ -8,7 +8,7 @@ from kicraft.design.recipes import expand_recipe
 from kicraft.design.recipes.resolver import resolve_architecture_recipes
 
 
-RECIPE = "ah49entr-g1-analog-hall@1"
+RECIPE = "ah49entr-g1-analog-hall@2"
 
 
 def _selection(**changes):
@@ -132,7 +132,7 @@ def test_hall_bypass_is_exported_as_owned_physical_proximity(tmp_path):
 
 @pytest.mark.parametrize(
     ("recipe", "pin", "blocked"),
-    [("rp2040-minimal@4", "38", False), ("esp32-s3-mini-1-minimal@1", "6", True)],
+    [("rp2040-minimal@4", "38", False), ("esp32-s3-mini-1-minimal@2", "6", True)],
 )
 def test_hall_adc_consumer_must_tolerate_supply_rail(recipe, pin, blocked):
     from kicraft.design.models import Architecture

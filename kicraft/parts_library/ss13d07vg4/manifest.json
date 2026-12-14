@@ -1,7 +1,7 @@
 {
-  "content_hash": "sha256:98627f803672e33c7f6d97015a4449f169ea81a943ab7c8b7bc579b9e036cde6",
+  "content_hash": "sha256:201bc4bc431a5bcb3244c4066389a8c0874d2807c6e269e16f5ee5ac98fd0e5f",
   "datasheet_url": "https://www.lcsc.com/datasheet/C2681578.pdf",
-  "description": "SHOUHAN SS13D07VG4 — three-position slide selector with four electrical contacts: common pad 2 selects pads 1, 3, or 4. Pads 5 and 6 are conductive frame tabs and must be grounded. Through-hole, 0.5 A at 30 V DC.",
+  "description": "SHOUHAN SS13D07VG4 — three-position slide selector with four electrical contacts: common pad 2 selects pads 1, 3, or 4. Pads 5 and 6 are conductive frame tabs and must be grounded. Through-hole, rated 0.3 A at 50 V DC.",
   "footprint_name": "SW-TH_SS13D07VG4",
   "kicad_version_min": "9.0.0",
   "maturity": "production",

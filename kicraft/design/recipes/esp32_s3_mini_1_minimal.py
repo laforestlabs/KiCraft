@@ -21,8 +21,9 @@ from .models import (
     usb_pair_placement,
 )
 from .registry import expand_static_definition
+from .wave_a_mcus import _ESP_CAPACITORS, _ESP_USB_HOST, _esp_en_placement
 
-_RECIPE_ID = "esp32-s3-mini-1-minimal@1"
+_RECIPE_ID = "esp32-s3-mini-1-minimal@2"
 _MODULE_DATASHEET = (
     "https://www.espressif.com/sites/default/files/documentation/"
     "esp32-s3-mini-1_mini-1u_datasheet_en.pdf"
@@ -65,8 +66,7 @@ _GROUND_PINS = (
     "2",
     "42",
     "43",
-    *(str(number) for number in range(46, 61)),
-    "GND",
+    *(str(number) for number in range(46, 66)),
 )
 
 
@@ -106,10 +106,11 @@ ESP32_S3_MINI_1_MINIMAL = RecipeDefinition(
     ),
     protected_aliases=(),
     required_sheet_roles=("mcu",),
+    supply_current_reservations_a={"vdd": 0.5},
     parameter_defaults={"native_usb": True, "consumer_input_max_v": 2.9},
     allowed_parameters={"native_usb": (True,), "consumer_input_max_v": (2.9,)},
     ports=(
-        Port(name="vdd", direction="power"),
+        Port(name="vdd", direction="power", supply_voltage_range_v=(3.0, 3.6)),
         Port(name="gnd", direction="power"),
         Port(name="usb_dm", direction="bidirectional"),
         Port(name="usb_dp", direction="bidirectional"),
@@ -131,30 +132,7 @@ ESP32_S3_MINI_1_MINIMAL = RecipeDefinition(
             mpn="ESP32-S3-MINI-1-N8",
             datasheet=_MODULE_DATASHEET,
         ),
-        Group(
-            role="bulk_decoupling",
-            reference_prefix="C",
-            value="10uF",
-            symbol="Device:C",
-            footprint="Capacitor_SMD:C_0603_1608Metric",
-            sheet_role="mcu",
-        ),
-        Group(
-            role="local_decoupling",
-            reference_prefix="C",
-            value="100nF",
-            symbol="Device:C",
-            footprint="Capacitor_SMD:C_0603_1608Metric",
-            sheet_role="mcu",
-        ),
-        Group(
-            role="en_capacitor",
-            reference_prefix="C",
-            value="1uF",
-            symbol="Device:C",
-            footprint="Capacitor_SMD:C_0603_1608Metric",
-            sheet_role="mcu",
-        ),
+        *_ESP_CAPACITORS,
         Group(
             role="en_pullup",
             reference_prefix="R",
@@ -235,12 +213,13 @@ ESP32_S3_MINI_1_MINIMAL = RecipeDefinition(
             role="mcu",
             parameters={"antenna_edge": "module_top", "copper_keepout": True},
         ),
-        PlacementConstraint(
-            kind="decoupling_proximity",
-            role="local_decoupling",
-            parameters={"anchor_role": "mcu", "max_mm": 3.0},
-        ),
+        _esp_en_placement("45", "43"),
         usb_pair_placement("mcu"),
+        *(PlacementConstraint(kind="owned_pin_local", role=role, parameters={
+            "anchor_role": "mcu", "owner_pin": "3", "member_pin": "1",
+            "plane_owner_pin": "1", "plane_member_pin": "2", "plane_net": "gnd",
+            "max_plane_via_mm": 3.0, "max_mm": 3.0,
+        }) for role in ("bulk_decoupling", "local_decoupling")),
     ),
     electrical_assertions=(
         Assertion(
@@ -257,10 +236,12 @@ ESP32_S3_MINI_1_MINIMAL = RecipeDefinition(
         ),
         Assertion(
             code="esp32_s3_programming_access",
-            message=(
-                "Native USB D-/D+ (GPIO19/GPIO20) reach one physical USB data "
-                "connector, with BOOT and EN/RESET recovery access"
-            ),
+            message=_ESP_USB_HOST,
+        ),
+        Assertion(
+            code="mcu_antenna_integration",
+            message="Preserve the antenna overhang and no-copper keepout; allow 15 mm "
+                    "clearance in the enclosure and validate installed RF performance.",
         ),
     ),
     source_documents=(
@@ -303,18 +284,18 @@ def expand_esp32_s3_mini_1(
                 role="usb_dm_series",
                 reference_prefix="R",
                 value="22R",
-                mpn="RC0603FR-0722RL",
+                mpn="RC0402FR-0722RL",
                 symbol="Device:R",
-                footprint="Resistor_SMD:R_0603_1608Metric",
+                footprint="Resistor_SMD:R_0402_1005Metric",
                 sheet_role="mcu",
             ),
             Group(
                 role="usb_dp_series",
                 reference_prefix="R",
                 value="22R",
-                mpn="RC0603FR-0722RL",
+                mpn="RC0402FR-0722RL",
                 symbol="Device:R",
-                footprint="Resistor_SMD:R_0603_1608Metric",
+                footprint="Resistor_SMD:R_0402_1005Metric",
                 sheet_role="mcu",
             ),
         ]

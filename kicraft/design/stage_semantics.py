@@ -1383,7 +1383,7 @@ def _speaker_architecture_diagnostics(brief: str, upstream: dict, candidate: dic
             return []
     return [_diag(
         "architecture_passive_speaker_drive_omitted", "repair_required",
-        "A GPIO or signaling header cannot drive a passive speaker. Use the reviewed pam8302a-pwm-speaker@1 recipe, with its owned two-pin bridge output, 5 V supply and filtered PWM input.",
+        "A GPIO or signaling header cannot drive a passive speaker. Use the reviewed pam8302a-pwm-speaker@2 recipe, with its owned two-pin bridge output, 5 V supply and filtered PWM input.",
         [str(row.get("id") or "") for row in requirements if re.search(r"speaker", _text(row), re.I)],
     )]
 
@@ -2733,7 +2733,7 @@ def _selected_recipe_realizes_class(candidate: dict, requirement: dict, componen
     A recipe family that constructs the class out of its own reviewed parts is a realization, not
     a substitute -- the same standard :func:`_selected_lowerer_realizes_class` applies to a
     lowerer. Live walkthrough (usb-pd-trigger, 2026-09-29): the ``pd_trigger`` requirement
-    claimed a ``switch`` and the selected ``ch224k-pd-selectable@1`` emits the reviewed
+    claimed a ``switch`` and the selected ``ch224k-pd-selectable@2`` emits the reviewed
     SS13D07VG4 selector, but the audit knew only the raw carrier list and refused the writer's
     own binding family. Only the recipe the architecture actually selected for this requirement
     counts, and only that recipe's own exact MPN/symbol/footprint parts, resolved through the
@@ -4177,6 +4177,7 @@ def _architecture_bound_load_budget(upstream: dict, candidate: dict, brief: str)
     """
     from kicraft.design.architecture_intent import _supply_port_name
     from kicraft.design.recipes import get_recipe, registered_recipes
+    from kicraft.design.recipes.wave_c_interfaces import ws2812_output_reservation_a
 
     rails = _architecture_rail_voltages(candidate)
     requirements = [r for r in candidate.get("requirements") or [] if isinstance(r, dict)]
@@ -4184,10 +4185,15 @@ def _architecture_bound_load_budget(upstream: dict, candidate: dict, brief: str)
         str(row.get("requirement_id")): row.get("recipe")
         for row in candidate.get("recipe_resolution") or [] if isinstance(row, dict)
     }
+    selections = {
+        requirement_id: row
+        for row in candidate.get("recipe_selections") or [] if isinstance(row, dict)
+        for requirement_id in row.get("requirement_ids") or []
+    }
     definitions = {}
     for req in requirements:
         identifier = str(req.get("id") or "")
-        selected = resolutions.get(identifier)
+        selected = resolutions.get(identifier) or selections.get(identifier, {}).get("recipe")
         if selected:
             try:
                 definitions[identifier] = get_recipe(selected)
@@ -4197,9 +4203,11 @@ def _architecture_bound_load_budget(upstream: dict, candidate: dict, brief: str)
             matches = [
                 item.definition for item in registered_recipes()
                 if item.definition.family == req.get("family")
-                and item.definition.default_for_family
             ]
-            if len(matches) == 1:
+            defaults = [definition for definition in matches if definition.default_for_family]
+            if len(defaults) == 1:
+                definitions[identifier] = defaults[0]
+            elif len(matches) == 1:
                 definitions[identifier] = matches[0]
 
     envelope_failures = _recipe_port_envelope_failures(requirements, definitions, rails)
@@ -4213,6 +4221,7 @@ def _architecture_bound_load_budget(upstream: dict, candidate: dict, brief: str)
     ] if envelope_failures else []
 
     reserves: dict[str, float] = {}
+    pixel_rails = set()
     strips = []
     protected_inputs = {
         (row.get("ports") or {}).get("output")
@@ -4227,8 +4236,20 @@ def _architecture_bound_load_budget(upstream: dict, candidate: dict, brief: str)
         ports = req.get("ports") or {}
         for port, current in definition.supply_current_reservations_a.items():
             rail = ports.get(port)
-            if rail in rails:
-                reserves[rail] = reserves.get(rail, 0.0) + current
+            if rail not in rails:
+                continue
+            if definition.family == "ws2812-output" and port == "vdd":
+                parameters = selections.get(req.get("id"), {}).get("parameters") or {}
+                quantity = parameters.get(
+                    "quantity", (req.get("parameters") or {}).get(
+                        "quantity", definition.parameter_defaults["quantity"]
+                    ),
+                )
+                if type(quantity) is not int or quantity not in definition.allowed_parameters["quantity"]:
+                    continue  # Invalid selections are rejected by recipe resolution.
+                current = ws2812_output_reservation_a(quantity)
+                pixel_rails.add(rail)
+            reserves[rail] = reserves.get(rail, 0.0) + current
         if definition.family in {"ws2812-external-strip", "ws2812-external-strip-header"}:
             rail = ports.get("vdd_5v")
             if rail in rails:
@@ -4409,7 +4430,7 @@ def _architecture_bound_load_budget(upstream: dict, candidate: dict, brief: str)
     pd_diagnostics = envelope_diagnostics + path_diagnostics + _architecture_pd_source_contract(
         upstream, candidate, brief, rails, requirements, definitions, reserves
     )
-    if not strips:
+    if not strips and not pixel_rails:
         return pd_diagnostics
     producers = _rail_producers(candidate, rails)
     # Architecture drafts can precede recipe_resolution; use the same registered
@@ -4419,6 +4440,19 @@ def _architecture_bound_load_budget(upstream: dict, candidate: dict, brief: str)
             definition = definitions.get(producer["requirement_id"])
             if definition:
                 producer["rated_output_current_a"] = definition.rated_output_current_a
+
+    for rail in sorted(pixel_rails - {rail for _, rail in strips}):
+        for source in producers:
+            capacity = source["rated_output_current_a"]
+            if (source["rail"] == rail and capacity is not None
+                    and reserves[rail] >= capacity - 1e-9):
+                pd_diagnostics.append(_diag(
+                    "architecture_pixel_rail_has_no_headroom", "repair_required",
+                    f"WS2812 rail {rail} reserves {reserves[rail]:g} A including other loads; "
+                    f"source {source['requirement_id']} is only rated {capacity:g} A. "
+                    "Provide a rated source and power distribution with positive headroom.",
+                    [rail, source["requirement_id"]],
+                ))
 
     fragments = _text_fragments([brief, upstream.get("intent"), candidate.get("assumptions")])
     for answer in upstream.get("_stage_answers") or []:
@@ -4450,7 +4484,18 @@ def _architecture_bound_load_budget(upstream: dict, candidate: dict, brief: str)
             continue
         # Repeated disclosures describe the same load; the largest claim preserves
         # explicit higher requirements instead of silently replacing them by a default.
-        loads[rail] = loads.get(rail, 0.0) + max(values)
+        external = max(values)
+        definition = definitions[identifier]
+        supported = max(definition.allowed_parameters["external_load_current_a"])
+        if external > supported + 1e-9:
+            diagnostics.append(_diag(
+                "architecture_external_strip_exceeds_recipe_load", "repair_required",
+                f"Strip {identifier} requires {external:g} A, above this interface's "
+                f"{supported:g} A construction. Use a separately rated power path/interface; "
+                "do not silently reduce the requested load.",
+                [identifier, rail],
+            ))
+        loads[rail] = loads.get(rail, 0.0) + external
 
     for rail, external in loads.items():
         sources = [p for p in producers if p["rail"] == rail]

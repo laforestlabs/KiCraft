@@ -566,7 +566,7 @@ def test_recipe_resolved_usb_sink_does_not_cover_breakout_functional_spec():
             ],
             "recipe_selections": [
                 {
-                    "recipe": "usb-c-5v-sink@1",
+                    "recipe": "usb-c-5v-sink@2",
                     "instance": "auto_usb_c_usb_c_breakout",
                     "sheets": {"power": "USB C BREAKOUT"},
                     "requirement_ids": ["auto_usb_c_usb_c_breakout"],
@@ -642,7 +642,7 @@ def test_usb_declared_endpoints_require_net_values_on_recipe_and_model_owned_she
     )
     arch.recipe_selections = [
         RecipeSelection(
-            recipe="usb-c-5v-sink@1",
+            recipe="usb-c-5v-sink@2",
             instance="usb",
             sheets={"power": "USB"},
             requirement_ids=["usb"],
@@ -734,7 +734,7 @@ def _external_analog_case(*, same_sheet=False):
     )
     arch.recipe_selections = [
         RecipeSelection(
-            recipe="mcp6001-follower@1", instance="follower", sheets={"power": receiver},
+            recipe="mcp6001-follower@2", instance="follower", sheets={"power": receiver},
             requirement_ids=["follower"], port_bindings=dict(follower.ports),
         )
     ]

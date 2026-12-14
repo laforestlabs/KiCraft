@@ -1,7 +1,7 @@
 {
-  "content_hash": "sha256:c9b817aacc873fde6153ed2d11b7a5b2eeb58ee519bd9335eb5102e1317ca24d",
+  "content_hash": "sha256:45e8d8a1db5ba1581a059a40659eb59a7b89ab5e84a07ad4808a7160b02a2743",
   "datasheet_url": "https://www.lcsc.com/datasheet/C2913206.pdf",
-  "description": "Espressif ESP32-S3-MINI-1 \u2014 dual-core Xtensa LX7 MCU module (240 MHz), 8MB flash, 2.4GHz Wi-Fi + Bluetooth 5 LE, native USB OTG. 27 GPIOs in a compact 15.8\u00d720.3mm PCB antenna module.",
+  "description": "Espressif ESP32-S3-MINI-1 \u2014 dual-core Xtensa LX7 MCU module (240 MHz), 8 MB flash, 2.4 GHz Wi-Fi + Bluetooth 5 LE, native USB OTG, and a PCB antenna. Module dimensions: 15.4 \u00d7 20.5 mm.",
   "footprint_name": "BULETM-SMD_ESP32-S3-MINI-1-N8",
   "kicad_version_min": "9.0.0",
   "maturity": "production",

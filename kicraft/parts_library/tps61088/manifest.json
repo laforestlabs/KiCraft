@@ -1,5 +1,5 @@
 {
-  "content_hash": "sha256:d5166c45da92e2a23202c6c45d642f8912ff228dfb7973e1f75387118cd11468",
+  "content_hash": "sha256:82960cc7ced92f125ce31ace395439df519c08bd8efce1450450ec3ce016724a",
   "datasheet_url": "https://lcsc.com/product-detail/DC-DC-Converters_TI_TPS61088RHLR_TPS61088RHLR_C87357.html",
   "description": "TI TPS61088 \u2014 10A synchronous boost converter, 2.7-12V input, up to 12.6V output. VQFN-20 package. Integrated 11m\u03a9/13m\u03a9 power MOSFETs. For high-current boost: USB-PD, battery-to-5V, LED backlight.",
   "footprint_name": "VQFN-20_L4.6-W3.6-P0.50-BL",
@@ -26,5 +26,5 @@
     "vqfn"
   ],
   "version": "0.1.0",
-  "watch_out_for": "VQFN-20 center pad: reflow only, thermal vias. Hot-loop layout critical: keep SW/input loop tight; 1uH-2.2uH high-current inductor."
+  "watch_out_for": "Use IPC-4761 Type VII filled and capped exposed-pad vias with the four-aperture stencil. Inspect solder voiding. Keep the input and SW loops short and ground NC pads 11 and 12 for thermal spreading."
 }

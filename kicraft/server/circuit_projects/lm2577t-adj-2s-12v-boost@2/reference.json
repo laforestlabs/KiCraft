@@ -1,0 +1,13 @@
+{
+  "copper_layers": 2,
+  "example_sha256": "865c765437baeee9f7baa97916533f8d069c560c7364713f7e347bdaa12b1b77",
+  "files": {
+    "BLOCK.kicad_sch": "177a85a5f1081e6ecd2e44cd5b8e463a6da7f62e209ca9d4582885706846ac35",
+    "reference.kicad_pcb": "00d445e50df60be5717e7710502f225e7b9e9f905035f447224ffb1b83928394",
+    "reference.kicad_pro": "b8e1aabfec4a649063d2a68e3d59a99e7ffb3a375ab62f0f93d04f3459b76ace",
+    "reference.kicad_sch": "93521852a6ed4e52a32e8e56ca02cae46dd6e86784efbb032971dca10f010c1c"
+  },
+  "height_mm": 39.8,
+  "recipe": "lm2577t-adj-2s-12v-boost@2",
+  "width_mm": 53.1
+}

@@ -8,7 +8,7 @@ from kicraft.design.synthesis.symbol_pinout import lookup_pins
 @pytest.mark.parametrize(
     ("recipe", "crystal_role", "mcu_input", "mcu_output", "series_role"),
     [
-        ("stm32f103c8t6-minimal@1", "hse_crystal", "5", "6", None),
+        ("stm32f103c8t6-minimal@2", "hse_crystal", "5", "6", None),
         ("rp2040-minimal@4", "crystal", "20", "21", "xout_resistor"),
     ],
 )

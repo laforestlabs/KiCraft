@@ -20,7 +20,7 @@ from kicraft.eval import artifact_evidence
 
 def _ws2812_expansion(quantity: int):
     selection = RecipeSelection(
-        recipe="ws2812-output@1", instance=f"px{quantity}", sheets={"interface": "A"},
+        recipe="ws2812-output@2", instance=f"px{quantity}", sheets={"interface": "A"},
         parameters={"quantity": quantity},
         port_bindings={"vdd": "+5V", "gnd": "GND", "data_in": "PIXEL_DATA"},
     )
@@ -34,6 +34,29 @@ def test_pixel_chain_scales_to_every_supported_quantity(quantity):
     refs = [part.ref for part in expansion.parts if part.recipe_role == "led"]
     assert len(refs) == quantity
     assert {row.ref for row in expansion.no_connect_pins} == {refs[-1]}
+
+
+@pytest.mark.parametrize(("quantity", "banks"), [(16, 1), (17, 2), (33, 3)])
+def test_pixel_chain_fits_local_bulk_for_each_parallel_power_bank(quantity, banks):
+    from types import SimpleNamespace
+
+    from kicraft.design.models import BOM
+    from kicraft.design.synthesis.autoplacer import _recipe_local_bypasses
+
+    expansion = _ws2812_expansion(quantity)
+    bulk = {part.ref for part in expansion.parts if part.recipe_role == "bulk"}
+    assert len(bulk) == banks
+    by_rail = {
+        connection.net_name: {(endpoint.ref, endpoint.pin) for endpoint in connection.endpoints}
+        for connection in expansion.connections
+    }
+    assert {(ref, "1") for ref in bulk} <= by_rail["+5V"]
+    assert {(ref, "2") for ref in bulk} <= by_rail["GND"]
+    bom = BOM(parts=expansion.parts, connections=expansion.connections,
+              recipe_ownership=[expansion.ownership])
+    bypasses = _recipe_local_bypasses(SimpleNamespace(recipe_selections=[expansion.selection]), bom)
+    pixels = [part.ref for part in expansion.parts if part.recipe_role == "led"]
+    assert {item["owner_ref"] for item in bypasses if item["bypass_ref"] in bulk} == set(pixels[::16])
 
 
 @pytest.mark.parametrize(
@@ -59,7 +82,7 @@ def test_header_connector_count_variations_resolve_exactly(symbol, footprint, co
 
 def test_three_same_part_addresses_are_distinct_on_one_bus():
     """Interface composition: three identical ADCs need three distinct straps."""
-    definition = get_recipe("ads1115-i2c-adc@1")
+    definition = get_recipe("ads1115-i2c-adc@2")
     sheets = {role: "A" for role in definition.required_sheet_roles}
     nets = []
     for strap in ("gnd", "vdd", "sda"):

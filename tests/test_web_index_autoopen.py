@@ -141,7 +141,7 @@ async def _login(u):
     await u.should_see("design a PCB from a sentence")  # the workspace header
 
 
-_HALL = "ah49entr-g1-analog-hall@1"
+_HALL = "ah49entr-g1-analog-hall@2"
 _PREVIEWS = ("BLOCK.kicad_sch", "reference.kicad_pcb")
 
 
@@ -222,14 +222,14 @@ async def test_circuit_empty_index_and_current_labels(harness, monkeypatch):
 
     u, _, _, _ = harness
     await _login(u)
-    await u.open("/circuits/pam8302a-pwm-speaker@1")
+    await u.open("/circuits/pam8302a-pwm-speaker@2")
     await u.should_see("Budget reservation (vdd): 0.6 A")
     await u.should_not_see("Rated output current")
-    await u.open("/circuits/dual-source-battery-power@1")
+    await u.open("/circuits/dual-source-battery-power@2")
     await u.should_see("Rated output current: 0.5 A")
-    await u.open("/circuits/ams1117-3v3@2")
+    await u.open("/circuits/ams1117-3v3@3")
     await u.should_see("Output voltage: 3.3 V")
-    await u.open("/circuits/usb-c-pd-receptacle@2")
+    await u.open("/circuits/usb-c-pd-receptacle@3")
     await u.should_see("1 component")
     await u.should_not_see("1 components")
     monkeypatch.setattr(catalog, "circuit_catalog", lambda: ())

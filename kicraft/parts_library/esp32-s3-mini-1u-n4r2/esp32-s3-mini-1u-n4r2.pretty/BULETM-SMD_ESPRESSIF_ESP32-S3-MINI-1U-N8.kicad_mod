@@ -97,14 +97,11 @@
 	(pad 61 smd rect (at -1.65 1.65 0.00) (size 1.200 1.200) (layers F.Cu F.Paste F.Mask))
 	(pad 61 smd rect (at 0.00 1.65 0.00) (size 1.200 1.200) (layers F.Cu F.Paste F.Mask))
 	(pad 61 smd rect (at 1.65 1.65 0.00) (size 1.200 1.200) (layers F.Cu F.Paste F.Mask))
-	(pad 61 smd custom (at -1.65 -1.65 0.00) (size 0.005 0.005) (layers F.Cu F.Paste F.Mask)
-		(primitives 
-			(gr_poly 
-				(pts (xy 0.599872 0.600100)(xy 0.599872 -0.599897)(xy 0.599872 -0.599897)(xy -0.000127 -0.599897)(xy -0.000127 -0.599897)(xy -0.600126 0.000102)(xy -0.600126 0.000102)(xy -0.600126 0.600100)(xy -0.600126 0.600100)(xy 0.599872 0.600100)
-				) 
-				(width 0.1) 
-			)
-		)
+	(pad 61 smd custom (at -1.65 -1.65) (size 0.6 0.6) (layers F.Cu F.Paste F.Mask)
+		(options (clearance outline) (anchor rect))
+		(primitives
+			(gr_poly (pts (xy 0 -0.6) (xy 0.6 -0.6) (xy 0.6 0.6) (xy -0.6 0.6) (xy -0.6 0))
+				(width 0) (fill yes)))
 	)
 	(fp_circle (center -7.70 -7.70) (end -7.67 -7.70) (layer F.SilkS) (width 0.06))
 	(fp_circle (center -7.80 -5.90) (end -7.60 -5.90) (layer Cmts.User) (width 0.40))

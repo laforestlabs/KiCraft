@@ -218,7 +218,7 @@ def reviewed_interface_facts(state, project_root=None) -> list[dict]:
             rail = source.port_bindings.get("vdd")
             for regulator in arch.recipe_selections:
                 reg_owner = owners.get((regulator.recipe, regulator.instance))
-                if (regulator.recipe == "ap63203-3v3@1" and reg_owner
+                if (regulator.recipe == "ap63203-3v3@2" and reg_owner
                         and regulator.port_bindings.get("output") == rail
                         and regulator.parameters.get("output_voltage", get_recipe(regulator.recipe).parameter_defaults.get("output_voltage")) == 3.3
                         and reg_owner.port_bindings == regulator.port_bindings
@@ -307,7 +307,7 @@ def reviewed_interface_facts(state, project_root=None) -> list[dict]:
             continue
         kind = None
         lines, names, notes, extra = [], [], [], {}
-        if recipe == "ch224k-pd-trigger@2" and role == "connector":
+        if recipe == "ch224k-pd-trigger@3" and role == "connector":
             if not verified_roles(owner, selection, definition, ("controller", "config", "vdd_feed", "vbus_sense")):
                 continue
             voltage = selection.parameters.get("output_voltage", definition.parameter_defaults.get("output_voltage"))
@@ -315,7 +315,7 @@ def reviewed_interface_facts(state, project_root=None) -> list[dict]:
                 continue
             kind, lines = "pd_power", [f"USB PD {voltage:g}V IN"]
             extra["voltage_v"] = voltage
-        elif recipe == "usb-c-5v-sink@1" and role == "connector":
+        elif recipe == "usb-c-5v-sink@2" and role == "connector":
             if not verified_usb_5v_sink(owner, selection, part, definition):
                 continue
             kind, lines = "usb_power", ["USB 5V IN"]
@@ -356,17 +356,17 @@ def reviewed_interface_facts(state, project_root=None) -> list[dict]:
                 continue
             kind, lines = "usb_programming", ["USB PROGRAM", "BOARD POWER SEPARATE"]
             notes = ["Programming USB is data only; power the board separately."]
-        elif recipe in {"hub75-sn74hct245-interface@2", "led-matrix-hub75-interface@1"} and role == "connector":
+        elif recipe in {"hub75-sn74hct245-interface@3", "led-matrix-hub75-interface@2"} and role == "connector":
             kind, lines, names = "hub75", ["HUB75"], [("1", "1 R0")]
             notes = ["Panel power is external; connect the common signal ground."]
-        elif recipe in {"ws2812-external-strip-interface@1", "ws2812-external-strip-header-interface@1"} and role == "connector":
+        elif recipe in {"ws2812-external-strip-interface@2", "ws2812-external-strip-header-interface@2"} and role == "connector":
             if not verified_roles(owner, selection, definition, ("level_shifter", "series_resistor")):
                 continue
             kind, lines, names = "led_output", ["LED"], [("1", "+5V"), ("2", "DATA"), ("3", "GND")]
             supply = selection.port_bindings.get("vdd_5v")
             for s in arch.recipe_selections:
                 reg_owner = owners.get((s.recipe, s.instance))
-                if (s.recipe == "ap63205-5v@2" and s.port_bindings.get("output") == supply
+                if (s.recipe == "ap63205-5v@3" and s.port_bindings.get("output") == supply
                         and s.parameters.get("output_voltage", get_recipe(s.recipe).parameter_defaults.get("output_voltage")) == 5 and reg_owner
                         and reg_owner.port_bindings == s.port_bindings
                         and verified_roles(reg_owner, s, get_recipe(s.recipe), ("converter", "inductor"))):
@@ -380,7 +380,7 @@ def reviewed_interface_facts(state, project_root=None) -> list[dict]:
             extra["current_a"] = current
             lines.append(f"{current:g}A ASSUMED")
             notes = ["External LED current is a design allocation, not a measured capability or a verified copper rating."]
-        elif recipe == "pam8302a-pwm-speaker@1" and role == "speaker_header":
+        elif recipe == "pam8302a-pwm-speaker@2" and role == "speaker_header":
             if not verified_roles(owner, selection, definition, ("amplifier", "bead_positive", "bead_negative")):
                 continue
             impedance = selection.parameters.get("speaker_impedance_ohm", definition.parameter_defaults.get("speaker_impedance_ohm"))
@@ -413,7 +413,7 @@ def reviewed_interface_facts(state, project_root=None) -> list[dict]:
                 continue
             kind, lines = "programming", ["UPDI"]
             names = [(pin.pin, labels[pin.net]) for pin in contacts]
-        elif recipe in {"ch32v003f4p6-minimal@1", "ch32v003f4u6-minimal@1"}:
+        elif recipe in {"ch32v003f4p6-minimal@2", "ch32v003f4u6-minimal@2"}:
             if not verified_roles(owner, selection, definition,
                                   ("mcu", "program_header", "reset_button", "reset_pullup")):
                 continue

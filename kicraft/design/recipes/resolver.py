@@ -57,8 +57,8 @@ _PROGRAMMING_PEER_PORTS = {
 }
 
 _ROM_UART_VARIANTS = {
-    "esp32-s3-mini-1u-n4r2-minimal@1": "esp32-s3-mini-1u-n4r2-uart-minimal@1",
-    "esp32-c3-mini-1-h4x-minimal@2": "esp32-c3-mini-1-h4x-uart-minimal@1",
+    "esp32-s3-mini-1u-n4r2-minimal@2": "esp32-s3-mini-1u-n4r2-uart-minimal@2",
+    "esp32-c3-mini-1-h4x-minimal@3": "esp32-c3-mini-1-h4x-uart-minimal@2",
 }
 
 
@@ -1007,10 +1007,10 @@ def _mcu_expansion_plan(
     definition: RecipeDefinition,
     requirement: CircuitRequirement,
     parameters: dict,
-) -> tuple[dict, CircuitRequirement]:
-    """Select a reviewed I²C expansion only after direct MCU capacity is exhausted."""
+) -> tuple[dict, CircuitRequirement, frozenset[str]]:
+    """Select reviewed I²C expansions and protect the pads they consume."""
     if definition.exact_part not in {"STM32G030F6P6", "STM32G030K6T6", "ATTINY1604-SSN"}:
-        return parameters, requirement
+        return parameters, requirement, frozenset()
     ports = dict(requirement.ports)
     adc_ports = sorted(name for name in ports if re.fullmatch(r"adc(?:_\d+)?", name))
     output_ports = sorted(
@@ -1020,34 +1020,43 @@ def _mcu_expansion_plan(
     occupied = {
         pin for port, pin in fixed.items() if ports.get(port)
     }
-    adc_capacity = sum(
-        "adc" in pin.capabilities and pin.pin not in occupied
-        for pin in definition.allocatable_pins
+    i2c_ports = ("i2c_sda", "i2c_scl")
+    bus_pads = frozenset(fixed[port] for port in i2c_ports)
+
+    def capacity(capability: str) -> int:
+        return sum(
+            capability in pin.capabilities and not pin.reserved
+            and pin.pin not in occupied
+            for pin in definition.allocatable_pins
+        )
+
+    ads = parameters.get("adc_expansion") == "ads1115x2" or (
+        len(adc_ports) == 8 and len(adc_ports) > capacity("adc")
     )
-    output_capacity = sum(
-        ("output" in pin.capabilities or "gpio" in pin.capabilities) and pin.pin not in occupied
-        for pin in definition.allocatable_pins
+    mcp = parameters.get("gpio_expansion") == "mcp23017" or (
+        0 < len(output_ports) <= 16 and len(output_ports) > capacity("output")
     )
+    if not (ads or mcp):
+        return parameters, requirement, frozenset()
+    occupied.update(bus_pads)
+    # Either expansion can push the other endpoint bank past native capacity.
+    ads |= len(adc_ports) == 8 and len(adc_ports) > capacity("adc")
+    mcp |= 0 < len(output_ports) <= 16 and len(output_ports) > capacity("output")
     updated = dict(parameters)
-    allocation_ports = dict(ports)
-    interfaces = list(requirement.interfaces)
-    if len(adc_ports) > adc_capacity:
-        if len(adc_ports) != 8:
-            return parameters, requirement
+    expanded_ports = set()
+    expanded_interfaces = set()
+    if ads:
         updated["adc_expansion"] = "ads1115x2"
-        allocation_ports = {name: net for name, net in allocation_ports.items() if name not in adc_ports}
-        interfaces = [name for name in interfaces if name != "adc"]
-    if len(output_ports) > output_capacity:
-        if len(output_ports) > 16:
-            return parameters, requirement
+        expanded_ports.update(adc_ports)
+        expanded_interfaces.add("adc")
+    if mcp:
         updated["gpio_expansion"] = "mcp23017"
-        allocation_ports = {
-            name: net for name, net in allocation_ports.items() if name not in output_ports
-        }
-        interfaces = [name for name in interfaces if name != "parallel_output"]
-    return updated, requirement.model_copy(
-        update={"ports": allocation_ports, "interfaces": interfaces}
-    )
+        expanded_ports.update(output_ports)
+        expanded_interfaces.add("parallel_output")
+    return updated, requirement.model_copy(update={
+        "ports": {name: net for name, net in ports.items() if name not in expanded_ports},
+        "interfaces": [name for name in requirement.interfaces if name not in expanded_interfaces],
+    }), frozenset(fixed[port] for port in i2c_ports if not ports.get(port))
 
 def _complete_ch340c_supply_mode(
     definition: RecipeDefinition,
@@ -1473,7 +1482,7 @@ def _complete_typed_mcu_interfaces(
             or (lowerer is not None and "consumer_input_max_v" in lowerer.parameter_keys)
         )
         exact = _recipe_for_exact(peer.exact_part, recipes)
-        if exact is not None and exact.definition.recipe == "ah49entr-g1-analog-hall@1":
+        if exact is not None and exact.definition.recipe == "ah49entr-g1-analog-hall@2":
             analog = True
         if peer.declared_interface is not None:
             analog_nets.update(
@@ -2074,7 +2083,7 @@ def _bind_analog_adc_limits(
                     f" The 3.3 V light output cannot connect directly to this ADC "
                     f"(maximum {adc_maximum:g} V). Changing consumer_input_max_v does not lower "
                     "the physical voltage. If direct MCU ADC acquisition is not explicitly "
-                    "required, the reviewed ads1115-i2c-adc@1 at 3.3 V is an offered alternative: "
+                    "required, the reviewed ads1115-i2c-adc@2 at 3.3 V is an offered alternative: "
                     "route the sensor only to its io0 analog input and read it from the MCU "
                     "over I2C, preserving its power, reference, pull-ups and firmware constraints. "
                     "Do not also leave the sensor tied to the MCU ADC, silently change an "
@@ -2117,7 +2126,7 @@ def _protected_motor_sources(
             [_recipe_for_exact(driver.exact_part, recipes)]
             if driver.exact_part else _family_recipes(driver.family, recipes)
         )
-        if not any(row and row.definition.recipe == "drv8833-dual-motor@6" for row in matches):
+        if not any(row and row.definition.recipe == "drv8833-dual-motor@7" for row in matches):
             continue
         vm = driver.ports.get("vm")
         sources = [
@@ -2201,7 +2210,7 @@ def _hall_supply_diagnostics(
     architecture: Architecture,
     bindings: dict[str, str],
 ) -> list[ResolutionDiagnostic]:
-    if definition.recipe != "ah49entr-g1-analog-hall@1":
+    if definition.recipe != "ah49entr-g1-analog-hall@2":
         return []
     supply = architecture.rail_voltages.get(bindings.get("vdd", ""))
     ground = architecture.rail_voltages.get(bindings.get("gnd", ""))
@@ -2232,7 +2241,7 @@ def _hall_adc_diagnostics(
     """Validate Hall consumers against their selected physical ADC contacts."""
     requirements = {row.id: row for row in result.requirements}
     for hall in result.selections:
-        if hall.recipe != "ah49entr-g1-analog-hall@1":
+        if hall.recipe != "ah49entr-g1-analog-hall@2":
             continue
         out = hall.port_bindings.get("out")
         for peer in result.selections:
@@ -2764,8 +2773,8 @@ def resolve_architecture_recipes(
         definition = selected.definition
         selected_exact_part = definition.exact_part
         if definition.recipe in {
-            "esp32-s3-mini-1u-n4r2-minimal@1",
-            "esp32-s3-mini-1u-n4r2-uart-minimal@1",
+            "esp32-s3-mini-1u-n4r2-minimal@2",
+            "esp32-s3-mini-1u-n4r2-uart-minimal@2",
         }:
             requested = " ".join(str(value) for value in (
                 intent_payload.get("goal", ""),
@@ -2913,7 +2922,7 @@ def resolve_architecture_recipes(
                 definition = variant.definition
         # The same ordering code is sold by UMW and ST.  A named UMW device
         # cannot be fulfilled by this recipe's physically distinct ST bundle.
-        if definition.recipe in {"usb-c-usb2-device@1", "ch340c-usb-uart@1", "cp2102n-usb-uart@1"}:
+        if definition.recipe in {"usb-c-usb2-device@2", "ch340c-usb-uart@2", "cp2102n-usb-uart@2"}:
             requested = " ".join(
                 str(value) for value in (
                     intent_payload.get("goal", ""),
@@ -3177,7 +3186,7 @@ def resolve_architecture_recipes(
         effective_requirement = requirement.model_copy(
             update={"ports": {**requirement.ports, **bindings}}
         )
-        parameters, allocation_requirement = _mcu_expansion_plan(
+        parameters, allocation_requirement, internal_i2c_pads = _mcu_expansion_plan(
             definition, effective_requirement, parameters
         )
         if "uart" in requirement.interfaces:
@@ -3213,8 +3222,16 @@ def resolve_architecture_recipes(
                     }
                 )
         try:
+            allocation_definition = definition
+            if internal_i2c_pads:
+                allocation_definition = definition.model_copy(update={
+                    "allocatable_pins": tuple(
+                        pin.model_copy(update={"reserved": True}) if pin.pin in internal_i2c_pads else pin
+                        for pin in definition.allocatable_pins
+                    ),
+                })
             allocations = allocate_requirement_pins(
-                definition,
+                allocation_definition,
                 allocation_requirement,
                 existing=(existing.pin_allocations if existing is not None else None),
                 # CAN retains its endpoint-contract diagnostics; direct pads
@@ -3313,7 +3330,7 @@ def resolve_architecture_recipes(
                     "parameters": resolved_parameters,
                     "ports": {**requirement.ports, **bindings},
                     "declared_interface": (
-                        None if definition.recipe == "ah49entr-g1-analog-hall@1"
+                        None if definition.recipe == "ah49entr-g1-analog-hall@2"
                         else requirement.declared_interface
                     ),
                 }
@@ -3330,7 +3347,7 @@ def resolve_architecture_recipes(
     }
     requirements_by_id = {row.id: row for row in requirements}
     for index, selection in enumerate(result.selections):
-        if selection.recipe != "usb-c-usb2-device@1":
+        if selection.recipe != "usb-c-usb2-device@2":
             continue
         pair = (selection.port_bindings.get("usb_dm"), selection.port_bindings.get("usb_dp"))
         owner = series_owners.get(pair)
@@ -3508,7 +3525,7 @@ def apply_architecture_recipe_resolution(
     requirements = result.requirements
     verified_hall_ids = {
         key for selection in result.selections
-        if selection.recipe == "ah49entr-g1-analog-hall@1"
+        if selection.recipe == "ah49entr-g1-analog-hall@2"
         for key in selection.requirement_ids
     }
     from kicraft.design.qwiic import derive_qwiic_contracts

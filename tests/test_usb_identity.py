@@ -24,10 +24,10 @@ def circuit(p, n):
              "ports": {**pair, "vbus": "VBUS"}, "parameters": {"series_resistors": False}},
         ],
         "recipe_selections": [
-            {"recipe": "esp32-s3-mini-1-minimal@1", "instance": "core", "sheets": {"mcu": "MCU"},
+            {"recipe": "esp32-s3-mini-1-minimal@2", "instance": "core", "sheets": {"mcu": "MCU"},
              "port_bindings": {**pair, "vdd": "+3V3"}, "parameters": {"native_usb": True},
              "requirement_ids": ["core"]},
-            {"recipe": "usb-c-usb2-device@1", "instance": "usb-front", "sheets": {"power": "USB"},
+            {"recipe": "usb-c-usb2-device@2", "instance": "usb-front", "sheets": {"power": "USB"},
              "port_bindings": {**pair, "vbus": "VBUS"}, "parameters": {"series_resistors": False},
              "requirement_ids": ["socket"]},
         ],
@@ -122,6 +122,14 @@ def test_stm32f103_keeps_existing_connector_owned_series_and_fixed_phy_contacts(
     ]
     assert [next(part.recipe_instance for part in bom.parts if part.ref == ep.ref)
             for ep in main.positive_from + main.negative_from] == ["socket", "socket"]
+    pullup = next(part for part in bom.parts if part.recipe_role == "usb_attach_pullup")
+    pullup_nets = {ep.pin: net.net_name for net in bom.connections
+                   for ep in net.endpoints if ep.ref == pullup.ref}
+    assert pullup_nets == {"1": "+3V3", "2": main.positive_net}
+
+    pullup.value = "15k"
+    with pytest.raises(USBContractError, match="USB role usb_attach_pullup identity changed"):
+        usb_routing_contracts(arch, bom)
 
 
 @pytest.mark.parametrize(("damage", "code"), [

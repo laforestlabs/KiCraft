@@ -26,5 +26,5 @@
     "tsot-26"
   ],
   "version": "0.1.0",
-  "watch_out_for": "3.8-32V in, fixed 3.3V out. Needs 0.1uF bootstrap (BST-SW) + 22uF out; keep the SW node small for EMI."
+  "watch_out_for": "The IC supply rating is not a full-load regulation envelope. Allow input headroom above fixed 3.3 V; use 100 nF from BST to SW and the datasheet's two 22 µF output capacitors. Keep the switch node small."
 }
