@@ -37,7 +37,7 @@ from .lowering import (
     _header_contact_bounds,
     _stated_contact_count,
     RegisteredLowerer,
-    lowerer_contract_diagnostic,
+    inspect_lowerer,
     lowerer_canonical_port_name,
     lowerer_port_direction,
     lowerer_supports_external_interface,
@@ -5075,13 +5075,30 @@ def derive_architecture(
             derived_notes.append(
                 f"{requirement_id}: control voltage {rail.voltage:g} V from {control_net} (derived)"
             )
+    distribution_enables: set[str] = set()
     for requirement_id, catalog in sorted(catalogs.items()):
         if catalog.source != "lowerer":
             continue
         candidate = requirements[requirement_id].model_copy(
             update={"ports": bindings.get(requirement_id, {})}
         )
-        diagnostic = lowerer_contract_diagnostic(candidate)
+        artifact, diagnostic = inspect_lowerer(candidate)
+        if (
+            artifact is not None
+            and artifact.lowerer_id == "fused-power-distribution@1"
+            and candidate.parameters.get("enable_jumper") is True
+            and any(group.role in {"enable_jumper", "reset_enable_jumper"} for group in artifact.groups)
+        ):
+            # The switch and its gate drive are private to the distribution block.
+            # Only a separately sourced input at the reviewed voltage can drive it.
+            net = candidate.ports["input"]
+            rail = intent.power.rails.get(net)
+            source = rail_source_contacts.get(net)
+            if (
+                source and source[0] != requirement_id
+                and rail is not None and rail.voltage == candidate.parameters["input_voltage_v"]
+            ):
+                distribution_enables.add(requirement_id)
         if diagnostic is not None:
             _fail(
                 "unsupported_lowerer_contract",
@@ -5109,7 +5126,7 @@ def derive_architecture(
             _bind(requirement_id, port, net, "bidirectional", context="recipe default tie")
             derived_notes.append(f"{requirement_id}: {port} tied to {target} ({net}) (derived)")
 
-    # A removable enable jumper is a circuit, not merely a two-pin connector. Its signal must
+    # A removable enable jumper is a circuit, not merely a two-pin connector. An external signal must
     # land on exactly one recipe-published EN input, and the shunt's selected level must be a
     # sourced logic rail inside that exact recipe's reviewed EN limit. This leaves an ordinary
     # switch-input free for buttons while refusing a raw 18/24 V rail or an invented target.
@@ -5131,13 +5148,17 @@ def derive_architecture(
                     "button, spare output contact or GPIO does not reset a regulator.",
                     requirement_id=requirement_id, sheet=requirement.sheet,
                 )
-        mechanisms = {
-            feature
-            for obligation in requirement.obligations
+        jumpers = [
+            obligation for obligation in requirement.obligations
             if obligation.kind == "adjustability"
-            for feature in canonical_physical_features(class_key(obligation.mechanism))
-        }
-        if "jumper" not in mechanisms:
+            and "jumper" in canonical_physical_features(class_key(obligation.mechanism))
+        ]
+        if not jumpers:
+            continue
+        if (
+            requirement_id in distribution_enables and len(jumpers) == 1
+            and jumpers[0].parameter.strip().casefold() in {"enable", "power enable"}
+        ):
             continue
         owner_catalog = catalogs.get(requirement_id)
         if (
