@@ -1,0 +1,14 @@
+{
+  "copper_layers": 2,
+  "example_sha256": "af4caaee536065546fdef62a6e436ac6e4c00b2108346ebfaaaa7aac6e060e15",
+  "files": {
+    "BLOCK.kicad_sch": "7c522522d6fd8b41f7315d22c0bc80589be51c758ba8a4ffe29a5ffaaeb22160",
+    "BOUNDARY.kicad_sch": "255ba9c6f5dbd92c080021b120c713e67042161a7238249facbcecdf01fec48e",
+    "reference.kicad_pcb": "550eced26f5e6d1ec7847fca23e6f718c8dfc09cae3dec1c4298b9741fbae829",
+    "reference.kicad_pro": "bb4b06d5a535bf6374ca77177053c0e4975c9b7e8b1cc87cca49c2eb7e4012e1",
+    "reference.kicad_sch": "a66b1a07a9e7e1509cceab6539ec6ecc864484a6a08c505c0f8980bc47e33bcf"
+  },
+  "height_mm": 12.519999,
+  "recipe": "tca9555-gpio-expander@2",
+  "width_mm": 10.75
+}

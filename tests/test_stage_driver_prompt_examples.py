@@ -227,7 +227,7 @@ def test_recipe_covered_bom_records_the_curated_identity():
     """
     from kicraft.design.recipes.registry import get_recipe
 
-    definition = get_recipe("hub75-sn74hct245-interface@2")
+    definition = get_recipe("hub75-sn74hct245-interface@3")
     bindings = {
         port.name: (
             "+5V"
@@ -260,7 +260,7 @@ def test_recipe_covered_bom_records_the_curated_identity():
         ],
         "recipe_selections": [
             {
-                "recipe": "hub75-sn74hct245-interface@2",
+                "recipe": "hub75-sn74hct245-interface@3",
                 "instance": "hub75",
                 "sheets": {"interface": "HUB75"},
                 "requirement_ids": ["hub75"],
@@ -708,7 +708,7 @@ def test_explicit_power_repairs_preserve_functions_nets_and_real_hardware(round1
     assert original_nets <= set(canonical["power_nets"])
     if repair["id"] == "power_input":
         (selection,) = canonical["recipe_selections"]
-        assert selection["recipe"] == "ams1117-3v3@2"
+        assert selection["recipe"] == "ams1117-3v3@3"
         assert selection["requirement_ids"] == ["power_input"]
         assert selection["port_bindings"] == {"input": "VIN5", "output": "+3V3", "gnd": "GND"}
         assert [unit.requirement_ids for unit in units] == [("power_connector",)]
@@ -932,7 +932,7 @@ def test_typed_mcp6001_requirement_resolves_to_verified_follower_recipe():
 
     canonical, _ = _normalize_stage_response("architecture", payload, {"intent": {}})
 
-    assert canonical["recipe_selections"][0]["recipe"] == "mcp6001-follower@1"
+    assert canonical["recipe_selections"][0]["recipe"] == "mcp6001-follower@2"
     assert canonical["requirements"][0]["functional_blocks"] == ["BUFFER"]
     # The reviewed follower publishes an optional `feedback` port; unbound, it is the unity-gain
     # tie to the output, never an `unbound_required_port` refusal.
@@ -1139,7 +1139,7 @@ def test_scoped_recipe_sheet_cannot_excuse_unresolved_typed_work(selection_sheet
             "unresolved_requirement_ids": ["pd"],
             "recipe_selections": [
                 {
-                    "recipe": "usb-c-5v-sink@1",
+                    "recipe": "usb-c-5v-sink@2",
                     "instance": "usb",
                     "sheets": {"power": selection_sheet},
                     "requirement_ids": ["pd"],

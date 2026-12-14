@@ -178,16 +178,7 @@ def migrate_recipe_selection(value: object) -> RecipeSelection:
     """Upgrade compatible persisted selections; reject graphs requiring regeneration."""
     selection = RecipeSelection.model_validate(value)
     replacement = legacy_recipe_replacement(selection.recipe)
-    if replacement is not None and (
-        selection.recipe.startswith("drv8833-dual-motor@")
-        or legacy_recipe_requires_new_architecture(selection.recipe)
-        or selection.recipe in {
-            "tlv62569-3v3@1", "tlv62569-3v3@2",
-            "stm32g030f6p6-minimal@1", "stm32g030k6t6-minimal@1",
-            "stm32g030k6t6-minimal@2",
-            "me6211-3v3@1", "mcp1700-3v3@1", "ams1117-3v3@1",
-        }
-    ):
+    if legacy_recipe_requires_new_architecture(selection.recipe):
         raise ValueError(
             f"saved {selection.recipe} requires architecture regeneration: changed control, "
             "power, or debug support must be requalified before replacement"

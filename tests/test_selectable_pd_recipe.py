@@ -8,7 +8,7 @@ from kicraft.design.recipes.registry import expand_recipe
 
 def _selection(**parameters):
     return RecipeSelection(
-        recipe="ch224k-pd-selectable@1",
+        recipe="ch224k-pd-selectable@2",
         instance="pd",
         sheets={"power": "PD"},
         port_bindings={"cc1": "CC1", "cc2": "CC2", "vbus": "VBUS", "gnd": "GND"},
@@ -94,7 +94,7 @@ def test_selectable_recipe_requires_both_external_cc_connections():
 
 def test_fixed_recipe_cannot_claim_selectable_or_twelve_volt_operation():
     selection = RecipeSelection(
-        recipe="ch224k-pd-trigger@2",
+        recipe="ch224k-pd-trigger@3",
         instance="fixed",
         sheets={"power": "PD"},
         port_bindings={"vbus": "VBUS", "gnd": "GND"},

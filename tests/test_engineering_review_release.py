@@ -15,7 +15,7 @@ from kicraft.cli import artifact_paths
 from kicraft.build_outcome import REVIEW_REQUIRED_RC
 from kicraft.design import cli_app
 from kicraft.design.models import Architecture, ArtifactPaths, BOM, ConversationState
-from kicraft.design.synthesis import fab_export
+from kicraft.design.synthesis import autoplacer, fab_export
 
 
 @pytest.mark.parametrize("invalid_bounded_policy", [True, "true"])
@@ -107,11 +107,26 @@ def test_review_promotion_blocks_fabrication_even_with_green_verification(
         promote("fabrication")
     assert len(calls) == 1
 
+    # The empty board and BOM cannot satisfy the indicator's bypass contract.
+    # Verify that failure independently before simulating green geometry.
+    rc, incomplete, _ = promote(
+        "fabrication", name="missing-bypass-ownership", held_reference=True, do_fab=False,
+    )
+    assert rc == 7
+    receipt = json.loads(incomplete.with_suffix(".verification.receipt.json").read_text())
+    assert receipt["physical_ok"] is False
+    assert any("missing canonical bypass recipe ownership" in reason for reason in receipt["reasons"])
+    assert len(calls) == 1
+
+    # Like the routed-board verifier above, isolate the release policy from
+    # geometry so the recipe hold must stop export on its own.
+    monkeypatch.setattr(autoplacer, "_recipe_local_bypasses", lambda architecture, bom: [])
     rc, held_pcb, _ = promote("fabrication", name="recipe-release-held", held_reference=True)
     assert rc == 7
     held = json.loads(held_pcb.with_suffix(".verification.receipt.json").read_text())
     assert held["fab_acceptable"] is False
     assert "al8860-12v-power-indicator@1" in held["recipe_release_holds"]
+    assert not any("local contract verification failed" in reason for reason in held["reasons"])
     assert len(calls) == 1
 
     rc, draft_pcb, _ = promote(

@@ -8,12 +8,12 @@ from kicraft.design.recipes.models import RecipeDefinition
 from kicraft.design.synthesis.symbol_pinout import lookup_pins
 
 
-RECIPE = "tps26631-pd-inrush-power-path@1"
+RECIPE = "tps26631-pd-inrush-power-path@2"
 
 
 def test_entry_is_a_distinct_series_path_with_exact_imported_contacts():
     recipe = get_recipe(RECIPE)
-    assert recipe.pass_through and recipe.rated_output_current_a == 1.8
+    assert recipe.pass_through
     assert recipe.supply_current_reservations_a == {"input": 0.003}
     assert {p.name: p.supply_voltage_range_v for p in recipe.ports}["input"] == (8.0, 22.0)
     pins = {pin.pin: pin.net for pin in recipe.pins if pin.role == "efuse"}
@@ -57,8 +57,8 @@ def test_power_good_holds_regulators_until_output_is_ready():
 def test_threshold_and_inrush_design_corners():
     recipe = get_recipe(RECIPE)
     parts = {p.role: p for p in recipe.parts}
-    assert [parts[k].value for k in ("threshold_top", "threshold_middle", "threshold_bottom", "current_limit")] == [
-        "68k 1%", "9.1k 1%", "3.9k 1%", "9k 1%"
+    assert [parts[k].value for k in ("threshold_top", "threshold_middle", "threshold_bottom")] == [
+        "68k 1%", "9.1k 1%", "3.9k 1%"
     ]
     assert parts["slew_cap"].value.startswith("220nF 50V X7R")
     # Include an additional 10mV at VIN for the 150nA pin leakage terms.
@@ -67,9 +67,10 @@ def test_threshold_and_inrush_design_corners():
     assert 1.176 * (1 + (68 + 9.1) * .99 / (3.9 * 1.01)) - .02 > 22.0
     assert 9 * 220e-9 * .7 / (2.225e-6 * 26) > .020
     assert 250e-6 * (2.225e-6 * 26) / (220e-9 * .7) < .095
-    # Datasheet 9k endpoints, scaled with the documented 18/R formula.
-    assert 1.84 / 1.01 > 1.8
-    assert 2.16 / .99 < 3
+    # Datasheet 9k endpoints, including initial tolerance and 100°C TCR span.
+    nominal_kohms = float(parts["current_limit"].value.split("k")[0])
+    assert 1.84 * 9 / (nominal_kohms * 1.0035) - recipe.rated_output_current_a > .15
+    assert 2.16 * 9 / (nominal_kohms * .9965) < 3
 
 
 def test_pass_through_requires_both_power_ports():

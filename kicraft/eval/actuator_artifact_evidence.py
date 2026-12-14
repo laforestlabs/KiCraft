@@ -10,6 +10,7 @@ from typing import Any, Callable
 
 from kicraft.design.part_identity import physical_inventory_record
 from kicraft.design.synthesis.fab_export import extract_lcsc_pin
+from kicraft.design.synthesis.validation import _resistance_ohms
 from kicraft.eval.application_pin_evidence import reviewed_application_pins
 
 
@@ -59,9 +60,13 @@ def _is_capacitor(part: dict[str, Any]) -> bool:
     }
 
 
-def _resistor_between(parts, pads, first: str, second: str) -> bool:
+def _carrier_bias(parts, pads, signal: str, rail: str) -> bool:
+    # Opposing 100k pulls on the carrier make another 100k ambiguous. Require
+    # a known, driveable pull that dominates them even with 20 uA leakage.
     return any(
-        _is_resistor(part) and _part_nets(part, pads) == {first, second}
+        _is_resistor(part) and _part_nets(part, pads) == {signal, rail}
+        and (ohms := _resistance_ohms(part.get("value") or "")) is not None
+        and 1_000 <= ohms <= 10_000
         for part in parts
     )
 
@@ -575,18 +580,19 @@ def actuator_circuit_facts(
             continue
         socket_count += 1
         defaults_ok = (
-            _resistor_between(parts, pad_nets, nets["enable"], nets["vdd"])
-            and all(
-                net in pulled_down
-                for net in (
-                    nets["ms1"], nets["ms2"], nets["ms3"], nets["reset"], nets["sleep"],
-                )
-            )
+            _carrier_bias(parts, pad_nets, nets["enable"], nets["vdd"])
+            and all(_carrier_bias(parts, pad_nets, nets[name], nets["gnd_logic"])
+                    for name in ("ms1", "ms2", "ms3", "reset", "sleep"))
         )
         caps = _caps_between(parts, pad_nets, nets["vmot"], nets["gnd_logic"])
-        bypass_ok = any("100u" in value for value in caps) and any(
-            "100n" in value for value in caps
-        )
+        bypass_ok = any(
+            part.get("symbol") == "Device:C_Polarized"
+            and part.get("mpn") == "EEU-FR1H101"
+            and part.get("footprint") == "Capacitor_THT:CP_Radial_D8.0mm_P3.50mm"
+            and pad_nets.get((part["ref"], "1")) == nets["vmot"]
+            and pad_nets.get((part["ref"], "2")) == nets["gnd_logic"]
+            for part in parts
+        ) and any("100n" in value for value in caps)
         supply_paths_ok = (
             _supply_return_endpoint(
                 nets["vdd"], {nets["gnd_logic"]}, parts, pad_nets, {ref},

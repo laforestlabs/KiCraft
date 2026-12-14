@@ -156,12 +156,12 @@ def _buck_artifact(recipes, *, defect=None, equal_feedback=False, input_voltage=
 
 
 def _fixed_buck_artifact(*, branches=1, defect=None):
-    recipes = ["ap63205-5v@2"] + ["ap63203-3v3@1"] * (branches - 1)
+    recipes = ["ap63205-5v@3"] + ["ap63203-3v3@2"] * (branches - 1)
     return _buck_artifact(recipes, defect=defect)
 
 
 def _adjustable_buck_artifact():
-    return _buck_artifact(["tps54331-adjustable@4"], equal_feedback=True)
+    return _buck_artifact(["tps54331-adjustable@5"], equal_feedback=True)
 
 
 def test_isolated_converter_cannot_establish_a_board_input_voltage_rating(tmp_path, monkeypatch):
@@ -190,7 +190,7 @@ def test_wrong_delivered_divider_cannot_fulfil_the_named_rail(tmp_path, monkeypa
 
 @pytest.mark.parametrize("defect", [None, "bad_feedback"])
 def test_tlv62569_output_requires_its_delivered_adjustable_divider(tmp_path, monkeypatch, defect):
-    state, board, names = _buck_artifact(["tlv62569-3v3@3"], defect=defect, input_voltage=5.0)
+    state, board, names = _buck_artifact(["tlv62569-3v3@4"], defect=defect, input_voltage=5.0)
     monkeypatch.setattr(electrical_artifact_evidence, "_pin_names", lambda *_: names)
     facts = electrical_artifact_evidence.extract_electrical_facts(
         tmp_path, state, board, _contract(3.3),
@@ -300,17 +300,17 @@ def test_rp2040_swd_observer_requires_delivered_recovery_and_core_graph():
 def _usb_bridge_artifact(defect=None):
     specs = [
         (
-            "ap63205-5v@2" if defect == "five_volt_logic" else "ap63203-3v3@1",
+            "ap63205-5v@3" if defect == "five_volt_logic" else "ap63203-3v3@2",
             "power", {"power": "POWER"},
             {"input": "VBUS", "output": "+3V3", "gnd": "GND"},
         ),
         (
-            "cp2102n-usb-uart@1", "bridge", {"interface": "USB"},
+            "cp2102n-usb-uart@2", "bridge", {"interface": "USB"},
             {"vbus": "VBUS", "vdd": "+3V3", "gnd": "GND", "usb_dp": "USB_DP",
              "usb_dm": "USB_DM", "tx": "HOST_TO_MCU", "rx": "MCU_TO_HOST"},
         ),
         (
-            "stm32g030f6p6-minimal@2", "mcu", {"mcu": "MCU"},
+            "stm32g030f6p6-minimal@3", "mcu", {"mcu": "MCU"},
             {"vdd": "+3V3", "gnd": "GND", "uart_rx": "HOST_TO_MCU", "uart_tx": "MCU_TO_HOST"},
         ),
     ]

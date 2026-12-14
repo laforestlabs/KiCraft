@@ -246,6 +246,9 @@ def test_a4988_socket_is_carrier_mating_footprint_not_bare_ic():
     socket = next(group for group in artifact.groups if group.role == "carrier_socket")
     assert socket.symbol == "a4988-carrier-socket:A4988_CARRIER_SOCKET"
     assert socket.footprint == "a4988-carrier-socket:A4988_CARRIER_SOCKET_POLolu_1182"
+    assert not socket.assembly
+    strips, = socket.accessories
+    assert (strips.lcsc, strips.quantity) == ("C27438", 2)
     assert not any(group.value == "A4988SETTR-T" for group in artifact.groups)
 
 
@@ -293,7 +296,7 @@ def test_tb_observer_rejects_missing_stby_support_clamp_and_motor_contact():
 
 def _a4988_socket_facts(
     *, unsafe_default: bool = False, motor_terminal: bool = True,
-    jst_motor_endpoints: bool = False,
+    jst_motor_endpoints: bool = False, pull: str = "4.7k", reverse_bulk: bool = False,
 ):
     socket = {
         "ref": "J1",
@@ -342,13 +345,14 @@ def _a4988_socket_facts(
         },
     ]
     parts += [
-        {"ref": "REN", "symbol": "Device:R"},
+        {"ref": "REN", "symbol": "Device:R", "value": pull},
         *[
-            {"ref": f"R{signal}", "symbol": "Device:R"}
+            {"ref": f"R{signal}", "symbol": "Device:R", "value": pull}
             for signal in ("MS1", "MS2", "MS3", "RESET", "SLEEP")
             if not (unsafe_default and signal == "SLEEP")
         ],
-        {"ref": "C1", "symbol": "Device:C", "value": "100uF"},
+        {"ref": "C1", "symbol": "Device:C_Polarized", "value": "100uF 50V",
+         "mpn": "EEU-FR1H101", "footprint": "Capacitor_THT:CP_Radial_D8.0mm_P3.50mm"},
         {"ref": "C2", "symbol": "Device:C", "value": "100nF"},
     ]
     nets = {
@@ -380,6 +384,8 @@ def _a4988_socket_facts(
         ("C1", "1"): "VMOT", ("C1", "2"): "GND",
         ("C2", "1"): "VMOT", ("C2", "2"): "GND",
     })
+    if reverse_bulk:
+        pads["C1", "1"], pads["C1", "2"] = "GND", "VMOT"
     for signal in ("MS1", "MS2", "MS3", "RESET", "SLEEP"):
         pads[("R" + signal, "1")] = signal
         pads[("R" + signal, "2")] = "GND"
@@ -394,6 +400,8 @@ def test_a4988_function_gates_require_carrier_controls_safe_state_and_motor_term
     }
 
     assert not _a4988_socket_facts(unsafe_default=True)["gates"]
+    assert not _a4988_socket_facts(pull="100k")["gates"]
+    assert not _a4988_socket_facts(reverse_bulk=True)["gates"]
     assert not _a4988_socket_facts(motor_terminal=False)["gates"]
     generic = _a4988_socket_facts(
         motor_terminal=False, jst_motor_endpoints=True,

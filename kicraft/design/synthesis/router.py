@@ -36,7 +36,7 @@ from ..models import (
 )
 from .placement import PlacedPart
 from .sch_geometry import (
-    pin_abs_position, pin_exit_direction, placed_graphics_bounds, step, text_width_mm,
+    pin_abs_position, pin_exit_direction, placed_graphics_bounds, prepare_text_metrics, step, text_width_mm,
 )
 from .symbol_pinout import SymbolNotFoundError, lookup_pins
 
@@ -49,9 +49,9 @@ MAX_LINK_MM = 60.0
 
 # Power-symbol rotation per wire exit direction (verified vs kicad-cli):
 # a rail symbol (power:+3V3, VBUS, …) points UP at angle 0; a ground symbol
-# points DOWN at angle 0. Both: left=90, right=270.
+# points DOWN at angle 0, so their horizontal rotations are opposite.
 _RAIL_ANGLE = {"up": 0, "left": 90, "down": 180, "right": 270}
-_GND_ANGLE = {"down": 0, "left": 90, "up": 180, "right": 270}
+_GND_ANGLE = {"down": 0, "left": 270, "up": 180, "right": 90}
 # Label angle so the text reads outward along the stub direction.
 _LABEL_ANGLE = {"right": 0, "up": 90, "left": 180, "down": 270}
 
@@ -268,6 +268,8 @@ def route_sheet(
     # Every pin coordinate on the sheet, with the (ref, pin) that owns it — used
     # to keep a direct wire from passing through (and shorting to) a foreign pin.
     all_pins: list[tuple[float, float, str, str]] = []
+    pin_text = []
+    prepare_text_metrics(p["number"] for ref in parts_by_ref for p in _pins(ref))
     for ref in parts_by_ref:
         for p in _pins(ref):
             placed = _placed_for(ref, p)
@@ -275,6 +277,15 @@ def route_sheet(
                 continue
             x, y = pin_abs_position(placed.x_mm, placed.y_mm, placed.rotation_deg, p)
             all_pins.append((x, y, ref, p["number"]))
+            # Library graphics omit the outward pin stems. KiCad draws the
+            # number alongside the stem, between the terminal and the body.
+            length = p.get("length") or 0
+            if length:
+                direction = pin_exit_direction(placed.rotation_deg, p)
+                cx, cy = step(x, y, direction, -length / 2)
+                half = max(length / 2, text_width_mm(p["number"]) / 2)
+                dx, dy = (half, 1.6) if direction in ("left", "right") else (1.6, half)
+                pin_text.append((cx - dx, cy - dy, cx + dx, cy + dy))
 
     sheet_connections = [c for c in bom.connections if c.sheet == sheet_name]
     inter_by_name: dict[str, InterSheetNet] = {
@@ -421,6 +432,13 @@ def route_sheet(
     # Everything stamped so far is signal copper the power pass must avoid;
     # power-vs-power conflicts stay the job of the power_stubs ledger.
     signal_wires = list(routed.wires)
+    # An upright power elbow can clear every electrical anchor and still put
+    # its stem or flag straight through a neighbouring signal name.
+    label_obstacles = [
+        _label_rect(lab.name if isinstance(lab, HierLabelPlacement) else lab.text,
+                    lab.x_mm, lab.y_mm, lab.angle_deg)
+        for lab in (*routed.labels, *routed.hier_labels)
+    ]
     flagged_nets: set[str] = set()
     for conn in power_conns:
         eps = _resolve_eps(conn)
@@ -428,7 +446,7 @@ def route_sheet(
             continue
         _route_power(
             routed, conn.net_name, eps, flag_nets, all_pins, power_stubs,
-            signal_wires, flagged_nets, body_rects,
+            signal_wires, flagged_nets, body_rects, label_obstacles,
         )
 
     # no_connect markers.
@@ -475,6 +493,7 @@ def route_sheet(
             flagged_nets.add(net)
     # Power flags are now all present. Reserve their actual graphics and every
     # visible power value before the final net-label collision pass.
+    body_rects.extend(pin_text)
     power_obstacles = _place_power_values(routed, body_rects)
     _resolve_label_collisions(routed, body_rects + power_obstacles, all_pins)
 
@@ -505,6 +524,13 @@ def _rects_overlap(
     return not (a[2] <= b[0] or b[2] <= a[0] or a[3] <= b[1] or b[3] <= a[1])
 
 
+def _wire_rect(wire: WireSegment) -> tuple[float, float, float, float]:
+    return (min(wire.x1_mm, wire.x2_mm) - 0.15,
+            min(wire.y1_mm, wire.y2_mm) - 0.15,
+            max(wire.x1_mm, wire.x2_mm) + 0.15,
+            max(wire.y1_mm, wire.y2_mm) + 0.15)
+
+
 def _power_value_rect(ps: PowerSymbol) -> tuple[float, float, float, float] | None:
     value = ps.lib_id.split(":", 1)[-1]
     if value == "PWR_FLAG":
@@ -527,11 +553,7 @@ def _place_power_values(
         graphics.append((bounds[0] - 0.2, bounds[1] - 0.2,
                          bounds[2] + 0.2, bounds[3] + 0.2))
     occupied = list(body_rects) + graphics
-    for wire in routed.wires:
-        occupied.append((min(wire.x1_mm, wire.x2_mm) - 0.15,
-                         min(wire.y1_mm, wire.y2_mm) - 0.15,
-                         max(wire.x1_mm, wire.x2_mm) + 0.15,
-                         max(wire.y1_mm, wire.y2_mm) + 0.15))
+    occupied.extend(_wire_rect(wire) for wire in routed.wires)
     for store in (routed.labels, routed.global_labels, routed.hier_labels):
         for lab in store:
             text = lab.name if isinstance(lab, HierLabelPlacement) else lab.text
@@ -623,9 +645,12 @@ def _resolve_label_collisions(
     nets); (4) leave it: a readable overlap beats a silent short.
     """
     wires = routed.wires
+    wire_rects = [_wire_rect(w) for w in wires]
 
     def collides(rect: tuple[float, float, float, float], lab) -> bool:
         if any(_rects_overlap(rect, body) for body in body_rects):
+            return True
+        if any(_rects_overlap(rect, wire) for wire in wire_rects):
             return True
         for store in (routed.labels, routed.global_labels, routed.hier_labels):
             for other in store:
@@ -690,9 +715,16 @@ def _resolve_label_collisions(
                     for w in own_wires
                 )
 
+            # A long lead can have no free text lane until its far endpoint.
+            # Keep the nearby grid positions first, then try the real ends of
+            # the same connected component before growing any new wire.
+            candidates = [(lab.x_mm + dx, lab.y_mm + dy) for dx, dy in slide_offsets]
+            candidates.extend(
+                point for w in own_wires
+                for point in ((w.x1_mm, w.y1_mm), (w.x2_mm, w.y2_mm))
+            )
             slid = False
-            for dx, dy in slide_offsets:
-                sx, sy = lab.x_mm + dx, lab.y_mm + dy
+            for sx, sy in candidates:
                 if not on_own_wire(sx, sy) or (round(sx, 2), round(sy, 2)) in taken:
                     continue
                 for angle in (lab.angle_deg, flipped):
@@ -731,6 +763,7 @@ def _resolve_label_collisions(
                     continue
                 if not collides(_label_rect(text, nx, ny, lab.angle_deg), lab):
                     wires.append(WireSegment(lab.x_mm, lab.y_mm, nx, ny))
+                    wire_rects.append(_wire_rect(wires[-1]))
                     store[i] = replace(lab, x_mm=nx, y_mm=ny)
                     slid = True
                     break
@@ -769,6 +802,7 @@ def _resolve_label_collisions(
                         if not collides(_label_rect(text, nx, ny, lab.angle_deg), lab):
                             wires.extend((WireSegment(lab.x_mm, lab.y_mm, ex, ey),
                                           WireSegment(ex, ey, nx, ny)))
+                            wire_rects.extend(_wire_rect(w) for w in wires[-2:])
                             store[i] = replace(lab, x_mm=nx, y_mm=ny)
                             slid = True
                             break
@@ -870,6 +904,7 @@ def _route_power(
     signal_wires: list[WireSegment] = (),
     flagged_nets: set[str] | None = None,
     body_rects: list[tuple[float, float, float, float]] | None = None,
+    label_obstacles: list[tuple[float, float, float, float]] | None = None,
 ) -> None:
     """A stub + power symbol (or global label) at every pin of a power net.
 
@@ -901,7 +936,14 @@ def _route_power(
         bounds = placed_graphics_bounds(power_lib, 1, x, y, angle)
         if bounds is None:
             return True
-        return not any(_rects_overlap(bounds, body) for body in body_rects)
+        if any(_rects_overlap(bounds, body) for body in body_rects):
+            return False
+        # A rail arrow touching a different rail looks like a junction even
+        # though KiCad only connects the symbol at its electrical anchor.
+        return not any(
+            other != net_name and _rects_overlap(bounds, _wire_rect(WireSegment(x1, y1, x2, y2)))
+            for other, x1, y1, x2, y2 in power_stubs
+        ) and not any(_rects_overlap(bounds, _wire_rect(w)) for w in signal_wires)
 
     for e in eps:
         sym_xy: tuple[float, float] | None = None
@@ -912,9 +954,15 @@ def _route_power(
             # neighbouring power graphics. If a longer lead would touch a pin
             # or wire, retreat to the original short elbow.
             vdir = "down" if is_gnd else "up"
-            for lead in (4 * GRID_MM, 3 * GRID_MM, 2 * GRID_MM, GRID_MM):
-                ex, ey = step(e.x, e.y, e.exit, lead)
+            for grids in (4, 3, 2, 1, 5, 6, 7, 8):
+                ex, ey = step(e.x, e.y, e.exit, grids * GRID_MM)
                 vx, vy = step(ex, ey, vdir, GRID_MM)
+                if label_obstacles:
+                    stem = (ex - 1.6, min(ey, vy) - 2.0, ex + 1.6, max(ey, vy) + 2.0)
+                    if any(_rects_overlap(stem, label) for label in label_obstacles):
+                        continue
+                    if body_rects and any(_rects_overlap(stem, body) for body in body_rects):
+                        continue
                 corner_ep = _Endpoint(ex, ey, vdir, e.ref, e.pin)
                 if not symbol_spot_free(vx, vy, angle_table[vdir]):
                     continue
@@ -961,13 +1009,20 @@ def _route_power(
             routed.global_labels.append(GlobalLabel(
                 text=net_name, x_mm=sym_xy[0], y_mm=sym_xy[1],
                 angle_deg=_LABEL_ANGLE[e.exit]))
-        if flag_spot is None:
+        if net_name in flag_nets and (flag_spot is None or corner is not None):
             if corner is not None:
-                # The elbow corner is on the wire and clear of the symbol;
-                # point the diamond away from the vertical run.
+                # Prefer an elbow over a crowded straight stub, even if it
+                # occurs later in the net's pin order.
                 flag_spot = (corner[0], corner[1], 0 if is_gnd else 180)
             else:
-                flag_spot = (sym_xy[0], sym_xy[1], 90)
+                # Point the flag perpendicular to the lead, away from text.
+                angles = (0, 180) if e.exit in ("left", "right") else (90, 270)
+                angle = angles[0]
+                if label_obstacles:
+                    flag = placed_graphics_bounds("power:PWR_FLAG", 1, *sym_xy, angle)
+                    if flag and any(_rects_overlap(flag, label) for label in label_obstacles):
+                        angle = angles[1]
+                flag_spot = (*sym_xy, angle)
     # One PWR_FLAG per undriven rail marks it as driven for ERC. Guard against
     # a net realized by MORE THAN ONE connection on this sheet (e.g. a ground
     # split into per-sheet halves, or two same-net connections the wiring stage

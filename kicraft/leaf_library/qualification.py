@@ -106,7 +106,7 @@ def _recipe_candidate(selection, arch, parts, bom):
     from kicraft.design.recipes.registry import complete_unused_published_ports
 
     definition = get_recipe(selection.recipe)
-    if definition.recipe == 'me6211-3v3@2':
+    if definition.recipe == 'me6211-3v3@3':
         raise QualificationError('ME6211 lacks exact effective bypass capacitance/ESR and board thermal derating evidence')
     _require(definition.family == 'usb-c-power-sink' and definition.maturity == 'production'
              and {a.code for a in definition.electrical_assertions} == {'usb_c_sink_cc_resistors'},

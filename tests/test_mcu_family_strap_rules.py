@@ -508,6 +508,7 @@ def test_rom_uart_accepts_reviewed_powered_converter_not_floating_output(monkeyp
 
 def test_two_real_uart_recipes_cannot_power_each_other_via_program_headers():
     from collections import defaultdict
+    from copy import deepcopy
 
     from kicraft.design.models import RecipeSelection
     from kicraft.design.recipes.registry import expand_selections
@@ -519,8 +520,8 @@ def test_two_real_uart_recipes_cannot_power_each_other_via_program_headers():
             port_bindings={"vdd": "+3V3", "gnd": "GND"},
         )
         for index, recipe in enumerate((
-            "esp32-s3-mini-1u-n4r2-uart-minimal@1",
-            "esp32-c3-mini-1-h4x-uart-minimal@1",
+            "esp32-s3-mini-1u-n4r2-uart-minimal@2",
+            "esp32-c3-mini-1-h4x-uart-minimal@2",
         ))
     ]
     expansions = expand_selections(selections)
@@ -550,3 +551,38 @@ def test_two_real_uart_recipes_cannot_power_each_other_via_program_headers():
                 ref="J99", pin="1" if connection.net_name == "+3V3" else "2",
             ))
     assert all(_rom_uart_programming_proven(bom, mcu) for mcu in mcus)
+
+    # A split TX net only counts with a fitted, exact damper and no other loads.
+    module = mcus[0]
+    resistor = next(p for p in bom.parts
+                    if p.recipe_role == "uart_tx_series" and p.recipe_instance == module.recipe_instance)
+    for change in ({"assembly": False}, {"mpn": "RC0603FR-0710ML"}, {"value": "10M"}):
+        broken = deepcopy(bom)
+        index = next(i for i, p in enumerate(broken.parts) if p.ref == resistor.ref)
+        broken.parts[index] = resistor.model_copy(update=change)
+        assert not _rom_uart_programming_proven(broken, module), change
+
+    broken = deepcopy(bom)
+    broken.no_connect_pins.append(SimpleNamespace(ref=resistor.ref, pin="1"))
+    assert not _rom_uart_programming_proven(broken, module)
+
+    broken = deepcopy(bom)
+    raw, header = (
+        next(c for c in broken.connections
+             if any(ep.ref == resistor.ref and ep.pin == pin for ep in c.endpoints))
+        for pin in ("1", "2")
+    )
+    raw.endpoints.extend(header.endpoints)
+    broken.connections.remove(header)
+    assert not _rom_uart_programming_proven(broken, module)
+
+    broken = deepcopy(bom)
+    noisy = next(c for c in broken.connections
+                 if any(ep.ref == resistor.ref and ep.pin == "2" for ep in c.endpoints))
+    other_tx = next(p for p in broken.parts
+                    if p.recipe_role == "uart_tx_series" and p.recipe_instance == mcus[1].recipe_instance)
+    other_net = next(c for c in broken.connections
+                     if any(ep.ref == other_tx.ref and ep.pin == "2" for ep in c.endpoints))
+    noisy.endpoints.extend(other_net.endpoints)
+    broken.connections.remove(other_net)
+    assert not any(_rom_uart_programming_proven(broken, mcu) for mcu in mcus)

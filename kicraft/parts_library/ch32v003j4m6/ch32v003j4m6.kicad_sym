@@ -70,7 +70,7 @@
       (pin unspecified line
         (at -20.32 3.81 0)
         (length 2.54)
-        (name "PD6/A6/OSCI" (effects (font (size 1.27 1.27))))
+        (name "PD6+PA1" (effects (font (size 1.0 1.0))))
         (number "1" (effects (font (size 1.27 1.27))))
       )
       (pin unspecified line
@@ -112,7 +112,7 @@
       (pin unspecified line
         (at 20.32 3.81 180)
         (length 2.54)
-        (name "PD4/A7" (effects (font (size 1.27 1.27))))
+        (name "PD1/SWIO+PD4+PD5" (effects (font (size 1.0 1.0))))
         (number "8" (effects (font (size 1.27 1.27))))
       )
     )

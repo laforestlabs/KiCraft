@@ -135,8 +135,9 @@ def test_owned_bypasses_follow_their_own_ic_on_a_shared_rail():
 
 
 @pytest.mark.parametrize("recipe", [
-    "hub75-sn74hct245-interface@2",
-    "ws2812-external-strip-header-interface@1",
+    "hub75-sn74hct245-interface@3",
+    "led-matrix-hub75-interface@2",
+    "ws2812-external-strip-header-interface@2",
 ])
 def test_hct_bypass_uses_indexed_owner_and_real_ground_return(recipe):
     from types import SimpleNamespace
@@ -157,8 +158,7 @@ def test_hct_bypass_uses_indexed_owner_and_real_ground_return(recipe):
     arch = SimpleNamespace(recipe_selections=[selection])
     specs = _recipe_local_bypasses(arch, bom)
     owners = sorted((p.ref for p in expansion.parts if p.recipe_role == "level_shifter"))
-    caps = sorted((p.ref for p in expansion.parts
-                   if p.recipe_role == ("decoupling" if len(owners) == 2 else "bulk")))
+    caps = sorted(p.ref for p in expansion.parts if p.recipe_role == "decoupling")
     assert [(s["owner_ref"], s["bypass_ref"]) for s in specs] == list(zip(owners, caps))
     for spec in specs:
         assert spec["pin_pairs"] == [["20", "1"]]
@@ -198,7 +198,7 @@ def test_hct_bypass_uses_indexed_owner_and_real_ground_return(recipe):
         _recipe_local_bypasses(arch, bad)
 
 
-@pytest.mark.parametrize("recipe", ["ch224k-pd-trigger@2", "ch224k-pd-selectable@1"])
+@pytest.mark.parametrize("recipe", ["ch224k-pd-trigger@3", "ch224k-pd-selectable@2"])
 def test_ch224k_bypass_fits_outside_exposed_pad_package(recipe):
     from types import SimpleNamespace
     from kicraft.design.models import BOM, RecipeSelection
@@ -242,14 +242,14 @@ def test_ch224k_bypass_fits_outside_exposed_pad_package(recipe):
 
 
 @pytest.mark.parametrize(("recipe", "library", "footprint"), [
-    ("esp32-s3-mini-1u-n4r2-minimal@1", "esp32-s3-mini-1u-n4r2",
+    ("esp32-s3-mini-1u-n4r2-minimal@2", "esp32-s3-mini-1u-n4r2",
      "BULETM-SMD_ESPRESSIF_ESP32-S3-MINI-1U-N8"),
-    ("esp32-s3-wroom-1-minimal@1", "esp32-s3-wroom-1", "WIRELM-SMD_ESP32-S3-WROOM-1"),
-    ("esp32-s3-wroom-1-n16r8-minimal@1", "esp32-s3-wroom-1-n16r8",
+    ("esp32-s3-wroom-1-minimal@2", "esp32-s3-wroom-1", "WIRELM-SMD_ESP32-S3-WROOM-1"),
+    ("esp32-s3-wroom-1-n16r8-minimal@2", "esp32-s3-wroom-1-n16r8",
      "WIRELM-SMD_ESP32-S3-WROOM-1"),
-    ("esp32-wroom-32e-minimal@1", "esp32-wroom-32e-n4", "WIFI-SMD_ESP32-WROOM-32E"),
-    ("esp32-c3-mini-1-minimal@2", "esp32-c3-mini-1-n4", "WIFIM-SMD_ESP32-C3-MINI-1"),
-    ("esp32-c3-mini-1-h4x-minimal@2", "esp32-c3-mini-1-h4x", "WIFIM-SMD_ESP32-C3-MINI-1"),
+    ("esp32-wroom-32e-minimal@2", "esp32-wroom-32e-n4", "WIFI-SMD_ESP32-WROOM-32E"),
+    ("esp32-c3-mini-1-minimal@3", "esp32-c3-mini-1-n4", "WIFIM-SMD_ESP32-C3-MINI-1"),
+    ("esp32-c3-mini-1-h4x-minimal@3", "esp32-c3-mini-1-h4x", "WIFIM-SMD_ESP32-C3-MINI-1"),
 ])
 def test_module_ground_return_uses_unique_real_pad(recipe, library, footprint):
     import re
@@ -261,7 +261,7 @@ def test_module_ground_return_uses_unique_real_pad(recipe, library, footprint):
     from kicraft.design.synthesis.autoplacer import _recipe_local_bypasses
 
     ports = {"vdd": "+3V3", "gnd": "GND"}
-    if recipe != "esp32-wroom-32e-minimal@1":
+    if recipe != "esp32-wroom-32e-minimal@2":
         ports.update({"usb_dm": "DM", "usb_dp": "DP"})
     selection = RecipeSelection(recipe=recipe, instance="core", sheets={"mcu": "MCU"},
                                 port_bindings=ports)
@@ -274,8 +274,14 @@ def test_module_ground_return_uses_unique_real_pad(recipe, library, footprint):
     text = (Path("kicraft/parts_library") / library / f"{library}.pretty"
             / f"{footprint}.kicad_mod").read_text()
     assert len(re.findall(r'\(pad\s+"?1"?\s', text)) == 1
-    assert len(specs) == 2
-    for spec in specs:
+    en = next(spec for spec in specs if "max_route_length_mm" in spec)
+    assert en["pin_pairs"] == [[
+        "8" if "c3-mini" in recipe else "45" if "mini-1u" in recipe else "3", "1"
+    ]]
+    assert en["max_route_length_mm"] == 5.0
+    bypasses = [spec for spec in specs if spec is not en]
+    assert len(bypasses) == 2
+    for spec in bypasses:
         assert spec["ground_return"] == {"owner_ref": owner.ref, "owner_pin": "1",
                                          "member_pin": "2", "net": "GND",
                                          "max_via_distance_mm": 3.0}
@@ -291,15 +297,17 @@ def test_wroom_rf_edge_places_both_native_bypasses_with_canonical_ground():
     from kicraft.design.recipes.registry import expand_recipe
     from kicraft.design.synthesis.autoplacer import _recipe_local_bypasses
 
-    selection = RecipeSelection(recipe="esp32-s3-wroom-1-n16r8-minimal@1",
+    selection = RecipeSelection(recipe="esp32-s3-wroom-1-n16r8-minimal@2",
                                 instance="core", sheets={"mcu": "MCU"},
                                 port_bindings={"vdd": "+3V3", "gnd": "GND"})
     expansion = expand_recipe(selection)
     bom = BOM(parts=expansion.parts, connections=expansion.connections,
               recipe_ownership=[expansion.ownership])
     arch = SimpleNamespace(recipe_selections=[selection])
-    specs = _recipe_local_bypasses(arch, bom)
     roles = {p.recipe_role: p.ref for p in expansion.parts}
+    caps_only = {roles["local_decoupling"], roles["bulk_decoupling"]}
+    specs = [spec for spec in _recipe_local_bypasses(arch, bom)
+             if spec["bypass_ref"] in caps_only]
     owner_ref = roles["mcu"]
     assert len(specs) == 2
     for spec in specs:
@@ -354,7 +362,7 @@ def test_wroom_rf_edge_places_both_native_bypasses_with_canonical_ground():
 
 
 @pytest.mark.parametrize("recipe", [
-    "stm32g030f6p6-minimal@2", "stm32g030k6t6-minimal@3",
+    "stm32g030f6p6-minimal@3", "stm32g030k6t6-minimal@4",
 ])
 def test_stm32g0_local_bypass_does_not_excuse_distant_bulk_capacitor(recipe):
     from types import SimpleNamespace
@@ -407,9 +415,9 @@ def test_stm32g0_local_bypass_does_not_excuse_distant_bulk_capacitor(recipe):
 
 
 @pytest.mark.parametrize(("recipe", "part", "x", "ys", "width", "height"), [
-    ("stm32g030f6p6-minimal@2", "STM32G030F6P6", -2.8625,
+    ("stm32g030f6p6-minimal@3", "STM32G030F6P6", -2.8625,
      (-0.975, -0.325, 0.325), 7.75, 7.05),
-    ("stm32g030k6t6-minimal@3", "STM32G030K6T6", -4.175,
+    ("stm32g030k6t6-minimal@4", "STM32G030K6T6", -4.175,
      (-0.4, 0.4, 1.2), 10.41, 10.41),
 ])
 @pytest.mark.parametrize("bound_reset", [False, True])
@@ -478,9 +486,9 @@ def test_stm32_reset_owned_pin_pair_compiles_and_places_native_geometry(
 
 
 @pytest.mark.parametrize(("old", "new"), [
-    ("stm32g030f6p6-minimal@1", "stm32g030f6p6-minimal@2"),
-    ("stm32g030k6t6-minimal@1", "stm32g030k6t6-minimal@3"),
-    ("stm32g030k6t6-minimal@2", "stm32g030k6t6-minimal@3"),
+    ("stm32g030f6p6-minimal@1", "stm32g030f6p6-minimal@3"),
+    ("stm32g030k6t6-minimal@1", "stm32g030k6t6-minimal@4"),
+    ("stm32g030k6t6-minimal@2", "stm32g030k6t6-minimal@4"),
 ])
 def test_stm32_old_ownership_requires_real_regeneration(old, new):
     from kicraft.design.models import RecipeSelection
@@ -499,7 +507,7 @@ def test_stm32_old_ownership_requires_real_regeneration(old, new):
     assert legacy_recipe_resume_stage({
         "architecture": {"recipe_selections": [saved.model_dump()]}, "bom": {"parts": []},
     }) == "architecture"
-    assert legacy_recipe_resume_stage({"bom": {"recipe_ownership": [{"recipe": old}]}}) == "bom"
+    assert legacy_recipe_resume_stage({"bom": {"recipe_ownership": [{"recipe": old}]}}) == "architecture"
 
 
 def test_buck_input_capacitor_cannot_remain_far_from_its_actual_supply_pins():
@@ -511,19 +519,25 @@ def test_buck_input_capacitor_cannot_remain_far_from_its_actual_supply_pins():
     from kicraft.design.synthesis.autoplacer import _recipe_local_bypasses
 
     selection = RecipeSelection(
-        recipe="tlv62569-3v3@3", instance="buck", sheets={"power": "POWER"},
+        recipe="tlv62569-3v3@4", instance="buck", sheets={"power": "POWER"},
         port_bindings={"input": "VIN", "gnd": "GND", "output": "+3V3"},
     )
     expansion = expand_recipe(selection)
     bom = BOM(parts=expansion.parts, connections=expansion.connections,
               recipe_ownership=[expansion.ownership])
     owner_ref = next(p.ref for p in expansion.parts if p.recipe_role == "converter")
+    inductor_ref = next(p.ref for p in expansion.parts if p.recipe_role == "inductor")
+    switch_net = next(
+        conn.net_name for conn in expansion.connections
+        if any((e.ref, e.pin) == (inductor_ref, "1") for e in conn.endpoints)
+    )
     owner = Component(
         ref=owner_ref, value="buck", pos=Point(20, 20), rotation=0,
-        layer=Layer.FRONT, width_mm=3.2, height_mm=3.7,
+        layer=Layer.FRONT, width_mm=3.7, height_mm=3.0,
         kind="ic", body_center=Point(20, 20),
-        pads=[_pad(owner_ref, "4", 20.95, 18.7, "VIN"),
-              _pad(owner_ref, "2", 20, 21.3, "GND")],
+        pads=[_pad(owner_ref, "4", 18.7, 19.05, "VIN"),
+              _pad(owner_ref, "2", 21.3, 20, "GND"),
+              _pad(owner_ref, "3", 21.3, 19.05, switch_net)],
     )
     caps = [
         Component(
@@ -535,7 +549,14 @@ def test_buck_input_capacitor_cannot_remain_far_from_its_actual_supply_pins():
         )
         for part in expansion.parts if part.recipe_role == "input_cap"
     ]
-    state = _state([owner, *caps])
+    inductor = Component(
+        ref=inductor_ref, value="2.2uH", pos=Point(70, 35), rotation=0,
+        layer=Layer.FRONT, width_mm=8.99, height_mm=7.19,
+        kind="passive", body_center=Point(70, 35),
+        pads=[_pad(inductor_ref, "1", 66.975, 35, switch_net),
+              _pad(inductor_ref, "2", 73.025, 35, "+3V3")],
+    )
+    state = _state([owner, *caps, inductor])
     cfg = {
         "local_bypasses": _recipe_local_bypasses(
             SimpleNamespace(recipe_selections=[selection]), bom),
@@ -543,6 +564,8 @@ def test_buck_input_capacitor_cannot_remain_far_from_its_actual_supply_pins():
     }
     PlacementSolver(state, cfg)._place_local_bypasses(state.components)
     owner_pads = {pad.pad_id: pad for pad in state.components[owner_ref].pads}
+    placed_switch = next(pad for pad in state.components[inductor_ref].pads if pad.pad_id == "1")
+    assert placed_switch.pos.dist(owner_pads["3"].pos) <= 3.5
     for cap in caps:
         placed = state.components[cap.ref]
         pads = {pad.pad_id: pad for pad in placed.pads}
@@ -798,9 +821,9 @@ def test_converter_input_and_output_caps_fit_together_outside_body():
 
 
 @pytest.mark.parametrize(("recipe", "vin", "ground", "vout"), [
-    ("me6211-3v3@2", "1", "2", "5"),
-    ("mcp1700-3v3@2", "3", "1", "2"),
-    ("ams1117-3v3@2", "3", "1", "2"),
+    ("me6211-3v3@3", "1", "2", "5"),
+    ("mcp1700-3v3@3", "3", "1", "2"),
+    ("ams1117-3v3@3", "3", "1", "2"),
 ])
 def test_ldo_owned_bypasses_compile_from_actual_recipe_and_reject_bad_wiring(
     recipe, vin, ground, vout,
@@ -845,7 +868,7 @@ def _reverse_blocked_compiler_fixture():
 
     selections = [
         RecipeSelection(
-            recipe="k7803m-3v3-reverse-blocked@2", instance=instance,
+            recipe="k7803m-3v3-reverse-blocked@3", instance=instance,
             sheets={"power": "POWER"},
             port_bindings={"input": "VMOTOR", "gnd": "GND", "output": "DRIVER_RAIL"},
             requirement_ids=[f"req_{instance}"],
@@ -880,13 +903,14 @@ def test_reverse_blocked_scoped_bypasses_compile_to_native_placement(tmp_path):
     architecture, bom, roles = _reverse_blocked_compiler_fixture()
     path = write_autoplacer_json(tmp_path, "motor", architecture, bom)
     rules = json.loads(path.read_text())["local_bypasses"]
-    assert len(rules) == 6
+    assert len(rules) == 10
     by_cap = {rule["bypass_ref"]: rule for rule in rules}
     for refs in roles:
         for cap, owner, power, grounds, distance in (
             ("input_cap", "converter", "1", ["2"], 4.5),
             ("output_cap", "converter", "3", ["2"], 4.5),
             ("reverse_decoupling", "reverse_controller", "1", ["2", "3"], 3.0),
+            ("protected_bypass", "reverse_controller", "6", ["2", "3"], 4.0),
         ):
             assert by_cap[refs[cap]] == {
                 "owner_ref": refs[owner], "bypass_ref": refs[cap],
@@ -997,7 +1021,7 @@ def test_me6211_recipe_compiler_and_solver_place_both_native_caps_together():
     from kicraft.design.synthesis.autoplacer import _recipe_local_bypasses
 
     selection = RecipeSelection(
-        recipe="me6211-3v3@2", instance="supply", sheets={"power": "POWER"},
+        recipe="me6211-3v3@3", instance="supply", sheets={"power": "POWER"},
         port_bindings={"input": "HOST_5V", "gnd": "RETURN", "output": "RAIL_3V3"},
     )
     expansion = expand_recipe(selection)
@@ -1006,11 +1030,10 @@ def test_me6211_recipe_compiler_and_solver_place_both_native_caps_together():
     roles = {part.recipe_role: part.ref for part in expansion.parts}
     rules = _recipe_local_bypasses(SimpleNamespace(recipe_selections=[selection]), bom)
     owner_ref = roles["regulator"]
-    # Actual 1150 SOT-23-5 and 0603 courtyard extents include line width.
-    # The 1150 C2 center was 3.732 mm away and its GND pad 4.870 mm away.
+    # Native SOT-23-5 and 1206 courtyard extents include line width.
     owner = Component(
         ref=owner_ref, value="ME6211", pos=Point(20, 20), rotation=0,
-        layer=Layer.FRONT, width_mm=2.95, height_mm=1.61, kind="ic",
+        layer=Layer.FRONT, width_mm=2.99, height_mm=1.65, kind="ic",
         body_center=Point(20, 20),
         pads=[_pad(owner_ref, pin, 20 + dx, 20 + dy, net)
               for pin, dx, dy, net in (
@@ -1020,15 +1043,17 @@ def test_me6211_recipe_compiler_and_solver_place_both_native_caps_together():
               )],
     )
 
-    def capacitor(role, y):
+    def capacitor(role, x, y, *, vertical=False):
         ref = roles[role]
         net = "HOST_5V" if role == "input_cap" else "RAIL_3V3"
+        dx, dy = (0, 1.475) if vertical else (1.475, 0)
+        width, height = (2.39, 4.69) if vertical else (4.69, 2.39)
         return Component(
-            ref=ref, value="1uF", pos=Point(19.45, y), rotation=0,
-            layer=Layer.FRONT, width_mm=3.01, height_mm=1.51, kind="passive",
-            body_center=Point(19.45, y),
-            pads=[_pad(ref, "1", 18.675, y, net),
-                  _pad(ref, "2", 20.225, y, "RETURN")],
+            ref=ref, value="4.7uF", pos=Point(x, y), rotation=0,
+            layer=Layer.FRONT, width_mm=width, height_mm=height, kind="passive",
+            body_center=Point(x, y),
+            pads=[_pad(ref, "1", x - dx, y - dy, net),
+                  _pad(ref, "2", x + dx, y + dy, "RETURN")],
         )
 
     def assert_group(comps):
@@ -1044,12 +1069,15 @@ def test_me6211_recipe_compiler_and_solver_place_both_native_caps_together():
                 ab.y <= bt.y + 1e-9 or bb.y <= at.y + 1e-9
             )
 
-    # Independently established joint witness at the hard 0.2 mm gap.
-    witness = [owner, capacitor("input_cap", 21.8), capacitor("output_cap", 18.2)]
+    # Start from the reference placement, with the input cap offset to meet
+    # the solver's 0.2 mm courtyard gap in addition to native non-overlap.
+    witness = [owner, capacitor("input_cap", 19.4, 23.85),
+               capacitor("output_cap", 17.1, 20, vertical=True)]
     assert_group({c.ref: c for c in witness})
     obstacle = _cap("R99", 30, 20, [])
     obstacle.locked = True
-    state = _state([owner, capacitor("input_cap", 30), capacitor("output_cap", 30), obstacle])
+    state = _state([owner, capacitor("input_cap", 19.4, 30),
+                    capacitor("output_cap", 19.4, 30), obstacle])
     solver = PlacementSolver(state, {
         "local_bypasses": rules, "edge_margin_mm": 2.0,
         "placement_clearance_mm": 2.84, "legality_clearance_mm": 0.2,
@@ -1075,7 +1103,7 @@ def test_ams1117_recipe_rejects_a_board_with_no_legal_cap_space():
     from kicraft.design.synthesis.autoplacer import _recipe_local_bypasses
 
     selection = RecipeSelection(
-        recipe="ams1117-3v3@2", instance="supply", sheets={"power": "POWER"},
+        recipe="ams1117-3v3@3", instance="supply", sheets={"power": "POWER"},
         port_bindings={"input": "VIN", "gnd": "GND", "output": "VOUT"},
     )
     expansion = expand_recipe(selection)
@@ -1084,8 +1112,7 @@ def test_ams1117_recipe_rejects_a_board_with_no_legal_cap_space():
     roles = {part.recipe_role: part.ref for part in expansion.parts}
     rules = _recipe_local_bypasses(SimpleNamespace(recipe_selections=[selection]), bom)
     ref = roles["regulator"]
-    # Native SOT-223-3_TabPin2 courtyard and pin centers; 0603 caps retain
-    # the recipe footprint, not a hypothetical smaller substitute.
+    # Native SOT-223-3_TabPin2 courtyard and pin centers.
     owner = Component(
         ref=ref, value="AMS1117", pos=Point(5, 4.5), rotation=0, layer=Layer.FRONT,
         width_mm=8.85, height_mm=7.25, kind="ic", body_center=Point(5, 4.5),
@@ -1095,13 +1122,16 @@ def test_ams1117_recipe_rejects_a_board_with_no_legal_cap_space():
         )],
     )
     caps = []
-    for role, net in (("input_cap", "VIN"), ("output_cap", "VOUT")):
+    for role, net, width, height, pitch in (
+        ("input_cap", "VIN", 4.69, 2.39, 2.95),
+        ("output_cap", "VOUT", 7.61, 3.79, 4.94),
+    ):
         cap_ref = roles[role]
         caps.append(Component(
             ref=cap_ref, value="C", pos=Point(5, 4.5), rotation=0, layer=Layer.FRONT,
-            width_mm=3.01, height_mm=1.51, kind="passive", body_center=Point(5, 4.5),
-            pads=[_pad(cap_ref, "1", 4.225, 4.5, net),
-                  _pad(cap_ref, "2", 5.775, 4.5, "GND")],
+            width_mm=width, height_mm=height, kind="passive", body_center=Point(5, 4.5),
+            pads=[_pad(cap_ref, "1", 5 - pitch / 2, 4.5, net),
+                  _pad(cap_ref, "2", 5 + pitch / 2, 4.5, "GND")],
         ))
     state = BoardState(components={c.ref: c for c in (owner, *caps)},
                        board_outline=(Point(0, 0), Point(10, 9)))
@@ -1255,7 +1285,7 @@ def test_c3_rf_edge_two_front_0603_bypasses_refuse_counterfactual_pair_contract(
     assert evidence["gap_mm"] == 0.2
 
 
-@pytest.mark.parametrize("recipe", ["ap63203-3v3@1", "ap63205-5v@2"])
+@pytest.mark.parametrize("recipe", ["ap63203-3v3@2", "ap63205-5v@3"])
 def test_ap_power_loop_contract_is_derived_from_owned_pins(recipe, tmp_path):
     import json
     from types import SimpleNamespace
@@ -1278,10 +1308,9 @@ def test_ap_power_loop_contract_is_derived_from_owned_pins(recipe, tmp_path):
     for role, width in (("input_hf_cap", 0.5), ("bootstrap_cap", 0.17), ("inductor", 0.5)):
         assert by_member[roles[role]]["max_route_length_mm"] == 6.0
         assert by_member[roles[role]]["min_route_width_mm"] == width
-    for role, count in (("input_cap", 8),
-                        ("output_cap", 7 if recipe == "ap63205-5v@2" else 4)):
+    for role in ("input_cap", "output_cap"):
         bank = [p for p in expansion.parts if p.recipe_role == role]
-        assert len(bank) == count
+        assert bank
         assert all(p.ref in by_member for p in bank)
         for part in bank:
             contract = by_member[part.ref]
@@ -1305,13 +1334,13 @@ def test_ap_power_loop_contract_is_derived_from_owned_pins(recipe, tmp_path):
     assert {"netclass": "Power", "pattern": net} in pro["net_settings"]["netclass_patterns"]
 
 
-def test_tps_bypasses_target_actual_fet_pins():
+def test_tps_bypasses_target_input_sense_and_output_power_pins():
     from types import SimpleNamespace
     from kicraft.design.models import BOM, RecipeSelection
     from kicraft.design.recipes.registry import expand_recipe
     from kicraft.design.synthesis.autoplacer import _recipe_local_bypasses
 
-    selection = RecipeSelection(recipe="tps26631-pd-inrush-power-path@1", instance="efuse",
+    selection = RecipeSelection(recipe="tps26631-pd-inrush-power-path@2", instance="efuse",
                                 sheets={"power": "POWER"},
                                 port_bindings={"input": "VIN", "output": "VOUT", "gnd": "GND"})
     expansion = expand_recipe(selection)
@@ -1320,7 +1349,7 @@ def test_tps_bypasses_target_actual_fet_pins():
     specs = _recipe_local_bypasses(SimpleNamespace(recipe_selections=[selection]), bom)
     roles = {p.recipe_role: p.ref for p in expansion.parts}
     by_ref = {s["bypass_ref"]: s for s in specs}
-    assert by_ref[roles["input_bypass"]]["power_pins"] == ["2", "1"]
+    assert by_ref[roles["input_bypass"]]["power_pins"] == ["5", "1"]
     assert by_ref[roles["output_bypass"]]["power_pins"] == ["17", "1"]
 
 

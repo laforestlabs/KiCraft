@@ -970,9 +970,9 @@ def _standard_connector_sheet_candidate(
         from kicraft.design.recipes import get_recipe
 
         recipe_name = (
-            "usb-c-usb2-device@1"
+            "usb-c-usb2-device@2"
             if any(token in identity for token in ("data", "usb2", "usb 2", "esd"))
-            else "usb-c-5v-sink@1"
+            else "usb-c-5v-sink@2"
         )
         definition = get_recipe(recipe_name)
         return {

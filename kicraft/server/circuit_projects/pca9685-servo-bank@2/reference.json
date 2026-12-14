@@ -1,0 +1,14 @@
+{
+  "copper_layers": 2,
+  "example_sha256": "24632dc890f6781f196583935937534169e6fd702c93e55ba0fbe854f99b425e",
+  "files": {
+    "BLOCK.kicad_sch": "7ffc5c4d4ec814a75e7a4c75550c1f1c1161a9e049c60b9861502f568f3bf7c0",
+    "BOUNDARY.kicad_sch": "466e13674bf036bbf04082a99aa192154c369c3c2e032ee7cf1aa2040b4ab981",
+    "reference.kicad_pcb": "013e2cc070ffd68021ebe04c16d6a060d9839515d2c82b80e4422b1caa698f8a",
+    "reference.kicad_pro": "bb4b06d5a535bf6374ca77177053c0e4975c9b7e8b1cc87cca49c2eb7e4012e1",
+    "reference.kicad_sch": "fcb14fe4eb98bd1132887bc5b2f5a9657b86626fec6ada9e44d50759c5807f56"
+  },
+  "height_mm": 13.850001,
+  "recipe": "pca9685-servo-bank@2",
+  "width_mm": 11.651257
+}

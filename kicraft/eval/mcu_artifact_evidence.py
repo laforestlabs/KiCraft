@@ -340,7 +340,9 @@ def mcu_circuit_facts(parts, names, pad_nets) -> dict[str, Any]:
                     "sd3": "51",
                 }.items()
             }
-            flash = next((row for row in parts if _is_identity(row, "w25q16jvss")), None)
+            flash = next((row for row in parts if any(
+                _is_identity(row, identity) for identity in ("w25q16rvcsjq", "w25q16jvss")
+            )), None)
             flash_qspi = bool(
                 flash
                 and all(qspi.values())

@@ -80,8 +80,10 @@ def test_hierarchical_and_local_label_text_do_not_overlap():
         _label_rect(local.text, local.x_mm, local.y_mm, local.angle_deg),
         _label_rect(hier.name, hier.x_mm, hier.y_mm, hier.angle_deg),
     )
-    assert (local.x_mm, local.y_mm) == (2.54, 0)
-    assert (hier.x_mm, hier.y_mm) == (2.54, 1.27)
+    # Moving to the other end of a label's own wire is valid. Attaching to
+    # the nearby parallel lead would silently exchange the two net names.
+    assert local.y_mm == 0 and 0 <= local.x_mm <= 2.54
+    assert hier.y_mm == 1.27 and 0 <= hier.x_mm <= 2.54
     assert local.text == "LOCAL_LONG_NAME" and hier.name == "HIER_LONG_NAME"
 
 

@@ -60,7 +60,7 @@
   ],
   "recipe_selections": [
     {
-      "recipe": "esp32-s3-mini-1-minimal@1",
+      "recipe": "esp32-s3-mini-1-minimal@2",
       "instance": "mcu_core",
       "sheets": {
         "mcu": "MCU"
@@ -80,7 +80,7 @@
       "pin_allocations": []
     },
     {
-      "recipe": "usb-c-usb2-device@1",
+      "recipe": "usb-c-usb2-device@2",
       "instance": "usb_connector",
       "sheets": {
         "power": "USB"
@@ -146,7 +146,7 @@
   "recipe_resolution": [
     {
       "requirement_id": "mcu_core",
-      "recipe": "esp32-s3-mini-1-minimal@1",
+      "recipe": "esp32-s3-mini-1-minimal@2",
       "exact_part": "ESP32-S3-MINI-1-N8",
       "assumptions": [
         "mcu_core: native_usb=True from registered circuit recipe"

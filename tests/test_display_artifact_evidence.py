@@ -28,11 +28,11 @@ def _expand(recipe, bindings):
     return parts, names, pads
 
 
-def _mcu_context(count, *, minimum_high=2.0):
+def _mcu_context(count, *, minimum_high=2.0, exact_controller=None):
     candidates = [
         (identity, pins, record)
         for identity, pins in reviewed_application_pins("output").items()
-        if len(pins) >= count
+        if len(pins) >= count and exact_controller in (None, identity)
         if (record := reviewed_part(identity)) is not None
         and isinstance(record.operating_limits.get("output_high_min_v_at_3v3"), (int, float))
         and isinstance(record.operating_limits.get("output_low_max_v_at_3v3"), (int, float))
@@ -40,9 +40,14 @@ def _mcu_context(count, *, minimum_high=2.0):
         and (
             isinstance((conditions := record.support_network.get("gpio_output_test_conditions")), dict)
             and conditions.get("supply_v") == 3.3
-            and isinstance(conditions.get("source_sink_current_a"), dict)
-            and isinstance(conditions["source_sink_current_a"].get("source"), (int, float))
-            and "PAD_DRIVER = 3" in str(conditions.get("table") or "")
+            and (
+                exact_controller is not None
+                or (
+                    isinstance(conditions.get("source_sink_current_a"), dict)
+                    and isinstance(conditions["source_sink_current_a"].get("source"), (int, float))
+                    and "PAD_DRIVER = 3" in str(conditions.get("table") or "")
+                )
+            )
         )
     ]
     identity, pins, record = candidates[0]
@@ -68,7 +73,7 @@ def _facts(parts, names, pads, mcu_facts):
 
 
 def test_external_ws2812_requires_a_powered_hct_control_path_and_source_terminator():
-    parts, names, pads = _expand("ws2812-external-strip-interface@1", {
+    parts, names, pads = _expand("ws2812-external-strip-interface@2", {
         "vdd_5v": "+5V", "gnd": "GND", "data_in": "GPIO0",
     })
     mcu, mcu_facts = _mcu_context(1)
@@ -88,7 +93,7 @@ def test_external_ws2812_requires_a_powered_hct_control_path_and_source_terminat
 
 
 def test_four_digit_display_requires_power_current_setting_and_three_translated_controls():
-    parts, names, pads = _expand("max7219-four-digit-seven-segment@2", {
+    parts, names, pads = _expand("max7219-four-digit-seven-segment@3", {
         "vdd_5v": "+5V", "gnd": "GND", "din": "GPIO0", "clk": "GPIO1", "load": "GPIO2",
     })
     mcu, mcu_facts = _mcu_context(3)
@@ -103,27 +108,36 @@ def test_four_digit_display_requires_power_current_setting_and_three_translated_
     iset["value"] = "10k"
     assert "external_four_digit_seven_segment_display" not in _facts(parts, names, pads, mcu_facts)["gates"]
     iset["value"] = "27k"
-    next(part for part in parts if part.get("recipe_role") == "decoupling")["value"] = "10uF"
+    for part in parts:
+        if part.get("recipe_role") in {"decoupling", "shifter_decoupling"}:
+            part["value"] = "10uF"
     assert "external_four_digit_seven_segment_display" not in _facts(parts, names, pads, mcu_facts)["gates"]
 
 
-def test_hub75_matrix_requires_thirteen_distinct_powered_controls():
-    bindings = {"vdd_5v": "+5V", "gnd": "GND"}
+@pytest.mark.parametrize("recipe", ["led-matrix-hub75-interface@2", "hub75-sn74hct245-interface@3"])
+def test_hub75_matrix_requires_distinct_controls_and_reset_blanking(recipe):
+    bindings = {"vdd_5v": "+5V", "gnd": "GND", "enable": "GPIO13"}
     bindings.update({name: f"GPIO{index}" for index, name in enumerate((
         "r0", "g0", "b0", "r1", "g1", "b1", "addr_a", "addr_b", "addr_c", "addr_d", "clk", "lat", "oe",
     ))})
-    parts, names, pads = _expand("led-matrix-hub75-interface@1", bindings)
-    mcu, mcu_facts = _mcu_context(13)
+    parts, names, pads = _expand(recipe, bindings)
+    # This topology proof needs the reviewed controller's 0.4 V maximum low.
+    mcu, mcu_facts = _mcu_context(14, minimum_high=2.64, exact_controller="stm32g030k6t6")
     parts.append(mcu)
     assert _facts(parts, names, pads, mcu_facts)["gates"]["external_led_matrix_function"] == "pass"
 
     first_shifter = next(part for part in parts if part.get("mpn") == "SN74HCT245PWR-JSM")
-    pads[first_shifter["ref"], "2"] = "GPIO1"
-    assert "external_led_matrix_function" not in _facts(parts, names, pads, mcu_facts)["gates"]
+    wrong_input = {**pads, (first_shifter["ref"], "2"): "GPIO1"}
+    assert "external_led_matrix_function" not in _facts(parts, names, wrong_input, mcu_facts)["gates"]
+    forced_enable = {**pads, (first_shifter["ref"], "19"): "GND"}
+    assert "external_led_matrix_function" not in _facts(parts, names, forced_enable, mcu_facts)["gates"]
+    panel_blank = next(part for part in parts if part.get("recipe_role") == "panel_oe_pullup")
+    missing_blank = {**pads, (panel_blank["ref"], "1"): "OPEN"}
+    assert "external_led_matrix_function" not in _facts(parts, names, missing_blank, mcu_facts)["gates"]
 
 
 def _power_led_artifact(*, defect=None):
-    parts, names, pads = _expand("al8860-3w-power-led@1", {
+    parts, names, pads = _expand("al8860-3w-power-led@2", {
         "vin": "VIN", "gnd": "GND", "enable": "GPIO0",
     })
     mcu, mcu_facts = _mcu_context(1, minimum_high=2.5)
@@ -142,7 +156,7 @@ def _power_led_artifact(*, defect=None):
         driver = next(part for part in parts if part.get("mpn") == "AL8860MP-13")
         pads[driver["ref"], "4"] = "VIN"
     if defect == "reversed_diode":
-        diode = next(part for part in parts if part.get("mpn") == "SS14")
+        diode = next(part for part in parts if part.get("mpn") == "B340A-13-F")
         anode, cathode = (diode["ref"], "2"), (diode["ref"], "1")
         pads[anode], pads[cathode] = pads[cathode], pads[anode]
     return parts, names, pads, mcu_facts

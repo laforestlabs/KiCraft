@@ -789,25 +789,18 @@ def _lm2577_support_ok(
     ):
         return False
     rectifier_ok = any(
-        _exact_reviewed_part(diode, rectifier.get("mpn")) is not None
+        _is_kind(diode, "diode")
+        and (diode_record := _exact_reviewed_part(diode, mpn)) is not None
         and (anode := _one_pin(str(diode["ref"]), names, pad_nets, r"^(A|ANODE)$")) is not None
         and (cathode := _one_pin(str(diode["ref"]), names, pad_nets, r"^(K|CATHODE)$")) is not None
         and anode[1] == switch[1]
         and cathode[1] == output_net
-        and float(
-            _exact_reviewed_part(diode, rectifier.get("mpn")).operating_limits.get(
-                "forward_current_a"
-            )
-            or 0
-        ) >= float(rectifier.get("forward_current_min_a") or 0)
-        and float(
-            _exact_reviewed_part(diode, rectifier.get("mpn")).operating_limits.get(
-                "reverse_voltage_v"
-            )
-            or 0
-        ) >= float(rectifier.get("reverse_voltage_min_v") or 0)
+        and float(diode_record.operating_limits.get("forward_current_a") or 0)
+        >= float(rectifier["forward_current_min_a"])
+        and float(diode_record.operating_limits.get("reverse_voltage_v") or 0)
+        >= float(rectifier["reverse_voltage_min_v"])
         for diode in parts
-        if _is_kind(diode, "diode")
+        for mpn in rectifier["mpns"]
     )
     if not rectifier_ok:
         return False

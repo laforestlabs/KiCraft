@@ -47,12 +47,12 @@ def _instance(recipe: str, owner: str) -> tuple[CircuitRequirement, RecipeSelect
 
 def _build(*, ports=1, existing=(), external=False, allocated=False):
     mcu, selection = _instance(
-        "esp32-s3-wroom-1-minimal@1" if allocated else "ch32v003f4p6-minimal@1", "mcu",
+        "esp32-s3-wroom-1-minimal@2" if allocated else "ch32v003f4p6-minimal@2", "mcu",
     )
     requirements = [mcu]
     selections = [selection]
     if "eeprom" in existing:
-        storage, storage_selection = _instance("24lc256-i2c-eeprom@1", "eeprom")
+        storage, storage_selection = _instance("24lc256-i2c-eeprom@2", "eeprom")
         requirements.append(storage)
         selections.append(storage_selection)
     if "tmp102" in existing:

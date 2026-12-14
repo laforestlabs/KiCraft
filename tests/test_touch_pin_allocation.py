@@ -31,7 +31,7 @@ def test_attiny1614_touch_and_leds_expand_to_disjoint_physical_pins(output_count
         family="attiny1614",
         ports={"vdd": "VBAT", "gnd": "GND", "updi": "UPDI", **application_ports},
     )
-    definition = get_recipe("attiny1614-updi-minimal@1")
+    definition = get_recipe("attiny1614-updi-minimal@2")
     allocations = allocate_requirement_pins(definition, requirement)
     assert Counter(allocation.net for allocation in allocations) == Counter(
         application_ports.values()
@@ -89,8 +89,11 @@ def test_attiny1614_touch_and_leds_expand_to_disjoint_physical_pins(output_count
     )
 
 
-@pytest.mark.parametrize("family", ["attiny402", "attiny412"])
-def test_unreviewed_tinyavr_packages_do_not_inherit_touch_capability(family):
+@pytest.mark.parametrize(("family", "recipe"), [
+    ("attiny402", "attiny402-updi-minimal@2"),
+    ("attiny412", "attiny412-updi-minimal@2"),
+])
+def test_unreviewed_tinyavr_packages_do_not_inherit_touch_capability(family, recipe):
     requirement = CircuitRequirement(
         id="controller",
         sheet="MCU",
@@ -99,7 +102,7 @@ def test_unreviewed_tinyavr_packages_do_not_inherit_touch_capability(family):
         ports={"touch_0": "SENSOR"},
     )
     with pytest.raises(PinAllocationError, match="unsatisfied_pin_capability") as rejected:
-        allocate_requirement_pins(get_recipe(f"{family}-updi-minimal@1"), requirement)
+        allocate_requirement_pins(get_recipe(recipe), requirement)
     assert rejected.value.capability == "touch"
 
 
@@ -112,7 +115,7 @@ def test_attiny1614_seventh_touch_channel_cannot_use_non_ptc_gpio_or_updi():
         ports={f"touch_{index}": f"SENSOR_{index}" for index in range(7)},
     )
     with pytest.raises(PinAllocationError, match="unsatisfied_pin_capability") as rejected:
-        allocate_requirement_pins(get_recipe("attiny1614-updi-minimal@1"), requirement)
+        allocate_requirement_pins(get_recipe("attiny1614-updi-minimal@2"), requirement)
     assert rejected.value.capability == "touch"
 
 
@@ -180,7 +183,7 @@ def _rp2040_requirement(*, adc_count=4, **ports):
 
 
 def _rp2040_definition(*, exposed=30, bindings=None):
-    definition = get_recipe("rp2040-minimal@5")
+    definition = get_recipe("rp2040-minimal@6")
     return effective_rp2040_definition(
         definition, {**definition.parameter_defaults, "gpio_exposed": exposed}, bindings or {}
     )
@@ -192,7 +195,7 @@ def test_rp2040_four_adc_allocations_reach_physical_mcu_and_exposed_contacts():
     assert {row.capability for row in allocations} == {"adc"}
     assert len({row.net for row in allocations}) == 4
     expansion = expand_recipe(RecipeSelection(
-        recipe="rp2040-minimal@5", instance="main",
+        recipe="rp2040-minimal@6", instance="main",
         sheets={"mcu": "MCU", "io": "IO"},
         parameters={"breakout_style": "castellated"},
         port_bindings={"vdd": "+3V3", "gnd": "GND", "usb_dm": "DM", "usb_dp": "DP"},
@@ -221,7 +224,7 @@ def test_rp2040_adc_capacity_respects_exposed_gpio_limit():
     with pytest.raises(PinAllocationError):
         allocate_requirement_pins(definition, _rp2040_requirement())
     expansion = expand_recipe(RecipeSelection(
-        recipe="rp2040-minimal@5", instance="limited",
+        recipe="rp2040-minimal@6", instance="limited",
         sheets={"mcu": "MCU", "io": "IO"},
         parameters={"gpio_exposed": 29},
         port_bindings={"vdd": "+3V3", "gnd": "GND", "usb_dm": "DM", "usb_dp": "DP"},

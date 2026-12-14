@@ -321,7 +321,9 @@ def usb_routing_contracts(architecture: Architecture, bom: BOM):
         segment("connector_esd", [c("connector", "A6"), c("connector", "B6")],
                 [c("esd", "3")], [c("connector", "A7"), c("connector", "B7")],
                 [c("esd", "1")])
-        if connector.parameters.get("series_resistors", True):
+        if connector.parameters.get(
+            "series_resistors", get_recipe(connector.recipe).parameter_defaults["series_resistors"],
+        ):
             segment("esd_connector_series", [c("esd", "4")], [c("usb_series", "1", 1)],
                     [c("esd", "6")], [c("usb_series", "1", 0)])
             positive, negative = c("usb_series", "2", 1), c("usb_series", "2", 0)
@@ -329,10 +331,15 @@ def usb_routing_contracts(architecture: Architecture, bom: BOM):
             positive, negative = c("esd", "4"), c("esd", "6")
         dm_pin, dp_pin = mcu_pins[device.recipe]
         if device.recipe == STM32F103C8T6_MINIMAL.recipe:
-            # STM32F103's published recipe uses the connector-side pair,
-            # with fixed MCU contacts directly on the public USB nets.
+            # The published STM32F103 circuit places its D+ attach pull-up on
+            # the PHY side. Admit only that recipe-owned branch, including its
+            # fixed power connection; any additional contact still fails proof.
+            attach = d("usb_attach_pullup", "2")
+            if (attach[1] != p
+                    or d("usb_attach_pullup", "1")[1] != device.port_bindings.get("vdd")):
+                raise refusal(connector, "STM32F103 USB attach pull-up wiring changed", peer=device)
             segment("connector_mcu", [positive], [d("mcu", dp_pin)],
-                    [negative], [d("mcu", dm_pin)])
+                    [negative], [d("mcu", dm_pin)], branches=(attach,))
         else:
             # The pinned castellated module exposes the public half after ESD.
             branches = (d("cast_right", "1", 16), d("cast_right", "1", 15)) if (
@@ -346,8 +353,8 @@ def usb_routing_contracts(architecture: Architecture, bom: BOM):
                                          segments=segments, reference_net=bindings["gnd"],
                                          **targets(device, "mcu")))
     bridge_pins = {
-        "ch340c-usb-uart@1": ("5", "6"),
-        "cp2102n-usb-uart@1": ("4", "5"),
+        "ch340c-usb-uart@2": ("5", "6"),
+        "cp2102n-usb-uart@2": ("4", "5"),
     }
     for bridge in architecture.recipe_selections:
         if bridge.recipe not in bridge_pins:
@@ -404,6 +411,7 @@ def _usb_local_placement(contracts):
 def _recipe_local_bypasses(architecture: Architecture, bom: BOM) -> list[dict]:
     """Resolve reviewed recipe pin contracts from selection, manifest and wiring."""
     from kicraft.design.recipes.registry import expand_recipe, get_recipe
+    from kicraft.design.recipes.wave_c_interfaces import WS2812_OUTPUT, ws2812_output_definition
 
     actual = {}
     for connection in bom.connections:
@@ -415,6 +423,11 @@ def _recipe_local_bypasses(architecture: Architecture, bom: BOM) -> list[dict]:
             definition = get_recipe(selection.recipe)
         except (KeyError, ValueError):
             continue
+        if definition.recipe == WS2812_OUTPUT.recipe:
+            definition = ws2812_output_definition(
+                selection.parameters.get("quantity", definition.parameter_defaults["quantity"]),
+                export_data_out="data_out" in selection.port_bindings,
+            )
         rules = [r for r in definition.placement_constraints
                  if r.kind in ("owned_bypass", "owned_pin_local")]
         if not rules:
@@ -548,6 +561,8 @@ def _recipe_local_bypasses(architecture: Architecture, bom: BOM) -> list[dict]:
                     spec["min_route_width_mm"] = float(rule.parameters.get("min_route_width_mm", 0.5))
                 if rule.parameters.get("current_carrying"):
                     spec["current_carrying_net"] = actual[(owner.ref, pairs[0][0])][0]
+                    if "min_net_width_mm" in rule.parameters:
+                        spec["min_net_width_mm"] = float(rule.parameters["min_net_width_mm"])
                 result.append(spec)
                 continue
             cap = role_part(str(rule.role), rule.parameters.get("member_index"))
@@ -812,7 +827,32 @@ def write_autoplacer_json(
                    p.lowering_requirement_id == requirement.id for p in bom.parts):
                 raise
             continue
-        if artifact is None or not artifact.local_bypasses:
+        if artifact is None:
+            continue
+        if artifact.lowerer_id == "a4988-carrier-socket@2" and any(
+                p.resolution_source == "lowerer" and p.lowering_requirement_id == requirement.id
+                for p in bom.parts):
+            from kicraft.design.recipes.registry import get_recipe
+
+            refs = _canonical_lowerer_refs(requirement, bom)
+            if not refs:
+                raise ValueError(f"{requirement.id}: unproven motor terminal wiring")
+            by_role = {p.lowering_role: p.ref for p in bom.parts if p.ref in refs}
+            for rule in get_recipe(artifact.lowerer_id).placement_constraints:
+                if rule.kind != "owned_pin_local":
+                    continue
+                params = rule.parameters
+                net = next(p.net for p in artifact.pins if p.role == rule.role
+                           and p.pin == params["member_pin"])
+                local_bypasses.append({
+                    "owner_ref": by_role[params["anchor_role"]], "bypass_ref": by_role[rule.role],
+                    "pin_pairs": [[params["owner_pin"], params["member_pin"]]],
+                    "max_distance_mm": params["max_mm"], "current_carrying_net": net,
+                    "min_route_width_mm": params["min_route_width_mm"],
+                    "min_net_width_mm": params["min_net_width_mm"],
+                    "max_route_length_mm": params["max_route_length_mm"],
+                })
+        if not artifact.local_bypasses:
             continue
         refs = _canonical_lowerer_refs(requirement, bom)
         if not refs:

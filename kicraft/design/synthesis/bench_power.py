@@ -16,8 +16,8 @@ from kicraft.design.recipes.registry import expand_recipe
 
 from .fab_export import extract_lcsc_pin
 
-_USB_RECIPE = "usb-c-usb2-device@1"
-_MCU_RECIPE = "esp32-s3-mini-1-minimal@1"
+_USB_RECIPE = "usb-c-usb2-device@2"
+_MCU_RECIPE = "esp32-s3-mini-1-minimal@2"
 # Vendor application, p. 5: nominal C1/C2, X7R 1206 fitted in this profile.
 _CAPS = {
     "input_cap": ("CL31B106KBHNNNE", "C89632", 50.0, 0.60),

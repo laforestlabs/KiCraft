@@ -1090,6 +1090,9 @@ def _emit_leaf(
             f'(effects (font (size 1.27 1.27)) (justify left)) '
             f'(uuid "{_uuid_seeded(f"{sheet_stem}/heading/{idx}", project_stem)}"))'
         )
+    from .router import _wire_rect
+
+    obstacles.extend(_wire_rect(wire) for wire in routed.wires)
     for lab_list in (routed.labels, routed.global_labels):
         for lab in lab_list:
             obstacles.append(_label_rect(lab.text, lab.x_mm, lab.y_mm, lab.angle_deg))
@@ -1224,11 +1227,11 @@ def _emit_leaf(
         # power symbols, so routed.hier_labels intentionally omits them —
         # do NOT fall back to the Stage-A label set below, which would emit
         # dangling power-net labels on power-only sheets.
-        for hl in routed.hier_labels:
+        for i, hl in enumerate(routed.hier_labels):
             hier_label_blocks.append(
                 _emit_hierarchical_label(
                     hl.name, hl.direction, hl.x_mm, hl.y_mm, hl.angle_deg,
-                    salt=f"{sheet_stem}/hier/{hl.name}",
+                    salt=f"{sheet_stem}/hier/{hl.name}/{i}",
                     project_stem=project_stem,
                 )
             )

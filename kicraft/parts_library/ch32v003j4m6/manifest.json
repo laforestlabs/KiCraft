@@ -1,7 +1,7 @@
 {
-  "content_hash": "sha256:7dc358002ccde5511b9661e488941ca434c0611932c115f99699b09e5c6c0f4f",
-  "datasheet_url": "https://www.lcsc.com/datasheet/C5346354.pdf",
-  "description": "WCH Jiangsu Qin Heng CH32V003J4M6 \u2014 32-bit RISC-V (RV32EC) MCU, 48 MHz, 16 KB flash, 2 KB SRAM, SOP-8 package. The cheapest microcontroller in the world (~$0.10) with an actual modern ISA. Six GPIOs (one shared with single-wire-debug PD1), one UART, one I\u00b2C, one SPI, one 8-channel 10-bit ADC, several 16-bit timers. The tiny-MCU complement to ESP32-S3 for cost-sensitive / space-constrained / no-wireless designs.",
+  "content_hash": "sha256:c6c95d3ab3f89b28df743e6860e385af15379a52be3082800b334351e43d94dd",
+  "datasheet_url": "https://www.wch-ic.com/download/file?id=359",
+  "description": "WCH CH32V003J4M6 48 MHz RISC-V MCU, 16 KB flash, 2 KB SRAM, SOP-8. The SOP-8 does not expose all the peripheral connections of the 20-pin packages.",
   "footprint_name": "SOP-8_L4.9-W3.8-P1.27-LS6.0-BL",
   "kicad_version_min": "9.0.0",
   "maturity": "production",
@@ -27,5 +27,5 @@
     "wch"
   ],
   "version": "0.1.0",
-  "watch_out_for": "Programming uses WCH's proprietary single-wire-debug (SWIO) on PD1 (pin 5) \u2014 needs a WCH-LinkE or compatible programmer (~$5). Arduino IDE supports the chip via the wch_riscv core; PlatformIO via the ch32v platform. Internal RC oscillator (~24 MHz scaled to 48 MHz via internal PLL) is \u00b12-5% \u2014 fine for UART up to 115200 baud, but for precise timing (USB, audio) you need an external crystal, which the SOP-8 doesn't pin out \u2014 for crystal access switch to TSSOP-20 (CH32V003F4P6). Reset (PD7) is shared with a GPIO \u2014 if you tie PD7 low at boot you get continuous resets. 3.3 V supply only (3.0-5.0 V absolute max); not 5 V tolerant on I/O. Toolchain: GCC for RISC-V (riscv-none-elf-gcc), available pre-built from WCH or Nuclei Studio."
+  "watch_out_for": "SWIO is PD1 on physical pin 8, bonded with PD4 and PD5. Keep both aliases high impedance for programming with WCH-LinkE/LinkW. Pin 1 shares PD6 and PA1/OSC_IN. PD7/NRST is not bonded out. VDD operating range is 2.7–5.5 V; match probe and application signal levels to the target rail."
 }

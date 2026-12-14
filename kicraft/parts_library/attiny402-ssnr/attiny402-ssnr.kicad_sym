@@ -21,14 +21,14 @@
     )
     (property
       "Footprint"
-      "attiny402-ssn:SOIC-8_L5.0-W4.0-P1.27-LS6.0-BL"
+      "attiny402-ssnr:SOIC-8_L5.0-W4.0-P1.27-LS6.0-BL"
       (id 2)
       (at 0 -11.43 0)
       (effects (font (size 1.27 1.27) ) hide)
     )
     (property
       "Datasheet"
-      "https://www.lcsc.com/datasheet/C1339884.pdf"
+      "https://ww1.microchip.com/downloads/aemDocuments/documents/MCU08/ProductDocuments/DataSheets/ATtiny202-204-402-404-406-DataSheet-DS40002318A.pdf"
       (id 3)
       (at 0 -13.97 0)
       (effects (font (size 1.27 1.27) ) hide)
@@ -49,7 +49,7 @@
     )
     (property
       "LCSC Part"
-      "C1339884"
+      "C616056"
       (id 6)
       (at 0 -21.59 0)
       (effects (font (size 1.27 1.27) ) hide)
@@ -107,13 +107,13 @@
       (pin unspecified line
         (at 20.32 -1.27 180)
         (length 2.54)
-        (name "PA3/EXTCLK" (effects (font (size 1.27 1.27))))
+        (name "PA0/~{RESET}/UPDI" (effects (font (size 1.27 1.27))))
         (number "6" (effects (font (size 1.27 1.27))))
       )
       (pin unspecified line
         (at 20.32 1.27 180)
         (length 2.54)
-        (name "PA0/~{RESET}/UPDI" (effects (font (size 1.27 1.27))))
+        (name "PA3/EXTCLK" (effects (font (size 1.27 1.27))))
         (number "7" (effects (font (size 1.27 1.27))))
       )
       (pin unspecified line

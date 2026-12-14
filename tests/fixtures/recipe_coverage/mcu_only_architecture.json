@@ -60,7 +60,7 @@
   ],
   "recipe_selections": [
     {
-      "recipe": "esp32-s3-mini-1-minimal@1",
+      "recipe": "esp32-s3-mini-1-minimal@2",
       "instance": "auto_esp32_s3_module",
       "sheets": {
         "mcu": "MCU"
@@ -80,7 +80,7 @@
       "pin_allocations": []
     },
     {
-      "recipe": "usb-c-usb2-device@1",
+      "recipe": "usb-c-usb2-device@2",
       "instance": "usb_connector",
       "sheets": {
         "power": "USB"
@@ -137,7 +137,7 @@
   "recipe_resolution": [
     {
       "requirement_id": "auto_esp32_s3_module",
-      "recipe": "esp32-s3-mini-1-minimal@1",
+      "recipe": "esp32-s3-mini-1-minimal@2",
       "exact_part": "ESP32-S3-MINI-1-N8",
       "assumptions": [
         "auto_esp32_s3_module: native_usb=True from registered circuit recipe"
@@ -145,10 +145,10 @@
     },
     {
       "requirement_id": "usb_connector",
-      "recipe": "usb-c-usb2-device@1",
+      "recipe": "usb-c-usb2-device@2",
       "exact_part": "USB-C-USB2-DEVICE",
       "assumptions": [
-        "usb_connector: series_resistors=False because esp32-s3-mini-1-minimal@1 owns the USB series pair"
+        "usb_connector: series_resistors=False because esp32-s3-mini-1-minimal@2 owns the USB series pair"
       ]
     }
   ],

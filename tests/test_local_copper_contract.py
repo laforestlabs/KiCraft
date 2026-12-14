@@ -71,6 +71,52 @@ def _spec(*, route_anchor="L1", limit=25):
             "max_route_length_mm": limit, "min_route_width_mm": 0.5}
 
 
+@pytest.mark.parametrize("port", ["vmotor", "coil_1a", "coil_1b", "coil_2a", "coil_2b"])
+def test_socket_rejects_signal_width_power_and_coil_routes(tmp_path, port):
+    from types import SimpleNamespace
+
+    from kicraft.design.synthesis.autoplacer import _recipe_local_bypasses
+    from kicraft.server import circuit_catalog as catalog
+    from scripts.circuit_board_gate import _pad_set
+
+    circuit = catalog.get_circuit("a4988-carrier-socket@2")
+    example = circuit.expansion
+    specs = _recipe_local_bypasses(
+        SimpleNamespace(recipe_selections=[example.selection]), catalog.reference_bom(example)
+    )
+    source = catalog.PROJECTS / circuit.recipe
+    for file in (catalog.BOARD, catalog.RULES):
+        shutil.copyfile(source / file, tmp_path / file)
+    board = pcbnew.LoadBoard(str(tmp_path / catalog.BOARD))
+    socket = board.FindFootprintByReference("J1")
+    pads = {pad.GetNumber(): pad for pad in socket.Pads()}
+    pitch = pads["1"].GetPosition() - pads["16"].GetPosition()
+    assert pitch.EuclideanNorm() == pytest.approx(pcbnew.FromMM(12.70))
+    assert not audit_local_copper(board, specs)
+    for track in board.GetTracks():
+        if track.GetNetname() == example.selection.port_bindings[port]:
+            track.SetWidth(pcbnew.FromMM(0.2))
+    assert audit_local_copper(board, specs)
+    # A wrong mating pitch is not detectable from pad counts or drill sizes.
+    before = _pad_set(socket)
+    pads["16"].Move(_point(1.27, 0))
+    assert _pad_set(socket) != before
+
+
+def test_wide_local_bypass_does_not_excuse_thin_upstream_feed(tmp_path):
+    board = _board(tmp_path)
+    for ref, x in (("J1", 0), ("U1", 8), ("C1", 10)):
+        _pad(board, ref, (x, 0), diameter=1.8)
+    _track(board, (8, 0), (10, 0), width=1.5)
+    _track(board, (0, 0), (8, 0), width=0.5)
+    spec = dict(_spec(route_anchor="U1"), current_carrying_net="PWR",
+                min_route_width_mm=1.5, min_net_width_mm=1.0)
+    assert any("narrow copper" in error for error in audit_local_copper(board, [spec]))
+    for track in board.GetTracks():
+        track.SetWidth(pcbnew.FromMM(1.5))
+    assert not audit_local_copper(board, [spec])
+
+
 def test_current_path_uses_inductor_not_nearby_feedback(tmp_path):
     board = _board(tmp_path)
     _pad(board, "L1", (0, 0))

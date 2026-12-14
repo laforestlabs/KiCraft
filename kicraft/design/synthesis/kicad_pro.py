@@ -117,12 +117,23 @@ def write_kicad_pro(
 ) -> Path:
     """Write `<project_stem>.kicad_pro` to project_dir. Returns the path."""
     out = project_dir / f"{project_stem}.kicad_pro"
+    # Prefer the widest reviewed path on a shared net, even for outputs that
+    # aren't voltage rails. The physical audit separately checks each route.
+    widths = {}
+    for spec in (fab_config or {}).get("local_bypasses", ()):
+        if net := spec.get("current_carrying_net"):
+            widths[net] = max(widths.get(net, POWER_NETCLASS["track_width"]),
+                              spec.get("min_route_width_mm", 0.0))
+    class_names = {w: f"Power_{w:g}mm" for w in sorted(set(widths.values()))
+                   if w > POWER_NETCLASS["track_width"]}
+    nets = set(architecture.power_nets) | (routing_power_nets or set()) | widths.keys()
     netclass_patterns = [
-        {"netclass": "Power", "pattern": net}
-        for net in sorted(set(architecture.power_nets) | (routing_power_nets or set()))
+        {"netclass": class_names.get(widths.get(net), "Power"), "pattern": net}
+        for net in sorted(nets)
     ]
     rules = dict(DEFAULT_RULES)
     classes = [dict(DEFAULT_NETCLASS), dict(POWER_NETCLASS)]
+    classes.extend(dict(POWER_NETCLASS, name=name, track_width=w) for w, name in class_names.items())
     via_dia, via_drill = _FANOUT_VIA_DIA, _FANOUT_VIA_DRILL
     if (fab_config or {}).get("usb_stack_profile") == USB_FOUR_LAYER_PROFILE:
         if requires_two_ounce(fab_config):
@@ -143,7 +154,7 @@ def write_kicad_pro(
             "design_settings": {
                 "rules": rules,
                 "meta": {"version": 2},
-                "track_widths": [0.0, 0.2, 0.5],
+                "track_widths": [0.0, 0.2, 0.5, *class_names],
                 "via_dimensions": [
                     {"diameter": 0.0, "drill": 0.0},
                     # The escape/dog-bone class. Present so a stamped fanout via

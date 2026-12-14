@@ -1,0 +1,13 @@
+{
+  "copper_layers": 2,
+  "example_sha256": "e08e8b7cef32d4543f135ee9f26cc3beadde24a3bde31088a9cb690c6e8b9cf1",
+  "files": {
+    "BLOCK.kicad_sch": "4e1ffd1d32a1a2cd540e9fde2c16cfbfcf2d71b051f739eb13e199db5fee5205",
+    "reference.kicad_pcb": "c4393cad150b7daee2e37a318dd003a4692eb31738530aa7fa0e4852e62f37fe",
+    "reference.kicad_pro": "8452dd85d63b77cc9f46ec11aabe74390232c98159642e2f7691c5365a3c9e83",
+    "reference.kicad_sch": "eebc0a1f3ef9453c11911ab073beef842327e3e48760b2f89ae33709205324cc"
+  },
+  "height_mm": 20.05,
+  "recipe": "tp4056-1s-charger@2",
+  "width_mm": 23.05
+}

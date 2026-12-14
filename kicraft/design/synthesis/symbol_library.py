@@ -282,6 +282,12 @@ def _normalize_passive_device_pins(symbol_text: str, ref_prefix: str | None = No
     if cls is None:
         m = _REFERENCE_PROP_RE.search(symbol_text)
         cls = _ref_alpha_prefix(m.group(1)) if m else None
+    # Compact imported diode bodies have no room for the two opposing
+    # internal names. Keep numbers and polarity artwork; hide only A/C or A/K.
+    if cls == "D" and "(pin_names" not in symbol_text:
+        names = sorted(re.findall(r'\(name\s+"([^"]*)"', symbol_text))
+        if names in (["A", "C"], ["A", "K"]):
+            symbol_text = re.sub(r'^(\(symbol\s+"[^"]+")', r'\1 (pin_names (hide yes))', symbol_text)
     if cls in _PASSIVE_DEVICE_REF_PREFIXES:
         return _PIN_INPUT_RE.sub(r"\1passive", symbol_text)
     return _PIN_INPUT_RE.sub(r"\1bidirectional", symbol_text)

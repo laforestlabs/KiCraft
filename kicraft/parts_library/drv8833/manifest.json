@@ -1,5 +1,5 @@
 {
-  "content_hash": "sha256:40247be964fd3d00ec2f294f5fbddc7f25f21a82169791c46787777ad1982fb5",
+  "content_hash": "sha256:ac428868cbc7a02dd740e91eed87af0dbe2393195c4bc061efbfcd97c27290b0",
   "datasheet_url": "https://lcsc.com/product-detail/Motor-Drivers_TI_DRV8833PWP_DRV8833PWP_C50506.html",
   "description": "TI DRV8833 \u2014 dual H-bridge motor driver, 2.7-10.8V motor supply, 1.5A continuous per channel (2A peak). TSSOP-16 package. Low RDS(on) ~550m\u03a9 HS+LS.",
   "footprint_name": "TSSOP-16_L5.0-W4.4-P0.65-LS6.4-BL-EP",

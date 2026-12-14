@@ -22,7 +22,6 @@ from kicraft.design.lowering import (
 
 _TI_ULN = "https://www.ti.com/lit/ds/symlink/uln2003a.pdf"
 _TOSHIBA_TB = "https://toshiba.semicon-storage.com/info/TB6612FNG_datasheet_en_20141001.pdf?did=10660&prodName=TB6612FNG"
-_POLOLU_A4988 = "https://www.pololu.com/product-info-merged/1182"
 _SONGLE_SRD = "https://datasheet.lcsc.com/datasheet/pdf/9ddfe54b7529126320ff1ddcabf6bab7.pdf?productCode=C15840"
 _SMBJ26 = "https://datasheet.lcsc.com/datasheet/pdf/a5de6b41e5c0fc8fd537b2d1bace2e83.pdf?productCode=C726831"
 
@@ -288,35 +287,16 @@ def _a4988_socket(requirement: CircuitRequirement) -> LoweringArtifact | None:
     coils = {ports[key] for key in ("coil_1a", "coil_1b", "coil_2a", "coil_2b")}
     if len(coils) != 4 or coils & {ports["vmotor"], ports["vdd"], ports["gnd"]}:
         return None
-    groups = [
-        _group("carrier_socket", "J", "A4988 carrier socket", "a4988-carrier-socket:A4988_CARRIER_SOCKET", "a4988-carrier-socket:A4988_CARRIER_SOCKET_POLolu_1182", datasheet=_POLOLU_A4988),
-        _group("motor_terminal", "J", "WJ126V-5.0-4P", "screw-terminal-5mm-4p:WJ126V-5.0-4P", "screw-terminal-5mm-4p:CONN-TH_4P-P5.00_WJ126V-5.0-4P-1", mpn="WJ126V-5.0-04P-14-00A"),
-        _capacitor("vm_bulk", "100uF 35V", 1), _capacitor("vm_decoupling", "100nF 50V", 1),
-        _resistor("enable_pullup", "100k", 1), _resistor("control_pulldown", "100k", 5),
-    ]
-    # The carrier is the A4988 circuit.  This combined native land pattern
-    # preserves both 1x08 mating rows at their real 15.24 mm separation.
-    socket_pins = {
-        "1": "enable_n", "2": "ms1", "3": "ms2", "4": "ms3",
-        "5": "reset_n", "6": "sleep_n", "7": "step", "8": "dir",
-        "9": "gnd", "10": "vdd", "11": "coil_1b", "12": "coil_1a",
-        "13": "coil_2a", "14": "coil_2b", "15": "gnd", "16": "vmotor",
-    }
-    pins = [
-        *[LoweringPin(role="carrier_socket", pin=pin, net=ports[name]) for pin, name in socket_pins.items()],
-        LoweringPin(role="motor_terminal", pin="1", net=ports["coil_1a"]), LoweringPin(role="motor_terminal", pin="2", net=ports["coil_1b"]),
-        LoweringPin(role="motor_terminal", pin="3", net=ports["coil_2a"]), LoweringPin(role="motor_terminal", pin="4", net=ports["coil_2b"]),
-        LoweringPin(role="vm_bulk", pin="1", net=ports["vmotor"]), LoweringPin(role="vm_bulk", pin="2", net=ports["gnd"]), LoweringPin(role="vm_decoupling", pin="1", net=ports["vmotor"]), LoweringPin(role="vm_decoupling", pin="2", net=ports["gnd"]),
-        LoweringPin(role="enable_pullup", pin="1", net=ports["vdd"]), LoweringPin(role="enable_pullup", pin="2", net=ports["enable_n"]),
-    ]
-    for index, name in enumerate(("ms1", "ms2", "ms3", "reset_n", "sleep_n")):
-        pins += [LoweringPin(role="control_pulldown", index=index, pin="1", net=ports[name]), LoweringPin(role="control_pulldown", index=index, pin="2", net=ports["gnd"])]
+    from .recipes.actuator_interfaces import _A4988_SOCKET
+
+    # Share the mating pattern, sourcing and safe startup network with the recipe.
+    groups = tuple(LoweringGroup(**part.model_dump(exclude={"sheet_role"}))
+                   for part in _A4988_SOCKET.parts)
+    pins = tuple(LoweringPin(role=p.role, index=p.index, pin=p.pin, net=ports[p.net])
+                 for p in _A4988_SOCKET.pins)
     return _artifact(
-        "a4988-carrier-socket@1", requirement, tuple(groups), tuple(pins),
-        assumptions=(
-            "This is the Pololu 1182-compatible 15.2 x 20.3 mm A4988 carrier socket, not a bare A4988 IC footprint. Carrier current setting, carrier thermal behavior and motor voltage/current are external constraints and are not invented by this socket circuit.",
-            "ENABLE is pulled high; RESET and SLEEP are pulled low. The controller must deliberately release reset/sleep and assert its desired enable state after reset.",
-        ),
+        _A4988_SOCKET.recipe, requirement, groups, pins,
+        assumptions=tuple(rule.message for rule in _A4988_SOCKET.electrical_assertions),
         named_part_identities=("A4988 carrier socket",),
     )
 
@@ -341,7 +321,7 @@ TB6612_LOWERER = RegisteredLowerer(
     parameter_choices=(("channel_count", (2, 4, 8)), ("channels", (2, 4, 8)), ("motor_voltage_v", (5.0,)), ("motor_current_a", (0.20,))), port_directions=(("vcc", "input"), ("vmotor", "input"), ("gnd", "bidirectional"), ("stby", "input")), port_patterns=((r"motor_[1-8]_(?:in1|in2|pwm)", "input"), (r"motor_[1-8]_(?:positive|negative)", "output")), reviewed_exact_part="TB6612FNG",
 )
 A4988_CARRIER_SOCKET_LOWERER = RegisteredLowerer(
-    "a4988-carrier-socket@1", frozenset({"a4988-driver-socket", "a4988-carrier-socket", "stepper-driver-socket"}), _a4988_socket,
+    "a4988-carrier-socket@2", frozenset({"a4988-driver-socket", "a4988-carrier-socket", "stepper-driver-socket"}), _a4988_socket,
     port_keys=("vmotor, vdd, gnd, enable_n, ms1, ms2, ms3, reset_n, sleep_n, step, dir, coil_1a/1b/2a/2b",), required_port_keys=("vmotor", "vdd", "gnd"),
     port_directions=(("vmotor", "input"), ("vdd", "input"), ("gnd", "bidirectional")), port_patterns=((r"(?:enable_n|ms[1-3]|reset_n|sleep_n|step|dir)", "input"), (r"coil_[12][ab]", "output")), reviewed_exact_part="a4988-carrier-socket",
 )

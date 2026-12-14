@@ -676,7 +676,7 @@ def test_a_recipe_regulator_transfer_requires_the_real_owned_graph():
     from kicraft.design.synthesis.validation import _recipe_transfer_pairs
 
     expansion = expand_recipe(RecipeSelection(
-        recipe="ams1117-3v3@2", instance="reg",
+        recipe="ams1117-3v3@3", instance="reg",
         sheets={"power": "POWER"},
         port_bindings={"input": "VIN_PROTECTED", "output": "+3V3", "gnd": "GND"},
         requirement_ids=["reg"],
@@ -1232,7 +1232,7 @@ def _pd_with_separate_usb_source():
 
     ports = {"vbus": "VBUS5V", "gnd": "GND", "usb_dp": "DP", "usb_dm": "DM"}
     expansion = expand_recipe(RecipeSelection(
-        recipe="usb-c-usb2-device@1", instance="programming",
+        recipe="usb-c-usb2-device@2", instance="programming",
         sheets={"power": "USB"}, port_bindings=ports, requirement_ids=["programming"],
     ))
     pd = SimpleNamespace(
@@ -1644,7 +1644,7 @@ def composed_power_led():
                                                "pin3": "LED_ENABLE"}},
         ],
         "recipe_selections": [{
-            "recipe": "al8860-3w-power-led@1", "instance": "lamp",
+            "recipe": "al8860-3w-power-led@2", "instance": "lamp",
             "sheets": {"interface": "DISPLAY"}, "port_bindings": ports,
             "requirement_ids": ["lamp"],
         }],
@@ -1801,7 +1801,7 @@ def _compose_daq8ch(mutate=None):
 def test_multi_adc_reference_still_composes_and_passes_both_new_gates():
     architecture, bom = _compose_daq8ch()
     assert any(
-        part.mpn == "ME6211C33M5G-N" and part.recipe_id == "me6211-3v3@2"
+        part.mpn == "ME6211C33M5G-N" and part.recipe_id == "me6211-3v3@3"
         for part in bom.parts
     )
     gates = {
@@ -1940,7 +1940,7 @@ def test_original_daq_converter_is_refused_before_adc_gates():
     diagnostic = raised.value.diagnostic
     assert diagnostic["code"] == "incompatible_converter"
     assert diagnostic["requirement_id"] == "ldo"
-    assert diagnostic["recipe"] == "tps54331-adjustable@4"
+    assert diagnostic["recipe"] == "tps54331-adjustable@5"
     assert "input 5 V outside (7.0, 28.0) V" in diagnostic["evidence"]
 
 
@@ -2153,7 +2153,7 @@ def test_reverse_polarity_recipe_witness_requires_complete_provenanced_graph():
 
     expansion = expand_recipe(
         RecipeSelection(
-            recipe="reverse-polarity-pmos@1",
+            recipe="reverse-polarity-pmos@2",
             instance="protection",
             sheets={"power": "POWER"},
             port_bindings={"input": "VIN", "output": "VPROTECTED", "gnd": "GND"},
@@ -2446,7 +2446,7 @@ def test_external_interface_requires_complete_reviewed_recipe_graph():
 
     ports = {"vdd_5v": "V5", "gnd": "GND", "data_in": "DATA"}
     expansion = expand_recipe(RecipeSelection(
-        recipe="ws2812-external-strip-interface@1", instance="strip",
+        recipe="ws2812-external-strip-interface@2", instance="strip",
         sheets={"interface": "STRIP"}, port_bindings=ports, requirement_ids=["strip"],
     ))
     requirement = CircuitRequirement(
@@ -2484,13 +2484,13 @@ def test_selectable_pd_with_separate_programming_host_has_two_real_sources(serie
     from kicraft.design.recipes.registry import expand_selections
 
     rows = [
-        ("pd", "usb-pd-selectable-trigger", "ch224k-pd-selectable@1", "power_input",
+        ("pd", "usb-pd-selectable-trigger", "ch224k-pd-selectable@2", "power_input",
          {"vbus": "PD9V", "cc1": "CC1", "cc2": "CC2", "gnd": "GND"}, {}),
-        ("pd_socket", "usb-c-pd-receptacle", "usb-c-pd-receptacle@2", "connector",
+        ("pd_socket", "usb-c-pd-receptacle", "usb-c-pd-receptacle@3", "connector",
          {"vbus": "PD9V", "cc1": "CC1", "cc2": "CC2", "gnd": "GND", "shield": "GND"}, {}),
-        ("buck", "ap63205-5v", "ap63205-5v@2", "regulator",
+        ("buck", "ap63205-5v", "ap63205-5v@3", "regulator",
          {"input": "PD9V", "output": "+5V", "gnd": "GND", "enable": "PD9V"}, {}),
-        ("host", "usb-c-usb2-device", "usb-c-usb2-device@1", "connector",
+        ("host", "usb-c-usb2-device", "usb-c-usb2-device@2", "connector",
          {"vbus": "HOST_VBUS", "gnd": "GND", "usb_dp": "DP", "usb_dm": "DM"},
          {"series_resistors": series_resistors}),
     ]
@@ -2524,7 +2524,7 @@ def test_selectable_pd_with_separate_programming_host_has_two_real_sources(serie
     assert any("HOST_VBUS" in offender for offender in rejected.offenders)
 
 
-def _qualified_converter_input(recipe="tps552892-5v-2a@1", voltage=5.0):
+def _qualified_converter_input(recipe="tps552892-5v-2a@2", voltage=5.0):
     from kicraft.design.models import BOM, RecipeSelection
     from kicraft.design.recipes import expand_recipe
 
@@ -2567,10 +2567,10 @@ def test_converter_cannot_hide_an_overvoltage_pin_behind_a_false_port_binding():
     converter = next(part for part in bom.parts if part.recipe_role == "converter")
     for connection in bom.connections:
         connection.endpoints = [
-            ep for ep in connection.endpoints if (ep.ref, ep.pin) != (converter.ref, "18")
+            ep for ep in connection.endpoints if (ep.ref, ep.pin) != (converter.ref, "7")
         ]
     bom.connections.append(NetConnection(
-        sheet="POWER", net_name="RAW9", endpoints=[PinEndpoint(ref=converter.ref, pin="18")],
+        sheet="POWER", net_name="RAW9", endpoints=[PinEndpoint(ref=converter.ref, pin="7")],
     ))
     result = validation.check_reviewed_input_operating_ranges(architecture, bom)
     assert not result.ok
@@ -2603,7 +2603,7 @@ def test_fixed_sink_vbus_checks_only_a_typed_raw_nominal(nominal):
                 recipe=recipe, instance=requirement.id, sheets={"power": "POWER"},
                 port_bindings=requirement.ports, requirement_ids=[requirement.id],
             )
-            for recipe, requirement in [("usb-c-5v-sink@1", sink), ("ap63203-3v3@1", regulator)]
+            for recipe, requirement in [("usb-c-5v-sink@2", sink), ("ap63203-3v3@2", regulator)]
         ],
     )
     compiled = probe_architecture_construction({"architecture": architecture.model_dump(mode="json")})
@@ -2626,9 +2626,9 @@ def test_selectable_pd_peak_is_shared_by_capacitor_gate_and_reselection_reader(m
     from kicraft.parts_library import jlcparts
 
     rows = [
-        ("pd", "usb-pd-selectable-trigger", "ch224k-pd-selectable@1", "power_input",
+        ("pd", "usb-pd-selectable-trigger", "ch224k-pd-selectable@2", "power_input",
          {"vbus": "PD9V", "gnd": "GND", "cc1": "CC1", "cc2": "CC2"}),
-        ("reg", "ap63205-5v", "ap63205-5v@2", "regulator",
+        ("reg", "ap63205-5v", "ap63205-5v@3", "regulator",
          {"input": "PD9V", "output": "VOUT", "gnd": "GND", "enable": "PD9V"}),
     ]
     requirements = [
@@ -2670,11 +2670,11 @@ def _qualified_pd_entry(voltage=9.0):
     from kicraft.design.recipes.registry import expand_selections
 
     rows = [
-        ("pd", "usb-pd-selectable-trigger", "ch224k-pd-selectable@1", "power_input",
+        ("pd", "usb-pd-selectable-trigger", "ch224k-pd-selectable@2", "power_input",
          {"vbus": "RAW", "gnd": "GND", "cc1": "CC1", "cc2": "CC2"}),
-        ("entry", "tps26631-pd-power-path", "tps26631-pd-inrush-power-path@1", "power_input",
+        ("entry", "tps26631-pd-power-path", "tps26631-pd-inrush-power-path@2", "power_input",
          {"input": "RAW", "output": "PROTECTED", "gnd": "GND", "power_good": "PG"}),
-        ("reg", "ap63205-5v", "ap63205-5v@2", "regulator",
+        ("reg", "ap63205-5v", "ap63205-5v@3", "regulator",
          {"input": "PROTECTED", "output": "VOUT", "gnd": "GND", "enable": "PG"}),
     ]
     requirements = [

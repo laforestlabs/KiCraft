@@ -2,6 +2,7 @@
 from .models import (
     RecipeElectricalAssertion as Assertion,
     RecipeNoConnectSpec as NoConnect,
+    RecipePinSpec as Pin,
     RecipePort as Port,
     RecipeSourceDocument as Source,
 )
@@ -36,9 +37,12 @@ AL8860_POWER_INDICATOR = POWER_LED_AL8860.model_copy(update={
         _catalog_cap("input_bulk", "10uF 25V X7R").model_copy(update={"sheet_role": "interface"}),
         _catalog_cap("decoupling", "100nF 50V X7R").model_copy(update={"sheet_role": "interface"}),
     ),
-    "pins": tuple(
-        pin for pin in POWER_LED_AL8860.pins
-        if (pin.role, pin.pin) not in {("driver", "4"), ("emitter", "3")}
+    "pins": (
+        *(pin for pin in POWER_LED_AL8860.pins
+          if pin.role not in {"input_bulk", "decoupling"}
+          and (pin.role, pin.pin) not in {("driver", "4"), ("emitter", "3")}),
+        *(Pin(role=role, pin=pin, net=net) for role in ("input_bulk", "decoupling")
+          for pin, net in (("1", "vin"), ("2", "gnd"))),
     ),
     "no_connects": (
         *POWER_LED_AL8860.no_connects,

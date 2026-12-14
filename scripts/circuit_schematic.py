@@ -52,6 +52,11 @@ def _schematic_names(circuit: Circuit) -> dict[str, str]:
     prefix = f'__KICRAFT_RECIPE__{slug}__{selection.instance}__'
     names = {c.net_name for c in circuit.expansion.connections} | set(selection.port_bindings.values())
     shortened = {name: name.removeprefix(prefix) for name in names}
+    # A shortened private node such as vbus_sense must remain sheet-local;
+    # a power-looking alias would emit global labels and join sibling blocks.
+    for name, label in shortened.items():
+        if name != label and is_power_or_ground_name(label):
+            shortened[name] = f'local_{label}'
     original = {_native_name(name) for name in names}
     counts = Counter(_native_name(label) for label in shortened.values())
     return {name: label if counts[_native_name(label)] == 1 and _native_name(label) not in original else name

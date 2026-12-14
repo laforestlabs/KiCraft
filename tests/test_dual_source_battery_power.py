@@ -69,13 +69,16 @@ def test_dual_source_power_has_mux_control_and_no_passive_source_tie():
     assert pins["host_enable_diode", "2"] == "HOST_5V"
     assert pins["battery_enable_diode", "2"] == pins["power_mux", "6"]
     assert disable_high not in {"HOST_5V", pins["power_mux", "6"], "TTL_5V", "GND"}
-    assert pins["power_mux", "3"] == pins["host_priority_top", "2"]
-    assert pins["power_mux", "3"] == pins["host_priority_bottom", "1"]
+    assert pins["power_mux", "3"] == pins["host_brownout_monitor", "1"]
+    assert pins["power_mux", "3"] == pins["host_priority_top", "2"] == pins["host_priority_bottom", "1"]
+    assert pins["host_brownout_monitor", "3"] == pins["host_sense_top", "2"] == pins["host_sense_bottom", "1"]
+    assert pins["host_brownout_monitor", "5"] == pins["host_sense_top", "1"] == "HOST_5V"
+    assert pins["host_brownout_monitor", "4"] == pins["host_sense_bottom", "2"] == "GND"
     assert pins["power_mux", "8"] != pins["power_mux", "6"]
-    assert all(
-        {pin.net for pin in artifact.pins if pin.role == role} != {"HOST_5V", "BATTERY_RAW"}
-        for role in ("boost_inductor", "host_priority_top", "host_priority_bottom")
-    )
+    groups = {group.role: group for group in artifact.groups}
+    assert groups["host_brownout_monitor"].mpn == "TPS3702CX33DDCT"
+    assert groups["boost_limit_resistor"].mpn == "RC0603FR-07200KL"
+    assert all(pins["battery_boost", str(pin)] == "GND" for pin in (11, 12, 13))
 
 
 def test_dual_source_can_bind_one_existing_exact_host_header_without_duplicate():
@@ -86,7 +89,7 @@ def test_dual_source_can_bind_one_existing_exact_host_header_without_duplicate()
     from kicraft.design.recipes import expand_recipe
 
     expanded = expand_recipe(RecipeSelection(
-        recipe="dual-source-battery-power@1", instance="sources",
+        recipe="dual-source-battery-power@2", instance="sources",
         sheets={"power": "POWER"},
         parameters={"include_host_connector": False},
         port_bindings=_requirement().ports,

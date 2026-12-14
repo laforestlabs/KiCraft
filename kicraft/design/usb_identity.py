@@ -7,7 +7,7 @@ from dataclasses import dataclass
 
 from .models import Architecture, PinEndpoint, StageDiagnostic, USBContext
 
-DEVICE_RECIPE = "usb-c-usb2-device@1"
+DEVICE_RECIPE = "usb-c-usb2-device@2"
 DATA_PORTS = ("usb_dp", "usb_dm")
 _SAFE_NET = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.+\-]*\Z")
 _DP_STYLE = re.compile(r"(.*_)D(P|M|N|PLUS|MINUS)\Z", re.IGNORECASE)
@@ -46,7 +46,7 @@ def native_usb_pins() -> dict[str, tuple[str, str]]:
 
     return {
         **_NATIVE_USB_PINS,
-        "esp32-s3-mini-1-minimal@1": ("23", "24"),
+        "esp32-s3-mini-1-minimal@2": ("23", "24"),
         STM32F103C8T6_MINIMAL.recipe: ("32", "33"),
         **dict.fromkeys(RP2040_RECIPE_IDS, RP2040_USB_PINS),
     }

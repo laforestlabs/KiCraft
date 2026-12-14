@@ -62,15 +62,15 @@ def legacy_recipe_resume_stage(state: Mapping[str, Any]) -> str | None:
         row.get("recipe_id") for row in bom.get("parts") or []
         if isinstance(row, Mapping)
     ]
+    # Some canonical blocks can also be emitted by a deterministic lowerer.
+    # Those parts carry the version in resolution_id rather than recipe_id.
+    owned_ids.extend(
+        row.get("resolution_id") for row in bom.get("parts") or []
+        if isinstance(row, Mapping) and row.get("resolution_source") == "lowerer"
+    )
     if any(legacy_recipe_requires_new_architecture(value) for value in owned_ids):
         return "architecture"
-    if legacy_selections or any(
-        isinstance(manifest, Mapping) and is_legacy_recipe_id(manifest.get("recipe"))
-        for manifest in bom.get("recipe_ownership") or []
-    ) or any(
-        isinstance(part, Mapping) and is_legacy_recipe_id(part.get("recipe_id"))
-        for part in bom.get("parts") or []
-    ):
+    if legacy_selections or any(map(is_legacy_recipe_id, owned_ids)):
         return "bom"
     return None
 

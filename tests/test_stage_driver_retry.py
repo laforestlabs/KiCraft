@@ -118,7 +118,7 @@ def test_bom_prompt_keeps_owned_contract_and_read_only_exact_part_exclusions():
         "exact_part": "STM32F103C8T6",
     }
     recipe = {
-        "recipe": "stm32f103c8t6-minimal@1",
+        "recipe": "stm32f103c8t6-minimal@2",
         "instance": "mcu",
         "sheets": {"mcu": "USER IO"},
         "requirement_ids": ["mcu"],
@@ -1742,7 +1742,7 @@ def test_recipe_complete_mcu_bom_and_wiring_skip_provider_calls(tmp_path, monkey
     assert client.calls == []
     assert {
         part["recipe_id"] for part in committed["bom"]["parts"]
-    } == {"esp32-s3-mini-1-minimal@1", "usb-c-usb2-device@1"}
+    } == {"esp32-s3-mini-1-minimal@2", "usb-c-usb2-device@2"}
     assert committed["bom"]["recipe_ownership"][0]["pins"]
     assert committed["wiring"]["connections"]
     assert committed["wiring"]["no_connect_pins"]
@@ -4823,7 +4823,7 @@ def test_ezbqfy_historical_drafts_cannot_commit(ezbqfy, tmp_path):
         calls[index]["messages"][-1]["content"] for index in (1, 2, 3)
     )
     assert "architecture_supply_exceeds_part_rating" in power_repair
-    assert "ap63205-5v@2" in power_repair and "AP63205WU-7" in power_repair
+    assert "ap63205-5v@3" in power_repair and "AP63205WU-7" in power_repair
     assert "remove the old device's declared_ports" in power_repair
     assert "Set exact_part to 'MCP6002-I/SN'" in identity_repair
     assert "parameters.amplifier_exact_part" in identity_repair
@@ -4921,7 +4921,7 @@ def test_ezbqfy_corrected_upstream_commits_the_reviewed_circuit(ezbqfy, tmp_path
             for row in architecture.obligations} == expected
     assert architecture.rail_voltages["+24V"] == 24
     assert architecture.rail_voltages["+5V"] == 5
-    assert [selection.recipe for selection in architecture.recipe_selections] == ["ap63205-5v@2"]
+    assert [selection.recipe for selection in architecture.recipe_selections] == ["ap63205-5v@3"]
     construction = probe_architecture_construction(committed)
     assert construction is not None
     bom = BOM.model_validate(construction)

@@ -137,6 +137,7 @@ def observe_dual_source_battery_power(
     positive/return nets. It cannot bless an arbitrary rail name.
     """
     muxes = _exact(parts, "tps2113apwr")
+    monitors = _exact(parts, "tps3702cx33ddct")
     boosts = _exact(parts, "tps61088rhlr")
     batteries = _exact(parts, "s2b-ph-sm4-tb(lf)(sn)")
     jumpers = _exact(parts, "tsw-102-07-g-s")
@@ -146,7 +147,7 @@ def observe_dual_source_battery_power(
         and ("pin-header" in record.physical_features or "header" in record.physical_features)
         and {"1", "2"} <= set(record.contacts)
     ]
-    if len(muxes) != 1 or len(boosts) != 1 or len(batteries) != 1:
+    if len(muxes) != 1 or len(boosts) != 1 or len(batteries) != 1 or len(monitors) != 1:
         return None
     mux, mux_record = muxes[0]
     boost, boost_record = boosts[0]
@@ -181,8 +182,7 @@ def observe_dual_source_battery_power(
         or boost_pads.get("20") != ground
         or boost_pads.get("21") != ground
         or boost_pads.get("2") != battery_raw
-        or boost_pads.get("13") != ground
-        or boost_pads.get("11") or boost_pads.get("12")
+        or any(boost_pads.get(str(pin)) != ground for pin in range(11, 14))
     ):
         return None
 
@@ -267,13 +267,13 @@ def observe_dual_source_battery_power(
     )
     if not (
         len(_two_terminal(parts, pad_nets, kind="L", left=battery_raw, right=switch, mpn="xal7070-222mec")) == 1
-        and len(_two_terminal(parts, pad_nets, kind="C", left=battery_raw, right=ground, value=22e-6, mpn="emk316bb7226ml-t")) >= 2
+        and len(_two_terminal(parts, pad_nets, kind="C", left=battery_raw, right=ground, value=22e-6, mpn="msase31lbb7226mtna01")) >= 2
         and len(_two_terminal(parts, pad_nets, kind="C", left=battery_raw, right=ground, value=100e-9, mpn="cl10b104ko8nnnc")) >= 1
-        and len(_two_terminal(parts, pad_nets, kind="C", left=vcc, right=ground, value=2.2e-6, mpn="cl10a225ko8nnnc")) == 1
+        and len(_two_terminal(parts, pad_nets, kind="C", left=vcc, right=ground, value=4.7e-6, mpn="c0805c475k4ractu")) == 1
         and len(_two_terminal(parts, pad_nets, kind="C", left=bootstrap, right=switch, value=100e-9, mpn="cl10b104ko8nnnc")) == 1
         and len(_two_terminal(parts, pad_nets, kind="C", left=soft_start, right=ground, value=47e-9, mpn="cl10b473kb8nnnc")) == 1
         and len(_two_terminal(parts, pad_nets, kind="R", left=frequency, right=switch, value=301000.0)) == 1
-        and len(_two_terminal(parts, pad_nets, kind="R", left=boost_limit, right=ground, value=49900.0)) == 1
+        and len(_two_terminal(parts, pad_nets, kind="R", left=boost_limit, right=ground, value=200000.0)) == 1
         and len(_two_terminal(parts, pad_nets, kind="C", left=battery_5v, right=ground, value=100e-6, mpn="6tpe100mazb")) == 3
         and len(_two_terminal(parts, pad_nets, kind="R", left=battery_5v, right=feedback, value=178000.0)) == 1
         and len(_two_terminal(parts, pad_nets, kind="R", left=feedback, right=ground, value=56000.0)) == 1
@@ -283,20 +283,34 @@ def observe_dual_source_battery_power(
     ):
         return None
 
+    monitor_ref = str(monitors[0][0]["ref"])
+    monitor = monitors[0][1]
+    sense = _record_port(monitor_ref, monitor, "sense", pad_nets)
+    if (
+        not sense or sense in separate_nets
+        or _record_port(monitor_ref, monitor, "supply", pad_nets) != host
+        or _record_port(monitor_ref, monitor, "ground", pad_nets) != ground
+        or _record_port(monitor_ref, monitor, "threshold_select", pad_nets) != ground
+        or _record_port(monitor_ref, monitor, "undervoltage", pad_nets) != vsns
+        or len(_two_terminal(parts, pad_nets, kind="R", left=host, right=sense, value=1100.0, mpn="rt0603brd071k1l")) != 1
+        or len(_two_terminal(parts, pad_nets, kind="R", left=sense, right=ground, value=2000.0, mpn="rt0603brd072kl")) != 1
+    ):
+        return None
+
     # The TSW header is a physical disable shunt; EN is otherwise pulled low.
     # The host header itself may be any reviewed, physically bound 2.54-mm form.
     features = mux_record.physical_features
     if not (
         {"power-mux", "reverse-conduction-blocking", "cross-conduction-blocking", "power-source-isolation"} <= features
-        and len(_two_terminal(parts, pad_nets, kind="D", left=host, right=enable_high, mpn="ss14")) == 1
-        and len(_two_terminal(parts, pad_nets, kind="D", left=battery_5v, right=enable_high, mpn="ss14")) == 1
+        and len(_two_terminal(parts, pad_nets, kind="D", left=host, right=enable_high, mpn="ss14-e3/61t")) == 1
+        and len(_two_terminal(parts, pad_nets, kind="D", left=battery_5v, right=enable_high, mpn="ss14-e3/61t")) == 1
         and len(_two_terminal(parts, pad_nets, kind="R", left=enable, right=ground, value=100000.0)) == 1
-        and len(_two_terminal(parts, pad_nets, kind="R", left=host, right=vsns, value=100000.0)) == 1
-        and len(_two_terminal(parts, pad_nets, kind="R", left=vsns, right=ground, value=27000.0)) == 1
+        and len(_two_terminal(parts, pad_nets, kind="R", left=host, right=vsns, value=10000.0)) == 1
+        and len(_two_terminal(parts, pad_nets, kind="R", left=vsns, right=ground, value=6800.0)) == 1
         and len(_two_terminal(parts, pad_nets, kind="R", left=limit, right=ground, value=400.0)) == 1
-        and len(_two_terminal(parts, pad_nets, kind="C", left=host, right=ground, value=100e-9, mpn="cl10b104ko8nnnc")) >= 1
+        and len(_two_terminal(parts, pad_nets, kind="C", left=host, right=ground, value=100e-9, mpn="cl10b104ko8nnnc")) >= 2
         and len(_two_terminal(parts, pad_nets, kind="C", left=battery_5v, right=ground, value=100e-9, mpn="cl10b104ko8nnnc")) >= 1
-        and len(_two_terminal(parts, pad_nets, kind="C", left=output, right=ground, value=22e-6, mpn="emk316bb7226ml-t")) >= 1
+        and len(_two_terminal(parts, pad_nets, kind="C", left=output, right=ground, value=22e-6, mpn="msase31lbb7226mtna01")) >= 1
     ):
         return None
     return DualSourcePowerEvidence(output, ground, 5.0, 4.675, 5.25, 0.5)

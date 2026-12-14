@@ -1,0 +1,636 @@
+recipe,ref,value,mpn,lcsc,symbol,footprint,role,datasheet
+24lc256-i2c-eeprom@1,U1,24LC256T-I/SN,24LC256T-I/SN,,Memory_EEPROM:24LC256,Package_SO:SOIC-8_3.9x4.9mm_P1.27mm,storage,https://ww1.microchip.com/downloads/en/DeviceDoc/24AA256-24LC256-24FC256-Data-Sheet-20001203V.pdf
+24lc256-i2c-eeprom@1,C1,100nF,,,Device:C,Capacitor_SMD:C_0603_1608Metric,decoupling,
+24lc256-i2c-eeprom@1,R1,4.7k,,,Device:R,Resistor_SMD:R_0603_1608Metric,sda_pullup,
+24lc256-i2c-eeprom@1,R2,4.7k,,,Device:R,Resistor_SMD:R_0603_1608Metric,scl_pullup,
+a4988-carrier-socket@1,J1,A4988 carrier socket,,,a4988-carrier-socket:A4988_CARRIER_SOCKET,a4988-carrier-socket:A4988_CARRIER_SOCKET_POLolu_1182,carrier_socket,
+a4988-carrier-socket@1,J2,WJ126V-5.0-4P,WJ126V-5.0-04P-14-00A,,screw-terminal-5mm-4p:WJ126V-5.0-4P,screw-terminal-5mm-4p:CONN-TH_4P-P5.00_WJ126V-5.0-4P-1,motor_terminal,
+a4988-carrier-socket@1,C1,100uF 35V,,,Device:C_Polarized,Capacitor_SMD:C_1210_3225Metric,vm_bulk,
+a4988-carrier-socket@1,C2,100nF 50V,,,Device:C,Capacitor_SMD:C_0805_2012Metric,vm_decoupling,
+a4988-carrier-socket@1,R1,100k,,,Device:R,Resistor_SMD:R_0603_1608Metric,enable_pullup,
+a4988-carrier-socket@1,R2,100k,,,Device:R,Resistor_SMD:R_0603_1608Metric,control_pulldown,
+a4988-carrier-socket@1,R3,100k,,,Device:R,Resistor_SMD:R_0603_1608Metric,control_pulldown,
+a4988-carrier-socket@1,R4,100k,,,Device:R,Resistor_SMD:R_0603_1608Metric,control_pulldown,
+a4988-carrier-socket@1,R5,100k,,,Device:R,Resistor_SMD:R_0603_1608Metric,control_pulldown,
+a4988-carrier-socket@1,R6,100k,,,Device:R,Resistor_SMD:R_0603_1608Metric,control_pulldown,
+ads1115-i2c-adc@1,U1,ADS1115IDGSR,ADS1115IDGSR,,ads1115:ADS1115IDGSR,ads1115:MSOP-10_L3.0-W3.0-P0.50-LS5.0-BL,device,
+ads1115-i2c-adc@1,C1,100nF,,,Device:C,Capacitor_SMD:C_0603_1608Metric,decoupling,
+ah49entr-g1-analog-hall@1,U1,AH49ENTR-G1,AH49ENTR-G1,,diodes-ah49entr-g1:AH49ENTR-G1,diodes-ah49entr-g1:SOT-23-3_Diodes_AH49E,sensor,
+ah49entr-g1-analog-hall@1,C1,100nF,,,Device:C,Capacitor_SMD:C_0603_1608Metric,decoupling,
+al8860-3w-power-led@1,U1,AL8860MP-13,AL8860MP-13,,al8860:AL8860MP-13,al8860:MSOP-8_L3.0-W3.0-P0.65-LS4.9-BL-EP1.8,driver,
+al8860-3w-power-led@1,D1,JNJ-LTJW0115W120/63MIL/6500-7000K,JNJ-LTJW0115W120/63MIL/6500-7000K,,jnj-ltjw0115w120-63mil-6500-7000k:JNJ-LTJW0115W120_63MIL_6500-7000K,jnj-ltjw0115w120-63mil-6500-7000k:LED-SMD_3P-L3.5-W3.5-RD-C,emitter,
+al8860-3w-power-led@1,L1,15uH 3A,FXL0630-150-M,,inductor-15uh-3a:FXL0630-150-M,inductor-15uh-3a:IND-SMD_L7.0-W6.6_FXL0630,inductor,
+al8860-3w-power-led@1,D2,SS14,SS14,,ss14:SS14,ss14:SMA_L4.3-W2.6-LS5.0-RD,catch_diode,
+al8860-3w-power-led@1,R1,0.1R,RL2512FK-070R1L,,Device:R,Resistor_SMD:R_2512_6332Metric,sense,
+al8860-3w-power-led@1,C1,10uF,,,Device:C,Capacitor_SMD:C_0603_1608Metric,input_bulk,
+al8860-3w-power-led@1,C2,100nF,,,Device:C,Capacitor_SMD:C_0603_1608Metric,decoupling,
+ams1117-3v3@2,U1,AMS1117-3.3,AMS1117-3.3,,Regulator_Linear:AMS1117-3.3,Package_TO_SOT_SMD:SOT-223-3_TabPin2,regulator,
+ams1117-3v3@2,C1,10uF,,,Device:C,Capacitor_SMD:C_0603_1608Metric,input_cap,
+ams1117-3v3@2,C2,22uF,,,Device:C,Capacitor_SMD:C_0603_1608Metric,output_cap,
+ap63203-3v3@1,U1,AP63203WU-7,AP63203WU-7,,ap63203:AP63203WU-7,ap63203:TSOT-26_L2.9-W1.6-P0.95-LS2.8-BL,converter,https://www.diodes.com/assets/Datasheets/AP63200-AP63201-AP63203-AP63205.pdf
+ap63203-3v3@1,L1,4.7uH FXL0630-4R7-M,FXL0630-4R7-M,,Device:L,cjiang-fxl0630-4r7-m:IND-SMD_L7.0-W6.6_FXL0630,inductor,https://xonstorage.z8.web.core.windows.net/pdf/changjiangmicroelectronics_fxl10501r0m_apr22_xonlink.pdf
+ap63203-3v3@1,C1,"4.7uF 50V X7R, GRM31CR71H475KA12L",GRM31CR71H475KA12L,,Device:C,Capacitor_SMD:C_1206_3216Metric,input_cap,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8588893061610393600
+ap63203-3v3@1,C2,"4.7uF 50V X7R, GRM31CR71H475KA12L",GRM31CR71H475KA12L,,Device:C,Capacitor_SMD:C_1206_3216Metric,input_cap,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8588893061610393600
+ap63203-3v3@1,C3,"4.7uF 50V X7R, GRM31CR71H475KA12L",GRM31CR71H475KA12L,,Device:C,Capacitor_SMD:C_1206_3216Metric,input_cap,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8588893061610393600
+ap63203-3v3@1,C4,"4.7uF 50V X7R, GRM31CR71H475KA12L",GRM31CR71H475KA12L,,Device:C,Capacitor_SMD:C_1206_3216Metric,input_cap,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8588893061610393600
+ap63203-3v3@1,C5,"4.7uF 50V X7R, GRM31CR71H475KA12L",GRM31CR71H475KA12L,,Device:C,Capacitor_SMD:C_1206_3216Metric,input_cap,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8588893061610393600
+ap63203-3v3@1,C6,"4.7uF 50V X7R, GRM31CR71H475KA12L",GRM31CR71H475KA12L,,Device:C,Capacitor_SMD:C_1206_3216Metric,input_cap,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8588893061610393600
+ap63203-3v3@1,C7,"4.7uF 50V X7R, GRM31CR71H475KA12L",GRM31CR71H475KA12L,,Device:C,Capacitor_SMD:C_1206_3216Metric,input_cap,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8588893061610393600
+ap63203-3v3@1,C8,"4.7uF 50V X7R, GRM31CR71H475KA12L",GRM31CR71H475KA12L,,Device:C,Capacitor_SMD:C_1206_3216Metric,input_cap,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8588893061610393600
+ap63203-3v3@1,C9,"100nF 50V X7R, CL10B104KB8NNNC",CL10B104KB8NNNC,,Device:C,Capacitor_SMD:C_0603_1608Metric,input_hf_cap,https://media.digikey.com/pdf/Data%20Sheets/Samsung%20PDFs/CL10B104KB8NNNC_Spec.pdf
+ap63203-3v3@1,C10,"10uF 25V X7R, GRM31CR71E106KA12L",GRM31CR71E106KA12L,,Device:C,Capacitor_SMD:C_1206_3216Metric,output_cap,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8588932779736240128
+ap63203-3v3@1,C11,"10uF 25V X7R, GRM31CR71E106KA12L",GRM31CR71E106KA12L,,Device:C,Capacitor_SMD:C_1206_3216Metric,output_cap,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8588932779736240128
+ap63203-3v3@1,C12,"10uF 25V X7R, GRM31CR71E106KA12L",GRM31CR71E106KA12L,,Device:C,Capacitor_SMD:C_1206_3216Metric,output_cap,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8588932779736240128
+ap63203-3v3@1,C13,"10uF 25V X7R, GRM31CR71E106KA12L",GRM31CR71E106KA12L,,Device:C,Capacitor_SMD:C_1206_3216Metric,output_cap,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8588932779736240128
+ap63203-3v3@1,C14,"100nF 50V X7R, CL10B104KB8NNNC",CL10B104KB8NNNC,,Device:C,Capacitor_SMD:C_0603_1608Metric,bootstrap_cap,https://media.digikey.com/pdf/Data%20Sheets/Samsung%20PDFs/CL10B104KB8NNNC_Spec.pdf
+ap63205-5v@2,U1,AP63205WU-7,AP63205WU-7,,ap63205:AP63205WU-7,ap63205:TSOT-23-6_L2.9-W1.6-P0.95-LS2.8-BL,converter,https://www.diodes.com/assets/Datasheets/AP63200-AP63201-AP63203-AP63205.pdf
+ap63205-5v@2,L1,4.7uH FXL0630-4R7-M,FXL0630-4R7-M,,Device:L,cjiang-fxl0630-4r7-m:IND-SMD_L7.0-W6.6_FXL0630,inductor,https://xonstorage.z8.web.core.windows.net/pdf/changjiangmicroelectronics_fxl10501r0m_apr22_xonlink.pdf
+ap63205-5v@2,C1,"4.7uF 50V X7R, GRM31CR71H475KA12L",GRM31CR71H475KA12L,,Device:C,Capacitor_SMD:C_1206_3216Metric,input_cap,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8588893061610393600
+ap63205-5v@2,C2,"4.7uF 50V X7R, GRM31CR71H475KA12L",GRM31CR71H475KA12L,,Device:C,Capacitor_SMD:C_1206_3216Metric,input_cap,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8588893061610393600
+ap63205-5v@2,C3,"4.7uF 50V X7R, GRM31CR71H475KA12L",GRM31CR71H475KA12L,,Device:C,Capacitor_SMD:C_1206_3216Metric,input_cap,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8588893061610393600
+ap63205-5v@2,C4,"4.7uF 50V X7R, GRM31CR71H475KA12L",GRM31CR71H475KA12L,,Device:C,Capacitor_SMD:C_1206_3216Metric,input_cap,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8588893061610393600
+ap63205-5v@2,C5,"4.7uF 50V X7R, GRM31CR71H475KA12L",GRM31CR71H475KA12L,,Device:C,Capacitor_SMD:C_1206_3216Metric,input_cap,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8588893061610393600
+ap63205-5v@2,C6,"4.7uF 50V X7R, GRM31CR71H475KA12L",GRM31CR71H475KA12L,,Device:C,Capacitor_SMD:C_1206_3216Metric,input_cap,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8588893061610393600
+ap63205-5v@2,C7,"4.7uF 50V X7R, GRM31CR71H475KA12L",GRM31CR71H475KA12L,,Device:C,Capacitor_SMD:C_1206_3216Metric,input_cap,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8588893061610393600
+ap63205-5v@2,C8,"4.7uF 50V X7R, GRM31CR71H475KA12L",GRM31CR71H475KA12L,,Device:C,Capacitor_SMD:C_1206_3216Metric,input_cap,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8588893061610393600
+ap63205-5v@2,C9,"100nF 50V X7R, CL10B104KB8NNNC",CL10B104KB8NNNC,,Device:C,Capacitor_SMD:C_0603_1608Metric,input_hf_cap,https://media.digikey.com/pdf/Data%20Sheets/Samsung%20PDFs/CL10B104KB8NNNC_Spec.pdf
+ap63205-5v@2,C10,"10uF 25V X7R, GRM31CR71E106KA12L",GRM31CR71E106KA12L,,Device:C,Capacitor_SMD:C_1206_3216Metric,output_cap,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8588932779736240128
+ap63205-5v@2,C11,"10uF 25V X7R, GRM31CR71E106KA12L",GRM31CR71E106KA12L,,Device:C,Capacitor_SMD:C_1206_3216Metric,output_cap,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8588932779736240128
+ap63205-5v@2,C12,"10uF 25V X7R, GRM31CR71E106KA12L",GRM31CR71E106KA12L,,Device:C,Capacitor_SMD:C_1206_3216Metric,output_cap,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8588932779736240128
+ap63205-5v@2,C13,"10uF 25V X7R, GRM31CR71E106KA12L",GRM31CR71E106KA12L,,Device:C,Capacitor_SMD:C_1206_3216Metric,output_cap,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8588932779736240128
+ap63205-5v@2,C14,"10uF 25V X7R, GRM31CR71E106KA12L",GRM31CR71E106KA12L,,Device:C,Capacitor_SMD:C_1206_3216Metric,output_cap,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8588932779736240128
+ap63205-5v@2,C15,"10uF 25V X7R, GRM31CR71E106KA12L",GRM31CR71E106KA12L,,Device:C,Capacitor_SMD:C_1206_3216Metric,output_cap,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8588932779736240128
+ap63205-5v@2,C16,"10uF 25V X7R, GRM31CR71E106KA12L",GRM31CR71E106KA12L,,Device:C,Capacitor_SMD:C_1206_3216Metric,output_cap,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8588932779736240128
+ap63205-5v@2,C17,"100nF 50V X7R, CL10B104KB8NNNC",CL10B104KB8NNNC,,Device:C,Capacitor_SMD:C_0603_1608Metric,bootstrap_cap,https://media.digikey.com/pdf/Data%20Sheets/Samsung%20PDFs/CL10B104KB8NNNC_Spec.pdf
+attiny1604-ssn-minimal@1,U1,ATTINY1604-SSN,ATTINY1604-SSN,C614830,MCU_Microchip_ATtiny:ATtiny1604-SS,Package_SO:SOIC-14_3.9x8.7mm_P1.27mm,mcu,https://ww1.microchip.com/downloads/en/DeviceDoc/ATtiny804-06-07-1604-06-07-DataSheet-DS40002312A.pdf
+attiny1604-ssn-minimal@1,C1,100nF,,,Device:C,Capacitor_SMD:C_0603_1608Metric,local_decoupling,
+attiny1604-ssn-minimal@1,C2,1uF,,,Device:C,Capacitor_SMD:C_0603_1608Metric,bulk_decoupling,
+attiny1604-ssn-minimal@1,R1,10k,,,Device:R,Resistor_SMD:R_0603_1608Metric,updi_pullup,
+attiny1604-ssn-minimal@1,J1,UPDI,,,Connector_Generic:Conn_01x04,Connector_PinHeader_2.54mm:PinHeader_1x04_P2.54mm_Vertical,updi_header,
+attiny1614-updi-minimal@1,U1,ATTINY1614-SSNR,ATTINY1614-SSNR,,MCU_Microchip_ATtiny:ATtiny1614-SS,Package_SO:SOIC-14_3.9x8.7mm_P1.27mm,mcu,https://ww1.microchip.com/downloads/en/DeviceDoc/ATtiny1614-16-17-DataSheet-DS40002204A.pdf
+attiny1614-updi-minimal@1,C1,100nF,,,Device:C,Capacitor_SMD:C_0603_1608Metric,decoupling,
+attiny1614-updi-minimal@1,J1,UPDI,,,Connector_Generic:Conn_01x04,Connector_PinHeader_2.54mm:PinHeader_1x04_P2.54mm_Vertical,updi_header,
+attiny402-ssnr-updi-minimal@1,U1,ATTINY402-SSNR,ATTINY402-SSNR,,attiny402-ssnr:ATTINY402-SSNR,attiny402-ssnr:SOIC-8_L5.0-W4.0-P1.27-LS6.0-BL,mcu,https://ww1.microchip.com/downloads/aemDocuments/documents/MCU08/ProductDocuments/DataSheets/ATtiny202-204-402-404-406-DataSheet-DS40002318A.pdf
+attiny402-ssnr-updi-minimal@1,C1,100nF,,,Device:C,Capacitor_SMD:C_0603_1608Metric,decoupling,
+attiny402-ssnr-updi-minimal@1,J1,UPDI,,,Connector_Generic:Conn_01x04,Connector_PinHeader_2.54mm:PinHeader_1x04_P2.54mm_Vertical,updi_header,
+attiny402-updi-minimal@1,U1,ATTINY402-SSN,ATTINY402-SSN,,MCU_Microchip_ATtiny:ATtiny402-SS,Package_SO:SOIC-8_3.9x4.9mm_P1.27mm,mcu,https://ww1.microchip.com/downloads/aemDocuments/documents/MCU08/ProductDocuments/DataSheets/ATtiny202-204-402-404-406-DataSheet-DS40002318A.pdf
+attiny402-updi-minimal@1,C1,100nF,,,Device:C,Capacitor_SMD:C_0603_1608Metric,decoupling,
+attiny402-updi-minimal@1,J1,UPDI,,,Connector_Generic:Conn_01x04,Connector_PinHeader_2.54mm:PinHeader_1x04_P2.54mm_Vertical,updi_header,
+attiny412-updi-minimal@1,U1,ATTINY412-SSN,ATTINY412-SSN,,MCU_Microchip_ATtiny:ATtiny412-SS,Package_SO:SOIC-8_3.9x4.9mm_P1.27mm,mcu,https://ww1.microchip.com/downloads/aemDocuments/documents/MCU08/ProductDocuments/DataSheets/ATtiny212-214-412-414-416-DataSheet-DS40002287A.pdf
+attiny412-updi-minimal@1,C1,100nF,,,Device:C,Capacitor_SMD:C_0603_1608Metric,decoupling,
+attiny412-updi-minimal@1,J1,UPDI,,,Connector_Generic:Conn_01x04,Connector_PinHeader_2.54mm:PinHeader_1x04_P2.54mm_Vertical,updi_header,
+ch224k-pd-selectable@1,U1,CH224K,CH224K,,ch224k:CH224K,ch224k:ESSOP-10_L4.9-W3.9-P1.0-LS6.0-TL-EP,controller,
+ch224k-pd-selectable@1,SW1,SS13D07VG4,SS13D07VG4,,ss13d07vg4:SS13D07VG4,ss13d07vg4:SW-TH_SS13D07VG4,selector,
+ch224k-pd-selectable@1,R1,6.8k 1%,,,Device:R,Resistor_SMD:R_0603_1608Metric,select_9v,
+ch224k-pd-selectable@1,R2,24k 1%,,,Device:R,Resistor_SMD:R_0603_1608Metric,select_12v,
+ch224k-pd-selectable@1,R3,1k 1% 0.5W,1210W2F1001T5E,,Device:R,Resistor_SMD:R_1210_3225Metric,vdd_feed,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8586191793700814848
+ch224k-pd-selectable@1,R4,10k,,,Device:R,Resistor_SMD:R_0603_1608Metric,vbus_sense,
+ch224k-pd-selectable@1,C1,1uF 10V,,,Device:C,Capacitor_SMD:C_0603_1608Metric,decoupling,
+ch224k-pd-trigger@2,J1,TYPE-C-31-M-12,TYPE-C-31-M-12,,usb-c-16p:TYPE-C-31-M-12,usb-c-16p:USB-C_SMD-TYPE-C-31-M-12_1,connector,
+ch224k-pd-trigger@2,U1,CH224K,CH224K,,ch224k:CH224K,ch224k:ESSOP-10_L4.9-W3.9-P1.0-LS6.0-TL-EP,controller,
+ch224k-pd-trigger@2,R1,6.8k 1%,,,Device:R,Resistor_SMD:R_0603_1608Metric,config,
+ch224k-pd-trigger@2,R2,1k 1% 0.5W,1210W2F1001T5E,,Device:R,Resistor_SMD:R_1210_3225Metric,vdd_feed,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8586191793700814848
+ch224k-pd-trigger@2,R3,10k,,,Device:R,Resistor_SMD:R_0603_1608Metric,vbus_sense,
+ch224k-pd-trigger@2,C1,1uF 10V,,,Device:C,Capacitor_SMD:C_0603_1608Metric,decoupling,
+ch32v003f4p6-minimal@1,U1,CH32V003F4P6,CH32V003F4P6,,ch32v003f4p6:CH32V003F4P6,ch32v003f4p6:TSSOP-20_L6.5-W4.4-P0.65-LS6.4-BL,mcu,https://www.wch-ic.com/download/file?id=359
+ch32v003f4p6-minimal@1,C1,100nF,,,Device:C,Capacitor_SMD:C_0603_1608Metric,local_decoupling,
+ch32v003f4p6-minimal@1,R1,10k,,,Device:R,Resistor_SMD:R_0603_1608Metric,reset_pullup,
+ch32v003f4p6-minimal@1,SW1,RESET,KMR232NGULCLFS,,kmr232ngulclfs:KMR232NGULCLFS,kmr232ngulclfs:KMR232NGULCLFS,reset_button,
+ch32v003f4p6-minimal@1,J1,WCH-LINK,,,Connector_Generic:Conn_01x04,Connector_PinHeader_2.54mm:PinHeader_1x04_P2.54mm_Vertical,program_header,
+ch32v003f4u6-minimal@1,U1,CH32V003F4U6,CH32V003F4U6,,ch32v003f4u6:CH32V003F4U6,ch32v003f4u6:QFN-20_L3.0-W3.0-P0.40-TL-EP1.7,mcu,https://www.wch-ic.com/download/file?id=359
+ch32v003f4u6-minimal@1,C1,100nF,,,Device:C,Capacitor_SMD:C_0603_1608Metric,local_decoupling,
+ch32v003f4u6-minimal@1,R1,10k,,,Device:R,Resistor_SMD:R_0603_1608Metric,reset_pullup,
+ch32v003f4u6-minimal@1,SW1,RESET,KMR232NGULCLFS,,kmr232ngulclfs:KMR232NGULCLFS,kmr232ngulclfs:KMR232NGULCLFS,reset_button,
+ch32v003f4u6-minimal@1,J1,WCH-LINK,,,Connector_Generic:Conn_01x04,Connector_PinHeader_2.54mm:PinHeader_1x04_P2.54mm_Vertical,program_header,
+ch32v003j4m6-minimal@1,U1,CH32V003J4M6,CH32V003J4M6,,ch32v003j4m6:CH32V003J4M6,ch32v003j4m6:SOP-8_L4.9-W3.8-P1.27-LS6.0-BL,mcu,https://www.wch-ic.com/downloads/CH32V003DS0_PDF.html
+ch32v003j4m6-minimal@1,C1,100nF,,,Device:C,Capacitor_SMD:C_0603_1608Metric,decoupling,
+ch32v003j4m6-minimal@1,J1,PROGRAM,,,Connector_Generic:Conn_01x04,Connector_PinHeader_2.54mm:PinHeader_1x04_P2.54mm_Vertical,program_header,
+ch340c-usb-uart@1,U1,CH340C,CH340C,,ch340c:CH340C,ch340c:SOP-16_L10.0-W3.9-P1.27-LS6.0-BL,bridge,
+ch340c-usb-uart@1,J1,TYPE-C-31-M-12,TYPE-C-31-M-12,,usb-c-16p:TYPE-C-31-M-12,usb-c-16p:USB-C_SMD-TYPE-C-31-M-12_1,connector,
+ch340c-usb-uart@1,U2,USBLC6-2SC6,USBLC6-2SC6,,st-usblc6-2sc6:USBLC6-2SC6,st-usblc6-2sc6:SOT-23-6_L2.9-W1.6-P0.95-LS2.8-BL,esd,
+ch340c-usb-uart@1,R1,5.1k,,,Device:R,Resistor_SMD:R_0603_1608Metric,cc_pulldown,
+ch340c-usb-uart@1,R2,5.1k,,,Device:R,Resistor_SMD:R_0603_1608Metric,cc_pulldown,
+ch340c-usb-uart@1,C1,100nF,,,Device:C,Capacitor_SMD:C_0603_1608Metric,decoupling,
+ch340c-usb-uart@1,C2,100nF,,,Device:C,Capacitor_SMD:C_0603_1608Metric,v3_cap,
+ch340c-usb-uart@1,J2,UART-PROG,,,Connector_Generic:Conn_01x06,Connector_PinHeader_2.54mm:PinHeader_1x06_P2.54mm_Vertical,program_header,
+cp2102n-usb-uart@1,U1,CP2102N-A02-GQFN28,CP2102N-A02-GQFN28,,Interface_USB:CP2102N-Axx-xQFN28,Package_DFN_QFN:QFN-28-1EP_5x5mm_P0.5mm_EP3.35x3.35mm,bridge,
+cp2102n-usb-uart@1,J1,TYPE-C-31-M-12,TYPE-C-31-M-12,,usb-c-16p:TYPE-C-31-M-12,usb-c-16p:USB-C_SMD-TYPE-C-31-M-12_1,connector,
+cp2102n-usb-uart@1,U2,USBLC6-2SC6,USBLC6-2SC6,,st-usblc6-2sc6:USBLC6-2SC6,st-usblc6-2sc6:SOT-23-6_L2.9-W1.6-P0.95-LS2.8-BL,esd,
+cp2102n-usb-uart@1,R1,5.1k,,,Device:R,Resistor_SMD:R_0603_1608Metric,cc_pulldown,
+cp2102n-usb-uart@1,R2,5.1k,,,Device:R,Resistor_SMD:R_0603_1608Metric,cc_pulldown,
+cp2102n-usb-uart@1,C1,4.7uF,,,Device:C,Capacitor_SMD:C_0603_1608Metric,vdd_decap,
+cp2102n-usb-uart@1,C2,100nF,,,Device:C,Capacitor_SMD:C_0603_1608Metric,vdd_high_frequency_decap,
+cp2102n-usb-uart@1,C3,4.7uF,,,Device:C,Capacitor_SMD:C_0603_1608Metric,regin_decap,
+cp2102n-usb-uart@1,C4,100nF,,,Device:C,Capacitor_SMD:C_0603_1608Metric,regin_high_frequency_decap,
+cp2102n-usb-uart@1,R3,1k,,,Device:R,Resistor_SMD:R_0603_1608Metric,reset_pullup,
+cp2102n-usb-uart@1,R4,22.1k,,,Device:R,Resistor_SMD:R_0603_1608Metric,vbus_sense_upper,
+cp2102n-usb-uart@1,R5,47.5k,,,Device:R,Resistor_SMD:R_0603_1608Metric,vbus_sense_lower,
+cp2102n-usb-uart@1,J2,UART-PROG,,,Connector_Generic:Conn_01x06,Connector_PinHeader_2.54mm:PinHeader_1x06_P2.54mm_Vertical,program_header,
+drv8833-dual-motor@6,U1,DRV8833PWPR,DRV8833PWPR,,drv8833:DRV8833PWP,drv8833:TSSOP-16_L5.0-W4.4-P0.65-LS6.4-BL-EP,driver,
+drv8833-dual-motor@6,C1,"100uF 25V, UCM1E101MCL1GS",UCM1E101MCL1GS,C729678,Device:C_Polarized,Capacitor_SMD:CP_Elec_6.3x5.8,vm_bulk,https://www.nichicon.com/getmedia/f527b3ab-1197-491e-9b2c-7ca4b61e1e20/e-ucm5-11.pdf
+drv8833-dual-motor@6,C2,"22uF 16V X7R, EMK316BB7226ML-T",EMK316BB7226ML-T,,Device:C,Capacitor_SMD:C_1206_3216Metric,vm_ceramic,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8590166435147653120
+drv8833-dual-motor@6,C3,"100nF 16V X7R, CL10B104KO8NNNC",CL10B104KO8NNNC,C66501,Device:C,Capacitor_SMD:C_0603_1608Metric,vm_decoupling,
+drv8833-dual-motor@6,C4,10nF,,,Device:C,Capacitor_SMD:C_0603_1608Metric,vcp_cap,
+drv8833-dual-motor@6,C5,2.2uF,,,Device:C,Capacitor_SMD:C_0603_1608Metric,vint_cap,
+drv8833-dual-motor@6,R1,100k,,,Device:R,Resistor_SMD:R_0603_1608Metric,control_pulldown,
+drv8833-dual-motor@6,R2,100k,,,Device:R,Resistor_SMD:R_0603_1608Metric,control_pulldown,
+drv8833-dual-motor@6,R3,100k,,,Device:R,Resistor_SMD:R_0603_1608Metric,control_pulldown,
+drv8833-dual-motor@6,R4,100k,,,Device:R,Resistor_SMD:R_0603_1608Metric,control_pulldown,
+drv8833-dual-motor@6,R5,100k,,,Device:R,Resistor_SMD:R_0603_1608Metric,control_pulldown,
+drv8833-dual-motor@6,R6,10k,,,Device:R,Resistor_SMD:R_0603_1608Metric,fault_pullup,
+drv8833-dual-motor@6,J1,WJ126V-5.0-2P,WJ126V-5.0-02P-14-00A,,screw-terminal-5mm-2p:WJ126V-5.0-2P,screw-terminal-5mm-2p:CONN-TH_WJ126V-5.0-2P,motor_terminal,
+drv8833-dual-motor@6,J2,WJ126V-5.0-2P,WJ126V-5.0-02P-14-00A,,screw-terminal-5mm-2p:WJ126V-5.0-2P,screw-terminal-5mm-2p:CONN-TH_WJ126V-5.0-2P,motor_terminal,
+drv8833-dual-motor@6,D1,SMBJ5.0A-13-F,SMBJ5.0A-13-F,,diodes-smbj5-0a:SMBJ5.0A-13-F,diodes-smbj5-0a:SMB_L4.6-W3.6-LS5.3-RD,motor_tvs,
+dual-source-battery-power@1,J1,TSW-102-07-G-S HOST 5V,TSW-102-07-G-S,,Connector_Generic:Conn_01x02,Connector_PinHeader_2.54mm:PinHeader_1x02_P2.54mm_Vertical,host_connector,https://www.samtec.com/products/tsw-102-07-g-s
+dual-source-battery-power@1,J2,S2B-PH-SM4-TB(LF)(SN),S2B-PH-SM4-TB(LF)(SN),,jst-ph-2p:S2B-PH-SM4-TB,jst-ph-2p:CONN-SMD_P2.00_S2B-PH-SM4-TB-LF-SN,battery_connector,
+dual-source-battery-power@1,U1,TPS61088RHLR,TPS61088RHLR,,tps61088:TPS61088RHLR,tps61088:VQFN-20_L4.6-W3.6-P0.50-BL,battery_boost,https://www.ti.com/lit/ds/symlink/tps61088.pdf
+dual-source-battery-power@1,U2,TPS2113APWR,TPS2113APWR,,tps2113apwr:TPS2113APWR,tps2113apwr:TSSOP-8_3x4p4mm_P0.65mm,power_mux,https://www.ti.com/lit/ds/symlink/tps2113a.pdf
+dual-source-battery-power@1,L1,2.2uH XAL7070-222MEC,XAL7070-222MEC,,xal7070-222mec:XAL7070-222MEC,xal7070-222mec:XAL7070-222MEC,boost_inductor,
+dual-source-battery-power@1,C1,22uF 16V X7R,EMK316BB7226ML-T,,Device:C,Capacitor_SMD:C_1206_3216Metric,battery_input_cap,
+dual-source-battery-power@1,C2,22uF 16V X7R,EMK316BB7226ML-T,,Device:C,Capacitor_SMD:C_1206_3216Metric,battery_input_cap,
+dual-source-battery-power@1,C3,100nF 16V X7R,CL10B104KO8NNNC,,Device:C,Capacitor_SMD:C_0603_1608Metric,boost_input_bypass,
+dual-source-battery-power@1,C4,2.2uF 16V X5R,CL10A225KO8NNNC,,Device:C,Capacitor_SMD:C_0603_1608Metric,boost_vcc_cap,
+dual-source-battery-power@1,C5,100nF 16V X7R,CL10B104KO8NNNC,,Device:C,Capacitor_SMD:C_0603_1608Metric,boost_bootstrap_cap,
+dual-source-battery-power@1,C6,47nF 50V X7R,CL10B473KB8NNNC,,Device:C,Capacitor_SMD:C_0603_1608Metric,boost_soft_start_cap,
+dual-source-battery-power@1,C7,"100uF 6.3V polymer tantalum, Panasonic 6TPE100MAZB",6TPE100MAZB,,Device:C_Polarized,Capacitor_Tantalum_SMD:CP_EIA-3528-21_Kemet-B,boost_output_cap,https://media.digikey.com/pdf/Data%20Sheets/Panasonic%20Capacitors%20PDFs/TPE_Series_POSCAP_Rev02_Oct_2017.pdf
+dual-source-battery-power@1,C8,"100uF 6.3V polymer tantalum, Panasonic 6TPE100MAZB",6TPE100MAZB,,Device:C_Polarized,Capacitor_Tantalum_SMD:CP_EIA-3528-21_Kemet-B,boost_output_cap,https://media.digikey.com/pdf/Data%20Sheets/Panasonic%20Capacitors%20PDFs/TPE_Series_POSCAP_Rev02_Oct_2017.pdf
+dual-source-battery-power@1,C9,"100uF 6.3V polymer tantalum, Panasonic 6TPE100MAZB",6TPE100MAZB,,Device:C_Polarized,Capacitor_Tantalum_SMD:CP_EIA-3528-21_Kemet-B,boost_output_cap,https://media.digikey.com/pdf/Data%20Sheets/Panasonic%20Capacitors%20PDFs/TPE_Series_POSCAP_Rev02_Oct_2017.pdf
+dual-source-battery-power@1,C10,100nF 16V X7R,CL10B104KO8NNNC,,Device:C,Capacitor_SMD:C_0603_1608Metric,host_mux_bypass,
+dual-source-battery-power@1,C11,100nF 16V X7R,CL10B104KO8NNNC,,Device:C,Capacitor_SMD:C_0603_1608Metric,battery_mux_bypass,
+dual-source-battery-power@1,C12,22uF 16V X7R,EMK316BB7226ML-T,,Device:C,Capacitor_SMD:C_1206_3216Metric,output_mux_cap,
+dual-source-battery-power@1,R1,178k 1%,,,Device:R,Resistor_SMD:R_0603_1608Metric,boost_feedback_top,
+dual-source-battery-power@1,R2,56k 1%,,,Device:R,Resistor_SMD:R_0603_1608Metric,boost_feedback_bottom,
+dual-source-battery-power@1,R3,"69.8k 1%, Yageo RC0603FR-0769K8L",RC0603FR-0769K8L,,Device:R,Resistor_SMD:R_0603_1608Metric,boost_comp_resistor,
+dual-source-battery-power@1,C13,"15nF 50V C0G, TDK C2012C0G1H153JT000N",C2012C0G1H153JT000N,,Device:C,Capacitor_SMD:C_0805_2012Metric,boost_comp_cap,
+dual-source-battery-power@1,C14,"33pF 50V C0G, Samsung CL10C330JB8NNNC",CL10C330JB8NNNC,,Device:C,Capacitor_SMD:C_0603_1608Metric,boost_comp_hf_cap,
+dual-source-battery-power@1,R4,301k 1%,,,Device:R,Resistor_SMD:R_0603_1608Metric,boost_frequency_resistor,
+dual-source-battery-power@1,R5,49.9k 1%,,,Device:R,Resistor_SMD:R_0603_1608Metric,boost_limit_resistor,
+dual-source-battery-power@1,R6,100k 1%,,,Device:R,Resistor_SMD:R_0603_1608Metric,host_priority_top,
+dual-source-battery-power@1,R7,27k 1%,,,Device:R,Resistor_SMD:R_0603_1608Metric,host_priority_bottom,
+dual-source-battery-power@1,R8,400R 1%,,,Device:R,Resistor_SMD:R_0603_1608Metric,mux_current_limit,
+dual-source-battery-power@1,R9,100k,,,Device:R,Resistor_SMD:R_0603_1608Metric,mux_enable_pulldown,
+dual-source-battery-power@1,D1,SS14,SS14,,ss14:SS14,ss14:SMA_L4.3-W2.6-LS5.0-RD,host_enable_diode,
+dual-source-battery-power@1,D2,SS14,SS14,,ss14:SS14,ss14:SMA_L4.3-W2.6-LS5.0-RD,battery_enable_diode,
+dual-source-battery-power@1,J3,TSW-102-07-G-S ENABLE DISABLE,TSW-102-07-G-S,,Connector_Generic:Conn_01x02,Connector_PinHeader_2.54mm:PinHeader_1x02_P2.54mm_Vertical,enable_jumper,https://www.samtec.com/products/tsw-102-07-g-s
+esp32-c3-mini-1-h4x-minimal@2,U1,ESP32-C3-MINI-1-H4X,ESP32-C3-MINI-1-H4X,,esp32-c3-mini-1-h4x:ESP32-C3-MINI-1-H4X,esp32-c3-mini-1-h4x:WIFIM-SMD_ESP32-C3-MINI-1,mcu,https://documentation.espressif.com/esp32-c3_mini_1_datasheet_en.pdf
+esp32-c3-mini-1-h4x-minimal@2,C1,10uF,CL05A106MP5NUNC,,Device:C,Capacitor_SMD:C_0402_1005Metric,bulk_decoupling,https://media.digikey.com/pdf/Data%20Sheets/Samsung%20PDFs/CL05A106MP5NUNC_Spec.pdf
+esp32-c3-mini-1-h4x-minimal@2,C2,100nF,CL05A104KA5NNNC,,Device:C,Capacitor_SMD:C_0402_1005Metric,local_decoupling,https://product.samsungsem.com/mlcc/CL05A104KA5NNN.do
+esp32-c3-mini-1-h4x-minimal@2,C3,1uF,,,Device:C,Capacitor_SMD:C_0603_1608Metric,en_capacitor,
+esp32-c3-mini-1-h4x-minimal@2,R1,10k,,,Device:R,Resistor_SMD:R_0603_1608Metric,en_pullup,
+esp32-c3-mini-1-h4x-minimal@2,R2,10k,,,Device:R,Resistor_SMD:R_0603_1608Metric,boot_pullup,
+esp32-c3-mini-1-h4x-minimal@2,SW1,RESET,KMR232NGULCLFS,,kmr232ngulclfs:KMR232NGULCLFS,kmr232ngulclfs:KMR232NGULCLFS,reset_button,
+esp32-c3-mini-1-h4x-minimal@2,SW2,BOOT,KMR232NGULCLFS,,kmr232ngulclfs:KMR232NGULCLFS,kmr232ngulclfs:KMR232NGULCLFS,boot_button,
+esp32-c3-mini-1-h4x-minimal@2,R3,10k,,,Device:R,Resistor_SMD:R_0603_1608Metric,download_boot_high_pullup_22,
+esp32-c3-mini-1-h4x-minimal@2,R4,22R,RC0603FR-0722RL,,Device:R,Resistor_SMD:R_0603_1608Metric,usb_dm_series,
+esp32-c3-mini-1-h4x-minimal@2,R5,22R,RC0603FR-0722RL,,Device:R,Resistor_SMD:R_0603_1608Metric,usb_dp_series,
+esp32-c3-mini-1-h4x-uart-minimal@1,U1,ESP32-C3-MINI-1-H4X,ESP32-C3-MINI-1-H4X,,esp32-c3-mini-1-h4x:ESP32-C3-MINI-1-H4X,esp32-c3-mini-1-h4x:WIFIM-SMD_ESP32-C3-MINI-1,mcu,https://documentation.espressif.com/esp32-c3_mini_1_datasheet_en.pdf
+esp32-c3-mini-1-h4x-uart-minimal@1,C1,10uF,CL05A106MP5NUNC,,Device:C,Capacitor_SMD:C_0402_1005Metric,bulk_decoupling,https://media.digikey.com/pdf/Data%20Sheets/Samsung%20PDFs/CL05A106MP5NUNC_Spec.pdf
+esp32-c3-mini-1-h4x-uart-minimal@1,C2,100nF,CL05A104KA5NNNC,,Device:C,Capacitor_SMD:C_0402_1005Metric,local_decoupling,https://product.samsungsem.com/mlcc/CL05A104KA5NNN.do
+esp32-c3-mini-1-h4x-uart-minimal@1,C3,1uF,,,Device:C,Capacitor_SMD:C_0603_1608Metric,en_capacitor,
+esp32-c3-mini-1-h4x-uart-minimal@1,R1,10k,,,Device:R,Resistor_SMD:R_0603_1608Metric,en_pullup,
+esp32-c3-mini-1-h4x-uart-minimal@1,R2,10k,,,Device:R,Resistor_SMD:R_0603_1608Metric,boot_pullup,
+esp32-c3-mini-1-h4x-uart-minimal@1,SW1,RESET,KMR232NGULCLFS,,kmr232ngulclfs:KMR232NGULCLFS,kmr232ngulclfs:KMR232NGULCLFS,reset_button,
+esp32-c3-mini-1-h4x-uart-minimal@1,SW2,BOOT,KMR232NGULCLFS,,kmr232ngulclfs:KMR232NGULCLFS,kmr232ngulclfs:KMR232NGULCLFS,boot_button,
+esp32-c3-mini-1-h4x-uart-minimal@1,J1,UART PROGRAM,68000-406HLF,,Connector_Generic:Conn_01x06,amphenol-68000-406hlf:HDR-TH_6P-P2.54-V-M-1,program_header,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8588895884876242944
+esp32-c3-mini-1-h4x-uart-minimal@1,R3,10k,,,Device:R,Resistor_SMD:R_0603_1608Metric,download_boot_high_pullup_22,
+esp32-c3-mini-1-minimal@2,U1,ESP32-C3-MINI-1-N4,ESP32-C3-MINI-1-N4,,esp32-c3-mini-1-n4:ESP32-C3-MINI-1-N4,esp32-c3-mini-1-n4:WIFIM-SMD_ESP32-C3-MINI-1,mcu,https://www.espressif.com/sites/default/files/documentation/esp32-c3-mini-1_datasheet_en.pdf
+esp32-c3-mini-1-minimal@2,C1,10uF,CL05A106MP5NUNC,,Device:C,Capacitor_SMD:C_0402_1005Metric,bulk_decoupling,https://media.digikey.com/pdf/Data%20Sheets/Samsung%20PDFs/CL05A106MP5NUNC_Spec.pdf
+esp32-c3-mini-1-minimal@2,C2,100nF,CL05A104KA5NNNC,,Device:C,Capacitor_SMD:C_0402_1005Metric,local_decoupling,https://product.samsungsem.com/mlcc/CL05A104KA5NNN.do
+esp32-c3-mini-1-minimal@2,C3,1uF,,,Device:C,Capacitor_SMD:C_0603_1608Metric,en_capacitor,
+esp32-c3-mini-1-minimal@2,R1,10k,,,Device:R,Resistor_SMD:R_0603_1608Metric,en_pullup,
+esp32-c3-mini-1-minimal@2,R2,10k,,,Device:R,Resistor_SMD:R_0603_1608Metric,boot_pullup,
+esp32-c3-mini-1-minimal@2,SW1,RESET,KMR232NGULCLFS,,kmr232ngulclfs:KMR232NGULCLFS,kmr232ngulclfs:KMR232NGULCLFS,reset_button,
+esp32-c3-mini-1-minimal@2,SW2,BOOT,KMR232NGULCLFS,,kmr232ngulclfs:KMR232NGULCLFS,kmr232ngulclfs:KMR232NGULCLFS,boot_button,
+esp32-c3-mini-1-minimal@2,R3,10k,,,Device:R,Resistor_SMD:R_0603_1608Metric,download_boot_high_pullup_22,
+esp32-c3-mini-1-minimal@2,R4,22R,RC0603FR-0722RL,,Device:R,Resistor_SMD:R_0603_1608Metric,usb_dm_series,
+esp32-c3-mini-1-minimal@2,R5,22R,RC0603FR-0722RL,,Device:R,Resistor_SMD:R_0603_1608Metric,usb_dp_series,
+esp32-s3-mini-1-minimal@1,U1,ESP32-S3-MINI-1-N8,ESP32-S3-MINI-1-N8,,esp32-s3-mini-1:ESP32-S3-MINI-1-N8,esp32-s3-mini-1:BULETM-SMD_ESP32-S3-MINI-1-N8,mcu,https://www.espressif.com/sites/default/files/documentation/esp32-s3-mini-1_mini-1u_datasheet_en.pdf
+esp32-s3-mini-1-minimal@1,C1,10uF,,,Device:C,Capacitor_SMD:C_0603_1608Metric,bulk_decoupling,
+esp32-s3-mini-1-minimal@1,C2,100nF,,,Device:C,Capacitor_SMD:C_0603_1608Metric,local_decoupling,
+esp32-s3-mini-1-minimal@1,C3,1uF,,,Device:C,Capacitor_SMD:C_0603_1608Metric,en_capacitor,
+esp32-s3-mini-1-minimal@1,R1,10k,,,Device:R,Resistor_SMD:R_0603_1608Metric,en_pullup,
+esp32-s3-mini-1-minimal@1,R2,10k,,,Device:R,Resistor_SMD:R_0603_1608Metric,boot_pullup,
+esp32-s3-mini-1-minimal@1,SW1,RESET,KMR232NGULCLFS,,kmr232ngulclfs:KMR232NGULCLFS,kmr232ngulclfs:KMR232NGULCLFS,reset_button,
+esp32-s3-mini-1-minimal@1,SW2,BOOT,KMR232NGULCLFS,,kmr232ngulclfs:KMR232NGULCLFS,kmr232ngulclfs:KMR232NGULCLFS,boot_button,
+esp32-s3-mini-1-minimal@1,R3,22R,RC0603FR-0722RL,,Device:R,Resistor_SMD:R_0603_1608Metric,usb_dm_series,
+esp32-s3-mini-1-minimal@1,R4,22R,RC0603FR-0722RL,,Device:R,Resistor_SMD:R_0603_1608Metric,usb_dp_series,
+esp32-s3-mini-1u-n4r2-minimal@1,U1,ESP32-S3-MINI-1U-N4R2,ESP32-S3-MINI-1U-N4R2,,esp32-s3-mini-1u-n4r2:ESP32-S3-MINI-1U-N4R2,esp32-s3-mini-1u-n4r2:BULETM-SMD_ESPRESSIF_ESP32-S3-MINI-1U-N8,mcu,https://documentation.espressif.com/esp32-s3-mini-1_mini-1u_datasheet_en.pdf
+esp32-s3-mini-1u-n4r2-minimal@1,C1,10uF,,,Device:C,Capacitor_SMD:C_0603_1608Metric,bulk_decoupling,
+esp32-s3-mini-1u-n4r2-minimal@1,C2,100nF,,,Device:C,Capacitor_SMD:C_0603_1608Metric,local_decoupling,
+esp32-s3-mini-1u-n4r2-minimal@1,C3,1uF,,,Device:C,Capacitor_SMD:C_0603_1608Metric,en_capacitor,
+esp32-s3-mini-1u-n4r2-minimal@1,R1,10k,,,Device:R,Resistor_SMD:R_0603_1608Metric,en_pullup,
+esp32-s3-mini-1u-n4r2-minimal@1,R2,10k,,,Device:R,Resistor_SMD:R_0603_1608Metric,boot_pullup,
+esp32-s3-mini-1u-n4r2-minimal@1,SW1,RESET,KMR232NGULCLFS,,kmr232ngulclfs:KMR232NGULCLFS,kmr232ngulclfs:KMR232NGULCLFS,reset_button,
+esp32-s3-mini-1u-n4r2-minimal@1,SW2,BOOT,KMR232NGULCLFS,,kmr232ngulclfs:KMR232NGULCLFS,kmr232ngulclfs:KMR232NGULCLFS,boot_button,
+esp32-s3-mini-1u-n4r2-minimal@1,R3,22R,RC0603FR-0722RL,,Device:R,Resistor_SMD:R_0603_1608Metric,usb_dm_series,
+esp32-s3-mini-1u-n4r2-minimal@1,R4,22R,RC0603FR-0722RL,,Device:R,Resistor_SMD:R_0603_1608Metric,usb_dp_series,
+esp32-s3-mini-1u-n4r2-uart-minimal@1,U1,ESP32-S3-MINI-1U-N4R2,ESP32-S3-MINI-1U-N4R2,,esp32-s3-mini-1u-n4r2:ESP32-S3-MINI-1U-N4R2,esp32-s3-mini-1u-n4r2:BULETM-SMD_ESPRESSIF_ESP32-S3-MINI-1U-N8,mcu,https://documentation.espressif.com/esp32-s3-mini-1_mini-1u_datasheet_en.pdf
+esp32-s3-mini-1u-n4r2-uart-minimal@1,C1,10uF,,,Device:C,Capacitor_SMD:C_0603_1608Metric,bulk_decoupling,
+esp32-s3-mini-1u-n4r2-uart-minimal@1,C2,100nF,,,Device:C,Capacitor_SMD:C_0603_1608Metric,local_decoupling,
+esp32-s3-mini-1u-n4r2-uart-minimal@1,C3,1uF,,,Device:C,Capacitor_SMD:C_0603_1608Metric,en_capacitor,
+esp32-s3-mini-1u-n4r2-uart-minimal@1,R1,10k,,,Device:R,Resistor_SMD:R_0603_1608Metric,en_pullup,
+esp32-s3-mini-1u-n4r2-uart-minimal@1,R2,10k,,,Device:R,Resistor_SMD:R_0603_1608Metric,boot_pullup,
+esp32-s3-mini-1u-n4r2-uart-minimal@1,SW1,RESET,KMR232NGULCLFS,,kmr232ngulclfs:KMR232NGULCLFS,kmr232ngulclfs:KMR232NGULCLFS,reset_button,
+esp32-s3-mini-1u-n4r2-uart-minimal@1,SW2,BOOT,KMR232NGULCLFS,,kmr232ngulclfs:KMR232NGULCLFS,kmr232ngulclfs:KMR232NGULCLFS,boot_button,
+esp32-s3-mini-1u-n4r2-uart-minimal@1,J1,UART PROGRAM,68000-406HLF,,Connector_Generic:Conn_01x06,amphenol-68000-406hlf:HDR-TH_6P-P2.54-V-M-1,program_header,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8588895884876242944
+esp32-s3-wroom-1-minimal@1,U1,ESP32-S3-WROOM-1-N8R8,ESP32-S3-WROOM-1-N8R8,,esp32-s3-wroom-1:ESP32-S3-WROOM-1,esp32-s3-wroom-1:WIRELM-SMD_ESP32-S3-WROOM-1,mcu,https://www.espressif.com/sites/default/files/documentation/esp32-s3-wroom-1_wroom-1u_datasheet_en.pdf
+esp32-s3-wroom-1-minimal@1,C1,10uF,,,Device:C,Capacitor_SMD:C_0603_1608Metric,bulk_decoupling,
+esp32-s3-wroom-1-minimal@1,C2,100nF,,,Device:C,Capacitor_SMD:C_0603_1608Metric,local_decoupling,
+esp32-s3-wroom-1-minimal@1,C3,1uF,,,Device:C,Capacitor_SMD:C_0603_1608Metric,en_capacitor,
+esp32-s3-wroom-1-minimal@1,R1,10k,,,Device:R,Resistor_SMD:R_0603_1608Metric,en_pullup,
+esp32-s3-wroom-1-minimal@1,R2,10k,,,Device:R,Resistor_SMD:R_0603_1608Metric,boot_pullup,
+esp32-s3-wroom-1-minimal@1,SW1,RESET,KMR232NGULCLFS,,kmr232ngulclfs:KMR232NGULCLFS,kmr232ngulclfs:KMR232NGULCLFS,reset_button,
+esp32-s3-wroom-1-minimal@1,SW2,BOOT,KMR232NGULCLFS,,kmr232ngulclfs:KMR232NGULCLFS,kmr232ngulclfs:KMR232NGULCLFS,boot_button,
+esp32-s3-wroom-1-minimal@1,R3,22R,RC0603FR-0722RL,,Device:R,Resistor_SMD:R_0603_1608Metric,usb_dm_series,
+esp32-s3-wroom-1-minimal@1,R4,22R,RC0603FR-0722RL,,Device:R,Resistor_SMD:R_0603_1608Metric,usb_dp_series,
+esp32-s3-wroom-1-n16r8-minimal@1,U1,ESP32-S3-WROOM-1-N16R8,ESP32-S3-WROOM-1-N16R8,,esp32-s3-wroom-1-n16r8:ESP32-S3-WROOM-1,esp32-s3-wroom-1-n16r8:WIRELM-SMD_ESP32-S3-WROOM-1,mcu,https://www.espressif.com/sites/default/files/documentation/esp32-s3-wroom-1_wroom-1u_datasheet_en.pdf
+esp32-s3-wroom-1-n16r8-minimal@1,C1,10uF,,,Device:C,Capacitor_SMD:C_0603_1608Metric,bulk_decoupling,
+esp32-s3-wroom-1-n16r8-minimal@1,C2,100nF,,,Device:C,Capacitor_SMD:C_0603_1608Metric,local_decoupling,
+esp32-s3-wroom-1-n16r8-minimal@1,C3,1uF,,,Device:C,Capacitor_SMD:C_0603_1608Metric,en_capacitor,
+esp32-s3-wroom-1-n16r8-minimal@1,R1,10k,,,Device:R,Resistor_SMD:R_0603_1608Metric,en_pullup,
+esp32-s3-wroom-1-n16r8-minimal@1,R2,10k,,,Device:R,Resistor_SMD:R_0603_1608Metric,boot_pullup,
+esp32-s3-wroom-1-n16r8-minimal@1,SW1,RESET,KMR232NGULCLFS,,kmr232ngulclfs:KMR232NGULCLFS,kmr232ngulclfs:KMR232NGULCLFS,reset_button,
+esp32-s3-wroom-1-n16r8-minimal@1,SW2,BOOT,KMR232NGULCLFS,,kmr232ngulclfs:KMR232NGULCLFS,kmr232ngulclfs:KMR232NGULCLFS,boot_button,
+esp32-s3-wroom-1-n16r8-minimal@1,R3,22R,RC0603FR-0722RL,,Device:R,Resistor_SMD:R_0603_1608Metric,usb_dm_series,
+esp32-s3-wroom-1-n16r8-minimal@1,R4,22R,RC0603FR-0722RL,,Device:R,Resistor_SMD:R_0603_1608Metric,usb_dp_series,
+esp32-wroom-32e-minimal@1,U1,ESP32-WROOM-32E-N4,ESP32-WROOM-32E-N4,,esp32-wroom-32e-n4:ESP32-WROOM-32E,esp32-wroom-32e-n4:WIFI-SMD_ESP32-WROOM-32E,mcu,https://www.espressif.com/sites/default/files/documentation/esp32-wroom-32e_esp32-wroom-32ue_datasheet_en.pdf
+esp32-wroom-32e-minimal@1,C1,10uF,,,Device:C,Capacitor_SMD:C_0603_1608Metric,bulk_decoupling,
+esp32-wroom-32e-minimal@1,C2,100nF,,,Device:C,Capacitor_SMD:C_0603_1608Metric,local_decoupling,
+esp32-wroom-32e-minimal@1,C3,1uF,,,Device:C,Capacitor_SMD:C_0603_1608Metric,en_capacitor,
+esp32-wroom-32e-minimal@1,R1,10k,,,Device:R,Resistor_SMD:R_0603_1608Metric,en_pullup,
+esp32-wroom-32e-minimal@1,R2,10k,,,Device:R,Resistor_SMD:R_0603_1608Metric,boot_pullup,
+esp32-wroom-32e-minimal@1,SW1,RESET,KMR232NGULCLFS,,kmr232ngulclfs:KMR232NGULCLFS,kmr232ngulclfs:KMR232NGULCLFS,reset_button,
+esp32-wroom-32e-minimal@1,SW2,BOOT,KMR232NGULCLFS,,kmr232ngulclfs:KMR232NGULCLFS,kmr232ngulclfs:KMR232NGULCLFS,boot_button,
+esp32-wroom-32e-minimal@1,J1,UART PROGRAM,,,Connector_Generic:Conn_01x06,Connector_PinHeader_2.54mm:PinHeader_1x06_P2.54mm_Vertical,program_header,
+hub75-sn74hct245-interface@2,U1,SN74HCT245PWR-JSM,SN74HCT245PWR-JSM,,sn74hct245:SN74HCT245PWR-JSM,sn74hct245:TSSOP-20_L6.5-W4.4-P0.65-LS6.4-BL,level_shifter,
+hub75-sn74hct245-interface@2,U2,SN74HCT245PWR-JSM,SN74HCT245PWR-JSM,,sn74hct245:SN74HCT245PWR-JSM,sn74hct245:TSSOP-20_L6.5-W4.4-P0.65-LS6.4-BL,level_shifter,
+hub75-sn74hct245-interface@2,J1,HUB75,DC3-2.54-16PAS,,dc3-2p54-16pas:DC3-2.54-16PAS,dc3-2p54-16pas:IDC-TH_16P-P2.54_C3406,connector,
+hub75-sn74hct245-interface@2,C1,100nF,,,Device:C,Capacitor_SMD:C_0603_1608Metric,decoupling,
+hub75-sn74hct245-interface@2,C2,100nF,,,Device:C,Capacitor_SMD:C_0603_1608Metric,decoupling,
+hub75-sn74hct245-interface@2,Q1,MMBT3904,MMBT3904LT1G,,Transistor_BJT:MMBT3904,Package_TO_SOT_SMD:SOT-23,enable_transistor,https://www.onsemi.com/pdf/datasheet/mmbt3904lt1-d.pdf
+hub75-sn74hct245-interface@2,R1,4.7k,,,Device:R,Resistor_SMD:R_0603_1608Metric,enable_base_resistor,
+hub75-sn74hct245-interface@2,R2,100k,,,Device:R,Resistor_SMD:R_0603_1608Metric,enable_base_pulldown,
+hub75-sn74hct245-interface@2,R3,10k,,,Device:R,Resistor_SMD:R_0603_1608Metric,buffer_oe_pullup,
+hub75-sn74hct245-interface@2,R4,10k,,,Device:R,Resistor_SMD:R_0603_1608Metric,panel_oe_pullup,
+hub75-sn74hct245-interface@2,R5,100k,,,Device:R,Resistor_SMD:R_0603_1608Metric,input_pulldown,
+hub75-sn74hct245-interface@2,R6,100k,,,Device:R,Resistor_SMD:R_0603_1608Metric,input_pulldown,
+hub75-sn74hct245-interface@2,R7,100k,,,Device:R,Resistor_SMD:R_0603_1608Metric,input_pulldown,
+hub75-sn74hct245-interface@2,R8,100k,,,Device:R,Resistor_SMD:R_0603_1608Metric,input_pulldown,
+hub75-sn74hct245-interface@2,R9,100k,,,Device:R,Resistor_SMD:R_0603_1608Metric,input_pulldown,
+hub75-sn74hct245-interface@2,R10,100k,,,Device:R,Resistor_SMD:R_0603_1608Metric,input_pulldown,
+hub75-sn74hct245-interface@2,R11,100k,,,Device:R,Resistor_SMD:R_0603_1608Metric,input_pulldown,
+hub75-sn74hct245-interface@2,R12,100k,,,Device:R,Resistor_SMD:R_0603_1608Metric,input_pulldown,
+hub75-sn74hct245-interface@2,R13,100k,,,Device:R,Resistor_SMD:R_0603_1608Metric,input_pulldown,
+hub75-sn74hct245-interface@2,R14,100k,,,Device:R,Resistor_SMD:R_0603_1608Metric,input_pulldown,
+hub75-sn74hct245-interface@2,R15,100k,,,Device:R,Resistor_SMD:R_0603_1608Metric,input_pulldown,
+hub75-sn74hct245-interface@2,R16,100k,,,Device:R,Resistor_SMD:R_0603_1608Metric,input_pulldown,
+hub75-sn74hct245-interface@2,R17,100k,,,Device:R,Resistor_SMD:R_0603_1608Metric,input_pulldown,
+k7803m-3v3-reverse-blocked@2,U1,K7803M-1000R3,K7803M-1000R3,,ylptec-k7803m-1000r3:K7803M-1000R3_C22749779,ylptec-k7803m-1000r3:PWRM-TH_K78XXM-1000R3,converter,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8603362912006254592
+k7803m-3v3-reverse-blocked@2,C1,10uF 50V X7R ±10%,CL31B106KBHNFNE,C913957,Device:C,Capacitor_SMD:C_1206_3216Metric,input_cap,https://product.samsungsem.com/mlcc/CL31B106KBHNFN.do
+k7803m-3v3-reverse-blocked@2,C2,"22uF 16V X7R, EMK316BB7226ML-T",EMK316BB7226ML-T,,Device:C,Capacitor_SMD:C_1206_3216Metric,output_cap,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8590166435147653120
+k7803m-3v3-reverse-blocked@2,U2,LTC4412ES6#TRPBF,LTC4412ES6#TRPBF,C514442,Power_Management:LTC4412xS6,Package_TO_SOT_SMD:TSOT-23-6,reverse_controller,https://www.analog.com/media/en/technical-documentation/data-sheets/ltc4412.pdf
+k7803m-3v3-reverse-blocked@2,Q1,AO3401A,AO3401A,C15127,Transistor_FET:AO3401A,Package_TO_SOT_SMD:SOT-23,reverse_fet,https://www.aosmd.com/sites/default/files/res/datasheets/AO3401A.pdf
+k7803m-3v3-reverse-blocked@2,C3,"4.7uF 50V X7R, GRM31CR71H475KA12L",GRM31CR71H475KA12L,C77096,Device:C,Capacitor_SMD:C_1206_3216Metric,reverse_decoupling,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8588893061610393600
+led-matrix-hub75-interface@1,U1,SN74HCT245PWR-JSM,SN74HCT245PWR-JSM,,sn74hct245:SN74HCT245PWR-JSM,sn74hct245:TSSOP-20_L6.5-W4.4-P0.65-LS6.4-BL,level_shifter,
+led-matrix-hub75-interface@1,U2,SN74HCT245PWR-JSM,SN74HCT245PWR-JSM,,sn74hct245:SN74HCT245PWR-JSM,sn74hct245:TSSOP-20_L6.5-W4.4-P0.65-LS6.4-BL,level_shifter,
+led-matrix-hub75-interface@1,J1,HUB75,DC3-2.54-16PAS,,dc3-2p54-16pas:DC3-2.54-16PAS,dc3-2p54-16pas:IDC-TH_16P-P2.54_C3406,connector,
+led-matrix-hub75-interface@1,C1,100nF,,,Device:C,Capacitor_SMD:C_0603_1608Metric,decoupling,
+led-matrix-hub75-interface@1,C2,100nF,,,Device:C,Capacitor_SMD:C_0603_1608Metric,decoupling,
+lm2577t-adj-12v-boost@1,U1,TPS25940LRVCR,TPS25940LRVCR,,tps25940l:TPS25940LRVCR,tps25940l:WQFN-20_L4.0-W3.0-P0.50-BL-EP,current_limiter,https://www.ti.com/lit/ds/symlink/tps25940.pdf
+lm2577t-adj-12v-boost@1,U2,LM2577T-ADJ/NOPB,LM2577T-ADJ/NOPB,,lm2577t-adj-nopb:LM2577T-ADJ_NOPB,lm2577t-adj-nopb:TO-220-5L_L10.2-W4.5-P1.70-BL,converter,https://www.ti.com/lit/ds/symlink/lm2577.pdf
+lm2577t-adj-12v-boost@1,C1,"220uF 16V polymer, SPZ1CM221E08O00RAXXX",SPZ1CM221E08O00RAXXX,,Device:C_Polarized,Capacitor_THT:CP_Radial_D6.3mm_P2.50mm,input_bulk_cap,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8588887533229125632
+lm2577t-adj-12v-boost@1,C2,"100nF 50V X7R, CL10B104KB8NNNC",CL10B104KB8NNNC,,Device:C,Capacitor_SMD:C_0603_1608Metric,efuse_input_bypass,https://media.digikey.com/pdf/Data%20Sheets/Samsung%20PDFs/CL10B104KB8NNNC_Spec.pdf
+lm2577t-adj-12v-boost@1,C3,"100nF 50V X7R, CL10B104KB8NNNC",CL10B104KB8NNNC,,Device:C,Capacitor_SMD:C_0603_1608Metric,protected_bypass,https://media.digikey.com/pdf/Data%20Sheets/Samsung%20PDFs/CL10B104KB8NNNC_Spec.pdf
+lm2577t-adj-12v-boost@1,L1,"100uH Bourns SRP1770TA-101M, 5.3A Irms, 118mOhm max DCR",SRP1770TA-101M,,srp1770ta-101m:SRP1770TA-101M,srp1770ta-101m:SRP1770TA-101M,inductor,https://www.bourns.com/docs/product-datasheets/SRP1770TA.pdf
+lm2577t-adj-12v-boost@1,D1,1N5821RLG 30V 3A Schottky,1N5821RLG,,Device:D_Schottky,Diode_THT:D_DO-201AD_P15.24mm_Horizontal,boost_diode,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8588887000547512320
+lm2577t-adj-12v-boost@1,C4,"680uF 25V polymer, SPZ1EM681F14000RAXXX",SPZ1EM681F14000RAXXX,,Device:C_Polarized,Capacitor_THT:CP_Radial_D8.0mm_P3.50mm,output_cap,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8590224766033965057
+lm2577t-adj-12v-boost@1,R1,48.7k 1%,,,Device:R,Resistor_SMD:R_0603_1608Metric,feedback_top_a,
+lm2577t-adj-12v-boost@1,R2,511R 1%,,,Device:R,Resistor_SMD:R_0603_1608Metric,feedback_top_b,
+lm2577t-adj-12v-boost@1,R3,5.62k 1%,,,Device:R,Resistor_SMD:R_0603_1608Metric,feedback_bottom,
+lm2577t-adj-12v-boost@1,R4,2k 1%,,,Device:R,Resistor_SMD:R_0603_1608Metric,comp_resistor,
+lm2577t-adj-12v-boost@1,C5,"330nF 25V X7R, CC0603KRX7R8BB334",CC0603KRX7R8BB334,,Device:C,Capacitor_SMD:C_0603_1608Metric,comp_capacitor,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8755242233409363968
+lm2577t-adj-12v-boost@1,R5,30.1k 1%,,,Device:R,Resistor_SMD:R_0603_1608Metric,efuse_ilim,
+lm2577t-adj-12v-boost@1,C6,"1.5nF 50V C0G, CGA3E2C0G1H152JT0Y0N",CGA3E2C0G1H152JT0Y0N,,Device:C,Capacitor_SMD:C_0603_1608Metric,efuse_dvdt,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8588933980334383104
+lm2577t-adj-12v-boost@1,R6,35.7k 1%,,,Device:R,Resistor_SMD:R_0603_1608Metric,enable_top,
+lm2577t-adj-12v-boost@1,R7,10k 1%,,,Device:R,Resistor_SMD:R_0603_1608Metric,enable_bottom,
+lm2577t-adj-12v-boost@1,R8,50.6k 1%,,,Device:R,Resistor_SMD:R_0603_1608Metric,ovp_top,
+lm2577t-adj-12v-boost@1,R9,10k 1%,,,Device:R,Resistor_SMD:R_0603_1608Metric,ovp_bottom,
+lm2577t-adj-2s-12v-boost@1,U1,TPS25940LRVCR,TPS25940LRVCR,,tps25940l:TPS25940LRVCR,tps25940l:WQFN-20_L4.0-W3.0-P0.50-BL-EP,current_limiter,https://www.ti.com/lit/ds/symlink/tps25940.pdf
+lm2577t-adj-2s-12v-boost@1,U2,LM2577T-ADJ/NOPB,LM2577T-ADJ/NOPB,,lm2577t-adj-nopb:LM2577T-ADJ_NOPB,lm2577t-adj-nopb:TO-220-5L_L10.2-W4.5-P1.70-BL,converter,https://www.ti.com/lit/ds/symlink/lm2577.pdf
+lm2577t-adj-2s-12v-boost@1,C1,"220uF 16V polymer, SPZ1CM221E08O00RAXXX",SPZ1CM221E08O00RAXXX,,Device:C_Polarized,Capacitor_THT:CP_Radial_D6.3mm_P2.50mm,input_bulk_cap,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8588887533229125632
+lm2577t-adj-2s-12v-boost@1,C2,"100nF 50V X7R, CL10B104KB8NNNC",CL10B104KB8NNNC,,Device:C,Capacitor_SMD:C_0603_1608Metric,efuse_input_bypass,https://media.digikey.com/pdf/Data%20Sheets/Samsung%20PDFs/CL10B104KB8NNNC_Spec.pdf
+lm2577t-adj-2s-12v-boost@1,C3,"100nF 50V X7R, CL10B104KB8NNNC",CL10B104KB8NNNC,,Device:C,Capacitor_SMD:C_0603_1608Metric,protected_bypass,https://media.digikey.com/pdf/Data%20Sheets/Samsung%20PDFs/CL10B104KB8NNNC_Spec.pdf
+lm2577t-adj-2s-12v-boost@1,L1,"100uH Bourns SRP1770TA-101M, 5.3A Irms, 118mOhm max DCR",SRP1770TA-101M,,srp1770ta-101m:SRP1770TA-101M,srp1770ta-101m:SRP1770TA-101M,inductor,https://www.bourns.com/docs/product-datasheets/SRP1770TA.pdf
+lm2577t-adj-2s-12v-boost@1,D1,1N5821RLG 30V 3A Schottky,1N5821RLG,,Device:D_Schottky,Diode_THT:D_DO-201AD_P15.24mm_Horizontal,boost_diode,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8588887000547512320
+lm2577t-adj-2s-12v-boost@1,C4,"680uF 25V polymer, SPZ1EM681F14000RAXXX",SPZ1EM681F14000RAXXX,,Device:C_Polarized,Capacitor_THT:CP_Radial_D8.0mm_P3.50mm,output_cap,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8590224766033965057
+lm2577t-adj-2s-12v-boost@1,R1,48.7k 1%,,,Device:R,Resistor_SMD:R_0603_1608Metric,feedback_top_a,
+lm2577t-adj-2s-12v-boost@1,R2,511R 1%,,,Device:R,Resistor_SMD:R_0603_1608Metric,feedback_top_b,
+lm2577t-adj-2s-12v-boost@1,R3,5.62k 1%,,,Device:R,Resistor_SMD:R_0603_1608Metric,feedback_bottom,
+lm2577t-adj-2s-12v-boost@1,R4,2k 1%,,,Device:R,Resistor_SMD:R_0603_1608Metric,comp_resistor,
+lm2577t-adj-2s-12v-boost@1,C5,"330nF 25V X7R, CC0603KRX7R8BB334",CC0603KRX7R8BB334,,Device:C,Capacitor_SMD:C_0603_1608Metric,comp_capacitor,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8755242233409363968
+lm2577t-adj-2s-12v-boost@1,R5,30.1k 1%,,,Device:R,Resistor_SMD:R_0603_1608Metric,efuse_ilim,
+lm2577t-adj-2s-12v-boost@1,C6,"1.5nF 50V C0G, CGA3E2C0G1H152JT0Y0N",CGA3E2C0G1H152JT0Y0N,,Device:C,Capacitor_SMD:C_0603_1608Metric,efuse_dvdt,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8588933980334383104
+lm2577t-adj-2s-12v-boost@1,R6,45.3k 1%,,,Device:R,Resistor_SMD:R_0603_1608Metric,enable_top,
+lm2577t-adj-2s-12v-boost@1,R7,10k 1%,,,Device:R,Resistor_SMD:R_0603_1608Metric,enable_bottom,
+lm2577t-adj-2s-12v-boost@1,R8,91k 1%,,,Device:R,Resistor_SMD:R_0603_1608Metric,ovp_top,
+lm2577t-adj-2s-12v-boost@1,R9,10k 1%,,,Device:R,Resistor_SMD:R_0603_1608Metric,ovp_bottom,
+max3485-rs485-node@1,U1,MAX3485,MAX3485,,Interface_UART:MAX3485,Package_SO:SOIC-8_3.9x4.9mm_P1.27mm,transceiver,
+max3485-rs485-node@1,C1,100nF,,,Device:C,Capacitor_SMD:C_0603_1608Metric,decoupling,
+max3485-rs485-node@1,R1,120R,,,Device:R,Resistor_SMD:R_0603_1608Metric,termination,
+max7219-four-digit-seven-segment@2,U1,MAX7219CWG,MAX7219CWG,,Driver_LED:MAX7219,Package_SO:SOIC-24W_7.5x15.4mm_P1.27mm,driver,
+max7219-four-digit-seven-segment@2,U2,SN74HCT245PWR-JSM,SN74HCT245PWR-JSM,,sn74hct245:SN74HCT245PWR-JSM,sn74hct245:TSSOP-20_L6.5-W4.4-P0.65-LS6.4-BL,level_shifter,
+max7219-four-digit-seven-segment@2,DS1,CC56-12EWA,CC56-12EWA,,Display_Character:CC56-12EWA,Display_7Segment:CA56-12EWA,display,
+max7219-four-digit-seven-segment@2,R1,27k,,,Device:R,Resistor_SMD:R_0603_1608Metric,iset,
+max7219-four-digit-seven-segment@2,C1,100nF,,,Device:C,Capacitor_SMD:C_0603_1608Metric,decoupling,
+max7219-four-digit-seven-segment@2,C2,10uF,,,Device:C,Capacitor_SMD:C_0603_1608Metric,bulk,
+mcp1700-3v3@2,U1,MCP1700T-3302E/TT,MCP1700T-3302E/TT,,Regulator_Linear:MCP1700x-330xxTT,Package_TO_SOT_SMD:SOT-23,regulator,
+mcp1700-3v3@2,C1,1uF,,,Device:C,Capacitor_SMD:C_0603_1608Metric,input_cap,
+mcp1700-3v3@2,C2,1uF,,,Device:C,Capacitor_SMD:C_0603_1608Metric,output_cap,
+mcp6001-follower@1,U1,MCP6001T-I/OT,MCP6001T-I/OT,,mcp6001:MCP6001T-I_OT,mcp6001:SOT-23-5_L3.0-W1.7-P0.95-LS2.8-BR,amplifier,
+mcp6001-follower@1,C1,100nF,,,Device:C,Capacitor_SMD:C_0603_1608Metric,decoupling,
+me6211-3v3@2,U1,ME6211C33M5G-N,ME6211C33M5G-N,,me6211c33:ME6211C33M5G-N,me6211c33:SOT-23-5_L3.0-W1.7-P0.95-LS2.8-BL,regulator,
+me6211-3v3@2,C1,1uF,,,Device:C,Capacitor_SMD:C_0603_1608Metric,input_cap,
+me6211-3v3@2,C2,1uF,,,Device:C,Capacitor_SMD:C_0603_1608Metric,output_cap,
+pam8302a-pwm-speaker@1,U1,PAM8302AADCR,PAM8302AADCR,,pam8302a:PAM8302AADCR,pam8302a:SOP-8_L4.9-W3.9-P1.27-LS6.0-BL,amplifier,
+pam8302a-pwm-speaker@1,J1,PM254V-11-02-H85,PM254V-11-02-H85,,xfcn-pm254v-11-02-h85:PM254V-11-02-H85,xfcn-pm254v-11-02-h85:XFCN_PM254V_11_02_H85,speaker_header,
+pam8302a-pwm-speaker@1,R1,100k,,,Device:R,Resistor_SMD:R_0603_1608Metric,pwm_series,
+pam8302a-pwm-speaker@1,R2,10k,,,Device:R,Resistor_SMD:R_0603_1608Metric,pwm_shunt,
+pam8302a-pwm-speaker@1,C1,3.3nF,,,Device:C,Capacitor_SMD:C_0603_1608Metric,pwm_filter,
+pam8302a-pwm-speaker@1,C2,1uF,,,Device:C,Capacitor_SMD:C_0603_1608Metric,input_coupling,
+pam8302a-pwm-speaker@1,C3,1uF,,,Device:C,Capacitor_SMD:C_0603_1608Metric,reference_coupling,
+pam8302a-pwm-speaker@1,R3,100k,,,Device:R,Resistor_SMD:R_0603_1608Metric,shutdown_pullup,
+pam8302a-pwm-speaker@1,C4,100nF,,,Device:C,Capacitor_SMD:C_0603_1608Metric,shutdown_delay,
+pam8302a-pwm-speaker@1,C5,1uF 10V,,,Device:C,Capacitor_SMD:C_0603_1608Metric,supply_decoupling,
+pam8302a-pwm-speaker@1,C6,10uF 25V X7R,GRM31CR71E106KA12L,,Device:C,Capacitor_SMD:C_1206_3216Metric,supply_bulk,
+pam8302a-pwm-speaker@1,FB1,BLM18PG221SN1D,BLM18PG221SN1D,,Device:FerriteBead,Inductor_SMD:L_0603_1608Metric,bead_positive,
+pam8302a-pwm-speaker@1,FB2,BLM18PG221SN1D,BLM18PG221SN1D,,Device:FerriteBead,Inductor_SMD:L_0603_1608Metric,bead_negative,
+pam8302a-pwm-speaker@1,C7,1nF,,,Device:C,Capacitor_SMD:C_0603_1608Metric,output_filter_positive,
+pam8302a-pwm-speaker@1,C8,1nF,,,Device:C,Capacitor_SMD:C_0603_1608Metric,output_filter_negative,
+pca9685-servo-bank@1,U1,"PCA9685PW,118","PCA9685PW,118",,pca9685:PCA9685PW118,pca9685:TSSOP-28_L9.7-W4.4-P0.65-LS6.4-TL,device,
+pca9685-servo-bank@1,C1,100nF,,,Device:C,Capacitor_SMD:C_0603_1608Metric,decoupling,
+reverse-polarity-pmos@1,Q1,AONR21357,AONR21357,,aonr21357:AONR21357,aonr21357:DFN-8_L3.0-W3.0-P0.65-BL,mosfet,
+reverse-polarity-pmos@1,R1,10k,,,Device:R,Resistor_SMD:R_0603_1608Metric,gate_resistor,
+reverse-polarity-pmos@1,D1,BZT52C10,BZT52C10,,Device:D_Zener,Diode_SMD:D_SOD-123,gate_clamp,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8756679576573890560
+rp2040-minimal@5,U1,RP2040,RP2040,,MCU_RaspberryPi:RP2040,Package_DFN_QFN:QFN-56-1EP_7x7mm_P0.4mm_EP3.2x3.2mm,mcu,
+rp2040-minimal@5,U2,W25Q16JVSS,W25Q16JVSS,,Memory_Flash:W25Q16JVSS,Package_SO:SOIC-8_5.3x5.3mm_P1.27mm,flash,
+rp2040-minimal@5,Y1,12MHz,ABM8-272-T3,,Device:Crystal_GND24,Crystal:Crystal_SMD_3225-4Pin_3.2x2.5mm,crystal,https://abracon.com/datasheets/ABM8-272-T3.pdf
+rp2040-minimal@5,R1,1k,,,Device:R,Resistor_SMD:R_0402_1005Metric,xout_resistor,
+rp2040-minimal@5,SW1,BOOTSEL,KMR232NGULCLFS,,kmr232ngulclfs:KMR232NGULCLFS,kmr232ngulclfs:KMR232NGULCLFS,bootsel,
+rp2040-minimal@5,R2,1k,,,Device:R,Resistor_SMD:R_0402_1005Metric,bootsel_resistor,
+rp2040-minimal@5,SW2,RESET,KMR232NGULCLFS,,kmr232ngulclfs:KMR232NGULCLFS,kmr232ngulclfs:KMR232NGULCLFS,reset_button,
+rp2040-minimal@5,R3,10k,,,Device:R,Resistor_SMD:R_0402_1005Metric,reset_pullup,
+rp2040-minimal@5,C1,100nF,,,Device:C,Capacitor_SMD:C_0402_1005Metric,io_decoupling,
+rp2040-minimal@5,C2,100nF,,,Device:C,Capacitor_SMD:C_0402_1005Metric,io_decoupling,
+rp2040-minimal@5,C3,100nF,,,Device:C,Capacitor_SMD:C_0402_1005Metric,io_decoupling,
+rp2040-minimal@5,C4,100nF,,,Device:C,Capacitor_SMD:C_0402_1005Metric,io_decoupling,
+rp2040-minimal@5,C5,100nF,,,Device:C,Capacitor_SMD:C_0402_1005Metric,io_decoupling,
+rp2040-minimal@5,C6,100nF,,,Device:C,Capacitor_SMD:C_0402_1005Metric,io_decoupling,
+rp2040-minimal@5,C7,100nF,,,Device:C,Capacitor_SMD:C_0402_1005Metric,io_decoupling,
+rp2040-minimal@5,C8,100nF,,,Device:C,Capacitor_SMD:C_0402_1005Metric,io_decoupling,
+rp2040-minimal@5,C9,1uF,,,Device:C,Capacitor_SMD:C_0402_1005Metric,dvdd_decoupling,
+rp2040-minimal@5,C10,10uF,,,Device:C,Capacitor_SMD:C_0805_2012Metric,bulk_decoupling,
+rp2040-minimal@5,C11,15pF,,,Device:C,Capacitor_SMD:C_0402_1005Metric,xin_cap,
+rp2040-minimal@5,C12,15pF,,,Device:C,Capacitor_SMD:C_0402_1005Metric,xout_cap,
+rp2040-minimal@5,R4,27R,,,Device:R,Resistor_SMD:R_0603_1608Metric,usb_dm_series,
+rp2040-minimal@5,R5,27R,,,Device:R,Resistor_SMD:R_0603_1608Metric,usb_dp_series,
+sn65hvd230-can-node@1,U1,SN65HVD230,SN65HVD230,,Interface_CAN_LIN:SN65HVD230,Package_SO:SOIC-8_3.9x4.9mm_P1.27mm,transceiver,
+sn65hvd230-can-node@1,C1,100nF,,,Device:C,Capacitor_SMD:C_0603_1608Metric,decoupling,
+sn65hvd230-can-node@1,R1,10k,,,Device:R,Resistor_SMD:R_0603_1608Metric,slope_resistor,
+sn65hvd230-can-node@1,R2,120R,,,Device:R,Resistor_SMD:R_0603_1608Metric,termination,
+sn65hvd230-can-node@1,JP1,TERM,,,Jumper:SolderJumper_2_Open,Jumper:SolderJumper-2_P1.3mm_Open_RoundedPad1.0x1.5mm,termination_jumper,
+stm32f103c8t6-minimal@1,U1,STM32F103C8T6,STM32F103C8T6,,stm32f103c8t6:STM32F103C8T6,stm32f103c8t6:LQFP-48_L7.0-W7.0-P0.50-LS9.0-BL,mcu,https://www.st.com/resource/en/datasheet/stm32f103c8.pdf
+stm32f103c8t6-minimal@1,C1,100nF,,,Device:C,Capacitor_SMD:C_0603_1608Metric,decoupling,
+stm32f103c8t6-minimal@1,C2,100nF,,,Device:C,Capacitor_SMD:C_0603_1608Metric,decoupling,
+stm32f103c8t6-minimal@1,C3,100nF,,,Device:C,Capacitor_SMD:C_0603_1608Metric,decoupling,
+stm32f103c8t6-minimal@1,C4,100nF,,,Device:C,Capacitor_SMD:C_0603_1608Metric,decoupling,
+stm32f103c8t6-minimal@1,C5,100nF,,,Device:C,Capacitor_SMD:C_0603_1608Metric,decoupling,
+stm32f103c8t6-minimal@1,J1,PROGRAM,,,Connector_Generic:Conn_01x04,Connector_PinHeader_2.54mm:PinHeader_1x04_P2.54mm_Vertical,program_header,
+stm32f103c8t6-minimal@1,R1,10k,,,Device:R,Resistor_SMD:R_0603_1608Metric,boot0_pulldown,
+stm32f103c8t6-minimal@1,R2,10k,,,Device:R,Resistor_SMD:R_0603_1608Metric,reset_pullup,
+stm32f103c8t6-minimal@1,Y1,8MHz,X32258MSB4SI,,crystal-8mhz-3225:X32258MSB4SI,crystal-8mhz-3225:CRYSTAL-SMD_4P-L3.2-W2.5-BL,hse_crystal,https://www.lcsc.com/datasheet/C2682774.pdf
+stm32f103c8t6-minimal@1,C6,18pF,,,Device:C,Capacitor_SMD:C_0603_1608Metric,hse_caps,
+stm32f103c8t6-minimal@1,C7,18pF,,,Device:C,Capacitor_SMD:C_0603_1608Metric,hse_caps,
+stm32g030f6p6-minimal@2,U1,STM32G030F6P6,STM32G030F6P6,,MCU_ST_STM32G0:STM32G030F6Px,Package_SO:TSSOP-20_4.4x6.5mm_P0.65mm,mcu,https://www.st.com/resource/en/datasheet/stm32g030f6.pdf
+stm32g030f6p6-minimal@2,C1,100nF,,,Device:C,Capacitor_SMD:C_0603_1608Metric,local_decoupling,
+stm32g030f6p6-minimal@2,C2,4.7uF,,,Device:C,Capacitor_SMD:C_0603_1608Metric,bulk_decoupling,
+stm32g030f6p6-minimal@2,C3,100nF,,,Device:C,Capacitor_SMD:C_0603_1608Metric,reset_capacitor,
+stm32g030f6p6-minimal@2,R1,10k,,,Device:R,Resistor_SMD:R_0603_1608Metric,reset_pullup,
+stm32g030f6p6-minimal@2,R2,10k,,,Device:R,Resistor_SMD:R_0603_1608Metric,boot0_pulldown,
+stm32g030f6p6-minimal@2,SW1,RESET,KMR232NGULCLFS,,kmr232ngulclfs:KMR232NGULCLFS,kmr232ngulclfs:KMR232NGULCLFS,reset_button,
+stm32g030f6p6-minimal@2,J1,SWD,,,Connector_Generic:Conn_01x06,Connector_PinHeader_2.54mm:PinHeader_1x06_P2.54mm_Vertical,swd_header,
+stm32g030k6t6-minimal@3,U1,STM32G030K6T6,STM32G030K6T6,,MCU_ST_STM32G0:STM32G030K6Tx,Package_QFP:LQFP-32_7x7mm_P0.8mm,mcu,https://www.st.com/resource/en/datasheet/stm32g030k8.pdf
+stm32g030k6t6-minimal@3,C1,100nF,,,Device:C,Capacitor_SMD:C_0603_1608Metric,local_decoupling,
+stm32g030k6t6-minimal@3,C2,4.7uF,,,Device:C,Capacitor_SMD:C_0603_1608Metric,bulk_decoupling,
+stm32g030k6t6-minimal@3,C3,100nF,,,Device:C,Capacitor_SMD:C_0603_1608Metric,reset_capacitor,
+stm32g030k6t6-minimal@3,R1,10k,,,Device:R,Resistor_SMD:R_0603_1608Metric,reset_pullup,
+stm32g030k6t6-minimal@3,R2,10k,,,Device:R,Resistor_SMD:R_0603_1608Metric,boot0_pulldown,
+stm32g030k6t6-minimal@3,SW1,RESET,KMR232NGULCLFS,,kmr232ngulclfs:KMR232NGULCLFS,kmr232ngulclfs:KMR232NGULCLFS,reset_button,
+stm32g030k6t6-minimal@3,J1,SWD,68000-406HLF,,Connector_Generic:Conn_01x06,amphenol-68000-406hlf:HDR-TH_6P-P2.54-V-M-1,swd_header,
+tca9555-gpio-expander@1,U1,TCA9555PWR(UMW),TCA9555PWR(UMW),,tca9555:TCA9555PWR,tca9555:TSSOP-24_L7.8-W4.4-P0.65-LS6.4-BL,device,
+tca9555-gpio-expander@1,C1,100nF,,,Device:C,Capacitor_SMD:C_0603_1608Metric,decoupling,
+tlv62569-3v3@3,U1,TLV62569DBVR,TLV62569DBVR,C141836,tlv62569:TLV62569DBVR,tlv62569:SOT-23-5_L3.0-W1.7-P0.95-LS2.8-BR,converter,
+tlv62569-3v3@3,L1,2.2uH FXL0630-2R2-M,FXL0630-2R2-M,C167218,cjiang-fxl0630-2r2-m:FXL0630-2R2-M,cjiang-fxl0630-2r2-m:FXL0630_Cjiang_Recommended,inductor,https://datasheet.lcsc.com/datasheet/pdf/40dfb6cb4606b2ccaa4e89438a42f563.pdf?productCode=C167218
+tlv62569-3v3@3,C1,"10uF 25V X5R, CL21A106KAYNNNE",CL21A106KAYNNNE,C15850,Device:C,Capacitor_SMD:C_0805_2012Metric,input_cap,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8579706853615591424
+tlv62569-3v3@3,C2,"10uF 25V X7R, GRM31CR71E106KA12L",GRM31CR71E106KA12L,C77093,Device:C,Capacitor_SMD:C_1206_3216Metric,output_cap,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8588932779736240128
+tlv62569-3v3@3,C3,"10uF 25V X7R, GRM31CR71E106KA12L",GRM31CR71E106KA12L,C77093,Device:C,Capacitor_SMD:C_1206_3216Metric,output_cap,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8588932779736240128
+tlv62569-3v3@3,R1,100k,,,Device:R,Resistor_SMD:R_0603_1608Metric,feedback_top,
+tlv62569-3v3@3,R2,22k,,,Device:R,Resistor_SMD:R_0603_1608Metric,feedback_bottom,
+tp4056-1s-charger@1,U1,TP4056,TP4056,,tp4056:TP4056_C725790,tp4056:ESOP-8_L4.9-W3.9-P1.27-LS6.0-BL-EP,charger,
+tp4056-1s-charger@1,R1,1.2k,,,Device:R,Resistor_SMD:R_0603_1608Metric,program_resistor,
+tp4056-1s-charger@1,C1,10uF,,,Device:C,Capacitor_SMD:C_0603_1608Metric,input_cap,
+tp4056-1s-charger@1,C2,10uF,,,Device:C,Capacitor_SMD:C_0603_1608Metric,battery_cap,
+tps26631-pd-inrush-power-path@1,U1,TPS26631RGER,TPS26631RGER,,tps26631rger:TPS26631RGER,tps26631rger:VQFN-24_L4.0-W4.0-P0.50-BL-EP2.5,efuse,https://www.ti.com/lit/ds/symlink/tps2663.pdf
+tps26631-pd-inrush-power-path@1,R1,68k 1%,,,Device:R,Resistor_SMD:R_0603_1608Metric,threshold_top,
+tps26631-pd-inrush-power-path@1,R2,9.1k 1%,,,Device:R,Resistor_SMD:R_0603_1608Metric,threshold_middle,
+tps26631-pd-inrush-power-path@1,R3,3.9k 1%,,,Device:R,Resistor_SMD:R_0603_1608Metric,threshold_bottom,
+tps26631-pd-inrush-power-path@1,R4,9k 1%,,,Device:R,Resistor_SMD:R_0603_1608Metric,current_limit,
+tps26631-pd-inrush-power-path@1,R5,68k 1%,,,Device:R,Resistor_SMD:R_0603_1608Metric,pgth_top,
+tps26631-pd-inrush-power-path@1,R6,13k 1%,,,Device:R,Resistor_SMD:R_0603_1608Metric,pgth_bottom,
+tps26631-pd-inrush-power-path@1,R7,33k 1%,,,Device:R,Resistor_SMD:R_0603_1608Metric,pg_pullup,
+tps26631-pd-inrush-power-path@1,R8,33k 1%,,,Device:R,Resistor_SMD:R_0603_1608Metric,pg_pulldown,
+tps26631-pd-inrush-power-path@1,C1,"220nF 50V X7R, CL10B224KB8NNNC",CL10B224KB8NNNC,,Device:C,Capacitor_SMD:C_0603_1608Metric,slew_cap,https://pdf.digi-electronics.com/pdf/2211/CL10B224KB8NNNC-datasheet.pdf
+tps26631-pd-inrush-power-path@1,C2,"100nF 50V X7R, CL10B104KB8NNNC",CL10B104KB8NNNC,,Device:C,Capacitor_SMD:C_0603_1608Metric,input_bypass,https://media.digikey.com/pdf/Data%20Sheets/Samsung%20PDFs/CL10B104KB8NNNC_Spec.pdf
+tps26631-pd-inrush-power-path@1,C3,"100nF 50V X7R, CL10B104KB8NNNC",CL10B104KB8NNNC,,Device:C,Capacitor_SMD:C_0603_1608Metric,output_bypass,https://media.digikey.com/pdf/Data%20Sheets/Samsung%20PDFs/CL10B104KB8NNNC_Spec.pdf
+tps54331-12v-1a@2,U1,TPS54331DDAR,TPS54331DDAR,,tps54331:TPS54331DDAR,tps54331:SOIC-8_L4.9-W3.9-P1.27-LS6.0-BL-EP,converter,https://www.ti.com/lit/ds/symlink/tps54331.pdf
+tps54331-12v-1a@2,L1,15uH 3A,FXL0630-150-M,,inductor-15uh-3a:FXL0630-150-M,inductor-15uh-3a:IND-SMD_L7.0-W6.6_FXL0630,inductor,https://lcsc.com/product-detail/Power-Inductors_15uH-20_C177243.html
+tps54331-12v-1a@2,C1,"4.7uF 50V X7R, GRM31CR71H475KA12L",GRM31CR71H475KA12L,,Device:C,Capacitor_SMD:C_1206_3216Metric,input_cap,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8588893061610393600
+tps54331-12v-1a@2,C2,"4.7uF 50V X7R, GRM31CR71H475KA12L",GRM31CR71H475KA12L,,Device:C,Capacitor_SMD:C_1206_3216Metric,input_cap,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8588893061610393600
+tps54331-12v-1a@2,C3,"10nF 50V X7R, FCC0603B103K500CT",FCC0603B103K500CT,,Device:C,Capacitor_SMD:C_0603_1608Metric,input_hf_cap,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8780058373529083904
+tps54331-12v-1a@2,C4,"47uF 25V X5R, HGC1210R5476M250NSVK",HGC1210R5476M250NSVK,,Device:C,Capacitor_SMD:C_1210_3225Metric,output_cap,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8590905388357402624
+tps54331-12v-1a@2,C5,"47uF 25V X5R, HGC1210R5476M250NSVK",HGC1210R5476M250NSVK,,Device:C,Capacitor_SMD:C_1210_3225Metric,output_cap,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8590905388357402624
+tps54331-12v-1a@2,R1,140k 1%,,,Device:R,Resistor_SMD:R_0603_1608Metric,feedback_top,
+tps54331-12v-1a@2,R2,10k 1%,,,Device:R,Resistor_SMD:R_0603_1608Metric,feedback_bottom,
+tps54331-12v-1a@2,C6,"100nF 16V X7R, CL10B104KO8NNNC",CL10B104KO8NNNC,,Device:C,Capacitor_SMD:C_0603_1608Metric,bootstrap_cap,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8586178403602587648
+tps54331-12v-1a@2,C7,"10nF 50V X7R, FCC0603B103K500CT",FCC0603B103K500CT,,Device:C,Capacitor_SMD:C_0603_1608Metric,softstart_cap,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8780058373529083904
+tps54331-12v-1a@2,R3,255k 1%,,,Device:R,Resistor_SMD:R_0603_1608Metric,comp_resistor,
+tps54331-12v-1a@2,C8,"680pF 50V C0G, CL10C681JB8NNNC",CL10C681JB8NNNC,,Device:C,Capacitor_SMD:C_0603_1608Metric,comp_capacitor,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8586178654925148160
+tps54331-12v-1a@2,C9,"22pF 50V C0G, CL10C220JB8NNNC",CL10C220JB8NNNC,,Device:C,Capacitor_SMD:C_0603_1608Metric,comp_hf_capacitor,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8579707043277824000
+tps54331-12v-1a@2,D1,B340A-13-F 40V 3A Schottky,B340A-13-F,,Device:D_Schottky,Diode_SMD:D_SMA,catch_diode,https://www.diodes.com/assets/Datasheets/B340A.pdf
+tps54331-3v3-shunt-controls@3,U1,TPS54331DDAR,TPS54331DDAR,,tps54331-dda-no-vip:TPS54331DDAR,tps54331-dda-no-vip:TI_TPS54331_DDA_PowerPAD_NoVIP,converter,https://www.ti.com/lit/ds/symlink/tps54331.pdf
+tps54331-3v3-shunt-controls@3,L1,15uH FXL0630-150-M,FXL0630-150-M,,inductor-15uh-3a:FXL0630-150-M,inductor-15uh-3a:IND-SMD_L7.0-W6.6_FXL0630,inductor,https://datasheet.lcsc.com/datasheet/pdf/40dfb6cb4606b2ccaa4e89438a42f563.pdf?productCode=C177243
+tps54331-3v3-shunt-controls@3,C1,"4.7uF 50V X7R, GRM31CR71H475KA12L",GRM31CR71H475KA12L,,Device:C,Capacitor_SMD:C_1206_3216Metric,input_cap,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8588893061610393600
+tps54331-3v3-shunt-controls@3,C2,"4.7uF 50V X7R, GRM31CR71H475KA12L",GRM31CR71H475KA12L,,Device:C,Capacitor_SMD:C_1206_3216Metric,input_cap,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8588893061610393600
+tps54331-3v3-shunt-controls@3,C3,"10nF 50V X7R, GCM188R71H103KA37D",GCM188R71H103KA37D,,Device:C,Capacitor_SMD:C_0603_1608Metric,input_hf_cap,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8588933294913806336
+tps54331-3v3-shunt-controls@3,C4,"47uF 25V X5R, HGC1210R5476M250NSVK",HGC1210R5476M250NSVK,,Device:C,Capacitor_SMD:C_1210_3225Metric,output_cap,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8590905388357402624
+tps54331-3v3-shunt-controls@3,C5,"47uF 25V X5R, HGC1210R5476M250NSVK",HGC1210R5476M250NSVK,,Device:C,Capacitor_SMD:C_1210_3225Metric,output_cap,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8590905388357402624
+tps54331-3v3-shunt-controls@3,R1,10.2k 1%,,,Device:R,Resistor_SMD:R_0603_1608Metric,feedback_top,
+tps54331-3v3-shunt-controls@3,R2,3.24k 1%,,,Device:R,Resistor_SMD:R_0603_1608Metric,feedback_bottom,
+tps54331-3v3-shunt-controls@3,C6,"100nF 16V X7R, CL10B104KO8NNNC",CL10B104KO8NNNC,,Device:C,Capacitor_SMD:C_0603_1608Metric,bootstrap_cap,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8586178403602587648
+tps54331-3v3-shunt-controls@3,C7,"10nF 50V X7R, GCM188R71H103KA37D",GCM188R71H103KA37D,,Device:C,Capacitor_SMD:C_0603_1608Metric,softstart_cap,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8588933294913806336
+tps54331-3v3-shunt-controls@3,R3,29.4k 1%,,,Device:R,Resistor_SMD:R_0603_1608Metric,comp_resistor,
+tps54331-3v3-shunt-controls@3,C8,"1nF 50V C0G, CL10C102JB8NNNC",CL10C102JB8NNNC,,Device:C,Capacitor_SMD:C_0603_1608Metric,comp_capacitor,https://product.samsungsem.com/mlcc/CL10C102JB8NNN.do
+tps54331-3v3-shunt-controls@3,C9,"47pF 50V C0G, CL10C470JB8NNNC",CL10C470JB8NNNC,,Device:C,Capacitor_SMD:C_0603_1608Metric,comp_hf_capacitor,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8579707064697999360
+tps54331-3v3-shunt-controls@3,D1,B340A-13-F 40V 3A Schottky,B340A-13-F,,Device:D_Schottky,Diode_SMD:D_SMA,catch_diode,https://www.diodes.com/assets/Datasheets/B340A.pdf
+tps54331-3v3-shunt-controls@3,R4,10k 1%,0603WAF1002T5E,,Device:R,Resistor_SMD:R_0603_1608Metric,enable_bias_top,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8579706381320323072
+tps54331-3v3-shunt-controls@3,R5,10k 1%,0603WAF1002T5E,,Device:R,Resistor_SMD:R_0603_1608Metric,enable_bias_top,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8579706381320323072
+tps54331-3v3-shunt-controls@3,R6,10k 1%,0603WAF1002T5E,,Device:R,Resistor_SMD:R_0603_1608Metric,enable_bias_top,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8579706381320323072
+tps54331-3v3-shunt-controls@3,R7,5.9k 1%,0603WAF5901T5E,,Device:R,Resistor_SMD:R_0603_1608Metric,enable_bias_bottom,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8579706381320323072
+tps54331-adjustable@4,U1,TPS54331DDAR,TPS54331DDAR,,tps54331-dda-no-vip:TPS54331DDAR,tps54331-dda-no-vip:TI_TPS54331_DDA_PowerPAD_NoVIP,converter,https://www.ti.com/lit/ds/symlink/tps54331.pdf
+tps54331-adjustable@4,L1,15uH FXL0630-150-M,FXL0630-150-M,,inductor-15uh-3a:FXL0630-150-M,inductor-15uh-3a:IND-SMD_L7.0-W6.6_FXL0630,inductor,https://datasheet.lcsc.com/datasheet/pdf/40dfb6cb4606b2ccaa4e89438a42f563.pdf?productCode=C177243
+tps54331-adjustable@4,C1,"4.7uF 50V X7R, GRM31CR71H475KA12L",GRM31CR71H475KA12L,,Device:C,Capacitor_SMD:C_1206_3216Metric,input_cap,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8588893061610393600
+tps54331-adjustable@4,C2,"4.7uF 50V X7R, GRM31CR71H475KA12L",GRM31CR71H475KA12L,,Device:C,Capacitor_SMD:C_1206_3216Metric,input_cap,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8588893061610393600
+tps54331-adjustable@4,C3,"10nF 50V X7R, GCM188R71H103KA37D",GCM188R71H103KA37D,,Device:C,Capacitor_SMD:C_0603_1608Metric,input_hf_cap,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8588933294913806336
+tps54331-adjustable@4,C4,"47uF 25V X5R, HGC1210R5476M250NSVK",HGC1210R5476M250NSVK,,Device:C,Capacitor_SMD:C_1210_3225Metric,output_cap,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8590905388357402624
+tps54331-adjustable@4,C5,"47uF 25V X5R, HGC1210R5476M250NSVK",HGC1210R5476M250NSVK,,Device:C,Capacitor_SMD:C_1210_3225Metric,output_cap,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8590905388357402624
+tps54331-adjustable@4,R1,10.2k 1%,,,Device:R,Resistor_SMD:R_0603_1608Metric,feedback_top,
+tps54331-adjustable@4,R2,3.24k 1%,,,Device:R,Resistor_SMD:R_0603_1608Metric,feedback_bottom,
+tps54331-adjustable@4,C6,"100nF 16V X7R, CL10B104KO8NNNC",CL10B104KO8NNNC,,Device:C,Capacitor_SMD:C_0603_1608Metric,bootstrap_cap,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8586178403602587648
+tps54331-adjustable@4,C7,"10nF 50V X7R, GCM188R71H103KA37D",GCM188R71H103KA37D,,Device:C,Capacitor_SMD:C_0603_1608Metric,softstart_cap,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8588933294913806336
+tps54331-adjustable@4,R3,29.4k 1%,,,Device:R,Resistor_SMD:R_0603_1608Metric,comp_resistor,
+tps54331-adjustable@4,C8,"1nF 50V C0G, CL10C102JB8NNNC",CL10C102JB8NNNC,,Device:C,Capacitor_SMD:C_0603_1608Metric,comp_capacitor,https://product.samsungsem.com/mlcc/CL10C102JB8NNN.do
+tps54331-adjustable@4,C9,"47pF 50V C0G, CL10C470JB8NNNC",CL10C470JB8NNNC,,Device:C,Capacitor_SMD:C_0603_1608Metric,comp_hf_capacitor,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8579707064697999360
+tps54331-adjustable@4,D1,B340A-13-F 40V 3A Schottky,B340A-13-F,,Device:D_Schottky,Diode_SMD:D_SMA,catch_diode,https://www.diodes.com/assets/Datasheets/B340A.pdf
+tps552892-12v-2a@1,U1,TPS552892RYQR,TPS552892RYQR,,tps552892:TPS552892RYQR,tps552892:VQFN-21_L5.0-W3.0-P0.50-TL,converter,https://www.ti.com/lit/ds/symlink/tps552892.pdf
+tps552892-12v-2a@1,L1,"4.7uH XAL7070-472MEC, 15.2A typical Isat, 14.3mOhm max DCR",XAL7070-472MEC,,xal7070:XAL7070-472MEC,xal7070:XAL7070-472MEC,inductor,https://www.coilcraft.com/getmedia/1ba55433-bcc8-4838-9b21-382f497e12e0/xal7070.pdf
+tps552892-12v-2a@1,C1,"10uF 50V X7R, C3225X7R1H106KT000E",C3225X7R1H106KT000E,,Device:C,Capacitor_SMD:C_1210_3225Metric,input_cap,https://datasheet.lcsc.com/datasheet/pdf/03dd569e57786ab73740ef12cd5c3bff.pdf?productCode=C432929
+tps552892-12v-2a@1,C2,"10uF 50V X7R, C3225X7R1H106KT000E",C3225X7R1H106KT000E,,Device:C,Capacitor_SMD:C_1210_3225Metric,input_cap,https://datasheet.lcsc.com/datasheet/pdf/03dd569e57786ab73740ef12cd5c3bff.pdf?productCode=C432929
+tps552892-12v-2a@1,C3,"10uF 50V X7R, C3225X7R1H106KT000E",C3225X7R1H106KT000E,,Device:C,Capacitor_SMD:C_1210_3225Metric,input_cap,https://datasheet.lcsc.com/datasheet/pdf/03dd569e57786ab73740ef12cd5c3bff.pdf?productCode=C432929
+tps552892-12v-2a@1,C4,"10uF 50V X7R, C3225X7R1H106KT000E",C3225X7R1H106KT000E,,Device:C,Capacitor_SMD:C_1210_3225Metric,input_cap,https://datasheet.lcsc.com/datasheet/pdf/03dd569e57786ab73740ef12cd5c3bff.pdf?productCode=C432929
+tps552892-12v-2a@1,C5,"100nF 50V X7R, CL10B104KB8NNNC",CL10B104KB8NNNC,,Device:C,Capacitor_SMD:C_0603_1608Metric,input_hf_cap,https://media.digikey.com/pdf/Data%20Sheets/Samsung%20PDFs/CL10B104KB8NNNC_Spec.pdf
+tps552892-12v-2a@1,C6,"22uF 25V X7R, CGA6P3X7R1E226MT000N",CGA6P3X7R1E226MT000N,,Device:C,Capacitor_SMD:C_1210_3225Metric,output_cap,https://product.tdk.com/en/search/capacitor/ceramic/mlcc/info?part_no=CGA6P3X7R1E226M250AB
+tps552892-12v-2a@1,C7,"22uF 25V X7R, CGA6P3X7R1E226MT000N",CGA6P3X7R1E226MT000N,,Device:C,Capacitor_SMD:C_1210_3225Metric,output_cap,https://product.tdk.com/en/search/capacitor/ceramic/mlcc/info?part_no=CGA6P3X7R1E226M250AB
+tps552892-12v-2a@1,C8,"22uF 25V X7R, CGA6P3X7R1E226MT000N",CGA6P3X7R1E226MT000N,,Device:C,Capacitor_SMD:C_1210_3225Metric,output_cap,https://product.tdk.com/en/search/capacitor/ceramic/mlcc/info?part_no=CGA6P3X7R1E226M250AB
+tps552892-12v-2a@1,C9,"22uF 25V X7R, CGA6P3X7R1E226MT000N",CGA6P3X7R1E226MT000N,,Device:C,Capacitor_SMD:C_1210_3225Metric,output_cap,https://product.tdk.com/en/search/capacitor/ceramic/mlcc/info?part_no=CGA6P3X7R1E226M250AB
+tps552892-12v-2a@1,C10,"100nF 25V X7R, GRM188R71E104KA01D",GRM188R71E104KA01D,,Device:C,Capacitor_SMD:C_0603_1608Metric,output_hf_cap,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8588932819465228288
+tps552892-12v-2a@1,R1,100k 1%,,,Device:R,Resistor_SMD:R_0603_1608Metric,feedback_top,
+tps552892-12v-2a@1,R2,11.1k 1%,,,Device:R,Resistor_SMD:R_0603_1608Metric,feedback_bottom,
+tps552892-12v-2a@1,R3,"22mR 1%, 1W, WSL2512R0220FEA",WSL2512R0220FEA,,Device:R,Resistor_SMD:R_2512_6332Metric,sense_resistor,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8589917278218592256
+tps552892-12v-2a@1,C11,"100nF 16V X7R, CL10B104KO8NNNC",CL10B104KO8NNNC,,Device:C,Capacitor_SMD:C_0603_1608Metric,boot1_cap,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8586178403602587648
+tps552892-12v-2a@1,C12,"100nF 16V X7R, CL10B104KO8NNNC",CL10B104KO8NNNC,,Device:C,Capacitor_SMD:C_0603_1608Metric,boot2_cap,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8586178403602587648
+tps552892-12v-2a@1,C13,"10uF 25V X7R, GRM31CR71E106KA12L",GRM31CR71E106KA12L,,Device:C,Capacitor_SMD:C_1206_3216Metric,vcc_cap,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8588932779736240128
+tps552892-12v-2a@1,R4,49.9k 1%,,,Device:R,Resistor_SMD:R_0603_1608Metric,frequency,
+tps552892-12v-2a@1,R5,220k 1%,,,Device:R,Resistor_SMD:R_0603_1608Metric,enable_top,
+tps552892-12v-2a@1,R6,39k 1%,,,Device:R,Resistor_SMD:R_0603_1608Metric,enable_bottom,
+tps552892-12v-2a@1,R7,75R 1%,,,Device:R,Resistor_SMD:R_0603_1608Metric,comp_resistor,
+tps552892-12v-2a@1,C14,"2.2uF 25V X7R, GRM188Z71E225KE43D",GRM188Z71E225KE43D,,Device:C,Capacitor_SMD:C_0603_1608Metric,comp_cap,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8588932123391119360
+tps552892-12v-2a@1,C15,"2.2nF 50V C0G, GRM1885C1H222JA01J",GRM1885C1H222JA01J,,Device:C,Capacitor_SMD:C_0603_1608Metric,comp_hf_cap,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8551517156874334208
+tps552892-5v-2a@1,U1,TPS552892RYQR,TPS552892RYQR,,tps552892:TPS552892RYQR,tps552892:VQFN-21_L5.0-W3.0-P0.50-TL,converter,https://www.ti.com/lit/ds/symlink/tps552892.pdf
+tps552892-5v-2a@1,L1,"4.7uH XAL7070-472MEC, 15.2A typical Isat, 14.3mOhm max DCR",XAL7070-472MEC,,xal7070:XAL7070-472MEC,xal7070:XAL7070-472MEC,inductor,https://www.coilcraft.com/getmedia/1ba55433-bcc8-4838-9b21-382f497e12e0/xal7070.pdf
+tps552892-5v-2a@1,C1,"10uF 50V X7R, C3225X7R1H106KT000E",C3225X7R1H106KT000E,,Device:C,Capacitor_SMD:C_1210_3225Metric,input_cap,https://datasheet.lcsc.com/datasheet/pdf/03dd569e57786ab73740ef12cd5c3bff.pdf?productCode=C432929
+tps552892-5v-2a@1,C2,"10uF 50V X7R, C3225X7R1H106KT000E",C3225X7R1H106KT000E,,Device:C,Capacitor_SMD:C_1210_3225Metric,input_cap,https://datasheet.lcsc.com/datasheet/pdf/03dd569e57786ab73740ef12cd5c3bff.pdf?productCode=C432929
+tps552892-5v-2a@1,C3,"10uF 50V X7R, C3225X7R1H106KT000E",C3225X7R1H106KT000E,,Device:C,Capacitor_SMD:C_1210_3225Metric,input_cap,https://datasheet.lcsc.com/datasheet/pdf/03dd569e57786ab73740ef12cd5c3bff.pdf?productCode=C432929
+tps552892-5v-2a@1,C4,"10uF 50V X7R, C3225X7R1H106KT000E",C3225X7R1H106KT000E,,Device:C,Capacitor_SMD:C_1210_3225Metric,input_cap,https://datasheet.lcsc.com/datasheet/pdf/03dd569e57786ab73740ef12cd5c3bff.pdf?productCode=C432929
+tps552892-5v-2a@1,C5,"100nF 50V X7R, CL10B104KB8NNNC",CL10B104KB8NNNC,,Device:C,Capacitor_SMD:C_0603_1608Metric,input_hf_cap,https://media.digikey.com/pdf/Data%20Sheets/Samsung%20PDFs/CL10B104KB8NNNC_Spec.pdf
+tps552892-5v-2a@1,C6,"22uF 25V X7R, CGA6P3X7R1E226MT000N",CGA6P3X7R1E226MT000N,,Device:C,Capacitor_SMD:C_1210_3225Metric,output_cap,https://product.tdk.com/en/search/capacitor/ceramic/mlcc/info?part_no=CGA6P3X7R1E226M250AB
+tps552892-5v-2a@1,C7,"22uF 25V X7R, CGA6P3X7R1E226MT000N",CGA6P3X7R1E226MT000N,,Device:C,Capacitor_SMD:C_1210_3225Metric,output_cap,https://product.tdk.com/en/search/capacitor/ceramic/mlcc/info?part_no=CGA6P3X7R1E226M250AB
+tps552892-5v-2a@1,C8,"22uF 25V X7R, CGA6P3X7R1E226MT000N",CGA6P3X7R1E226MT000N,,Device:C,Capacitor_SMD:C_1210_3225Metric,output_cap,https://product.tdk.com/en/search/capacitor/ceramic/mlcc/info?part_no=CGA6P3X7R1E226M250AB
+tps552892-5v-2a@1,C9,"22uF 25V X7R, CGA6P3X7R1E226MT000N",CGA6P3X7R1E226MT000N,,Device:C,Capacitor_SMD:C_1210_3225Metric,output_cap,https://product.tdk.com/en/search/capacitor/ceramic/mlcc/info?part_no=CGA6P3X7R1E226M250AB
+tps552892-5v-2a@1,C10,"100nF 25V X7R, GRM188R71E104KA01D",GRM188R71E104KA01D,,Device:C,Capacitor_SMD:C_0603_1608Metric,output_hf_cap,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8588932819465228288
+tps552892-5v-2a@1,R1,100k 1%,,,Device:R,Resistor_SMD:R_0603_1608Metric,feedback_top,
+tps552892-5v-2a@1,R2,31.6k 1%,,,Device:R,Resistor_SMD:R_0603_1608Metric,feedback_bottom,
+tps552892-5v-2a@1,R3,"22mR 1%, 1W, WSL2512R0220FEA",WSL2512R0220FEA,,Device:R,Resistor_SMD:R_2512_6332Metric,sense_resistor,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8589917278218592256
+tps552892-5v-2a@1,C11,"100nF 16V X7R, CL10B104KO8NNNC",CL10B104KO8NNNC,,Device:C,Capacitor_SMD:C_0603_1608Metric,boot1_cap,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8586178403602587648
+tps552892-5v-2a@1,C12,"100nF 16V X7R, CL10B104KO8NNNC",CL10B104KO8NNNC,,Device:C,Capacitor_SMD:C_0603_1608Metric,boot2_cap,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8586178403602587648
+tps552892-5v-2a@1,C13,"10uF 25V X7R, GRM31CR71E106KA12L",GRM31CR71E106KA12L,,Device:C,Capacitor_SMD:C_1206_3216Metric,vcc_cap,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8588932779736240128
+tps552892-5v-2a@1,R4,49.9k 1%,,,Device:R,Resistor_SMD:R_0603_1608Metric,frequency,
+tps552892-5v-2a@1,R5,27.4k 1%,,,Device:R,Resistor_SMD:R_0603_1608Metric,enable_top,
+tps552892-5v-2a@1,R6,10k 1%,,,Device:R,Resistor_SMD:R_0603_1608Metric,enable_bottom,
+tps552892-5v-2a@1,R7,221R 1%,,,Device:R,Resistor_SMD:R_0603_1608Metric,comp_resistor,
+tps552892-5v-2a@1,C14,"330nF 25V X7R, CC0603KRX7R8BB334",CC0603KRX7R8BB334,,Device:C,Capacitor_SMD:C_0603_1608Metric,comp_cap,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8755242233409363968
+tps552892-5v-2a@1,C15,"820pF 50V C0G, CGA3E2C0G1H821JT0Y0N",CGA3E2C0G1H821JT0Y0N,,Device:C,Capacitor_SMD:C_0603_1608Metric,comp_hf_cap,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8588934303157243904
+tps61088-2s-12v-1a@1,U1,TPS61088RHLR,TPS61088RHLR,,tps61088:TPS61088RHLR,tps61088:VQFN-20_L4.6-W3.6-P0.50-BL,converter,https://www.ti.com/lit/ds/symlink/tps61088.pdf
+tps61088-2s-12v-1a@1,U2,TPS25940LRVCR,TPS25940LRVCR,,tps25940l:TPS25940LRVCR,tps25940l:WQFN-20_L4.0-W3.0-P0.50-BL-EP,output_limiter,https://www.ti.com/lit/ds/symlink/tps25940.pdf
+tps61088-2s-12v-1a@1,L1,"2.2uH XAL7070-222MEC, 19.6A typical Isat, 6.33mOhm max DCR",XAL7070-222MEC,,xal7070-222mec:XAL7070-222MEC,xal7070-222mec:XAL7070-222MEC,inductor,https://www.coilcraft.com/getmedia/1ba55433-bcc8-4838-9b21-382f497e12e0/xal7070.pdf
+tps61088-2s-12v-1a@1,C1,"220uF 16V polymer, SPZ1CM221E08O00RAXXX",SPZ1CM221E08O00RAXXX,,Device:C_Polarized,Capacitor_THT:CP_Radial_D6.3mm_P2.50mm,input_bulk,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8588887533229125632
+tps61088-2s-12v-1a@1,C2,"22uF 16V X7R, EMK316BB7226ML-T",EMK316BB7226ML-T,,Device:C,Capacitor_SMD:C_1206_3216Metric,input_bypass,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8590166435147653120
+tps61088-2s-12v-1a@1,C3,"22uF 16V X7R, EMK316BB7226ML-T",EMK316BB7226ML-T,,Device:C,Capacitor_SMD:C_1206_3216Metric,input_bypass,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8590166435147653120
+tps61088-2s-12v-1a@1,C4,"100nF 16V X7R, CL10B104KO8NNNC",CL10B104KO8NNNC,,Device:C,Capacitor_SMD:C_0603_1608Metric,vin_bypass,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8586178403602587648
+tps61088-2s-12v-1a@1,C5,"2.2uF 16V X5R, CL10A225KO8NNNC",CL10A225KO8NNNC,,Device:C,Capacitor_SMD:C_0603_1608Metric,vcc_cap,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8579707132658442240
+tps61088-2s-12v-1a@1,C6,"100nF 16V X7R, CL10B104KO8NNNC",CL10B104KO8NNNC,,Device:C,Capacitor_SMD:C_0603_1608Metric,bootstrap_cap,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8586178403602587648
+tps61088-2s-12v-1a@1,C7,"47nF 50V X7R, CL10B473KB8NNNC",CL10B473KB8NNNC,,Device:C,Capacitor_SMD:C_0603_1608Metric,soft_start_cap,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8579707009123745792
+tps61088-2s-12v-1a@1,C8,"22uF 25V X7R, CGA6P3X7R1E226MT000N",CGA6P3X7R1E226MT000N,,Device:C,Capacitor_SMD:C_1210_3225Metric,output_cap,https://product.tdk.com/en/search/capacitor/ceramic/mlcc/info?part_no=CGA6P3X7R1E226M250AB
+tps61088-2s-12v-1a@1,C9,"22uF 25V X7R, CGA6P3X7R1E226MT000N",CGA6P3X7R1E226MT000N,,Device:C,Capacitor_SMD:C_1210_3225Metric,output_cap,https://product.tdk.com/en/search/capacitor/ceramic/mlcc/info?part_no=CGA6P3X7R1E226M250AB
+tps61088-2s-12v-1a@1,C10,"22uF 25V X7R, CGA6P3X7R1E226MT000N",CGA6P3X7R1E226MT000N,,Device:C,Capacitor_SMD:C_1210_3225Metric,output_cap,https://product.tdk.com/en/search/capacitor/ceramic/mlcc/info?part_no=CGA6P3X7R1E226M250AB
+tps61088-2s-12v-1a@1,R1,499k 1%,,,Device:R,Resistor_SMD:R_0603_1608Metric,feedback_top_a,
+tps61088-2s-12v-1a@1,R2,3.16k 1%,,,Device:R,Resistor_SMD:R_0603_1608Metric,feedback_top_b,
+tps61088-2s-12v-1a@1,R3,56k 1%,,,Device:R,Resistor_SMD:R_0603_1608Metric,feedback_bottom,
+tps61088-2s-12v-1a@1,R4,3.48k 1%,,,Device:R,Resistor_SMD:R_0603_1608Metric,comp_resistor,
+tps61088-2s-12v-1a@1,C11,"82nF 50V X7R, CL10B823KB8NNNC",CL10B823KB8NNNC,,Device:C,Capacitor_SMD:C_0603_1608Metric,comp_capacitor,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8588948172350115840
+tps61088-2s-12v-1a@1,C12,"39pF 50V C0G, CL10C390JB81PNC",CL10C390JB81PNC,,Device:C,Capacitor_SMD:C_0603_1608Metric,comp_hf_capacitor,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8590224160770056192
+tps61088-2s-12v-1a@1,R5,301k 1%,,,Device:R,Resistor_SMD:R_0603_1608Metric,frequency_resistor,
+tps61088-2s-12v-1a@1,R6,49.9k 1%,,,Device:R,Resistor_SMD:R_0603_1608Metric,switch_limit,
+tps61088-2s-12v-1a@1,R7,22k 1%,,,Device:R,Resistor_SMD:R_0603_1608Metric,converter_enable_top,
+tps61088-2s-12v-1a@1,R8,10k 1%,,,Device:R,Resistor_SMD:R_0603_1608Metric,converter_enable_bottom,
+tps61088-2s-12v-1a@1,R9,75k 1%,,,Device:R,Resistor_SMD:R_0603_1608Metric,efuse_enable_top,
+tps61088-2s-12v-1a@1,R10,10k 1%,,,Device:R,Resistor_SMD:R_0603_1608Metric,efuse_enable_bottom,
+tps61088-2s-12v-1a@1,R11,140k 1%,,,Device:R,Resistor_SMD:R_0603_1608Metric,efuse_ovp_top,
+tps61088-2s-12v-1a@1,R12,10k 1%,,,Device:R,Resistor_SMD:R_0603_1608Metric,efuse_ovp_bottom,
+tps61088-2s-12v-1a@1,R13,30.1k 1%,,,Device:R,Resistor_SMD:R_0603_1608Metric,efuse_ilim_resistor,
+tps61088-2s-12v-1a@1,C13,"1.5nF 50V C0G, CGA3E2C0G1H152JT0Y0N",CGA3E2C0G1H152JT0Y0N,,Device:C,Capacitor_SMD:C_0603_1608Metric,efuse_dvdt_cap,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8588933980334383104
+tps61088-host5-12v-1a@1,U1,TPS61088RHLR,TPS61088RHLR,,tps61088:TPS61088RHLR,tps61088:VQFN-20_L4.6-W3.6-P0.50-BL,converter,https://www.ti.com/lit/ds/symlink/tps61088.pdf
+tps61088-host5-12v-1a@1,U2,TPS25940LRVCR,TPS25940LRVCR,,tps25940l:TPS25940LRVCR,tps25940l:WQFN-20_L4.0-W3.0-P0.50-BL-EP,output_limiter,https://www.ti.com/lit/ds/symlink/tps25940.pdf
+tps61088-host5-12v-1a@1,L1,"2.2uH XAL7070-222MEC, 19.6A typical Isat, 6.33mOhm max DCR",XAL7070-222MEC,,xal7070-222mec:XAL7070-222MEC,xal7070-222mec:XAL7070-222MEC,inductor,https://www.coilcraft.com/getmedia/1ba55433-bcc8-4838-9b21-382f497e12e0/xal7070.pdf
+tps61088-host5-12v-1a@1,C1,"470uF 10V polymer, SPZ1AM471E08O00RAXXX",SPZ1AM471E08O00RAXXX,,Device:C_Polarized,Capacitor_THT:CP_Radial_D6.3mm_P2.50mm,input_bulk,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8588887533371731968
+tps61088-host5-12v-1a@1,C2,"22uF 16V X7R, EMK316BB7226ML-T",EMK316BB7226ML-T,,Device:C,Capacitor_SMD:C_1206_3216Metric,input_bypass,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8590166435147653120
+tps61088-host5-12v-1a@1,C3,"22uF 16V X7R, EMK316BB7226ML-T",EMK316BB7226ML-T,,Device:C,Capacitor_SMD:C_1206_3216Metric,input_bypass,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8590166435147653120
+tps61088-host5-12v-1a@1,C4,"100nF 16V X7R, CL10B104KO8NNNC",CL10B104KO8NNNC,,Device:C,Capacitor_SMD:C_0603_1608Metric,vin_bypass,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8586178403602587648
+tps61088-host5-12v-1a@1,C5,"2.2uF 16V X5R, CL10A225KO8NNNC",CL10A225KO8NNNC,,Device:C,Capacitor_SMD:C_0603_1608Metric,vcc_cap,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8579707132658442240
+tps61088-host5-12v-1a@1,C6,"100nF 16V X7R, CL10B104KO8NNNC",CL10B104KO8NNNC,,Device:C,Capacitor_SMD:C_0603_1608Metric,bootstrap_cap,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8586178403602587648
+tps61088-host5-12v-1a@1,C7,"47nF 50V X7R, CL10B473KB8NNNC",CL10B473KB8NNNC,,Device:C,Capacitor_SMD:C_0603_1608Metric,soft_start_cap,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8579707009123745792
+tps61088-host5-12v-1a@1,C8,"22uF 25V X7R, CGA6P3X7R1E226MT000N",CGA6P3X7R1E226MT000N,,Device:C,Capacitor_SMD:C_1210_3225Metric,output_cap,https://product.tdk.com/en/search/capacitor/ceramic/mlcc/info?part_no=CGA6P3X7R1E226M250AB
+tps61088-host5-12v-1a@1,C9,"22uF 25V X7R, CGA6P3X7R1E226MT000N",CGA6P3X7R1E226MT000N,,Device:C,Capacitor_SMD:C_1210_3225Metric,output_cap,https://product.tdk.com/en/search/capacitor/ceramic/mlcc/info?part_no=CGA6P3X7R1E226M250AB
+tps61088-host5-12v-1a@1,C10,"22uF 25V X7R, CGA6P3X7R1E226MT000N",CGA6P3X7R1E226MT000N,,Device:C,Capacitor_SMD:C_1210_3225Metric,output_cap,https://product.tdk.com/en/search/capacitor/ceramic/mlcc/info?part_no=CGA6P3X7R1E226M250AB
+tps61088-host5-12v-1a@1,R1,499k 1%,,,Device:R,Resistor_SMD:R_0603_1608Metric,feedback_top_a,
+tps61088-host5-12v-1a@1,R2,3.16k 1%,,,Device:R,Resistor_SMD:R_0603_1608Metric,feedback_top_b,
+tps61088-host5-12v-1a@1,R3,56k 1%,,,Device:R,Resistor_SMD:R_0603_1608Metric,feedback_bottom,
+tps61088-host5-12v-1a@1,R4,3.48k 1%,,,Device:R,Resistor_SMD:R_0603_1608Metric,comp_resistor,
+tps61088-host5-12v-1a@1,C11,"82nF 50V X7R, CL10B823KB8NNNC",CL10B823KB8NNNC,,Device:C,Capacitor_SMD:C_0603_1608Metric,comp_capacitor,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8588948172350115840
+tps61088-host5-12v-1a@1,C12,"39pF 50V C0G, CL10C390JB81PNC",CL10C390JB81PNC,,Device:C,Capacitor_SMD:C_0603_1608Metric,comp_hf_capacitor,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8590224160770056192
+tps61088-host5-12v-1a@1,R5,301k 1%,,,Device:R,Resistor_SMD:R_0603_1608Metric,frequency_resistor,
+tps61088-host5-12v-1a@1,R6,49.9k 1%,,,Device:R,Resistor_SMD:R_0603_1608Metric,switch_limit,
+tps61088-host5-12v-1a@1,R7,10k 1%,,,Device:R,Resistor_SMD:R_0603_1608Metric,converter_enable_top,
+tps61088-host5-12v-1a@1,R8,10k 1%,,,Device:R,Resistor_SMD:R_0603_1608Metric,converter_enable_bottom,
+tps61088-host5-12v-1a@1,R9,75k 1%,,,Device:R,Resistor_SMD:R_0603_1608Metric,efuse_enable_top,
+tps61088-host5-12v-1a@1,R10,10k 1%,,,Device:R,Resistor_SMD:R_0603_1608Metric,efuse_enable_bottom,
+tps61088-host5-12v-1a@1,R11,140k 1%,,,Device:R,Resistor_SMD:R_0603_1608Metric,efuse_ovp_top,
+tps61088-host5-12v-1a@1,R12,10k 1%,,,Device:R,Resistor_SMD:R_0603_1608Metric,efuse_ovp_bottom,
+tps61088-host5-12v-1a@1,R13,30.1k 1%,,,Device:R,Resistor_SMD:R_0603_1608Metric,efuse_ilim_resistor,
+tps61088-host5-12v-1a@1,C13,"1.5nF 50V C0G, CGA3E2C0G1H152JT0Y0N",CGA3E2C0G1H152JT0Y0N,,Device:C,Capacitor_SMD:C_0603_1608Metric,efuse_dvdt_cap,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8588933980334383104
+usb-c-5v-sink@1,J1,TYPE-C-31-M-12,TYPE-C-31-M-12,,usb-c-16p:TYPE-C-31-M-12,usb-c-16p:USB-C_SMD-TYPE-C-31-M-12_1,connector,
+usb-c-5v-sink@1,R1,5.1k,,,Device:R,Resistor_SMD:R_0603_1608Metric,cc_pulldown,
+usb-c-5v-sink@1,R2,5.1k,,,Device:R,Resistor_SMD:R_0603_1608Metric,cc_pulldown,
+usb-c-pd-receptacle@2,J1,USB4085-GF-A,USB4085-GF-A,,gct-usb4085:USB4085-GF-A_C7095263,gct-usb4085:USC-C-SMD_USB4085-GF-A,connector,
+usb-c-usb2-device@1,J1,TYPE-C-31-M-12,TYPE-C-31-M-12,,usb-c-16p:TYPE-C-31-M-12,usb-c-16p:USB-C_SMD-TYPE-C-31-M-12_1,connector,
+usb-c-usb2-device@1,R1,5.1k,,,Device:R,Resistor_SMD:R_0603_1608Metric,cc_pulldown,
+usb-c-usb2-device@1,R2,5.1k,,,Device:R,Resistor_SMD:R_0603_1608Metric,cc_pulldown,
+usb-c-usb2-device@1,U1,USBLC6-2SC6,USBLC6-2SC6,,st-usblc6-2sc6:USBLC6-2SC6,st-usblc6-2sc6:SOT-23-6_L2.9-W1.6-P0.95-LS2.8-BL,esd,
+usb-c-usb2-device@1,R3,22R,,,Device:R,Resistor_SMD:R_0603_1608Metric,usb_series,
+usb-c-usb2-device@1,R4,22R,,,Device:R,Resistor_SMD:R_0603_1608Metric,usb_series,
+ws2812-external-strip-header-interface@1,J1,2.54-1*3p针,2.54-1*3p针,,Connector_Generic:Conn_01x03,Connector_PinHeader_2.54mm:PinHeader_1x03_P2.54mm_Vertical,connector,
+ws2812-external-strip-header-interface@1,U1,SN74HCT245PWR-JSM,SN74HCT245PWR-JSM,,sn74hct245:SN74HCT245PWR-JSM,sn74hct245:TSSOP-20_L6.5-W4.4-P0.65-LS6.4-BL,level_shifter,
+ws2812-external-strip-header-interface@1,R1,330R,,,Device:R,Resistor_SMD:R_0603_1608Metric,series_resistor,
+ws2812-external-strip-header-interface@1,C1,100nF,,,Device:C,Capacitor_SMD:C_0603_1608Metric,bulk,
+ws2812-external-strip-interface@1,J1,WJ126V-5.0-3P,WJ126V-5.0-03P-14-00A,,screw-terminal-5mm-3p:WJ126V-5.0-3P,screw-terminal-5mm-3p:CONN-TH_3P-P5.00_WJ126V-5.0-3P,connector,
+ws2812-external-strip-interface@1,U1,SN74HCT245PWR-JSM,SN74HCT245PWR-JSM,,sn74hct245:SN74HCT245PWR-JSM,sn74hct245:TSSOP-20_L6.5-W4.4-P0.65-LS6.4-BL,level_shifter,
+ws2812-external-strip-interface@1,R1,330R,,,Device:R,Resistor_SMD:R_0603_1608Metric,series_resistor,
+ws2812-external-strip-interface@1,C1,100nF,,,Device:C,Capacitor_SMD:C_0603_1608Metric,bulk,
+ws2812-output@1,D1,WS2812B-B/T,WS2812B-B/T,,ws2812b:WS2812B-B_W,ws2812b:LED-SMD_4P-L5.0-W5.0-TL_WS2812B-B,led,
+ws2812-output@1,U1,SN74AHCT1G125DBVR,SN74AHCT1G125DBVR,,74xGxx:74AHCT1G125,Package_TO_SOT_SMD:SOT-23-5,level_shifter,
+ws2812-output@1,C1,100nF,,,Device:C,Capacitor_SMD:C_0603_1608Metric,buffer_decoupling,
+ws2812-output@1,R1,100k,,,Device:R,Resistor_SMD:R_0603_1608Metric,data_pulldown,
+ws2812-output@1,R2,330R,,,Device:R,Resistor_SMD:R_0603_1608Metric,series_resistor,
+ws2812-output@1,C2,100nF,,,Device:C,Capacitor_SMD:C_0603_1608Metric,decoupling,
+ws2812-output@1,C3,10uF,,,Device:C,Capacitor_SMD:C_0603_1608Metric,bulk,
+ylptec-k7803m-1000r3@2,U1,K7803M-1000R3,K7803M-1000R3,,ylptec-k7803m-1000r3:K7803M-1000R3_C22749779,ylptec-k7803m-1000r3:PWRM-TH_K78XXM-1000R3,converter,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8603362912006254592
+ylptec-k7803m-1000r3@2,C1,10uF 50V X7R ±10%,CL31B106KBHNFNE,C913957,Device:C,Capacitor_SMD:C_1206_3216Metric,input_cap,https://product.samsungsem.com/mlcc/CL31B106KBHNFN.do
+ylptec-k7803m-1000r3@2,C2,"22uF 16V X7R, EMK316BB7226ML-T",EMK316BB7226ML-T,,Device:C,Capacitor_SMD:C_1206_3216Metric,output_cap,https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8590166435147653120

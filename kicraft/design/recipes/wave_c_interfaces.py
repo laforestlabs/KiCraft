@@ -49,6 +49,10 @@ def _passive(role: str, prefix: str, value: str, quantity: int = 1) -> Group:
     return _part(role, prefix, value, symbol, footprint, quantity=quantity)
 
 
+def _interface_cap(role: str, value: str, quantity: int = 1) -> Group:
+    return _catalog_cap(role, value, quantity).model_copy(update={"sheet_role": "interface"})
+
+
 def _recipe(
     *,
     recipe: str,
@@ -108,12 +112,22 @@ def _recipe(
     )
 
 
+_TERMINATION = _part("termination", "R", "120R", "Device:R", "Resistor_SMD:R_1206_3216Metric", mpn="RC1206FR-07120RL")
+_TERMINATION_LINK = _part(
+    "termination_jumper",
+    "JP",
+    "TERM",
+    "Jumper:SolderJumper_2_Open",
+    "Jumper:SolderJumper-2_P1.3mm_Open_RoundedPad1.0x1.5mm",
+).model_copy(update={"assembly": False})
+
+
 SN65HVD230_CAN_NODE = _recipe(
-    recipe="sn65hvd230-can-node@1",
+    recipe="sn65hvd230-can-node@2",
     family="can-node-3v3",
     exact="SN65HVD230",
     ports=(
-        Port(name="vdd", direction="power"),
+        Port(name="vdd", direction="power", supply_voltage_range_v=(3.0, 3.6)),
         Port(name="gnd", direction="power"),
         Port(name="tx", direction="input"),
         Port(name="rx", direction="output"),
@@ -129,18 +143,12 @@ SN65HVD230_CAN_NODE = _recipe(
             "SN65HVD230",
             "Interface_CAN_LIN:SN65HVD230",
             "Package_SO:SOIC-8_3.9x4.9mm_P1.27mm",
-            mpn="SN65HVD230",
+            mpn="SN65HVD230DR",
         ),
-        _passive("decoupling", "C", "100nF"),
-        _passive("slope_resistor", "R", "10k"),
-        _passive("termination", "R", "120R"),
-        _part(
-            "termination_jumper",
-            "JP",
-            "TERM",
-            "Jumper:SolderJumper_2_Open",
-            "Jumper:SolderJumper-2_P1.3mm_Open_RoundedPad1.0x1.5mm",
-        ),
+        _part("decoupling", "C", "100nF", *_C, mpn="CL10B104KO8NNNC"),
+        _part("slope_resistor", "R", "10k", *_R, mpn="RC0603FR-0710KL"),
+        _TERMINATION,
+        _TERMINATION_LINK,
     ),
     pins=(
         Pin(role="transceiver", pin="1", net="tx"),
@@ -170,17 +178,17 @@ SN65HVD230_CAN_NODE = _recipe(
     assertions=(
         Assertion(
             code="can_switchable_termination",
-            message="120 Ohm termination is installed only by the explicit solder jumper",
+            message="Bridge JP1 only at a cable end. STBY high is listen-only; drive low for full speed, release for slope control. Use 3.3 V logic and hold TX recessive through reset. Check fault dissipation and external protection.",
         ),
     ),
 )
 
 MAX3485_RS485_NODE = _recipe(
-    recipe="max3485-rs485-node@1",
+    recipe="max3485-rs485-node@2",
     family="rs485-node-3v3",
     exact="MAX3485",
     ports=(
-        Port(name="vdd", direction="power"),
+        Port(name="vdd", direction="power", supply_voltage_range_v=(3.0, 3.6)),
         Port(name="gnd", direction="power"),
         Port(name="tx", direction="input"),
         Port(name="rx", direction="output"),
@@ -189,7 +197,7 @@ MAX3485_RS485_NODE = _recipe(
         Port(name="a", direction="bidirectional"),
         Port(name="b", direction="bidirectional"),
     ),
-    internal=(),
+    internal=("rs485_term",),
     parts=(
         _part(
             "transceiver",
@@ -197,10 +205,12 @@ MAX3485_RS485_NODE = _recipe(
             "MAX3485",
             "Interface_UART:MAX3485",
             "Package_SO:SOIC-8_3.9x4.9mm_P1.27mm",
-            mpn="MAX3485",
+            mpn="MAX3485ESA+T",
         ),
-        _passive("decoupling", "C", "100nF"),
-        _passive("termination", "R", "120R"),
+        _part("decoupling", "C", "100nF", *_C, mpn="CL10B104KO8NNNC"),
+        _TERMINATION,
+        _TERMINATION_LINK,
+        _part("driver_disable", "R", "10k", *_R, mpn="RC0603FR-0710KL"),
     ),
     pins=(
         Pin(role="transceiver", pin="1", net="rx"),
@@ -214,25 +224,29 @@ MAX3485_RS485_NODE = _recipe(
         Pin(role="decoupling", pin="1", net="vdd"),
         Pin(role="decoupling", pin="2", net="gnd"),
         Pin(role="termination", pin="1", net="a"),
-        Pin(role="termination", pin="2", net="b"),
+        Pin(role="termination", pin="2", net="rs485_term"),
+        Pin(role="termination_jumper", pin="1", net="rs485_term"),
+        Pin(role="termination_jumper", pin="2", net="b"),
+        Pin(role="driver_disable", pin="1", net="de"),
+        Pin(role="driver_disable", pin="2", net="gnd"),
     ),
     source="https://www.analog.com/media/en/technical-documentation/data-sheets/MAX3483-MAX3491.pdf",
     assertions=(
         Assertion(
             code="rs485_termination_policy",
-            message="Termination is owned by this node and must only be populated at a bus endpoint",
+            message="Leave JP1 open except at a cable end. DE defaults low; provide bus idle bias at one point for terminated links. Check common mode, protection, fault power and receiver thresholds.",
         ),
     ),
 )
 
 DRV8833_DUAL_MOTOR = _recipe(
-    recipe="drv8833-dual-motor@6",
+    recipe="drv8833-dual-motor@7",
     family="dual-dc-motor-driver",
     exact="DRV8833PWPR",
     safety=True,
     ports=(
-        Port(name="vm", direction="power"),
-        Port(name="logic_vdd", direction="power"),
+        Port(name="vm", direction="power", supply_voltage_range_v=(2.7, 5.0)),
+        Port(name="logic_vdd", direction="power", supply_voltage_range_v=(2.7, 5.0)),
         Port(name="gnd", direction="power"),
         *(
             Port(name=name, direction="input", reset_control="external_low")
@@ -258,10 +272,10 @@ DRV8833_DUAL_MOTOR = _recipe(
             update={"sheet_role": "interface"}),
         _part("vm_decoupling", "C", "100nF 16V X7R, CL10B104KO8NNNC", "Device:C",
               "Capacitor_SMD:C_0603_1608Metric", mpn="CL10B104KO8NNNC").model_copy(update={"sourcing_note": "LCSC C66501"}),
-        _passive("vcp_cap", "C", "10nF"),
-        _passive("vint_cap", "C", "2.2uF"),
-        _passive("control_pulldown", "R", "100k", 5),
-        _passive("fault_pullup", "R", "10k"),
+        _part("vcp_cap", "C", "10nF", "Device:C", "Capacitor_SMD:C_0402_1005Metric", mpn="GRM155R71H103KA88D"),
+        _part("vint_cap", "C", "2.2uF", "Device:C", "Capacitor_SMD:C_0402_1005Metric", mpn="CL05A225KP5NSNC"),
+        _part("control_pulldown", "R", "100k", *_R, quantity=5, mpn="RC0603FR-07100KL"),
+        _part("fault_pullup", "R", "10k", *_R, mpn="RC0603FR-0710KL"),
         _part(
             "motor_terminal", "J", "WJ126V-5.0-2P",
             "screw-terminal-5mm-2p:WJ126V-5.0-2P",
@@ -341,6 +355,8 @@ DRV8833_DUAL_MOTOR = DRV8833_DUAL_MOTOR.model_copy(update={
         Placement(kind="owned_bypass", role=role, parameters={
             "anchor_role": "driver", "power_net": power, "ground_net": return_net,
             "max_mm": 3.0,
+            **({"max_route_length_mm": 3.5, "min_route_width_mm": 0.35}
+               if role == "vm_decoupling" else {}),
         })
         for role, power, return_net in (
             ("vm_ceramic", "vm", "gnd"),
@@ -348,6 +364,12 @@ DRV8833_DUAL_MOTOR = DRV8833_DUAL_MOTOR.model_copy(update={
             ("vcp_cap", "vcp", "vm"),
             ("vint_cap", "vint", "gnd"),
         )
+    ) + tuple(
+        Placement(kind="owned_pin_local", role="motor_terminal", parameters={
+            "anchor_role": "driver", "owner_pin": pin, "member_index": index,
+            "member_pin": contact, "max_mm": 18.0, "current_carrying": True,
+            "max_route_length_mm": 20.0, "min_route_width_mm": 0.35,
+        }) for pin, index, contact in (("2", 0, "1"), ("4", 0, "2"), ("7", 1, "1"), ("5", 1, "2"))
     ),
 })
 
@@ -369,9 +391,11 @@ def _i2c_device(
     address_pins: tuple[str, ...],
     interrupt_pin: str | None = None,
     address_strap_parameter: str | None = None,
+    supply_range: tuple[float, float] | None = None,
+    limits: str = "",
 ) -> RecipeDefinition:
     ports = [
-        Port(name="vdd", direction="power"),
+        Port(name="vdd", direction="power", supply_voltage_range_v=supply_range),
         Port(name="gnd", direction="power"),
         Port(name="sda", direction="bidirectional"),
         Port(name="scl", direction="input"),
@@ -412,22 +436,22 @@ def _i2c_device(
         internal=(),
         parts=(
             _part("device", "U", exact, symbol, footprint, mpn=exact),
-            _passive("decoupling", "C", "100nF"),
+            _part("decoupling", "C", "100nF", *_C, mpn="CL10B104KO8NNNC"),
         ),
         pins=tuple(pins),
         source=datasheet,
         assertions=(
             Assertion(
                 code="i2c_address_owned",
-                message="Address straps and pull-up ownership are explicit",
+                message="Host provides pull-ups to a compatible bus rail; check aggregate bus capacitance and sink current. " + limits,
             ),
         ),
         **address_strap,
     )
 
 
-PCA9685_SERVO_BANK = _i2c_device(
-    recipe="pca9685-servo-bank@1",
+_PCA9685_SERVO_LOGIC = _i2c_device(
+    recipe="pca9685-servo-bank@2",
     family="pca9685-servo-bank",
     exact="PCA9685PW,118",
     symbol="pca9685:PCA9685PW118",
@@ -455,15 +479,45 @@ PCA9685_SERVO_BANK = _i2c_device(
         "21",
         "22",
     ),
-    address_pins=("1", "2", "3", "4", "5", "24", "23", "25"),
+    address_pins=("1", "2", "3", "4", "5", "24"),
 )
+PCA9685_SERVO_BANK = _PCA9685_SERVO_LOGIC.model_copy(update={
+    "ports": tuple(
+        port.model_copy(update={"direction": "output"}) if port.name.startswith("io")
+        else port.model_copy(update={"supply_voltage_range_v": (3.135, 3.465)})
+        if port.name == "vdd" else port
+        for port in _PCA9685_SERVO_LOGIC.ports
+    ),
+    "parts": (
+        _PCA9685_SERVO_LOGIC.parts[0],
+        _interface_cap("decoupling", "100nF 16V X7R"),
+    ),
+    "pins": (*_PCA9685_SERVO_LOGIC.pins,
+             Pin(role="device", pin="23", net="gnd"),  # /OE: always enabled
+             Pin(role="device", pin="25", net="gnd")),  # EXTCLK: use internal clock
+    "placement_constraints": (
+        Placement(kind="owned_pin_local", role="decoupling", parameters={
+            "anchor_role": "device", "owner_pin": "28", "member_pin": "1", "max_mm": 3.0,
+            "plane_owner_pin": "14", "plane_member_pin": "2", "plane_net": "gnd",
+            "max_plane_via_mm": 3.0,
+        }),
+    ),
+    "electrical_assertions": (
+        Assertion(code="i2c_address_owned",
+                  message="A0–A5 are strapped low for 7-bit address 0x40; power-on All Call 0x70 also responds. No pull-ups are fitted: the host must provide one effective pair to the common 3.3 V logic rail, sized for bus capacitance, rise time and every device's sink current. Do not use 3.3 V pull-ups against a 5 V PCA9685 supply."),
+        Assertion(code="servo_logic_only",
+                  message="IO0–IO15 are 3.3 V PWM outputs only. /OE is tied low; this is not an independent disable. Outputs start low; configure MODE and the frame frequency for the servo before issuing position pulses. Verify the servo's input threshold. Use a separate protected servo supply, bulk capacitance and wiring sized for simultaneous startup/stall current, with a low-impedance common reference; keep servo current out of the logic return."),
+    ),
+})
 TCA9555_GPIO_EXPANDER = _i2c_device(
-    recipe="tca9555-gpio-expander@1",
+    recipe="tca9555-gpio-expander@2",
     family="tca9555-gpio-expander",
     exact="TCA9555PWR(UMW)",
     symbol="tca9555:TCA9555PWR",
     footprint="tca9555:TSSOP-24_L7.8-W4.4-P0.65-LS6.4-BL",
-    datasheet="https://www.ti.com/lit/ds/symlink/tca9555.pdf",
+    datasheet="https://www.umw-ic.com/static/pdf/0995f6b3049043568fc58630057cfef1.pdf",
+    supply_range=(1.65, 5.5),
+    limits="UMW device at 0x20; use logic loads. Check per-bank and aggregate VDD/GND current before driving multiple outputs.",
     power_pin="24",
     ground_pin="12",
     sda_pin="23",
@@ -490,9 +544,11 @@ TCA9555_GPIO_EXPANDER = _i2c_device(
     interrupt_pin="1",
 )
 ADS1115_I2C_ADC = _i2c_device(
-    recipe="ads1115-i2c-adc@1",
+    recipe="ads1115-i2c-adc@2",
     family="ads1115-i2c-adc",
     exact="ADS1115IDGSR",
+    supply_range=(2.0, 5.5),
+    limits="Keep each input within GND–VDD regardless of PGA range. Verify source impedance, filter settling and analog return at the chosen data rate.",
     symbol="ads1115:ADS1115IDGSR",
     footprint="ads1115:MSOP-10_L3.0-W3.0-P0.50-LS5.0-BL",
     datasheet="https://www.ti.com/lit/ds/symlink/ads1115.pdf",
@@ -514,29 +570,25 @@ ADS1115_I2C_ADC = ADS1115_I2C_ADC.model_copy(update={
     ),
 })
 
-# HUB75 (16-pin IDC) logic channels, in connector-pin order. Ground is pins 4, 8
-# and 16: pin 12 is the D address line (used by 1/32-scan panels), NOT a ground —
-# grounding it silently dropped the D channel. The two '245 banks carry all
-# thirteen channels, so U1 uses five of its eight: its spare A inputs are tied
-# low and its spare B outputs are no-connects.
+# HUB75 A–D (16-pin IDC) in connector-pin order. Pins 4, 8 and 16 are
+# ground; none can carry HUB75E's fifth address. The second bank's spare
+# inputs are grounded and its spare outputs are open.
 _HUB75_SIGNALS = (
     ("r0", 1), ("g0", 2), ("b0", 3),
     ("r1", 5), ("g1", 6), ("b1", 7),
     ("addr_a", 9), ("addr_b", 10), ("addr_c", 11), ("addr_d", 12),
     ("clk", 13), ("lat", 14), ("oe", 15),
 )
-# The D address line is the 13th channel a 1/32-scan panel uses. A panel that
-# does not need it may leave it unused; the `addr_d_optional` ladder arm then
-# ties the spare '245 input low (a legal ground binding for this channel, hence
-# `allow_ground`) instead of demanding an undeclared HUB75_D net.
+# A panel with at most three address bits can omit D at the controller.
 _HUB75_GROUND_TIED_SIGNALS = frozenset({"addr_d"})
 _HUB75_GROUND_PINS = (4, 8, 16)
+_JSM_HCT245_DATASHEET = "https://atta.szlcsc.com/upload/public/pdf/source/20260122/2FC10E69EEB64608250641D4B8B25A6D.pdf"
 HUB75_SN74HCT245_INTERFACE = _recipe(
-    recipe="hub75-sn74hct245-interface@2",
+    recipe="hub75-sn74hct245-interface@3",
     family="hub75-level-shift-interface",
     exact="HUB75-SN74HCT245",
     ports=(
-        Port(name="vdd_5v", direction="power"),
+        Port(name="vdd_5v", direction="power", supply_voltage_range_v=(4.5, 5.5)),
         Port(name="gnd", direction="power"),
         Port(name="enable", direction="input", reset_control="external_low"),
         # Semantic channel names, so a model can bind the interface it declared
@@ -563,6 +615,7 @@ HUB75_SN74HCT245_INTERFACE = _recipe(
             "sn74hct245:TSSOP-20_L6.5-W4.4-P0.65-LS6.4-BL",
             quantity=2,
             mpn="SN74HCT245PWR-JSM",
+            datasheet=_JSM_HCT245_DATASHEET,
         ),
         _part(
             "connector",
@@ -572,7 +625,7 @@ HUB75_SN74HCT245_INTERFACE = _recipe(
             "dc3-2p54-16pas:IDC-TH_16P-P2.54_C3406",
             mpn="DC3-2.54-16PAS",
         ),
-        _passive("decoupling", "C", "100nF", 2),
+        _interface_cap("decoupling", "100nF 16V X7R", 2),
         # onsemi SOT-23: B=1, E=2, C=3. LCSC C81464 stocks this exact MPN.
         _part(
             "enable_transistor", "Q", "MMBT3904", "Transistor_BJT:MMBT3904",
@@ -623,13 +676,16 @@ HUB75_SN74HCT245_INTERFACE = _recipe(
         NoConnect(role="level_shifter", index=1, pin=str(pin))
         for pin in (11, 12, 13)
     ),
-    source="https://www.ti.com/lit/ds/symlink/sn74hct245.pdf",
+    source=_JSM_HCT245_DATASHEET,
     assertions=(
         Assertion(
             code="hub75_level_translation",
             message=(
-                "All thirteen HUB75 logic channels (R0 G0 B0 R1 G1 B1 A B C D CLK "
-                "LAT OE) pass through HCT-family 3.3 V to 5 V translation"
+                "Thirteen 3.3 V to 5 V HCT channels for compatible A–D HUB75 panels "
+                "(conventional two-row panels up to 1/16 scan). No E signal: not HUB75E or "
+                "conventional 1/32 scan. Confirm the exact panel pinout, logic thresholds, "
+                "ribbon orientation and timing at the panel. The ribbon carries no panel "
+                "supply; use separate rated panel power with a low-impedance shared reference."
             ),
         ),
         Assertion(
@@ -637,7 +693,10 @@ HUB75_SN74HCT245_INTERFACE = _recipe(
             message=(
                 "The 5 V pull-up disables both HCT outputs until the 3.3 V enable "
                 "drives the NPN; panel OE is pulled high while disabled. Firmware "
-                "must configure RGB, address, CLK, LAT and panel OE before enable high. "
+                "must first drive panel OE high, configure RGB, address, CLK and LAT, "
+                "and enable only while both rails are stable. Disable before either rail "
+                "is removed; do not drive an unpowered panel or unpowered buffer. Verify "
+                "the 10k blanking pull-up against the panel input and test startup/cable timing. "
                 "At 3.3 V the 4.7k base drive is approximately 0.53 mA; the "
                 "10k collector pull-up draws at most 0.55 mA at 5.5 V. HCT VIH is 2 V "
                 "and VIL is 0.8 V at 4.5–5.5 V. No 5 V pull-up reaches an MCU pin."
@@ -657,9 +716,9 @@ HUB75_SN74HCT245_INTERFACE = _recipe(
     ),
     "source_documents": (
         Source(
-            url="https://www.ti.com/lit/ds/symlink/sn74hct245.pdf",
-            title="TI SN74HCT245 octal bus transceiver",
-            revision="current", reviewed_date=_DATE,
+            url=_JSM_HCT245_DATASHEET,
+            title="JSMSEMI SN74HCT245PWR-JSM octal bus transceiver",
+            revision="V1.0", reviewed_date="2026-12-14",
             sections=("Recommended operating conditions", "Electrical characteristics", "Function table"),
         ),
         Source(
@@ -673,12 +732,20 @@ HUB75_SN74HCT245_INTERFACE = _recipe(
     "supply_current_reservations_a": {"vdd_5v": 0.1},
 })
 
+_WS2812_OUTPUT_BANK_PIXELS = 16
+
+
+def ws2812_output_reservation_a(quantity: int) -> float:
+    """Reserve 60 mA/pixel plus 20 mA of buffer and planning margin."""
+    return 0.02 + 0.06 * quantity
+
+
 WS2812_OUTPUT = _recipe(
-    recipe="ws2812-output@1",
+    recipe="ws2812-output@2",
     family="ws2812-output",
     exact="WS2812B-B/T",
     ports=(
-        Port(name="vdd", direction="power"),
+        Port(name="vdd", direction="power", supply_voltage_range_v=(4.75, 5.25)),
         Port(name="gnd", direction="power"),
         Port(name="data_in", direction="input"),
         Port(name="data_out", direction="output", required=False),
@@ -700,11 +767,12 @@ WS2812_OUTPUT = _recipe(
             "74xGxx:74AHCT1G125", "Package_TO_SOT_SMD:SOT-23-5",
             mpn="SN74AHCT1G125DBVR",
         ),
-        _passive("buffer_decoupling", "C", "100nF"),
+        _interface_cap("decoupling", "100nF 16V X7R"),
+        _interface_cap("buffer_decoupling", "100nF 16V X7R"),
         _passive("data_pulldown", "R", "100k"),
         _passive("series_resistor", "R", "330R"),
-        _passive("decoupling", "C", "100nF"),
-        _passive("bulk", "C", "10uF"),
+        _part("bulk", "C", "22uF 25V X7R", "Device:C", "Capacitor_SMD:C_1210_3225Metric",
+              mpn="GRM32ER71E226KE15L"),
     ),
     pins=(
         Pin(role="led", pin="1", net="vdd"),
@@ -738,20 +806,32 @@ WS2812_OUTPUT = _recipe(
         Assertion(
             code="ws2812_logic_level",
             message="SN74AHCT1G125 regenerates TTL-compatible controller data at the LED supply. "
-            "The composed circuit requires 4.5–5.3 V, a controller VOH >= 2.0 V / VOL <= 0.8 V, "
-            "and input transitions <= 20 ns/V; each buffer and pixel has its own 100 nF bypass.",
+            "Use 5 V ±5% at every LED, a controller VOH >= 2.0 V / VOL <= 0.8 V "
+            "and input transitions <= 20 ns/V. DOUT is a 5 V domain, not a generic 3.3 V input. "
+            "Hold DATA low through power-up/down and use the fitted V5 revision and timing.",
+        ),
+        Assertion(
+            code="ws2812_power_distribution",
+            message="Allow 60 mA per pixel for full-white/startup plus 20 mA for the buffer "
+            "and planning margin; this is not a measured current. Place the respective 100 nF "
+            "at each LED and buffer; retain at least 10 uF effective per 16-pixel-or-smaller bank "
+            "at 5.25 V after tolerance, DC bias and temperature. Route a separate supply and return "
+            "branch from the protected source to each bank's bulk capacitor; do not daisy-chain power "
+            "through pixel pads or use a data cable to carry load current. Size copper, injection "
+            "protection and source against loaded voltage drop, turn-on and temperature. "
+            "Verify the assembled array; neither the one-pixel reference nor a brightness cap qualifies it.",
         ),
     ),
-)
+).model_copy(update={"supply_current_reservations_a": {"vdd": ws2812_output_reservation_a(1)}})
 
 CH340C_USB_UART = _recipe(
-    recipe="ch340c-usb-uart@1",
+    recipe="ch340c-usb-uart@2",
     family="usb-uart-bridge",
     exact="CH340C",
     aliases=("CH340C USB-UART bridge",),
     ports=(
-        Port(name="vbus", direction="power"),
-        Port(name="vdd", direction="power"),
+        Port(name="vbus", direction="power", supply_voltage_range_v=(4.4, 5.25)),
+        Port(name="vdd", direction="power", supply_voltage_range_v=(3.15, 5.3)),
         Port(name="gnd", direction="power"),
         Port(name="usb_dp", direction="bidirectional", required=False),
         Port(name="usb_dm", direction="bidirectional", required=False),
@@ -762,35 +842,48 @@ CH340C_USB_UART = _recipe(
     ),
     parameters={"supply_voltage": 3.3},
     allowed={"supply_voltage": (3.3, 5.0)},
-    internal=("usb_dp", "usb_dm", "cc1", "cc2", "dp_conn", "dm_conn", "shield"),
+    internal=("usb_dp", "usb_dm", "cc1", "cc2", "dp_conn", "dm_conn", "bridge_vcc"),
     parts=(
         _part("bridge", "U", "CH340C", "ch340c:CH340C", "ch340c:SOP-16_L10.0-W3.9-P1.27-LS6.0-BL", mpn="CH340C"),
         _part("connector", "J", "TYPE-C-31-M-12", "usb-c-16p:TYPE-C-31-M-12", "usb-c-16p:USB-C_SMD-TYPE-C-31-M-12_1", mpn="TYPE-C-31-M-12"),
         _part("esd", "U", "USBLC6-2SC6", "st-usblc6-2sc6:USBLC6-2SC6", "st-usblc6-2sc6:SOT-23-6_L2.9-W1.6-P0.95-LS2.8-BL", mpn="USBLC6-2SC6"),
-        _passive("cc_pulldown", "R", "5.1k", 2),
+        _part("cc_pulldown", "R", "5.1k 1%", "Device:R", _R[1], quantity=2, mpn="RC0603FR-075K1L"),
         _passive("decoupling", "C", "100nF"),
         _passive("v3_cap", "C", "100nF"),
         _part("program_header", "J", "UART-PROG", "Connector_Generic:Conn_01x06", "Connector_PinHeader_2.54mm:PinHeader_1x06_P2.54mm_Vertical"),
+        _part("attach_switch", "U", "TPS22948DCKR", "tps22948dckr:TPS22948DCKR",
+              "tps22948dckr:SC-70-6_L2.0-W1.3-P0.65-LS2.1-BR", mpn="TPS22948DCKR",
+              datasheet="https://www.ti.com/lit/ds/symlink/tps22948.pdf"),
+        _passive("attach_pulldown", "R", "100k"),
+        _passive("supply_discharge", "R", "4.7k"),
+        _passive("switch_input_bypass", "C", "1uF 10V X7R"),
+        _passive("vbus_clamp_bypass", "C", "100nF 50V X7R"),
     ),
     pins=(
         Pin(role="bridge", pin="1", net="gnd"), Pin(role="bridge", pin="2", net="tx"),
-        Pin(role="bridge", pin="3", net="rx"), Pin(role="bridge", pin="4", net="vdd"),
+        Pin(role="bridge", pin="3", net="rx"), Pin(role="bridge", pin="4", net="bridge_vcc"),
         Pin(role="bridge", pin="5", net="usb_dp"), Pin(role="bridge", pin="6", net="usb_dm"),
         Pin(role="bridge", pin="13", net="dtr_n"), Pin(role="bridge", pin="14", net="rts_n"),
-        Pin(role="bridge", pin="16", net="vdd"),
+        Pin(role="bridge", pin="16", net="bridge_vcc"),
         Pin(role="connector", pin="A4B9", net="vbus"), Pin(role="connector", pin="B4A9", net="vbus"),
         Pin(role="connector", pin="A1B12", net="gnd"), Pin(role="connector", pin="B1A12", net="gnd"),
         Pin(role="connector", pin="A5", net="cc1"), Pin(role="connector", pin="B5", net="cc2"),
         Pin(role="connector", pin="A6", net="dp_conn"), Pin(role="connector", pin="B6", net="dp_conn"),
         Pin(role="connector", pin="A7", net="dm_conn"), Pin(role="connector", pin="B7", net="dm_conn"),
-        *(Pin(role="connector", pin=str(pin), net="shield") for pin in range(1, 5)),
+        *(Pin(role="connector", pin=str(pin), net="gnd") for pin in range(1, 5)),
         Pin(role="cc_pulldown", index=0, pin="1", net="cc1"), Pin(role="cc_pulldown", index=0, pin="2", net="gnd"),
         Pin(role="cc_pulldown", index=1, pin="1", net="cc2"), Pin(role="cc_pulldown", index=1, pin="2", net="gnd"),
         Pin(role="esd", pin="1", net="dm_conn"), Pin(role="esd", pin="3", net="dp_conn"),
         Pin(role="esd", pin="2", net="gnd"), Pin(role="esd", pin="5", net="vbus"),
         Pin(role="esd", pin="6", net="usb_dm"), Pin(role="esd", pin="4", net="usb_dp"),
-        Pin(role="decoupling", pin="1", net="vdd"), Pin(role="decoupling", pin="2", net="gnd"),
-        Pin(role="v3_cap", pin="1", net="vdd"), Pin(role="v3_cap", pin="2", net="gnd"),
+        Pin(role="decoupling", pin="1", net="bridge_vcc"), Pin(role="decoupling", pin="2", net="gnd"),
+        Pin(role="v3_cap", pin="1", net="bridge_vcc"), Pin(role="v3_cap", pin="2", net="gnd"),
+        Pin(role="attach_switch", pin="1", net="vdd"), Pin(role="attach_switch", pin="2", net="gnd"),
+        Pin(role="attach_switch", pin="3", net="vbus"), Pin(role="attach_switch", pin="6", net="bridge_vcc"),
+        Pin(role="attach_pulldown", pin="1", net="vbus"), Pin(role="attach_pulldown", pin="2", net="gnd"),
+        Pin(role="supply_discharge", pin="1", net="bridge_vcc"), Pin(role="supply_discharge", pin="2", net="gnd"),
+        Pin(role="switch_input_bypass", pin="1", net="vdd"), Pin(role="switch_input_bypass", pin="2", net="gnd"),
+        Pin(role="vbus_clamp_bypass", pin="1", net="vbus"), Pin(role="vbus_clamp_bypass", pin="2", net="gnd"),
         Pin(role="program_header", pin="1", net="gnd"), Pin(role="program_header", pin="2", net="vdd"),
         Pin(role="program_header", pin="3", net="tx"), Pin(role="program_header", pin="4", net="rx"),
         Pin(role="program_header", pin="5", net="dtr_n"), Pin(role="program_header", pin="6", net="rts_n"),
@@ -798,17 +891,24 @@ CH340C_USB_UART = _recipe(
     no_connects=(
         *(NoConnect(role="bridge", pin=pin) for pin in ("7", "8", "9", "10", "11", "12", "15")),
         NoConnect(role="connector", pin="A8"), NoConnect(role="connector", pin="B8"),
+        NoConnect(role="attach_switch", pin="4"), NoConnect(role="attach_switch", pin="5"),
     ),
     source=Source(
         url="https://www.wch-ic.com/downloads/CH340DS1_PDF.html",
         title="CH340 data sheet", revision="3D", reviewed_date="2026-10-11",
         sections=("5.1 Clock, Reset, Power, Connection", "6.2 5V Electrical Parameters", "6.3 3.3V Electrical Parameters", "7.6 Connect to MCU Serial Port, Unified Power Supply", "7.7 Connect to MCU, Supply Power to Each, and Prevent Flooding in Both Directions"),
     ),
-    assertions=(Assertion(code="usb_uart_complete_device", message="The USB-C receptacle has both Rd pulldowns, connector-side USBLC6 protection, direct data paths without added series resistors, and one CH340C PHY. VBUS is a 5 V USB rail; VCC/V3 define the UART domain. USB compliance, host interoperability, and regulator/current margin remain unmeasured."),),
+    assertions=(Assertion(code="usb_uart_complete_device", message="Actual 5 V connector VBUS enables the CH340C supply switch; do not substitute an always-on rail or connect negotiated PD VBUS. The UART header VDD is an external supply input, not a USB regulator output. Allow for switch drop: use 3.15–3.6 V in 3.3 V mode or 4.05–5.3 V in 5 V mode. With an independently powered UART peer, use power-off isolation unless it can be guaranteed that neither device drives the other while it is off. The 3.3 V reference ties V3 to switched VCC; 5 V mode needs different artwork with V3 isolated and bypassed. Verify attach/detach and both plug orientations."),),
 )
 CH340C_USB_UART = CH340C_USB_UART.model_copy(update={
     "external_interface_protocols": ("usb",),
+    "supply_current_reservations_a": {"vdd": 0.025, "vbus": 0.001},
     "placement_constraints": (*CH340C_USB_UART.placement_constraints, usb_pair_placement("bridge")),
+    "source_documents": (*CH340C_USB_UART.source_documents, Source(
+        url="https://www.ti.com/lit/ds/symlink/tps22948.pdf",
+        title="TI TPS22948 load switch", revision="SLVSEZ7A", reviewed_date="2026-12-14",
+        sections=("5 Pin Configuration", "6.3 Recommended Operating Conditions", "8.3.5 ON Pin", "10 Power Supply Recommendations"),
+    )),
 })
 
 
@@ -859,18 +959,21 @@ def expand_ch340c_usb_uart(resolved):
     return expand_static_definition(definition, resolved)
 
 
-def expand_ws2812_output(resolved):
-    """Realize every pixel and leave only an unbound final DOUT unconnected."""
-    from .registry import expand_static_definition
-
-    quantity = resolved.parameters["quantity"]
+def ws2812_output_definition(quantity: int, *, export_data_out: bool) -> RecipeDefinition:
+    """Realize local power banks and a data chain with just one outward DOUT."""
     if type(quantity) is not int or not 1 <= quantity <= 500:
         raise ValueError("ws2812-output quantity must be an integer from 1 to 500")
     definition = WS2812_OUTPUT
     cascade = tuple(f"pixel_{index}_data" for index in range(1, quantity))
+    bank_anchors = range(0, quantity, _WS2812_OUTPUT_BANK_PIXELS)
     pins = [
-        pin for pin in definition.pins if pin.role not in {"led", "decoupling"}
+        pin for pin in definition.pins if pin.role not in {"led", "decoupling", "bulk"}
     ]
+    pins.extend(
+        Pin(role="bulk", index=index, pin=pin, net=net)
+        for index in range(len(bank_anchors))
+        for pin, net in (("1", "vdd"), ("2", "gnd"))
+    )
     for index in range(quantity):
         pins.extend(
             (
@@ -886,28 +989,56 @@ def expand_ws2812_output(resolved):
         )
         if index < quantity - 1:
             pins.append(Pin(role="led", index=index, pin="2", net=cascade[index]))
-        elif "data_out" in resolved.selection.port_bindings:
+        elif export_data_out:
             pins.append(Pin(role="led", index=index, pin="2", net="data_out"))
     no_connects = (
         ()
-        if "data_out" in resolved.selection.port_bindings
+        if export_data_out
         else (NoConnect(role="led", index=quantity - 1, pin="2"),)
     )
-    return expand_static_definition(
-        definition.model_copy(
-            update={
-                "parts": tuple(
-                    group.model_copy(update={"quantity": quantity})
-                    if group.role in {"led", "decoupling"} else group
-                    for group in definition.parts
-                ),
-                "pins": tuple(pins),
-                "internal_nets": (*definition.internal_nets, *cascade),
-                "no_connects": no_connects,
-            }
+    reservation = ws2812_output_reservation_a(quantity)
+    quantities = {"led": quantity, "decoupling": quantity, "bulk": len(bank_anchors)}
+    return definition.model_copy(update={
+        "parts": tuple(
+            group.model_copy(update={"quantity": count})
+            if (count := quantities.get(group.role)) is not None else group
+            for group in definition.parts
         ),
-        resolved,
+        "pins": tuple(pins),
+        "internal_nets": (*definition.internal_nets, *cascade),
+        "no_connects": no_connects,
+        "supply_current_reservations_a": {"vdd": reservation},
+        "electrical_assertions": (*definition.electrical_assertions, Assertion(
+            code="ws2812_bank_current",
+            message=(f"{quantity} pixel(s), {len(bank_anchors)} power bank(s): "
+                     f"reserve {reservation:.2f} A on VDD before source headroom."),
+        )),
+        "placement_constraints": (
+            Placement(kind="owned_pin_local", role="buffer_decoupling", parameters={
+                "anchor_role": "level_shifter", "owner_pin": "5", "member_pin": "1",
+                "max_mm": 3.0, "plane_owner_pin": "3", "plane_member_pin": "2",
+                "plane_net": "gnd", "max_plane_via_mm": 3.0,
+            }),
+            *(Placement(kind="owned_pin_local", role=role, parameters={
+                "anchor_role": "led", "anchor_index": anchor, "member_index": index,
+                "owner_pin": "1", "member_pin": "1", "max_mm": maximum,
+                "plane_owner_pin": "3", "plane_member_pin": "2",
+                "plane_net": "gnd", "max_plane_via_mm": 3.0,
+            }) for role, indices, maximum in (
+                ("decoupling", range(quantity), 3.0), ("bulk", bank_anchors, 8.0)
+            ) for index, anchor in enumerate(indices)),
+        ),
+    })
+
+
+def expand_ws2812_output(resolved):
+    from .registry import expand_static_definition
+
+    definition = ws2812_output_definition(
+        resolved.parameters["quantity"],
+        export_data_out="data_out" in resolved.selection.port_bindings,
     )
+    return expand_static_definition(definition, resolved)
 
 
 WAVE_C_INTERFACE_RECIPES = (

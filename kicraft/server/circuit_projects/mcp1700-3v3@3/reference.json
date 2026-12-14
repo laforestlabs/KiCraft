@@ -1,0 +1,13 @@
+{
+  "copper_layers": 2,
+  "example_sha256": "18fae089f65aac4a55ff1bf2b6ac6cfbb331cb26f616c7b5d0c068a4e51aba2c",
+  "files": {
+    "BLOCK.kicad_sch": "683f6651b58f88fc0d84ed2a35ec7a898a02aaae24013d2e97bc839088fbd080",
+    "reference.kicad_pcb": "4cd7ab4fd7a487144814290edc7f623c35483419321d885bea585a7f04535913",
+    "reference.kicad_pro": "b8e1aabfec4a649063d2a68e3d59a99e7ffb3a375ab62f0f93d04f3459b76ace",
+    "reference.kicad_sch": "fb73e3af4ca1a5b9c3a360eefb1de79f11afb5b006cc851578d9e66505d2de2e"
+  },
+  "height_mm": 11.05,
+  "recipe": "mcp1700-3v3@3",
+  "width_mm": 13.05
+}

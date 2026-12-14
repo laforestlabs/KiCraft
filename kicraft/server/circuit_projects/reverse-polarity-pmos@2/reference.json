@@ -1,0 +1,13 @@
+{
+  "copper_layers": 2,
+  "example_sha256": "73db19f28bcd9ff767479fbf0be2767ff84645f54c775da36aa20b789740f76e",
+  "files": {
+    "BLOCK.kicad_sch": "2ee00ad472321e9d31c945075e87020a36af1f2b67ed971848a68e9b480fbbab",
+    "reference.kicad_pcb": "f7dabd7f6dd64435e737f87a0716bb9b93aa99694b2af4a7b49373bd150ece7b",
+    "reference.kicad_pro": "b8e1aabfec4a649063d2a68e3d59a99e7ffb3a375ab62f0f93d04f3459b76ace",
+    "reference.kicad_sch": "fa223b753a7cdeac37212cd67f8693c46d0b3977ceab4aa1b0f6275a6284dd53"
+  },
+  "height_mm": 13.05,
+  "recipe": "reverse-polarity-pmos@2",
+  "width_mm": 17.05
+}

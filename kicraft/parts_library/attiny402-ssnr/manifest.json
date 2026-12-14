@@ -1,5 +1,5 @@
 {
-  "content_hash": "sha256:2cd80646e9d3d77ca77f00bc1d74953ba7a2ae34ed1316655754d325af55c85a",
+  "content_hash": "sha256:31740eb80b3e3b4ccaf1df0f3e2b4d8a1be2d54ec309431acf9eec13e4b5b3dc",
   "datasheet_url": "https://ww1.microchip.com/downloads/aemDocuments/documents/MCU08/ProductDocuments/DataSheets/ATtiny202-204-402-404-406-DataSheet-DS40002318A.pdf",
   "description": "MICROCHIP ATTINY402-SSNR: tinyAVR 0-series, 4KB Flash, 256B SRAM, SOIC-8, -40 to +105 C, 1.8-5.5 V, 20 MHz, tape-and-reel.",
   "footprint_name": "SOIC-8_L5.0-W4.0-P1.27-LS6.0-BL",
@@ -29,5 +29,5 @@
     "reviewed"
   ],
   "version": "1.0.0",
-  "watch_out_for": "Pin 6 is PA3/EXTCLK; pin 7 is PA0/RESET/UPDI, verified against Microchip DS40002318A \u00a74.1. SSNR is the exact same SOIC-8/-40..105 C/1.8-5.5 V grade as SSN with tape-and-reel carrier. Do not substitute SSFR without reviewed operating-range consent."
+  "watch_out_for": "Pin 6 is PA0/RESET/UPDI; pin 7 is PA3/EXTCLK (Microchip DS40002318A \u00a74.1 and Table 5-2). SSNR is the same SOIC-8/-40..105 C/1.8-5.5 V grade as SSN with tape-and-reel carrier. Do not substitute SSFR without reviewed operating-range consent."
 }

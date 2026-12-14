@@ -1604,7 +1604,7 @@ def _intent_shaped(payload: dict) -> bool:
     return "signals" in payload and "inter_sheet_nets" not in payload
 
 
-def _aggregate_intent_diagnostic(exc) -> dict:
+def _aggregate_intent_diagnostic(exc, converter_findings=()) -> dict:
     """One durable row for a refusal that names several contract findings.
 
     A single finding is its own row. Two or more are wrapped, and the wrapper must still be a
@@ -1615,7 +1615,13 @@ def _aggregate_intent_diagnostic(exc) -> dict:
     The wrapper keeps the findings as typed `findings` rows and repeats their headline text in
     ``evidence``, which is the shape every reader already accepts.
     """
-    rows = [row.model_dump(exclude_none=True) for row in exc.diagnostics]
+    by_owner = {row.requirement_id: row for row in converter_findings}
+    rows = [
+        (by_owner.get(row.requirement_id, row)
+         if row.code == "lowerer_supply_implementation_unreviewed" else row
+         ).model_dump(exclude_none=True)
+        for row in exc.diagnostics
+    ]
     if len(rows) == 1:
         return rows[0]
     return {
@@ -1652,9 +1658,27 @@ def _derive_intent_payload(
             ), functional_spec
         ).model_dump(exclude_none=True)
     except ArchitectureIntentError as exc:
-        raise StageSchemaError(
-            str(exc), diagnostic=_aggregate_intent_diagnostic(exc)
-        ) from exc
+        # A declared implementation can be refused before canonical rail checks.
+        # For those same owners, surface any independently proven rating fault
+        # and its qualified repair instead of the less specific lowerer refusal.
+        unreviewed_supplies = {
+            row.requirement_id for row in exc.diagnostics
+            if row.code == "lowerer_supply_implementation_unreviewed"
+        }
+        converter_findings = ()
+        if unreviewed_supplies:
+            from kicraft.design.stage_semantics import architecture_converter_rating_diagnostics
+
+            converter_findings = architecture_converter_rating_diagnostics({
+                **payload,
+                "requirements": [
+                    row for row in payload.get("requirements", ())
+                    if row.get("id") in unreviewed_supplies
+                ],
+            }, intent)
+        diagnostic = _aggregate_intent_diagnostic(exc, converter_findings)
+        message = f"{diagnostic['code']}: {diagnostic['message']}" if converter_findings else str(exc)
+        raise StageSchemaError(message, diagnostic=diagnostic) from exc
 
 
 def _schema_error_detail(exc: Exception) -> str:

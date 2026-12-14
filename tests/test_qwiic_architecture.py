@@ -26,7 +26,7 @@ def architecture(*peers, external=False):
         ],
         "requirements": [mcu, *connectors, *peers],
         "recipe_selections": [{
-            "instance": "controller", "recipe": "esp32-s3-mini-1-minimal@1", "sheets": {"mcu": "MCU"},
+            "instance": "controller", "recipe": "esp32-s3-mini-1-minimal@2", "sheets": {"mcu": "MCU"},
             "requirement_ids": ["controller"],
             "port_bindings": {"gnd": "GND", "vdd": "+3V3", "usb_dp": "USB_DP", "usb_dm": "USB_DM"},
             "parameters": {"native_usb": True},
@@ -61,7 +61,7 @@ def test_qwiic_keeps_a_preexisting_weaker_bias_pair(owner):
     if storage:
         from kicraft.design.models import RecipeSelection
         arch.recipe_selections.append(RecipeSelection(
-            instance=owner, recipe="24lc256-i2c-eeprom@1", sheets={"storage": "BUS"},
+            instance=owner, recipe="24lc256-i2c-eeprom@2", sheets={"storage": "BUS"},
             requirement_ids=[owner], port_bindings=device.ports,
         ))
     bounded = derive_qwiic_contracts(arch)
