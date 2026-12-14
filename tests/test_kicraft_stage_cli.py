@@ -198,10 +198,13 @@ def test_ambiguous_legacy_architecture_can_be_repaired_without_mutating_saved_st
 
 @pytest.mark.parametrize(("recipe", "resume_stage"), [
     ("rp2040-minimal@1", "architecture"), ("rp2040-minimal@2", "architecture"),
-    ("drv8833-dual-motor@1", "bom"), ("drv8833-dual-motor@2", "bom"),
-    ("drv8833-dual-motor@3", "bom"), ("esp32-c3-mini-1-minimal@1", "bom"),
-    ("esp32-c3-mini-1-h4x-minimal@1", "bom"), ("tps54331-adjustable@1", "bom"),
-    ("tps54331-12v-1a@1", "bom"),
+    ("drv8833-dual-motor@1", "architecture"),
+    ("drv8833-dual-motor@2", "architecture"),
+    ("drv8833-dual-motor@3", "architecture"),
+    ("esp32-c3-mini-1-minimal@1", "architecture"),
+    ("esp32-c3-mini-1-h4x-minimal@1", "architecture"),
+    ("tps54331-12v-1a@1", "architecture"),
+    ("tps54331-adjustable@1", "bom"),
 ])
 @pytest.mark.parametrize("location", ["manifest", "part"])
 def test_wiring_rejects_old_recipe_graph_without_rewriting_state(tmp_path, capsys, recipe, resume_stage, location):
