@@ -339,6 +339,50 @@ def test_terminal_diagnostic_leaves_are_current_and_distinct():
     assert web._issue_summary(issues) == "2 errors"
 
 
+def test_sourcing_issues_group_repeated_parts_on_live_and_reopened_boards():
+    from kicraft.server.stage_work_units import WorkUnitValidationError, unit_defect_diagnostic
+
+    rows = [json.dumps({
+        "field": "sourcing", "group_id": group, "rejected_identifier": mpn,
+        "detail": f"R1: MPN '{mpn}' not found in the LCSC catalog — use lookup_lcsc_id",
+        "candidates": ["C123"] if mpn == "R-A" else [],
+    }) for group, mpn in [("bias", "R-A"), ("feedback", "R-A"), ("pull", "R-B")]]
+    error = WorkUnitValidationError("bom-r000", {"unresolved-sourcing": rows, "wrong-sheet": []})
+    diagnostic = unit_defect_diagnostic(error, str(error))
+    diagnostic["evidence"].append("requirement_ids: power")
+    live = activity.reduce_activity(None, {
+        "kind": "stage_done", "stage": "bom", "ok": False, "diagnostic": diagnostic,
+    })
+    durable = web._durable_issues(
+        {"stage_status": {"bom": {"ok": False, "diagnostics": [diagnostic]}}}, {"bom": "failed"})
+    assert live["issues"] == durable
+    issue, = web._merge_issues(durable, live["issues"])
+    assert issue["severity"] == "error" and issue["code"] == "unresolved_sourcing"
+    assert "availability" in issue["message"]
+    assert "R-A · affected groups: bias, feedback" in issue["evidence"]
+    assert "R-B · affected groups: pull" in issue["evidence"]
+    text = " ".join(issue["evidence"])
+    assert text.count("not found in the LCSC catalog") == 2
+    assert text.count("R-A") == text.count("R-B") == 1
+    assert "not approved" in text and text.count("C123") == 1
+    assert "requirement_ids: power" in text and "lookup_lcsc_id" not in text
+    assert "group_id" not in text and diagnostic["defects"]["unresolved-sourcing"] == rows
+
+
+@pytest.mark.parametrize("defects", [
+    {"unresolved-sourcing": ["bad json"]},
+    {"unresolved-sourcing": ["{}"]},
+    {"unresolved-sourcing": [json.dumps({
+        "field": "sourcing", "group_id": "bias", "rejected_identifier": "R-A", "detail": "stock 0",
+    })], "wrong-sheet": ["SENSOR"]},
+])
+def test_unrecognized_sourcing_evidence_preserves_original_failure(defects):
+    diagnostic = {"code": "unresolved_sourcing", "message": "Cannot source part",
+                  "evidence": ["SENSOR"], "defects": defects}
+    issue, = activity.diagnostic_issues("bom", diagnostic, severity="error")
+    assert issue["message"] == "Cannot source part" and issue["evidence"] == ["SENSOR"]
+
+
 def test_terminal_fallback_and_committed_warning():
     act = activity.reduce_activity(None, {"kind": "stage_done", "stage": "intent",
                                           "ok": False, "schema_error": "Invalid property"})
