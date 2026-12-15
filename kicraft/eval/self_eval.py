@@ -66,6 +66,7 @@ from kicraft.build_slots import ACQUIRED_MARKER, resolve_build_slots
 from kicraft.proc_tree import kill_tree
 from kicraft.design.advisories import recorded_advisory_codes
 from kicraft.design.cli_app import run_post_wiring_lifecycle
+from kicraft.fsutil import atomic_write_text
 from kicraft.server.session import (
     bom_reconcile_deficits,
     maybe_bom_reconcile,
@@ -580,24 +581,53 @@ def run_design(
     provider_retry_delay_s: float = 60.0,
     auto_answer_questions: bool = True,
 ) -> dict:
-    """Drive the five design stages to completion over ``rundir``, auto-answering
-    any parked clarifying question. Returns
-    ``{status, cost_usd, questions, rounds, error}`` where status is ``ok`` (every
-    stage committed), ``failed`` (a stage exhausted its retry budget), or
-    ``parked`` (still awaiting input after ``max_park_rounds`` resumes).
-
-    The driver applies ``answers`` only to the first stage of a chain and never
-    re-parks a stage once answered, so each park advances the run by at least one
-    stage and the loop converges well inside the round cap.
-    """
+    """Drive design stages over ``rundir``, answering only ordinary parked questions."""
     cost = 0.0
     n_questions = 0
     pending = None
     bom_passes = 0
     provider_retries = 0
+    clarification_assisted = False
+
+    def _outcome(status, rounds, *, error=None, failure_kind=None, last_stage=None):
+        return {
+            "status": status,
+            "cost_usd": cost,
+            "questions": n_questions,
+            "rounds": rounds,
+            "reconcile_passes": bom_passes,
+            "provider_retries": provider_retries,
+            "clarification_assisted": clarification_assisted,
+            "error": error,
+            "failure_kind": failure_kind,
+            "last_stage": last_stage,
+        }
+
+    state = read_state(rundir)
+    plan = state.get("electrical_plan")
+    brief_path = rundir / "brief.txt"
+    try:
+        matches = brief_path.read_bytes() == brief.encode("utf-8")
+    except FileNotFoundError:
+        matches = True
+        if plan is not None:
+            from kicraft.server.electrical_session import digest
+
+            matches = plan.get("brief") == digest(brief)
+        if matches:
+            rundir.mkdir(parents=True, exist_ok=True)
+            atomic_write_text(brief_path, brief)
+    if not matches:
+        return _outcome(
+            "failed",
+            0,
+            error="The brief differs from the workspace's bound brief. Saved design unchanged.",
+            failure_kind="electrical_conflict",
+            last_stage="architecture" if plan is not None else "intent",
+        )
 
     def _add_cost(r_dict: dict) -> None:
-        nonlocal cost, bom_passes
+        nonlocal cost
         for r in r_dict.get("results") or []:
             c = r.get("cost_usd")
             if isinstance(c, (int, float)):
@@ -621,156 +651,107 @@ def run_design(
         time.sleep(provider_retry_delay_s)
         return True
 
-    for round_no in range(max_park_rounds):
-        rem = remaining_stages(read_state(rundir))
+    for round_no in range(1, max_park_rounds + 1):
+        # Complete-looking reviewed slots still need deterministic revalidation.
+        has_plan = state.get("electrical_plan") is not None
+        rem = list(_DESIGN_STAGES[1:]) if has_plan else remaining_stages(state)
         if not rem:
-            return {
-                "status": "ok",
-                "cost_usd": cost,
-                "questions": n_questions,
-                "rounds": round_no,
-                "reconcile_passes": bom_passes,
-                "provider_retries": provider_retries,
-                "error": None,
-            }
+            return _outcome("ok", round_no - 1)
+        instruction = None
+        if auto_answer_questions:
+            instruction = NONINTERACTIVE_DEFAULTS_INSTRUCTION
+        elif not has_plan:
+            instruction = _GENERAL_DEFAULTS_INSTRUCTION
         res = run_session(
             rundir,
             brief,
             rem,
             answers=pending,
-            instruction=(
-                NONINTERACTIVE_DEFAULTS_INSTRUCTION
-                if auto_answer_questions
-                else _GENERAL_DEFAULTS_INSTRUCTION
-            ),
+            instruction=instruction,
             client=client,
             progress=progress,
             run_id=run_id,
             auto_default_questions=auto_answer_questions,
         )
         _add_cost(res)
-        status = res.get("status")
-        if status == "ok":
-            return {
-                "status": "ok",
-                "cost_usd": cost,
-                "questions": n_questions,
-                "rounds": round_no + 1,
-                "reconcile_passes": bom_passes,
-                "provider_retries": provider_retries,
-                "error": None,
-            }
-        if status == "awaiting_input":
-            # A reconcile_target="bom" park is the pipeline's note-to-self, NOT a
-            # user question: wiring cannot add the parts it needs, so plain-
-            # answering it loops until the retry budget burns out (all 5
-            # synthesis deaths in the 07-10 batch). Re-drive bom+wiring with the
-            # concrete shortfall instead -- the same repair the web app runs
-            # (WS6). Deficit CHAINS are real (each pass can surface the next
-            # genuine shortfall -- fix-plan N3), so keep reconciling while the
-            # pass budget advances. Never plain-answer a reconcile park.
-            while (
-                res.get("status") == "awaiting_input"
-                and bom_reconcile_deficits(res)
-            ):
-                prev = bom_passes
-                res, bom_passes = maybe_bom_reconcile(
-                    rundir,
-                    brief,
-                    res,
-                    progress=progress,
-                    run_id=run_id,
-                    client=client,
-                    reconcile_passes=bom_passes,
-                    auto_default_questions=auto_answer_questions,
-                )
-                if bom_passes == prev:
-                    break  # budget exhausted; fail honestly below
-                _add_cost(res)  # count each reconcile pass
-            status = res.get("status")
-            if status == "ok":
-                return {
-                    "status": "ok",
-                    "cost_usd": cost,
-                    "questions": n_questions,
-                    "rounds": round_no + 1,
-                    "reconcile_passes": bom_passes,
-                    "provider_retries": provider_retries,
-                    "error": None,
-                }
+        while res.get("status") == "awaiting_input":
             qs = res.get("questions") or []
-            if status == "awaiting_input" and any(q.get("reconcile_target") == "bom" for q in qs):
-                # A BOM deficit that survived the reconcile budget cannot be
-                # resolved by answering (wiring still can't add parts). Stop
-                # honestly instead of looping the retry budget away.
+            requires_consent = (
+                has_plan
+                or res.get("reviewed") is True
+                or any(q.get("material") is True for q in qs)
+                or read_state(rundir).get("electrical_plan") is not None
+            )
+            # A BOM deficit is pipeline control, never a suggested answer.
+            if requires_consent or not bom_reconcile_deficits(res):
+                break
+            prev = bom_passes
+            res, bom_passes = maybe_bom_reconcile(
+                rundir,
+                brief,
+                res,
+                progress=progress,
+                run_id=run_id,
+                client=client,
+                reconcile_passes=bom_passes,
+                auto_default_questions=auto_answer_questions,
+            )
+            if bom_passes != prev:
+                _add_cost(res)
+            else:
+                break  # reconciliation budget exhausted
+        status = res.get("status")
+        last_stage = res.get("last_stage")
+        if status == "ok":
+            outcome = _outcome("ok", round_no, last_stage=last_stage)
+            if res.get("receipt") is not None:
+                outcome["receipt"] = res["receipt"]
+            return outcome
+        if status == "awaiting_input":
+            if not requires_consent and any(q.get("reconcile_target") == "bom" for q in qs):
                 unresolved = "; ".join(str(q.get("text", "")) for q in qs)[:400]
-                return {
-                    "status": "failed",
-                    "cost_usd": cost,
-                    "questions": n_questions,
-                    "rounds": round_no + 1,
-                    "reconcile_passes": bom_passes,
-                    "provider_retries": provider_retries,
-                    "failure_kind": "unresolved_bom_deficit",
-                    "error": f"unresolved BOM deficit after "
+                return _outcome(
+                    "failed",
+                    round_no,
+                    failure_kind="unresolved_bom_deficit",
+                    error=f"unresolved BOM deficit after "
                     f"{bom_passes} reconcile pass(es): {unresolved}",
-                }
-            if status != "awaiting_input":
-                # Reconcile turned the park into a hard failure -- report it.
-                last = (res.get("results") or [{}])[-1]
-                if _retry_provider_busy(res, last):
-                    pending = None
-                    continue
-                err = last.get("error") or last.get("commit") or "stage failed to commit"
-                return {
-                    "status": "failed",
-                    "cost_usd": cost,
-                    "questions": n_questions,
-                    "rounds": round_no + 1,
-                    "reconcile_passes": bom_passes,
-                    "provider_retries": provider_retries,
-                    "error": str(err)[:500],
-                    "failure_kind": res.get("failure_kind") or last.get("failure_kind"),
-                }
+                    last_stage=last_stage,
+                )
             n_questions += len(qs)
-            if not auto_answer_questions:
-                return {
-                    "status": "parked",
-                    "cost_usd": cost,
-                    "questions": n_questions,
-                    "rounds": round_no + 1,
-                    "reconcile_passes": bom_passes,
-                    "provider_retries": provider_retries,
-                    "failure_kind": "clarification_required",
-                    "error": "User clarification required; no benchmark answer substituted",
-                }
+            if requires_consent or not auto_answer_questions:
+                return _outcome(
+                    "parked",
+                    round_no,
+                    failure_kind="clarification_required",
+                    error="User clarification required; no benchmark answer substituted",
+                    last_stage=last_stage,
+                )
             pending = _auto_answers(qs)
-            record_answers(rundir, res.get("last_stage"), pending)
+            record_answers(rundir, last_stage, pending)
+            clarification_assisted = True
+            state = read_state(rundir)
             continue
-        last = (res.get("results") or [{}])[-1]
-        if _retry_provider_busy(res, last):
+        results = res.get("results") or []
+        last = results[-1] if results else {}
+        if (
+            results
+            and not has_plan
+            and res.get("reviewed") is not True
+            and _retry_provider_busy(res, last)
+        ):
             pending = None
+            state = read_state(rundir)
             continue
-        err = last.get("error") or last.get("commit") or "stage failed to commit"
-        return {
-            "status": "failed",
-            "cost_usd": cost,
-            "questions": n_questions,
-            "rounds": round_no + 1,
-            "reconcile_passes": bom_passes,
-            "provider_retries": provider_retries,
-            "failure_kind": res.get("failure_kind") or last.get("failure_kind"),
-            "error": str(err)[:500],
-        }
-    return {
-        "status": "parked",
-        "cost_usd": cost,
-        "questions": n_questions,
-        "rounds": max_park_rounds,
-        "reconcile_passes": bom_passes,
-        "provider_retries": provider_retries,
-        "error": "exceeded max park/resume rounds",
-    }
+        err = res.get("message") or last.get("error") or last.get("commit") or "stage failed to commit"
+        return _outcome(
+            "failed",
+            round_no,
+            failure_kind=res.get("failure_kind") or last.get("failure_kind"),
+            error=str(err)[:500],
+            last_stage=last_stage,
+        )
+    return _outcome("parked", max_park_rounds, error="exceeded max park/resume rounds")
 
 
 def run_build(rundir: Path, progress, *, timeout_s: int = 2400) -> int:
@@ -932,6 +913,35 @@ def _recorded_advisories(state_doc: dict) -> list[str]:
     return recorded_advisory_codes(state_doc.get("architecture"), state_doc.get("bom"))
 
 
+def _record_design_status(rec: dict, rundir: Path) -> dict:
+    """Record commitment and the explicit diagnostic observations separately."""
+    try:
+        state_doc = read_state(rundir)
+    except UnicodeError:
+        state_doc = {}
+    statuses = state_doc.get("stage_status") if isinstance(state_doc, dict) else None
+    statuses = statuses if isinstance(statuses, dict) else {}
+    stages = tuple(
+        status if isinstance(status, dict) else {}
+        for status in (statuses.get(stage) for stage in _DESIGN_STAGES)
+    )
+    committed = rec.get("design_status") == "ok" and all(
+        status.get("ok") is True for status in stages
+    )
+    rec["design_committed"] = committed
+    for metric in ("semantic_clean", "fab_safe"):
+        observation = True if committed else None
+        for status in stages:
+            value = status.get(metric)
+            if value is False:
+                observation = False
+                break
+            if value is not True:
+                observation = None
+        rec[metric] = observation
+    return state_doc
+
+
 def _design_events(events_path: Path):
     if not events_path.is_file():
         return
@@ -1007,7 +1017,6 @@ def evaluate_one(
     stem = _stem_for(idx, entry) + (f"__r{rep}" if rep else "")
     rundir = out_dir / stem
     (rundir / ".kicraft").mkdir(parents=True, exist_ok=True)
-    (rundir / "brief.txt").write_text(prompt + "\n", encoding="utf-8")
     progress = _event_writer(rundir / "events.jsonl", full=full_events)
     run_id = f"p{stem}-{uuid.uuid4().hex}"
     rec: dict = {
@@ -1058,7 +1067,7 @@ def evaluate_one(
                 park_rounds=d.get("rounds"),
                 reconcile_passes=d.get("reconcile_passes"),
                 top_level_provider_retries=d.get("provider_retries"),
-                clarification_assisted=product_policy is None and d["questions"] > 0,
+                clarification_assisted=product_policy is None and d["clarification_assisted"],
             )
         finally:
             if guard is not None and hasattr(guard, "spent_by_stage_for_run"):
@@ -1100,12 +1109,17 @@ def evaluate_one(
                 rundir / ".kicraft" / "state.json",
                 rundir,
                 progress,
-                _rewire,
+                None if d.get("receipt") is not None else _rewire,
+                expected_reviewed_plan=d.get("receipt"),
                 client=lifecycle_client,
                 settings=lifecycle_settings,
                 run_id=run_id,
                 execution_mode="batch",
             )
+            if (d.get("receipt") is not None
+                    and rec["lifecycle"]["silkscreen"]["status"] != "completed"):
+                rec.update(failure_kind="electrical_projection", failed_stage="wiring")
+                raise RuntimeError("Required electrical plan labels could not be verified.")
             # A review-directed wiring pass is designer spend, whereas review
             # and silk are tracked in their explicit lifecycle buckets.
             if guard is not None and hasattr(guard, "spent_by_stage_for_run"):
@@ -1116,25 +1130,7 @@ def evaluate_one(
                 }
                 rec["stage_cost_usd"] = stage_costs
                 rec["design_cost_usd"] = round(sum(stage_costs.values()), 6)
-        state_doc = {}
-        try:
-            state_doc = json.loads((rundir / ".kicraft" / "state.json").read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            pass
-        stage_statuses = state_doc.get("stage_status") if isinstance(state_doc, dict) else {}
-        stage_statuses = stage_statuses if isinstance(stage_statuses, dict) else {}
-        rec["design_committed"] = all(
-            isinstance(stage_statuses.get(stage), dict) and stage_statuses[stage].get("ok") is True
-            for stage in ("intent", "functional_spec", "architecture", "bom", "wiring")
-        )
-        rec["semantic_clean"] = rec["design_committed"] and all(
-            stage_statuses[stage].get("semantic_clean") is not False
-            for stage in ("intent", "functional_spec", "architecture", "bom", "wiring")
-        )
-        rec["fab_safe"] = rec["design_committed"] and all(
-            stage_statuses[stage].get("fab_safe") is not False
-            for stage in ("intent", "functional_spec", "architecture", "bom", "wiring")
-        )
+        state_doc = _record_design_status(rec, rundir)
         # RECORD-class advisories the run shipped with (design-yield-recovery plan §4.2).
         rec["advisories"] = _recorded_advisories(state_doc)
         rec.update(
@@ -1143,6 +1139,11 @@ def evaluate_one(
                 rundir / "events.jsonl",
             )
         )
+        if d["status"] != "ok":
+            if d.get("last_stage"):
+                rec["failed_stage"] = d["last_stage"]
+            if d.get("failure_kind"):
+                rec["failure_kind"] = d["failure_kind"]
 
         if design_only:
             rec["build_rc"] = None
@@ -1267,10 +1268,8 @@ def evaluate_one(
         rec["error"] = f"{type(e).__name__}: {e}"[:600]
         if "design_status" not in rec:
             rec["design_status"] = "failed"
-            rec["design_committed"] = False
-            rec.update(
-                _stage_failure_attribution(read_state(rundir) or {}, rundir / "events.jsonl")
-            )
+            state_doc = _record_design_status(rec, rundir)
+            rec.update(_stage_failure_attribution(state_doc, rundir / "events.jsonl"))
             if isinstance(e, BudgetExceeded):
                 rec["failure_kind"] = rec["design_failure_kind"] = "budget_refused"
                 rec["budget_refusal"] = {
@@ -1279,6 +1278,8 @@ def evaluate_one(
                 }
             elif isinstance(e, KillSwitchEngaged):
                 rec["failure_kind"] = rec["design_failure_kind"] = "kill_switch"
+        elif "design_committed" not in rec:
+            _record_design_status(rec, rundir)
     if product_policy is None:
         try:
             acceptance = generate_artifact_evidence(

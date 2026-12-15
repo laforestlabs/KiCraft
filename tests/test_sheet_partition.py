@@ -9,9 +9,14 @@ Synthetic BOMs shaped like the nRF52840 beacon that motivated the plan; no LLM.
 """
 from __future__ import annotations
 
+import json
+
+import pytest
+
 from kicraft.design.models import (
     BOM,
     Architecture,
+    ConversationState,
     BomPart,
     NetConnection,
     PinEndpoint,
@@ -23,6 +28,40 @@ from kicraft.design.synthesis.sheet_partition import (
 )
 
 SHEET = "MCU"
+
+
+@pytest.mark.parametrize("concurrent_edit", [False, True])
+def test_synthesis_partition_merges_only_on_original_design(tmp_path, monkeypatch, concurrent_edit):
+    from kicraft.design import cli_app
+
+    bom, architecture = _soc_bom()
+    state = ConversationState(project_stem="BEACON", architecture=architecture, bom=bom)
+    path = tmp_path / "state.json"
+    path.write_text(state.model_dump_json())
+
+    def emit(working, project):
+        split_dense_soc_sheets(working.bom, working.architecture)
+        assert len(working.architecture.sheets) > 1
+        saved = json.loads(path.read_bytes())
+        if concurrent_edit:
+            saved["bom"]["parts"][0]["value"] = "changed"
+        saved["expert_mode"] = True
+        path.write_text(json.dumps(saved))
+
+    monkeypatch.setattr(cli_app, "run_synth", emit)
+    if concurrent_edit:
+        with pytest.raises(cli_app.SynthesisInputError, match="changed"):
+            cli_app._run_synth_with_freshness(state, path, tmp_path)
+    else:
+        cli_app._run_synth_with_freshness(state, path, tmp_path)
+    saved = ConversationState.model_validate_json(path.read_bytes())
+    assert saved.expert_mode
+    if concurrent_edit:
+        assert saved.bom.parts[0].value == "changed"
+        assert len(saved.architecture.sheets) == 1
+    else:
+        assert len(saved.architecture.sheets) > 1
+        assert saved.bom == state.bom and saved.architecture == state.architecture
 
 
 def _part(ref: str, sheet: str = SHEET) -> BomPart:

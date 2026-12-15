@@ -511,3 +511,49 @@ async def test_rebuild_review_is_terminal_without_failure(harness, monkeypatch, 
     await u.should_see("Download editable draft source (.zip)")
     await u.should_not_see("Download KiCad project (.zip)")
     await u.should_not_see("Run stopped")
+
+
+@pytest.mark.parametrize("approved", [False, True])
+async def test_revalidate_reopens_same_project_and_reserves_a_new_attempt(harness, monkeypatch, approved):
+    from kicraft.server.electrical_session import digest
+
+    u, web, store, acct = harness
+    brief = "Two BNC terminations"
+    pid = seed_project(store, acct.id, brief)
+    root = store.projects_dir / str(acct.id) / str(pid)
+    (root / ".kicraft").mkdir(parents=True)
+    (root / "brief.txt").write_bytes(brief.encode("utf-8"))
+    plan = {"brief": digest(brief), "pending_requirements": "pending"}
+    if approved:
+        plan = {"brief": digest(brief), "profile": "approved conditions"}
+    (root / ".kicraft/state.json").write_text(json.dumps(
+        {"intent": {"goal": brief}, "project_stem": "FILTER", "electrical_plan": plan}))
+    (root / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in [
+        {"kind": "run_started", "run_id": "previous", "seq": 1},
+        {"kind": "run_finished", "run_id": "previous", "seq": 2, "status": "failed",
+         "stage": "bom", "failure_kind": "electrical_unavailable",
+         "message": "Supplier stock is insufficient.", "retryable": False},
+    ]))
+    store.finish_project(pid, "failed", stem="FILTER", dir_path=str(root))
+    old_generation = store.get_project(pid).attempt_generation
+    calls = []
+
+    def park(ws, original, stages, **kwargs):
+        calls.append((ws, original, tuple(stages), kwargs.get("answers")))
+        return {"status": "awaiting_input", "last_stage": "architecture", "reviewed": True,
+                "questions": [{"stage": "architecture", "text": "Confirm the revised conditions?",
+                               "material": True, "blocking": True}]}
+
+    monkeypatch.setattr(web, "run_session", park)
+    monkeypatch.setattr(web, "_drive_build_queue", lambda *a, **kw: pytest.fail("revalidation bypassed review"))
+    await _login(u)
+    await u.open("/projects")
+    u.find("Revalidate electrical plan").click()
+    await u.should_see(brief)
+    assert store.get_project(pid).attempt_generation == old_generation  # Open does not start work.
+    u.find("Revalidate electrical plan").click()
+    await u.should_see("Confirm the revised conditions?")
+    p = store.get_project(pid)
+    assert p.attempt_generation == old_generation + 1 and p.status == "awaiting_input"
+    assert [row.id for row in store.list_projects(acct.id)] == [pid]
+    assert calls == [(root, brief, tuple(web.DESIGN_STAGES[1:]), None)]

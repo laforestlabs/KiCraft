@@ -422,8 +422,79 @@ def test_run_design_parks_then_resumes_with_suggested_option(tmp_path, monkeypat
     assert round(d["cost_usd"], 4) == 0.03  # park attempt + resume both billed
     assert seen_answers[0] is None  # opening pass asks nothing
     assert seen_answers[1] == [{"text": "Battery?", "answer": "LiPo 1S"}]
+    assert d["clarification_assisted"] is True
     kinds = [json.loads(line)["kind"] for line in events.read_text().splitlines()]
     assert "question" in kinds and "stage_done" in kinds
+
+
+@pytest.mark.parametrize("boundary", ["saved-plan", "reviewed-disposition", "explicit-material"])
+def test_run_design_does_not_answer_material_or_reviewed_park(tmp_path, monkeypatch, boundary):
+    from kicraft.server.electrical_session import CONFIRM, digest
+
+    brief = "A passive interface for a 50 Ω source"
+    state_path = tmp_path / ".kicraft" / "state.json"
+    state_path.parent.mkdir()
+    question = {
+        "text": "Confirm these operating conditions?",
+        "options": [CONFIRM, "Other operating point"],
+        "blocking": True,
+        "stage": "architecture",
+        "answer": None,
+    }
+    if boundary == "explicit-material":
+        question["material"] = True
+    state = {"open_questions": [question]}
+    if boundary == "saved-plan":
+        state["electrical_plan"] = {"brief": digest(brief), "pending_requirements": "pending"}
+    parked_state = json.dumps(state)
+    calls = []
+
+    def fake_run_session(ws, brief, stages, **kw):
+        calls.append(kw["answers"])
+        state_path.write_text(parked_state)
+        return {
+            "status": "awaiting_input",
+            "questions": [question],
+            "last_stage": "architecture",
+            "results": [{"cost_usd": 0.015, "commit_ok": True, "stage": "intent"}],
+            "reviewed": boundary == "reviewed-disposition",
+        }
+
+    monkeypatch.setattr(se, "run_session", fake_run_session)
+    d = se.run_design(object(), brief, tmp_path, lambda ev: None)
+
+    assert d["status"] == "parked" and d["failure_kind"] == "clarification_required"
+    assert d["last_stage"] == "architecture" and d["rounds"] == 1
+    assert d["questions"] == 1 and d["clarification_assisted"] is False
+    assert d["cost_usd"] == 0.015
+    assert calls == [None]
+    assert state_path.read_text() == parked_state
+
+
+@pytest.mark.parametrize("saved_file", [True, False])
+def test_run_design_does_not_replace_bound_brief(tmp_path, monkeypatch, saved_file):
+    from kicraft.server.electrical_session import digest
+
+    original = "Match a 50 Ω output"
+    brief_path = tmp_path / "brief.txt"
+    if saved_file:
+        brief_path.write_text(original, encoding="utf-8")
+    state_path = tmp_path / ".kicraft" / "state.json"
+    state_path.parent.mkdir()
+    state = json.dumps({**_FULL_STATE, "electrical_plan": {"brief": digest(original)}})
+    state_path.write_text(state)
+    monkeypatch.setattr(
+        se, "run_session", lambda *a, **kw: pytest.fail("Conflicting brief drove design")
+    )
+
+    result = se.run_design(object(), original + "\n", tmp_path, lambda ev: None)
+
+    assert result["status"] == "failed" and result["failure_kind"] == "electrical_conflict"
+    if saved_file:
+        assert brief_path.read_bytes() == original.encode("utf-8")
+    else:
+        assert not brief_path.exists()
+    assert state_path.read_text() == state
 
 
 def test_run_design_failed_stage_stops_and_reports_error(tmp_path, monkeypatch):
@@ -442,6 +513,7 @@ def test_run_design_failed_stage_stops_and_reports_error(tmp_path, monkeypatch):
     d = se.run_design(object(), "x", tmp_path, lambda ev: None)
     assert d["status"] == "failed" and "rejected" in d["error"] and d["cost_usd"] == 0.04
     assert d["failure_kind"] == "commit_rejected"
+    assert d["last_stage"] == "bom"
 
 
 def test_run_design_retries_provider_busy_at_top_level(tmp_path, monkeypatch):
@@ -535,6 +607,7 @@ def _fake_report(grade="A", final=92.0, verdict="SHIP", gates=(), judge_cost=0.0
 
 def test_evaluate_one_happy_path_drives_builds_and_scores(tmp_path, monkeypatch):
     def fake_run_session(ws, brief, stages, **kw):
+        assert (ws / "brief.txt").read_bytes() == brief.encode("utf-8")
         Path(ws, ".kicraft", "state.json").write_text(json.dumps(_FULL_STATE))
         return {
             "status": "ok",
@@ -581,7 +654,7 @@ def test_evaluate_one_happy_path_drives_builds_and_scores(tmp_path, monkeypatch)
     assert rec["gates"] == [] and "error" not in rec
     assert rec["slug"] == "esp32-plant" and rec["archetype"] == "rf_antenna"
     assert rec["stem"] == "run_01_esp32-plant"
-    assert (tmp_path / rec["stem"] / "brief.txt").read_text().startswith("An ESP32-S3 plant")
+    assert (tmp_path / rec["stem"] / "brief.txt").read_bytes() == rec["execution_prompt"].encode()
     assert built["dir"].endswith(rec["stem"])
     # the real wall-clock window is passed so latency always scores (grade finalizes)
     assert seen_kw.get("started_at") and seen_kw.get("finished_at")
@@ -634,9 +707,122 @@ def test_evaluate_one_design_only_skips_build_and_scoring(tmp_path, monkeypatch)
 
     assert rec["design_status"] == "ok"
     assert rec["design_committed"] is True
+    assert rec["semantic_clean"] is None and rec["fab_safe"] is None
     assert rec["build_rc"] is None
     assert rec["design_cost_usd"] == 0.03
     assert "grade" not in rec
+
+
+@pytest.mark.parametrize(
+    "session_status,overrides,expected",
+    [
+        pytest.param("ok", {}, (True, True), id="five-explicit-positives"),
+        pytest.param(
+            "ok", {"bom": {"semantic_clean": False}}, (False, True), id="semantic-defect"
+        ),
+        pytest.param(
+            "ok", {"wiring": {"fab_safe": False}}, (True, False), id="fabrication-warning"
+        ),
+        pytest.param(
+            "ok", {"wiring": {"semantic_clean": None, "fab_safe": 1}},
+            (None, None), id="null-and-non-boolean",
+        ),
+        pytest.param(
+            "ok", {"wiring": {"ok": False}}, (None, None), id="uncommitted-stage"
+        ),
+        pytest.param("failed", {}, (None, None), id="failed-with-all-saved-positives"),
+        pytest.param(
+            "failed", {"intent": {"fab_safe": None}, "bom": {"fab_safe": False}},
+            (None, False), id="incomplete-with-warning-after-unknown",
+        ),
+    ],
+)
+def test_evaluate_one_reports_only_explicit_design_observations(
+    tmp_path, monkeypatch, session_status, overrides, expected
+):
+    def fake_run_session(ws, brief, stages, **kw):
+        statuses = {
+            stage: {**base, "semantic_clean": True, "fab_safe": True, **overrides.get(stage, {})}
+            for stage, base in _FULL_STATE["stage_status"].items()
+        }
+        Path(ws, ".kicraft", "state.json").write_text(
+            json.dumps({**_FULL_STATE, "stage_status": statuses})
+        )
+        return {"status": session_status, "last_stage": "wiring", "results": []}
+
+    monkeypatch.setattr(se, "run_session", fake_run_session)
+    rec = se.evaluate_one(
+        object(),
+        1,
+        {"slug": "design-evidence", "archetype": "test", "brief": "A design-only brief"},
+        tmp_path,
+        judge_model=None,
+        skip_judge=True,
+        design_only=True,
+    )
+
+    assert rec["semantic_clean"] is expected[0]
+    assert rec["fab_safe"] is expected[1]
+
+
+def test_evaluate_one_revalidates_complete_reviewed_design(tmp_path, monkeypatch):
+    from kicraft.server.electrical_session import digest
+    from kicraft.server.stage_pipeline import DESIGN_STAGES
+
+    entry = {"slug": "saved-filter", "archetype": "test", "brief": "Filter a 50 Ω input"}
+    rundir = tmp_path / se._stem_for(1, entry)
+    state_path = rundir / ".kicraft" / "state.json"
+    state_path.parent.mkdir(parents=True)
+    brief_path = rundir / "brief.txt"
+    brief_path.write_text(entry["brief"], encoding="utf-8")
+    state = json.dumps(
+        {**_FULL_STATE, "electrical_plan": {"brief": digest(entry["brief"]), "profile": "50 Ω"}}
+    )
+    state_path.write_text(state)
+    assert se.remaining_stages(se.read_state(rundir)) == []
+    calls = []
+
+    def fake_run_session(ws, brief, stages, **kw):
+        calls.append((list(stages), kw["answers"], kw["instruction"]))
+        return {
+            "status": "failed",
+            "last_stage": "bom",
+            "failure_kind": "electrical_inconclusive",
+            "message": "Refresh both supplier records. Saved design unchanged.",
+            "results": [],
+            "reviewed": True,
+        }
+
+    monkeypatch.setattr(se, "run_session", fake_run_session)
+    monkeypatch.setattr(se.time, "sleep", lambda _: pytest.fail("Retried deterministic refusal"))
+    rec = se.evaluate_one(
+        object(), 1, entry, tmp_path, judge_model=None, skip_judge=True, design_only=True
+    )
+
+    assert calls == [(list(DESIGN_STAGES[1:]), None, se.NONINTERACTIVE_DEFAULTS_INSTRUCTION)]
+    assert rec["design_status"] == "failed" and rec["design_committed"] is False
+    assert rec["design_failure_kind"] == "electrical_inconclusive"
+    assert rec["failed_stage"] == "bom"
+    assert rec["design_error"] == "Refresh both supplier records. Saved design unchanged."
+    assert rec["delivery_status"] == "design-only-incomplete"
+    assert state_path.read_text() == state
+    assert brief_path.read_bytes() == entry["brief"].encode("utf-8")
+
+
+def test_evaluate_one_lost_reviewed_binding_cannot_rewire_or_build(tmp_path, monkeypatch):
+    receipt = {"graph": "approved"}
+
+    def session(ws, *args, **kwargs):
+        # The durable authority disappeared after the successful session.
+        (ws / ".kicraft/state.json").write_text(json.dumps(_FULL_STATE))
+        return {"status": "ok", "results": [], "receipt": receipt, "reviewed": True}
+
+    monkeypatch.setattr(se, "run_session", session)
+    monkeypatch.setattr(se, "run_build", lambda *a, **kw: pytest.fail("unbound build"))
+    entry = {"slug": "esp32-plant", "archetype": "rf_antenna", "brief": "Plant monitor"}
+    rec = se.evaluate_one(object(), 1, entry, tmp_path, judge_model=None, skip_judge=True)
+    assert rec["failure_kind"] == "electrical_projection" and rec["failed_stage"] == "wiring"
+    assert rec.get("build_rc") is None
 
 
 def test_evaluate_one_skips_build_when_design_incomplete(tmp_path, monkeypatch):
@@ -677,7 +863,10 @@ def test_evaluate_one_skips_build_when_design_incomplete(tmp_path, monkeypatch):
 
 
 def test_evaluate_one_isolates_exceptions(tmp_path, monkeypatch):
-    def boom(*a, **k):
+    def boom(ws, *a, **k):
+        Path(ws, ".kicraft", "state.json").write_text(
+            json.dumps({"stage_status": {"bom": {"ok": True, "fab_safe": False}}})
+        )
         raise RuntimeError("spend ceiling exceeded")
 
     monkeypatch.setattr(se, "run_session", boom)
@@ -691,6 +880,8 @@ def test_evaluate_one_isolates_exceptions(tmp_path, monkeypatch):
     )
     assert "spend ceiling exceeded" in rec["error"]
     assert "duration_s" in rec and rec["index"] == 3 and rec["slug"] == "abrief"
+    assert rec["design_committed"] is False
+    assert rec["semantic_clean"] is None and rec["fab_safe"] is False
 
 
 def test_same_brief_campaigns_isolate_budget_and_reported_spend(tmp_path, monkeypatch):
@@ -1128,6 +1319,8 @@ def test_evaluate_one_uses_shared_build_to_design_recovery(tmp_path, monkeypatch
     """The batch driver must recover a build failure through the SAME shared
     policy the web worker uses: durable evidence, the owning stage re-driven
     once, then a rebuild -- never a second, eval-only repair branch."""
+    from kicraft.fsutil import atomic_write_text
+
     attempts = {"builds": 0}
     redrives: list[list[str]] = []
 
@@ -1144,7 +1337,8 @@ def test_evaluate_one_uses_shared_build_to_design_recovery(tmp_path, monkeypatch
         attempts["builds"] += 1
         if attempts["builds"] == 1:
             (Path(rundir) / ".kicraft").mkdir(parents=True, exist_ok=True)
-            (Path(rundir) / ".kicraft" / "synthesis_check.json").write_text(
+            atomic_write_text(
+                Path(rundir) / ".kicraft" / "synthesis_check.json",
                 json.dumps(
                     {
                         "status": "failed",

@@ -156,7 +156,17 @@ def test_schema_failure_is_not_a_clean_review(monkeypatch, tmp_path):
 # --------------------------------------------------------------------------- #
 # A3: surface >=WARNING findings into user-facing state
 # --------------------------------------------------------------------------- #
-from kicraft.design.cli_app import _surface_review_findings
+from kicraft.design.cli_app import _persist_review_outcome
+
+
+def _saved_review(state, path, findings):
+    if not path.exists():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(state.model_dump_json())
+    state = type(state).model_validate_json(path.read_bytes())
+    _persist_review_outcome(state, path, {"ran": True, "findings": findings},
+                            cost_usd=0.02, wall_s=1)
+    return type(state).model_validate_json(path.read_bytes())
 
 
 def test_surface_review_findings_copies_warnings_to_assumptions(tmp_path):
@@ -167,7 +177,7 @@ def test_surface_review_findings_copies_warnings_to_assumptions(tmp_path):
         {"severity": "warning", "area": "decoupling", "issue": "U1 bulk cap small",
          "suggestion": "use 22uF", "category": "other"},
     ]
-    _surface_review_findings(st, sp, findings)
+    st = _saved_review(st, sp, findings)
     # note dropped; warning surfaced with its fix; persisted to disk.
     assert any("U1 bulk cap small" in a and "22uF" in a for a in st.bom.assumptions)
     assert not any("tiny" in a for a in st.bom.assumptions)
@@ -179,7 +189,7 @@ def test_surface_review_findings_escalates_programming_path_to_open_question(tmp
     sp = tmp_path / ".kicraft" / "state.json"
     findings = [{"severity": "warning", "area": "programming",
                  "issue": "U1 has no first-flash path", "category": "programming-path"}]
-    _surface_review_findings(st, sp, findings)
+    st = _saved_review(st, sp, findings)
     assert any("first-flash" in a for a in st.bom.assumptions)
     qs = [q for q in st.open_questions if q.stage == "review"]
     assert qs and any("first-flash" in q.text for q in qs)
@@ -190,7 +200,7 @@ def test_surface_review_findings_is_idempotent(tmp_path):
     sp = tmp_path / ".kicraft" / "state.json"
     findings = [{"severity": "blocker", "area": "current-limit",
                  "issue": "R5 missing", "category": "current-limit"}]
-    _surface_review_findings(st, sp, findings)
-    _surface_review_findings(st, sp, findings)  # rebuild: must not duplicate
+    st = _saved_review(st, sp, findings)
+    st = _saved_review(st, sp, findings)  # rebuild: must not duplicate
     assert sum("R5 missing" in a for a in st.bom.assumptions) == 1
     assert sum("R5 missing" in q.text for q in st.open_questions) == 1

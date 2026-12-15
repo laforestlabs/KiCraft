@@ -182,7 +182,7 @@ def test_stamp_preserves_other_state_and_entries(tmp_path):
     entry = sj["stage_status"]["bom"]
     assert entry["ok"] is True
     assert entry["attempts"] == 2
-    assert entry["cost_usd"] == 0.123457  # rounded to 6 places
+    assert entry["cost_usd"] == 0.123456789  # preserve settled cost without display rounding
 
 
 def test_stamp_roundtrips_semantic_dimensions(tmp_path):

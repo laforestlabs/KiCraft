@@ -8,6 +8,7 @@ monkeypatched ``drive_chain`` so no stage-prep subprocess or model call runs).
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 
 import pytest
 
@@ -17,6 +18,7 @@ from kicraft.server.stage_pipeline import (
     _BudgetGuard,
     drive_replay,
     make_budget_client,
+    run_pipeline,
 )
 
 
@@ -166,3 +168,117 @@ def test_replay_cli_writes_trace_only_when_requested(tmp_path, monkeypatch, caps
         assert captured["observer"] is None
         assert not trace_path.exists()
         assert "trace:" not in output
+
+
+@pytest.mark.parametrize("saved_intent", [False, True])
+def test_run_cli_parks_for_reviewed_consent(tmp_path, monkeypatch, capsys, saved_intent):
+    from kicraft.design.models import ConversationState, IntentSlot
+    from kicraft.eval.electrical_baseline import inventory
+    from kicraft.server import stage_driver
+    from kicraft.server.electrical_session import CONFIRM
+
+    _, brief, facts, _, _ = next(inventory())
+    intent = IntentSlot(
+        goal=brief, **{key: facts[key] for key in ("named_parts", "constraints", "obligations")}
+    )
+    state_path = tmp_path / ".kicraft" / "state.json"
+    state_path.parent.mkdir()
+    interpreted = ConversationState(intent=intent).model_dump_json()
+    if saved_intent:
+        state_path.write_text(interpreted, encoding="utf-8")
+
+    base = _FakeBase()
+    client = SimpleNamespace(guard=_BudgetGuard(base, 0.25))
+
+    def interpret(active_client, stage, _brief, path, *_args, **_kwargs):
+        assert not saved_intent and stage == "intent", "park must not dispatch another stage"
+        assert active_client is client
+        base.spent = 0.014
+        path.write_text(interpreted, encoding="utf-8")
+        return {"stage": stage, "commit_ok": True, "cost_usd": base.spent}
+
+    def create_client(budget):
+        assert not saved_intent, "reviewed resume must not require provider credentials"
+        return client
+
+    monkeypatch.setattr(sd, "make_budget_client", create_client)
+    monkeypatch.setattr(sd, "drive_stage", interpret)
+    monkeypatch.setattr(sd, "run_design_cli", lambda *a, **kw: pytest.fail("built without consent"))
+
+    assert stage_driver.main(["run", "--brief", brief, "--workspace", str(tmp_path)]) == 1
+    state = json.loads(state_path.read_text(encoding="utf-8"))
+    question = state["open_questions"][0]
+    assert state["electrical_plan"] and state["architecture"] is None
+    assert question["answer"] is None and question["blocking"]
+    output = capsys.readouterr().out
+    assert question["text"] in output
+    assert CONFIRM in output
+    assert f"state: {state_path}" in output
+    assert "build rc: skipped" in output
+    spent = "unavailable" if saved_intent else "$0.014000"
+    assert f"total spent: {spent}" in output
+
+    # A new brief cannot silently re-use or clear a saved consent question.
+    before = state_path.read_bytes()
+    changed = run_pipeline(brief + " Add another channel.", tmp_path)
+    assert changed["status"] == "failed"
+    assert changed["failure_kind"] == "electrical_conflict"
+    assert changed["last_stage"] == "intent" and changed["message"]
+    assert not changed["all_committed"] and state_path.read_bytes() == before
+
+
+@pytest.mark.parametrize("wiring_complete", [False, True])
+def test_full_pipeline_keeps_stage_caps_and_requires_durable_wiring(
+    tmp_path, monkeypatch, wiring_complete
+):
+    base = _FakeBase(0.42)
+
+    def budget_client(budget):
+        return SimpleNamespace(guard=_BudgetGuard(base, budget))
+
+    caps = {}
+
+    def draft(client, stage, brief, state_path, _ws, tokens, retries, **_kwargs):
+        caps[stage] = (tokens, retries)
+        if stage == "intent":
+            state = {"intent": {"goal": brief}}
+            base.spent += 0.04
+        else:
+            # The cap must still include the interpretation spend after the
+            # session moves to its downstream stage segment.
+            with pytest.raises(BudgetExceeded):
+                client.guard.preflight(call_ceiling_usd=0.061)
+            state = json.loads(state_path.read_text(encoding="utf-8"))
+            if stage == "wiring":
+                state["wiring_complete"] = wiring_complete
+            elif stage == "bom":
+                state["bom"] = {"no_connect_pins": [{"ref": "J1", "pin": "1"}]}
+            else:
+                state[stage] = {}
+        state_path.write_text(json.dumps(state), encoding="utf-8")
+        return {"stage": stage, "commit_ok": True}
+
+    builds = []
+
+    def build(cmd, *, cwd):
+        builds.append(cwd)
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(sd, "make_budget_client", budget_client)
+    monkeypatch.setattr(sd, "drive_stage", draft)
+    monkeypatch.setattr(sd, "run_design_cli", build)
+
+    result = run_pipeline(
+        "A test header", tmp_path, budget_usd=0.10, max_tokens=12000, max_retries=6
+    )
+    assert caps == {
+        "intent": (12000, 6),
+        "functional_spec": (12000, 6),
+        "architecture": (16384, 6),
+        "bom": (16384, 6),
+        "wiring": (12000, 7),
+    }
+    assert result["status"] == "ok"
+    assert result["all_committed"] is wiring_complete
+    assert result["build_rc"] == (0 if wiring_complete else None)
+    assert builds == ([tmp_path] if wiring_complete else [])

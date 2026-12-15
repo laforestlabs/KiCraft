@@ -45,6 +45,19 @@ project links never silently open an unrelated default design or blank composer.
 Opening a link does not change ownership or visibility, or create a clone;
 editing another owner's design requires an explicit clone into your workspace.
 
+### Reviewing an electrical plan
+
+For a supported circuit, check the interpreted requirements, exact parts and
+proposed operating conditions before confirming. Automatic defaults do not
+answer material questions. If the operating point is wrong, start a new design
+from the corrected brief rather than approving it to continue.
+
+If supply evidence is unavailable, reopen the project in **My projects** and
+choose **Revalidate electrical plan**. This rechecks the saved requirements and
+parts without requesting another model design. A changed decision needs fresh
+approval. A schematic alone is not a board download, and revalidation does not
+remove fabrication holds.
+
 ### What the page claims: assurance and export labels
 
 Every project carries one derived **assurance** reading, shown next to its status

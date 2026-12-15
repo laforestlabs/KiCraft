@@ -16,7 +16,7 @@ import requests
 from kicraft.design.models import StageDiagnostic
 from kicraft.server import stage_runtime as stage_driver_mod
 from kicraft.server import stage_pipeline
-from kicraft.server.config import DESIGN_PROFILES, Settings
+from kicraft.server.config import BOM_TOTAL_PART_LIMIT, DESIGN_PROFILES, Settings
 from kicraft.server.stage_bom_tools import BOM_TOOLS
 from kicraft.server.stage_contracts import (
     _extract_json,
@@ -24,6 +24,7 @@ from kicraft.server.stage_contracts import (
     _normalize_wiring_stage_response,
     build_stage_response_contract,
 )
+from kicraft.server.stage_meter import chat_dispatched, draft_completed, settle_post
 from kicraft.server.stage_prompts import build_system as _build_system
 from kicraft.server.stage_runtime import (
     EXTERNAL_LOAD_CURRENT_QUESTION,
@@ -2889,7 +2890,8 @@ def test_attempt_trace_associates_candidates_with_one_bounded_repair(tmp_path, m
 # ---------- bounded BOM/wiring work-unit orchestration ----------
 
 
-def _work_unit_state(tmp_path, monkeypatch):
+def _work_unit_state(tmp_path, monkeypatch, *, special_pin=False):
+    controller_pin = "19" if special_pin else "1"
     state = {
         "architecture": {
             "sheets": [{"name": "A"}, {"name": "B"}],
@@ -2898,7 +2900,10 @@ def _work_unit_state(tmp_path, monkeypatch):
         },
         "bom": {
             "parts": [
-                {"ref": "U1", "sheet": "A", "symbol": "Test:U", "value": "IC"},
+                {
+                    "ref": "U1", "sheet": "A", "symbol": "Test:U",
+                    "value": "RP2040" if special_pin else "IC",
+                },
                 {"ref": "R1", "sheet": "B", "symbol": "Test:R", "value": "1k"},
             ]
         },
@@ -2909,7 +2914,7 @@ def _work_unit_state(tmp_path, monkeypatch):
         "state": state,
         "extras": {
             "symbol_pinouts": {
-                "U1": {"symbol": "Test:U", "pins": [{"number": "1"}]},
+                "U1": {"symbol": "Test:U", "pins": [{"number": controller_pin}]},
                 "R1": {"symbol": "Test:R", "pins": [{"number": "1"}]},
             }
         },
@@ -2924,23 +2929,38 @@ def _work_unit_state(tmp_path, monkeypatch):
     return state_path
 
 
-def _unit_reply(ref, net="N"):
+def _unit_reply(ref, net="N", *, pin="1", cost=0.0):
+    assignment = {"net": net} if net is not None else {"no_connect": True}
     return {
-        "text": json.dumps({"pins": [{"ref": ref, "pin": "1", "net": net}]}),
+        "text": json.dumps({"pins": [{"ref": ref, "pin": pin, **assignment}]}),
         "reasoning": "",
         "finish_reason": "stop",
-        "cost_usd": 0.0,
+        "cost_usd": cost,
     }
 
 
-def _unit_client(replies):
-    client = _ScriptedClient(replies)
+class _MeteredUnitClient(_ScriptedClient):
+    """Script only the provider boundary; send its dispatch and receipt to the stage meter."""
+
+    def _next_reply(self):
+        chat_dispatched()
+        reply = super()._next_reply()
+        cost = reply["cost_usd"]
+        settle_post(self.guard, str(len(self.calls)), self.s.model, 0, 0, cost, meta={})
+        draft_completed()
+        return {**reply, "last_call_settled_cost_usd": cost}
+
+
+def _unit_client(replies, *, semantics="observe", metered=False):
+    client = _MeteredUnitClient(replies) if metered else _ScriptedClient(replies)
+    if metered:
+        client.guard.settle_reservation = lambda *args, **kwargs: None
     client.s = Settings(
         api_key="test",
         design_profile="deepseek",
         model=str(DESIGN_PROFILES["deepseek"]["model"]),
         provider_order=list(DESIGN_PROFILES["deepseek"]["provider_order"]),
-        stage_semantics="observe",
+        stage_semantics=semantics,
         provider_fallback_profile="",
     )
     return client
@@ -3332,7 +3352,8 @@ def test_rate_limited_escalated_unit_returns_to_primary_profile(tmp_path, monkey
     ]
 
 
-def test_bom_work_unit_provider_question_defaults_without_parking(tmp_path, monkeypatch):
+@pytest.mark.parametrize("material", [False, True])
+def test_bom_work_unit_defaults_only_ordinary_questions(tmp_path, monkeypatch, material):
     state = {
         "architecture": {
             "sheets": [{"name": "PD TRIGGER"}],
@@ -3382,7 +3403,7 @@ def test_bom_work_unit_provider_question_defaults_without_parking(tmp_path, monk
                         "stage": "bom",
                         "options": ["Dedicated PD trigger", "ESP32-S3", "ESP32 + CH340C"],
                         "blocking": True,
-                        "material": True,
+                        "material": material,
                     }
                 ]
             }
@@ -3456,6 +3477,10 @@ def test_bom_work_unit_provider_question_defaults_without_parking(tmp_path, monk
         max_tokens=16384,
     )
 
+    if material:
+        assert result["needs_input"] and not committed
+        assert result["questions"][0]["material"] and len(client.calls) == 1
+        return
     assert result["commit_ok"] is True, result.get("error") or result
     assert result.get("needs_input") is not True
     assert {part["value"] for part in committed[0]["parts"]} == {
@@ -3490,6 +3515,272 @@ def test_work_unit_commit_repair_redrafts_only_mapped_owners(
 
     assert result["commit_ok"] is True
     assert len(client.calls) == 2 + len(repair_refs)
+
+
+def _wiring_assignments(slot):
+    return {
+        **{
+            (endpoint["ref"], endpoint["pin"]): row["net_name"]
+            for row in slot["connections"]
+            for endpoint in row["endpoints"]
+        },
+        **{(endpoint["ref"], endpoint["pin"]): None for endpoint in slot["no_connect_pins"]},
+    }
+
+
+def _controller_unit_replies():
+    # There are two real findings: the RP2040 special pin is disconnected and
+    # the BOOTSEL net never reaches an IC. Repairing just the first must not
+    # quietly clear the fabrication warning.
+    return [
+        _unit_reply("U1", None, pin="19", cost=0.003),
+        _unit_reply("R1", "BOOTSEL", cost=0.005),
+    ]
+
+
+@pytest.mark.parametrize("outcome", [
+    "equal_score", "adopted", "review", "commit_rejected", "process_failure",
+])
+def test_work_unit_optional_repair_selects_and_validates_one_projection(
+    tmp_path, monkeypatch, outcome
+):
+    state_path = _work_unit_state(tmp_path, monkeypatch, special_pin=True)
+    checkpoint = tmp_path / "drafts" / "wiring-units.json"
+    equal_score = outcome == "equal_score"
+    original = {("U1", "19"): "GPIO" if equal_score else None, ("R1", "1"): "BOOTSEL"}
+    improved = {**original, ("U1", "19"): "GND"}
+    replies = _controller_unit_replies()
+    if equal_score:
+        # The unscoped BOOTSEL warning targets both units, but neither rename
+        # fixes it. The trial changes the slot even though its score is equal.
+        replies[0] = _unit_reply("U1", "GPIO", pin="19", cost=0.003)
+    replies.append(_unit_reply("U1", "GND", pin="19", cost=0.007))
+    if equal_score:
+        replies.append(_unit_reply("R1", "BOOTSEL_ALT", cost=0.011))
+    client = _unit_client(replies, semantics="repair", metered=True)
+    ledger = []
+    client.guard.record_stage = lambda **row: ledger.append(row)
+    committed = []
+
+    def commit(_stage, slot, *args, **kwargs):
+        committed.append(_wiring_assignments(slot))
+        pins = json.loads(checkpoint.read_text())["candidates"]
+        assert {
+            (row["ref"], row["pin"]): row.get("net")
+            for unit in pins.values() for row in unit["pins"]
+        } == original
+        if len(committed) == 1 and outcome == "commit_rejected":
+            return False, {"ok": False, "errors": ["gate"], "offenders": ["U1.19"]}
+        if outcome == "process_failure":
+            return False, {"ok": False, "failure_kind": "commit_process_failed", "errors": ["exit"]}
+        return True, {"ok": True}
+
+    monkeypatch.setattr(stage_driver_mod, "commit_stage", commit)
+    result = stage_driver_mod.drive_stage(
+        client, "wiring", "test", state_path, tmp_path, review_before_commit=outcome == "review"
+    )
+
+    assert result["repair_attempted"] is True
+    assert len(client.calls) == result["drafts"] == (4 if equal_score else 3)
+    assert result["repair_attempts"] == (2 if equal_score else 1)
+    assert result["cost_usd"] == pytest.approx(0.026 if equal_score else 0.015)
+    assert len(ledger) == 1 and ledger[0]["cost_usd"] == result["cost_usd"]
+    if outcome == "process_failure":
+        assert not result["commit_ok"]
+        assert result["failure_kind"] == "commit_process_failed"
+        assert committed == [improved]
+        assert checkpoint.exists()
+        assert json.loads(state_path.read_text())["stage_status"]["wiring"]["repair_attempted"]
+        return
+
+    adopted = outcome in {"adopted", "review"}
+    assert result["repair_adopted"] is adopted
+    assert result["semantic_clean"] is result["fab_safe"] is False
+    expected_slot = improved if adopted else original
+    assert _wiring_assignments(result["slot"]) == expected_slot
+    findings = {"wiring_bootsel_unreachable"}
+    if outcome == "commit_rejected":
+        findings.add("wiring_special_pin_no_connect")
+    assert {row["code"] for row in result["diagnostics"]} == findings
+    if outcome == "review":
+        assert result["needs_review"] and not committed
+        # A subsequent reader may reuse the initial, independently validated
+        # parts, but never the optional alternative shown in debug review.
+        reopened = stage_driver_mod.drive_stage(
+            _unit_client([]), "wiring", "test", state_path, tmp_path, review_before_commit=True
+        )
+        assert reopened["reused_work_units"] == 2
+        assert _wiring_assignments(reopened["slot"]) == original
+    else:
+        assert result["commit_ok"]
+        expected_submissions = [improved, original] if outcome == "commit_rejected" else [expected_slot]
+        assert committed == expected_submissions
+        assert not checkpoint.exists()
+        status = json.loads(state_path.read_text())["stage_status"]["wiring"]
+        assert status["repair_attempted"] and status["repair_adopted"] is adopted
+        assert status["fab_safe"] is False
+
+
+@pytest.mark.parametrize("required", [False, True], ids=["optional", "required"])
+def test_work_unit_aggregate_rejection_does_not_checkpoint_valid_replacements(
+    tmp_path, monkeypatch, required
+):
+    # Both corrected groups fit on their own sheets; their combined quantity
+    # exceeds the project-wide BOM limit. Only the aggregate can reject them.
+    state = {"architecture": {"sheets": [{"name": "SENSOR"}, {"name": "AMPLIFIER"}]}}
+    state_path = tmp_path / "state.json"
+    state_path.write_text(json.dumps(state))
+    prep = json.dumps({"state": state, "extras": {}})
+    monkeypatch.setattr(
+        stage_driver_mod, "prepare_stage",
+        lambda *args, **kwargs: type("Proc", (), {"returncode": 0, "stdout": prep, "stderr": ""})(),
+    )
+    checkpoint = tmp_path / "drafts" / "bom-units.json"
+
+    def reply(sheet, quantity=1, value="100nF"):
+        group = _group_payload(sheet=sheet, quantity=quantity, value=value)
+        return {"text": json.dumps({"groups": [group]}), "finish_reason": "stop", "cost_usd": 0.004}
+
+    private_value = "rejected-provider-payload"
+    half = BOM_TOTAL_PART_LIMIT // 2
+    client = _unit_client(
+        [reply("SENSOR"), reply("AMPLIFIER"),
+         reply("SENSOR", half, private_value), reply("AMPLIFIER", BOM_TOTAL_PART_LIMIT - half + 1)],
+        semantics="observe" if required else "repair", metered=True,
+    )
+    records = []
+    client.guard.record_stage_attempt = lambda **row: records.append(row)
+    committed = []
+
+    def commit(_stage, slot, *args, **kwargs):
+        committed.append([(part["sheet"], part["value"]) for part in slot["parts"]])
+        if required:
+            return False, {"ok": False, "errors": ["gate"], "offenders": []}
+        return True, {"ok": True}
+
+    monkeypatch.setattr(stage_driver_mod, "commit_stage", commit)
+    result = stage_driver_mod.drive_stage(client, "bom", "test", state_path, tmp_path)
+
+    assert committed == [[("SENSOR", "100nF"), ("AMPLIFIER", "100nF")]]
+    assert len(client.calls) == 4
+    assert [row["outcome"] for row in records if row.get("unit_id")] == ["candidate"] * 4
+    assert result["cost_usd"] == pytest.approx(0.016)
+    assert result["repair_attempted"] and not result["repair_adopted"]
+    assert result["expanded_component_count"] == 2
+    assert result["commit_ok"] is not required
+    assert any(row["outcome"] == "invalid_schema" for row in records)
+    if required:
+        assert result["failure_kind"] == "invalid_schema"
+        groups = json.loads(checkpoint.read_text())["candidates"].values()
+        assert [(row["groups"][0]["quantity"], row["groups"][0]["value"])
+                for row in groups] == [(1, "100nF"), (1, "100nF")]
+    else:
+        assert not checkpoint.exists()
+    assert private_value not in json.dumps([records, result])
+
+
+@pytest.mark.parametrize("required", [False, True], ids=["optional", "required"])
+def test_work_unit_interrupted_repair_reopens_only_validated_siblings(
+    tmp_path, monkeypatch, required
+):
+    state_path = _work_unit_state(tmp_path, monkeypatch, special_pin=True)
+    checkpoint = tmp_path / "drafts" / "wiring-units.json"
+    replies = _controller_unit_replies()
+    initial_net = None if required else "GPIO"
+    if not required:
+        # An unscoped finding buys two replacements, not a targeted pin retry.
+        replies[0] = _unit_reply("U1", initial_net, pin="19", cost=0.003)
+    replies.extend([
+        _unit_reply("U1", "TRIAL_ONLY", pin="19", cost=0.007),
+        requests.exceptions.Timeout("provider interrupted the second replacement"),
+    ])
+    client = _unit_client(replies, semantics="observe" if required else "repair", metered=True)
+    committed = []
+
+    def commit(_stage, slot, *args, **kwargs):
+        committed.append(_wiring_assignments(slot))
+        return False, {"ok": False, "errors": ["gate"], "offenders": []}
+
+    monkeypatch.setattr(stage_driver_mod, "commit_stage", commit)
+    result = stage_driver_mod.drive_stage(client, "wiring", "test", state_path, tmp_path)
+    initial = {("U1", "19"): initial_net, ("R1", "1"): "BOOTSEL"}
+    assert committed == ([initial] if required else [])
+    assert result["failure_kind"] == "transport_timeout"
+    assert result["repair_attempted"] and not result["repair_adopted"]
+    assert len(client.calls) == result["drafts"] == 4
+    assert result["cost_usd"] == pytest.approx(0.015)
+    # The second correction sees the first replacement, although an interrupted
+    # correction must never publish it to the next drive.
+    assert any(
+        message["role"] == "user" and "TRIAL_ONLY" in message["content"]
+        for message in client.calls[-1]["messages"]
+    )
+    assert checkpoint.exists()
+    status = json.loads(state_path.read_text())["stage_status"]["wiring"]
+    assert status["repair_attempted"] and not status["repair_adopted"]
+
+    reopened = stage_driver_mod.drive_stage(
+        _unit_client([]), "wiring", "test", state_path, tmp_path, review_before_commit=True
+    )
+    assert reopened["reused_work_units"] == 2
+    assert _wiring_assignments(reopened["slot"]) == initial
+    assert reopened["fab_safe"] is False
+
+
+def test_work_unit_required_correction_can_target_all_checkpointed_inputs(tmp_path, monkeypatch):
+    state_path = _work_unit_state(tmp_path, monkeypatch, special_pin=True)
+    checkpoint = tmp_path / "drafts" / "wiring-units.json"
+    seeded = stage_driver_mod.drive_stage(
+        _unit_client(_controller_unit_replies()), "wiring", "test", state_path, tmp_path,
+        review_before_commit=True,
+    )
+    initial = _wiring_assignments(seeded["slot"])
+    corrected = {**initial, ("U1", "19"): "GND"}
+    validated = []
+    client = _unit_client([_unit_reply("U1", "GND", pin="19", cost=0.007)], metered=True)
+
+    def commit(_stage, slot, *args, **kwargs):
+        validated.append(_wiring_assignments(slot))
+        if len(validated) == 1:
+            return False, {"ok": False, "errors": ["gate"], "offenders": ["U1.19"]}
+        pins = json.loads(checkpoint.read_text())["candidates"]
+        assert pins["wiring-u000"]["pins"] == [{"ref": "U1", "pin": "19", "net": "GND"}]
+        assert pins["wiring-u001"]["pins"] == [{"ref": "R1", "pin": "1", "net": "BOOTSEL"}]
+        return True, {"ok": True}
+
+    monkeypatch.setattr(stage_driver_mod, "commit_stage", commit)
+    result = stage_driver_mod.drive_stage(
+        client, "wiring", "test", state_path, tmp_path, max_retries=1
+    )
+
+    assert result["commit_ok"], result
+    assert result["reused_work_units"] == 2 and result["aggregate_repair_rounds"] == 1
+    assert result["repair_attempted"] and result["repair_adopted"]
+    assert validated == [initial, corrected]
+    assert len(client.calls) == result["drafts"] == result["repair_attempts"] == 1
+    assert result["cost_usd"] == pytest.approx(0.007)
+    assert result["fab_safe"] is False
+    assert {row["code"] for row in result["diagnostics"]} == {"wiring_bootsel_unreachable"}
+    assert not checkpoint.exists()
+
+
+def test_work_unit_semantic_repair_does_not_redraft_a_deterministic_pin(tmp_path, monkeypatch):
+    state_path = _work_unit_state(tmp_path, monkeypatch, special_pin=True)
+    monkeypatch.setattr(
+        stage_driver_mod, "deterministic_wiring_candidate",
+        lambda unit, *_: (
+            {"pins": [{"ref": "U1", "pin": "19", "no_connect": True}]}
+            if unit.refs == ("U1",) else None
+        ),
+    )
+    client = _unit_client([_unit_reply("R1", "GND", cost=0.005)], semantics="repair", metered=True)
+    result = stage_driver_mod.drive_stage(
+        client, "wiring", "test", state_path, tmp_path, review_before_commit=True
+    )
+    assert result["needs_review"] and result["fab_safe"] is False
+    assert not result["repair_attempted"] and not result["repair_adopted"]
+    assert {row["code"] for row in result["diagnostics"]} == {"wiring_special_pin_no_connect"}
+    assert len(client.calls) == result["drafts"] == 1
 
 
 def test_work_unit_question_discards_checkpoint_but_provider_failure_retains_it(

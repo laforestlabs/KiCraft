@@ -646,6 +646,17 @@ def test_old_worker_cannot_evict_newer_run(tmp_path, live_runs, monkeypatch):
     assert web._LIVE_RUNS.get(9) is newer
 
 
+def _write_failed_erc(workspace):
+    metadata = workspace / ".kicraft"
+    metadata.mkdir(exist_ok=True)
+    (metadata / "synthesis_check.json").write_text(
+        json.dumps({"status": "failed", "failed_checks": ["9.12 ERC"],
+                    "checks": [{"name": "9.12 ERC", "ok": False,
+                                "message": "ERC", "offenders": ["Unconnected power pin"]}]}),
+        encoding="utf-8",
+    )
+
+
 @pytest.mark.parametrize("path", ["review", "swallowed_review", "erc"])
 def test_recovery_question_stops_manufacturing(tmp_path, live_runs, monkeypatch, path):
     from kicraft.design import cli_app
@@ -675,21 +686,14 @@ def test_recovery_question_stops_manufacturing(tmp_path, live_runs, monkeypatch,
         else:
             rewire("Repair wiring")
 
-    if path == "erc":
-        # The shared build-to-design policy acts on durable deterministic
-        # evidence, not on a helper's return value: a real failing ERC check is
-        # what makes the build failure attributable to wiring.
-        (tmp_path / ".kicraft").mkdir(parents=True, exist_ok=True)
-        (tmp_path / ".kicraft" / "synthesis_check.json").write_text(
-            json.dumps({"status": "failed", "failed_checks": ["9.12 ERC"],
-                        "checks": [{"name": "9.12 ERC", "ok": False,
-                                    "message": "ERC", "offenders": ["Unconnected power pin"]}]}),
-            encoding="utf-8",
-        )
+    def native_build(ws, *args):
+        builds.append("build")
+        _write_failed_erc(ws)
+        return 5
 
     monkeypatch.setattr(web, "run_session", run_session)
     monkeypatch.setattr(cli_app, "run_post_wiring_lifecycle", lifecycle)
-    monkeypatch.setattr(web, "_drive_build_queue", lambda *a: builds.append("build") or 5)
+    monkeypatch.setattr(web, "_drive_build_queue", native_build)
     monkeypatch.setattr(web, "_persist_project", lambda state: None)
     web._run_design(state, ["wiring"])
     assert state["awaiting_input"] is True
@@ -708,20 +712,17 @@ def test_rebuild_parks_instead_of_reporting_failure(tmp_path, live_runs, monkeyp
     reports = []
     question = {"text": "Which regulator?", "stage": "wiring", "blocking": True}
 
-    monkeypatch.setattr(web, "_drive_build_queue",
-                        lambda *a, **kw: builds.append("build") or 5)
+    def native_build(ws, *args, **kwargs):
+        builds.append("build")
+        _write_failed_erc(ws)
+        return 5
+
+    monkeypatch.setattr(web, "_drive_build_queue", native_build)
     monkeypatch.setattr(web, "run_session",
                         lambda *a, **kw: {"status": "awaiting_input", "questions": [question]})
     monkeypatch.setattr(web, "_file_failure_report", lambda st: reports.append(st))
     monkeypatch.setattr(web, "_persist_project", lambda st: None)
     monkeypatch.setattr(web, "_finish_attempt", lambda st: None)
-    (tmp_path / ".kicraft").mkdir(parents=True, exist_ok=True)
-    (tmp_path / ".kicraft" / "synthesis_check.json").write_text(
-        json.dumps({"status": "failed", "failed_checks": ["9.12 ERC"],
-                    "checks": [{"name": "9.12 ERC", "ok": False, "message": "ERC",
-                                "offenders": ["Unconnected power pin"]}]}),
-        encoding="utf-8",
-    )
 
     web._rerun_build_worker(state, "build")
     assert state["status"] == "awaiting_input"

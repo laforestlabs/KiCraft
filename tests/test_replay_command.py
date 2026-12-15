@@ -293,6 +293,42 @@ def test_routed_replay_preflights_krt_once(tmp_path, monkeypatch):
     assert rec["route"] is True
 
 
+@pytest.mark.parametrize("project_mode", [False, True])
+@pytest.mark.parametrize("detached", ["state", "sidecar"])
+def test_replay_refuses_detached_review_before_restoring_seed(
+    tmp_path, monkeypatch, project_mode, detached,
+):
+    from kicraft.design.models import ConversationState, IntentSlot
+    from kicraft.server.electrical_session import digest
+
+    project_dir = _stub_workspace(tmp_path)
+    state_path = tmp_path / ".kicraft" / "state.json"
+    state_path.parent.mkdir()
+    plan = {"graph": "approved"}
+    state = ConversationState(
+        project_stem="DEMO", intent=IntentSlot(goal="Reviewed fixture"),
+        electrical_plan=plan if detached == "sidecar" else None,
+    )
+    if not (project_mode and detached == "state"):
+        state_path.write_text(state.model_dump_json())
+    config_path = project_dir / "DEMO_autoplacer.json"
+    if detached == "sidecar":
+        config_path.unlink()
+    else:
+        config_path.write_text(json.dumps({"electrical_plan_sha256": digest(plan)}))
+    args = SimpleNamespace(
+        project=str(project_dir) if project_mode else None,
+        state=str(state_path), out_dir=str(tmp_path), route=True, no_fab=True,
+    )
+
+    def forbidden(*a, **kw):
+        pytest.fail("Replay touched the seed or started native work without reviewed authority")
+
+    monkeypatch.setattr(cli_app, "_restore_pre_promote_seed", forbidden)
+    monkeypatch.setattr(cli_app, "_preflight_project_router", forbidden)
+    assert cli_app._cmd_replay(args) == 3
+
+
 def test_replay_pins_deterministic_env(tmp_path, monkeypatch):
     d = _stub_workspace(tmp_path)
     monkeypatch.delenv("PYTHONHASHSEED", raising=False)

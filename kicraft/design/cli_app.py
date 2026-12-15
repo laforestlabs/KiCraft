@@ -1714,7 +1714,10 @@ def _load_state(
             invalidate_downstream(data, "functional_spec")
         elif resume_stage == "bom" and repair_stage in {"architecture", "bom"}:
             invalidate_downstream(data, "architecture")
-        elif resume_stage and (require_current_recipe_bom or repair_stage in {"bom", "wiring"}):
+        elif resume_stage and (
+            repair_stage in {"bom", "wiring"}
+            or (require_current_recipe_bom and data.get("electrical_plan") is None)
+        ):
             raise LegacyRecipeStateError(resume_stage)
     state = ConversationState.model_validate(data)
     if require_current_recipe_bom:
@@ -5008,15 +5011,89 @@ def _cmd_stage_commit(args: argparse.Namespace) -> int:
     return 0
 
 
+_ADVISORY_ASSUMPTION_PREFIXES = ("fab warning: ", "electrical review (")
+
+
+def _same_design_inputs(before: ConversationState, current: ConversationState) -> bool:
+    if any(getattr(before, field) != getattr(current, field) for field in (
+        "electrical_plan", "project_stem", "intent", "functional_spec", "architecture",
+        "placement", "wiring_complete",
+    )):
+        return False
+    if before.bom == current.bom:
+        return True
+    if before.bom is None or current.bom is None:
+        return False
+
+    # Output advisories can accumulate without changing the actual BOM and
+    # wiring inputs this work used. Compare everything else, including sheets.
+    def engineering_bom(bom):
+        return bom.model_copy(update={"assumptions": [
+            text for text in bom.assumptions if not text.startswith(_ADVISORY_ASSUMPTION_PREFIXES)
+        ]})
+
+    return engineering_bom(before.bom) == engineering_bom(current.bom)
+
+
+@contextlib.contextmanager
+def _locked_design_state(state_path: Path, snapshot: ConversationState):
+    """Hold the compiler's lock only for a read/check/merge, never native work."""
+    import fcntl
+
+    with (state_path.parent / "electrical.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            data = json.loads(state_path.read_bytes())
+            current = ConversationState.model_validate(data)
+        except (OSError, ValueError) as exc:
+            raise ValueError("The saved design could not be read; reopen the project.") from exc
+        if not _same_design_inputs(snapshot, current):
+            raise ValueError("The saved design changed; reopen the project before continuing.")
+        yield current, data
+
+
+def _merge_design_state(state, state_path: Path, update) -> bool:
+    try:
+        with _locked_design_state(state_path, state) as (current, data):
+            update(current, data)
+            atomic_write_text(state_path, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+    except (OSError, ValueError) as exc:
+        print(f"[build]     state update refused: {exc}", file=sys.stderr)
+        return False
+    return True
+
+
 def _persist_artifacts(state, state_path: Path | None, artifacts) -> None:
-    """Record artifacts in memory and persist them when state.json exists."""
+    """Publish only this build's artifact fields, not its design snapshot."""
     if state is None:
         return
+    if state_path is not None:
+        def merge(current, data):
+            active = current.artifacts
+            prior_dir = state.artifacts.project_dir if state.artifacts is not None else None
+            active_dir = active.project_dir if active is not None else None
+            if active_dir not in (prior_dir, artifacts.project_dir):
+                raise ValueError("A different build now owns the project artifacts.")
+            payload = artifacts.model_dump(mode="json")
+            if active_dir == artifacts.project_dir and artifacts.layout_history_manifest is None:
+                payload["layout_history_manifest"] = data["artifacts"].get("layout_history_manifest")
+            data["artifacts"] = payload
+
+        if not _merge_design_state(state, state_path, merge):
+            return
     state.artifacts = artifacts
-    if state_path is None:
-        return
-    state_path.parent.mkdir(parents=True, exist_ok=True)
-    atomic_write_text(state_path, state.model_dump_json(indent=2) + "\n")
+
+
+def _persist_layout_history_manifest(state, state_path: Path, project_dir: Path, manifest) -> None:
+    """Attach the capture only to artifacts for the design and output it observed."""
+    def merge(current, data):
+        if current.artifacts is None or current.artifacts.project_dir.resolve() != project_dir.resolve():
+            raise ValueError("The saved artifacts do not belong to this layout capture.")
+        data["artifacts"]["layout_history_manifest"] = str(manifest) if manifest is not None else None
+
+    if _merge_design_state(state, state_path, merge) and state.artifacts is not None:
+        if state.artifacts.project_dir.resolve() == project_dir.resolve():
+            state.artifacts.layout_history_manifest = manifest
 
 
 def _write_build_gate(state_path: Path | None, gate: dict) -> None:
@@ -5028,6 +5105,33 @@ def _write_build_gate(state_path: Path | None, gate: dict) -> None:
         state_path.parent / "build_gate.json",
         json.dumps(gate, indent=2, sort_keys=True, default=str) + "\n",
     )
+
+
+def _attempt_generation() -> int | None:
+    generation = os.environ.get("KICRAFT_ATTEMPT_GENERATION", "")
+    return int(generation) if generation.isdecimal() else None
+
+
+def _electrical_refusal(exc, *, rc: int) -> dict:
+    return {
+        "ok": False,
+        "fab_acceptable": False,
+        "attempt_generation": _attempt_generation(),
+        "stage": exc.stage,
+        "rc": rc,
+        "failure_kind": exc.failure_kind,
+        "message": str(exc),
+    }
+
+
+def _write_electrical_input_refusal(state_path: Path | None, exc) -> None:
+    _write_build_gate(state_path, {**_electrical_refusal(exc, rc=3), "reasons": [str(exc)]})
+
+
+def _refuse_electrical_input(state_path: Path | None, exc) -> int:
+    _write_electrical_input_refusal(state_path, exc)
+    print(f"electrical plan rejected: {exc}", file=sys.stderr)
+    return 3
 
 
 def _write_synthesis_check(
@@ -5071,8 +5175,29 @@ def _synthesis_attempt_id(project_dir: Path) -> str | None:
 def _run_synth_with_freshness(state, state_path: Path, project_dir: Path, **kwargs):
     """Record validation refusals without claiming old outputs as current."""
     before = _synthesis_attempt_id(project_dir)
+    # Synthesis partitions sheets and normalizes decoupling in place. Its own
+    # changes aren't concurrent edits. Keep the original inputs for the CAS,
+    # including on a failed emission. Reviewed projections must stay exact.
+    working = state
+    if state.electrical_plan is None and state.bom is not None and state.architecture is not None:
+        working = state.model_copy(update={
+            "architecture": state.architecture.model_copy(deep=True),
+            "bom": state.bom.model_copy(deep=True),
+        })
     try:
-        return run_synth(state, project_dir, **kwargs)
+        result = run_synth(working, project_dir, **kwargs)
+        if working is not state and (working.architecture != state.architecture or working.bom != state.bom):
+            def merge(current, data):
+                if current.bom != state.bom:
+                    raise ValueError("The saved BOM changed during synthesis.")
+                data["architecture"] = working.architecture.model_dump(mode="json")
+                data["bom"] = working.bom.model_dump(mode="json")
+
+            if not _merge_design_state(state, state_path, merge):
+                raise SynthesisInputError("Design changed during synthesis; reopen before building.")
+            state.architecture = working.architecture
+            state.bom = working.bom
+        return result
     except SynthesisValidationError as exc:
         # Pre-emission gates have no new artifacts. Keep the previous outputs,
         # but report the current failure, not the previous attempt's verdict.
@@ -5109,10 +5234,14 @@ def _run_synth_with_freshness(state, state_path: Path, project_dir: Path, **kwar
 
 
 def _cmd_synthesize(args: argparse.Namespace) -> int:
+    from kicraft.server.electrical_session import ElectricalAuthorityError
+
     state_path = Path(args.state)
     out_dir = Path(args.out_dir)
     try:
         state = _load_state(state_path, require_current_recipe_bom=True)
+    except ElectricalAuthorityError as e:
+        return _refuse_electrical_input(state_path, e)
     except LegacyRecipeStateError as e:
         print(f"error: {e}", file=sys.stderr)
         return 3
@@ -6641,8 +6770,6 @@ def _maybe_electrical_review(
     identity.  Web callers omit them and retain the established environment-based
     review route.
     """
-    from .synthesis.electrical_review import build_design_evidence, review_design_corroborated
-
     result = {
         "ran": False, "findings": [], "blocked": False, "cost_usd": 0.0,
         "provider_ok": None, "schema_ok": None, "semantic_clean": None,
@@ -6650,6 +6777,12 @@ def _maybe_electrical_review(
     }
     if state is None:
         return result
+    if state.electrical_plan is not None:
+        return {**result, "not_run": True,
+                "error": "optional electrical review was not run for the reviewed plan"}
+
+    from .synthesis.electrical_review import build_design_evidence, review_design_corroborated
+
     try:
         evidence = build_design_evidence(state, project_root=project_dir)
         state.review_coverage = evidence.coverage
@@ -6775,13 +6908,6 @@ def _persist_review_outcome(state, state_path, review, *, cost_usd, wall_s):
     coverage = state.review_coverage
     complete = bool(review.get("ran") and coverage is not None and coverage.complete)
     findings = review.get("findings") or []
-    state.review_findings = [
-        ReviewFinding(
-            severity=f.get("severity", "note"), area=f.get("area", ""),
-            issue=f.get("issue", ""), suggestion=f.get("suggestion") or "",
-        )
-        for f in findings
-    ]
     diagnostics = []
     if not complete:
         diagnostics.append(StageDiagnostic(
@@ -6789,16 +6915,32 @@ def _persist_review_outcome(state, state_path, review, *, cost_usd, wall_s):
             message=review.get("error") or "electrical review incomplete: no complete verdict",
             evidence=list(coverage.omitted_mandatory) if coverage is not None else ["Coverage unknown"],
         ))
-    state.stage_status["electrical_review"] = StageStatus(
+    stage = "electrical_review"
+    status = StageStatus(
         ok=complete, provider_ok=review.get("provider_ok"), schema_ok=review.get("schema_ok"),
         semantic_clean=not bool(findings) if complete else None,
         repair_required=bool(review.get("blocked")), diagnostics=diagnostics,
         cost_usd=round(cost_usd, 6), wall_s=round(wall_s, 3),
         finished_at=_dt.datetime.now(_dt.timezone.utc).isoformat(),
+        execution_source="not_started" if review.get("not_run") else None,
     )
-    _surface_review_findings(state, state_path, findings)
-    state_path.parent.mkdir(parents=True, exist_ok=True)
-    atomic_write_text(state_path, state.model_dump_json(indent=2) + "\n")
+
+    def merge(current, data):
+        if current.stage_status.get(stage) != state.stage_status.get(stage):
+            raise ValueError("A newer electrical review already owns the result.")
+        data.setdefault("stage_status", {})[stage] = status.model_dump(mode="json")
+        if not review.get("not_run"):
+            data["review_coverage"] = coverage.model_dump(mode="json") if coverage is not None else None
+            data["review_findings"] = [
+                ReviewFinding(
+                    severity=f.get("severity", "note"), area=f.get("area", ""),
+                    issue=f.get("issue", ""), suggestion=f.get("suggestion") or "",
+                ).model_dump(mode="json")
+                for f in findings
+            ]
+            _surface_review_findings(data, findings)
+
+    return status if _merge_design_state(state, state_path, merge) else None
 
 
 def run_post_wiring_review(
@@ -6810,6 +6952,7 @@ def run_post_wiring_review(
     client=None,
     settings=None,
     run_id: str | None = None,
+    expected_reviewed_plan: dict | None = None,
 ) -> dict:
     """R3 driver: LLM electrical review between the wiring commit and the build.
 
@@ -6828,56 +6971,48 @@ def run_post_wiring_review(
     build proceeds. Returns the last review result dict for observability.
     """
     skipped = {"ran": False, "findings": [], "blocked": False, "cost_usd": 0.0}
-    state = _load_state(state_path) if state_path.exists() else None
-    if state is None or not stage_done("wiring", state.model_dump()):
-        return skipped
-    review_settings = settings or getattr(client, "s", None)
-    model = None
     try:
-        if review_settings is None:
-            from kicraft.server.config import Settings
+        state = _load_state(state_path)
+    except FileNotFoundError:
+        return skipped
+    except (OSError, ValueError):
+        return {**skipped, "error": "electrical review incomplete: saved design unavailable"}
+    if expected_reviewed_plan is not None and state.electrical_plan != expected_reviewed_plan:
+        return {**skipped, "not_run": True, "error": "saved electrical plan changed before review"}
+    if not stage_done("wiring", state.model_dump()):
+        return skipped
+    review_settings = settings
+    model = None
+    if state.electrical_plan is None:
+        try:
+            review_settings = review_settings or getattr(client, "s", None)
+            if review_settings is None:
+                from kicraft.server.config import Settings
 
-            review_settings = Settings.from_env()
-        model = review_settings.review_model or review_settings.model
-    except (Exception, SystemExit):  # noqa: BLE001 - model chip is cosmetic
-        pass
+                review_settings = Settings.from_env()
+            model = review_settings.review_model or review_settings.model
+        except (Exception, SystemExit):  # noqa: BLE001 - model chip is cosmetic
+            pass
     t0 = time.monotonic()
     total_cost = 0.0
+    segment_open = True
+    review = skipped
     progress({"kind": "stage_start", "stage": "electrical_review", "model": model})
     try:
-        progress(
-            {
-                "kind": "build_log",
-                "text": "[build]     electrical review: scanning design for electrical defects ...",
-            }
-        )
+        if state.electrical_plan is None:
+            progress({"kind": "build_log",
+                      "text": "[build]     electrical review: scanning design for electrical defects ..."})
         review = _maybe_electrical_review(
-            state,
-            project_dir,
-            client=client,
-            settings=review_settings,
-            run_id=run_id,
+            state, project_dir, client=client, settings=review_settings, run_id=run_id,
         )
         total_cost += review.get("cost_usd") or 0.0
-        if not review["ran"]:
-            progress(
-                {
-                    "kind": "build_log",
-                    "text": "[build]     electrical review incomplete: "
-                    + (review.get("error") or "no result; see server log"),
-                }
-            )
-            _persist_review_outcome(
-                state, state_path, review, cost_usd=total_cost, wall_s=time.monotonic() - t0,
-            )
-            progress({"kind": "stage_done", "stage": "electrical_review", "ok": False,
-                      "provider_ok": review.get("provider_ok"), "schema_ok": review.get("schema_ok"),
-                      "semantic_clean": None})
-            return review
-        _emit_review_findings(progress, review["findings"])
-        findings = review["findings"]
-        if review["blocked"] and rewire is not None:
-            blockers = [f for f in findings if f.get("severity") == "blocker"]
+        if review["ran"]:
+            _emit_review_findings(progress, review["findings"])
+        if review["blocked"] and rewire is not None and state.electrical_plan is None:
+            # Do not apply a provider's feedback to an intervening design edit.
+            with _locked_design_state(state_path, state):
+                pass
+            blockers = [f for f in review["findings"] if f.get("severity") == "blocker"]
             blocker_text = "; ".join(f["issue"] for f in blockers)
             owner, stages = _review_repair_scope(blockers)
             progress(
@@ -6894,6 +7029,7 @@ def run_post_wiring_review(
                 {"kind": "stage_done", "stage": "electrical_review", "ok": True,
                  "semantic_clean": False, "cost": total_cost}
             )
+            segment_open = False
             # Review is evidence, not permission to rewrite the whole board:
             # scope the repair to the owning stage the finding attributes to.
             _call_rewire(
@@ -6906,53 +7042,46 @@ def run_post_wiring_review(
                 "fabrication limit, and do NOT ask the user.",
                 stages,
             )
+            previous = state
             state = _load_state(state_path)  # the re-drive rewrote state.json
             progress({"kind": "stage_start", "stage": "electrical_review", "model": model})
+            segment_open = True
             progress(
                 {
                     "kind": "build_log",
                     "text": "[build]     electrical review: re-reviewing after the wiring fix ...",
                 }
             )
+            first = review
+            same_design = _same_design_inputs(previous, state)
+            if not same_design:
+                review = skipped
             review = _maybe_electrical_review(
-                state,
-                project_dir,
-                client=client,
-                settings=review_settings,
-                run_id=run_id,
+                state, project_dir, client=client, settings=review_settings, run_id=run_id,
             )
             total_cost += review.get("cost_usd") or 0.0
             if review["ran"]:
-                findings = review["findings"]
-                _emit_review_findings(progress, findings)
-            # else: keep pass-1 findings — the best information we have.
-        if not review["ran"]:
-            # A failed re-review cannot qualify the newly committed design.
-            review = {**review, "findings": findings}
-        _persist_review_outcome(
-            state, state_path, review, cost_usd=total_cost, wall_s=time.monotonic() - t0,
-        )
-        progress(
-            {"kind": "stage_done", "stage": "electrical_review",
-             "ok": state.stage_status["electrical_review"].ok,
-             "provider_ok": review.get("provider_ok"), "schema_ok": review.get("schema_ok"),
-             "semantic_clean": state.stage_status["electrical_review"].semantic_clean,
-             "cost": total_cost}
-        )
-        return review
-    except Exception as e:  # noqa: BLE001 - fail-soft: never block a sound build
-        progress(
-            {
-                "kind": "build_log",
-                "text": f"[build]     electrical review incomplete ({type(e).__name__}: {e})",
-            }
-        )
-        failed = {**skipped, "error": f"electrical review incomplete: {type(e).__name__}: {e}"}
-        _persist_review_outcome(
-            state, state_path, failed, cost_usd=total_cost, wall_s=time.monotonic() - t0,
-        )
-        progress({"kind": "stage_done", "stage": "electrical_review", "ok": False})
-        return failed
+                _emit_review_findings(progress, review["findings"])
+            elif same_design:
+                # If the design did not change, the first pass's caveats still apply.
+                review = {**review, "findings": first["findings"], "blocked": first["blocked"]}
+    except Exception as exc:  # noqa: BLE001 - fail-soft: never block a sound build
+        review = {**review, "ran": False, "provider_ok": None, "schema_ok": None,
+                  "semantic_clean": None, "error": f"electrical review incomplete: {type(exc).__name__}: {exc}"}
+
+    status = _persist_review_outcome(
+        state, state_path, review, cost_usd=total_cost, wall_s=time.monotonic() - t0,
+    )
+    if status is None:
+        review = {**skipped, "error": "electrical review result was not recorded for the current design"}
+    if not review["ran"]:
+        progress({"kind": "build_log", "text": "[build]     "
+                  + (review.get("error") or "electrical review incomplete: no result; see server log")})
+    if segment_open:
+        progress({"kind": "stage_done", "stage": "electrical_review", "ok": bool(status and status.ok),
+                  "provider_ok": review.get("provider_ok"), "schema_ok": review.get("schema_ok"),
+                  "semantic_clean": status.semantic_clean if status else None, "cost": total_cost})
+    return {**review, "cost_usd": total_cost}
 
 
 def _refresh_required_silk(state, project_root):
@@ -6981,11 +7110,20 @@ def run_silk_plan_authoring(
     client=None,
     settings=None,
     run_id: str | None = None,
+    expected_reviewed_plan: dict | None = None,
 ) -> dict:
     """Commit required deterministic facts; the model may add optional wording."""
-    state = _load_state(state_path) if state_path.exists() else None
-    if state is None or state.bom is None or not state.bom.parts:
-        return {"ran": False, "labels": 0, "cost_usd": 0.0}
+    try:
+        state = _load_state(state_path)
+    except (OSError, ValueError):
+        return {"ran": False, "labels": 0, "cost_usd": 0.0,
+                "errors": ["required silk facts unavailable: saved design unreadable"]}
+    if expected_reviewed_plan is not None and state.electrical_plan != expected_reviewed_plan:
+        return {"ran": False, "labels": 0, "cost_usd": 0.0,
+                "errors": ["saved electrical plan changed before required silk generation"]}
+    if state.bom is None or not state.bom.parts:
+        return {"ran": False, "labels": 0, "cost_usd": 0.0,
+                "errors": ["required silk facts unavailable: no committed BOM"]}
     from .models import StageDiagnostic
     from .synthesis.silk_plan import (
         author_labels, build_interface_digest, lint_labels, merge_required_labels,
@@ -6995,13 +7133,14 @@ def run_silk_plan_authoring(
     t0 = time.monotonic()
     total_cost = 0.0
     ran = False
-    errors = []
+    prior_silk = state.silk_plan
     try:
         errors = _refresh_required_silk(state, project_dir)
         if board_code is not None:
             state.silk_plan.board_code = board_code
-        enabled = os.environ.get("KICRAFT_SILK_PLAN", "").strip().lower() not in (
-            "0", "false", "no", "off",
+        enabled = (
+            state.electrical_plan is None
+            and os.environ.get("KICRAFT_SILK_PLAN", "").strip().lower() not in ("0", "false", "no", "off")
         )
         if enabled:
             try:
@@ -7030,19 +7169,30 @@ def run_silk_plan_authoring(
             except (Exception, SystemExit) as exc:
                 progress({"kind": "build_log", "text":
                           f"[build]     silk optional wording unavailable: {exc}"})
-        errors = required_silk_defects(state, project_root=project_dir)
+            if ran:
+                errors = required_silk_defects(state, project_root=project_dir)
     except Exception as exc:
         errors = [f"required silk facts unavailable: {exc}"]
-    state.stage_status["silk_plan"] = StageStatus(
+    stage = "silk_plan"
+    status = StageStatus(
         ok=not errors, semantic_clean=not errors,
         diagnostics=[StageDiagnostic(code="required_silk_incomplete", severity="advisory",
                      detector_version=1, message=error) for error in errors],
         cost_usd=round(total_cost, 6), wall_s=round(time.monotonic() - t0, 3),
         finished_at=_dt.datetime.now(_dt.timezone.utc).isoformat(),
     )
-    state_path.parent.mkdir(parents=True, exist_ok=True)
-    atomic_write_text(state_path, state.model_dump_json(indent=2) + "\n")
-    count = len(state.silk_plan.labels) if state.silk_plan else 0
+
+    def merge(current, data):
+        if current.silk_plan != prior_silk or current.stage_status.get(stage) != state.stage_status.get(stage):
+            raise ValueError("A newer silkscreen plan already owns the result.")
+        data["silk_plan"] = state.silk_plan.model_dump(mode="json") if state.silk_plan is not None else None
+        data.setdefault("stage_status", {})[stage] = status.model_dump(mode="json")
+
+    if _merge_design_state(state, state_path, merge):
+        count = len(state.silk_plan.labels) if state.silk_plan else 0
+    else:
+        count = 0
+        errors.append("required silk plan was not recorded for the current design")
     progress({"kind": "build_log", "text": f"[build]     silk plan: {count} labels; "
               + ("required coverage complete" if not errors else "; ".join(errors))})
     return {"ran": ran, "labels": count, "cost_usd": total_cost, "errors": errors}
@@ -7059,12 +7209,13 @@ def run_post_wiring_lifecycle(
     settings=None,
     run_id: str | None = None,
     execution_mode: str = "web",
+    expected_reviewed_plan: dict | None = None,
 ) -> dict:
     """Run the shared advisory review/repair and silkscreen lifecycle.
 
-    Both phases remain fail-soft and are deliberately reported separately from
-    fulfillment checks.  ``execution_mode`` is durable reporting provenance:
-    it changes neither web behavior nor the review's repair policy.
+    Both phases are reported separately from fulfillment checks. The expected
+    receipt keeps reviewed attempts provider-free even if the saved design is
+    replaced between phases. ``execution_mode`` is only reporting provenance.
     """
     review = run_post_wiring_review(
         state_path,
@@ -7074,6 +7225,7 @@ def run_post_wiring_lifecycle(
         client=client,
         settings=settings,
         run_id=run_id,
+        expected_reviewed_plan=expected_reviewed_plan,
     )
     silk = run_silk_plan_authoring(
         state_path,
@@ -7083,13 +7235,14 @@ def run_post_wiring_lifecycle(
         client=client,
         settings=settings,
         run_id=run_id,
+        expected_reviewed_plan=expected_reviewed_plan,
     )
     return {
         "execution_mode": execution_mode,
         # These are review/content outcomes, not evidence of bench qualification.
         # ``ran`` separately records an actual optional model result.
         "post_wiring_review": {
-            "status": "completed" if review.get("ran") else "incomplete",
+            "status": "completed" if review.get("ran") else "not-run" if review.get("not_run") else "incomplete",
             "ran": bool(review.get("ran")),
             "cost_usd": round(float(review.get("cost_usd") or 0.0), 6),
         },
@@ -7101,7 +7254,7 @@ def run_post_wiring_lifecycle(
     }
 
 
-def _surface_build_warnings(state, state_path: Path, artifacts, warnings: list[str]) -> None:
+def _surface_build_warnings(state, state_path: Path | None, artifacts, warnings: list[str]) -> None:
     """Record non-blocking fab warnings so the UI and eval digest see them.
 
     A minor courtyard clip leaves the board fab-acceptable (exported + 3D-
@@ -7113,21 +7266,31 @@ def _surface_build_warnings(state, state_path: Path, artifacts, warnings: list[s
     if a later fab-export step raises."""
     if artifacts is not None:
         artifacts.build_warnings = list(warnings)
-    if state is not None and state.bom is not None:
-        existing = set(state.bom.assumptions)
-        for w in warnings:
-            line = f"fab warning: {w}"
-            if line not in existing:
-                state.bom.assumptions.append(line)
-                existing.add(line)
-    if artifacts is not None:
-        _persist_artifacts(state, state_path, artifacts)
-    else:
-        state_path.parent.mkdir(parents=True, exist_ok=True)
-        atomic_write_text(state_path, state.model_dump_json(indent=2) + "\n")
+    if state is None or state_path is None:
+        return
+
+    def merge(current, data):
+        if artifacts is not None and current.artifacts is not None:
+            if current.artifacts.project_dir == artifacts.project_dir:
+                data["artifacts"]["build_warnings"] = artifacts.build_warnings
+            elif state.artifacts is None or current.artifacts.project_dir != state.artifacts.project_dir:
+                raise ValueError("A different build now owns the project artifacts.")
+        if current.bom is not None:
+            _append_assumptions(data, (f"fab warning: {warning}" for warning in warnings))
+
+    _merge_design_state(state, state_path, merge)
 
 
-def _surface_review_findings(state, state_path: Path, findings: list[dict]) -> None:
+def _append_assumptions(data: dict, lines: Iterable[str]) -> None:
+    assumptions = data["bom"].setdefault("assumptions", [])
+    seen = set(assumptions)
+    for line in lines:
+        if line not in seen:
+            assumptions.append(line)
+            seen.add(line)
+
+
+def _surface_review_findings(data: dict, findings: list[dict]) -> None:
     """Copy the electrical-review's >=WARNING findings into user-facing state.
 
     The review already detects real defects every run (e.g. a [programming]
@@ -7138,7 +7301,7 @@ def _surface_review_findings(state, state_path: Path, findings: list[dict]) -> N
     ``open_questions`` as a caveat) puts the gap where the user -- and the eval
     judge digest, which dumps the whole state -- can see it. Idempotent: dedup by
     text so a rebuild does not pile up duplicates."""
-    if state is None or state.bom is None:
+    if data.get("bom") is None:
         return
     surfaced = [
         f for f in findings if f.get("severity") in ("warning", "blocker") and f.get("issue")
@@ -7152,31 +7315,20 @@ def _surface_review_findings(state, state_path: Path, findings: list[dict]) -> N
         tag = f"electrical review ({sev}{', ' + area if area else ''}): "
         return tag + issue + (f" -- fix: {fix}" if fix else "")
 
-    existing = set(state.bom.assumptions)
-    for f in surfaced:
-        line = _line(f)
-        if line not in existing:
-            state.bom.assumptions.append(line)
-            existing.add(line)
+    _append_assumptions(data, (_line(f) for f in surfaced))
 
-    # Escalate the fab-readiness caveats (programming path, or any blocker) into
-    # an open question so they surface as an unresolved gap, not a quiet note.
-    caveats = [
-        f
-        for f in surfaced
-        if f.get("category") == "programming-path" or f.get("severity") == "blocker"
-    ]
-    if caveats:
-        kept = [q for q in state.open_questions if q.stage != "review"]
-        new_q = [
-            Question(text=_line(f), stage="review", blocking=False, material=True) for f in caveats
-        ]
-        # dedup caveat questions by text against what we keep
-        seen = {q.text for q in kept}
-        state.open_questions = kept + [q for q in new_q if not (q.text in seen or seen.add(q.text))]
-
-    state_path.parent.mkdir(parents=True, exist_ok=True)
-    atomic_write_text(state_path, state.model_dump_json(indent=2) + "\n")
+    # Keep unresolved caveats and any answers already recorded for the same
+    # question. This writer does not own the user's other review decisions.
+    questions = data.setdefault("open_questions", [])
+    seen = {q["text"] for q in questions}
+    for finding in surfaced:
+        if finding.get("category") == "programming-path" or finding["severity"] == "blocker":
+            line = _line(finding)
+            if line not in seen:
+                questions.append(Question(
+                    text=line, stage="review", blocking=False, material=True,
+                ).model_dump(mode="json"))
+                seen.add(line)
 
 
 def _castellation_geometry_violations(state, pcb_path: Path) -> list[str]:
@@ -7414,6 +7566,27 @@ def _verify_qualified_delivery(pcb: Path, routed: Path, project_dir: Path) -> di
     return check_composed_geometry(pcb, expected)
 
 
+def _read_layout_authority(
+    state_path: Path | None, state, config_path: Path, *, do_fab: bool,
+) -> dict:
+    """Load the sidecar and require both halves of any reviewed binding."""
+    from kicraft.server.electrical_session import ElectricalAuthorityError, verify_promotion
+
+    try:
+        config = json.loads(config_path.read_bytes())
+    except FileNotFoundError:
+        config = {}
+    except (OSError, ValueError) as exc:
+        raise ElectricalAuthorityError(
+            "projection", f"Cannot read {config_path.name}; resynthesize.",
+        ) from exc
+    if not isinstance(config, dict):
+        raise ElectricalAuthorityError("projection", f"Invalid {config_path.name}; resynthesize.")
+    if getattr(state, "electrical_plan", None) is not None or "electrical_plan_sha256" in config:
+        verify_promotion(state_path, state, config, do_fab=do_fab)
+    return config
+
+
 def _promote_verify_fab(
     state,
     state_path: Path,
@@ -7620,6 +7793,7 @@ def _promote_verify_fab(
     # 4. Verification gate: no shorts, no unconnected, and no silently-dropped
     #    components (a board that dropped parts can still verify "clean").
     from kicraft.design.synthesis.autoplacer import required_same_edge_connector_refs
+    from kicraft.server.electrical_session import ElectricalAuthorityError
 
     required_same_edge_refs = (
         required_same_edge_connector_refs(state.intent, state.bom)
@@ -7627,16 +7801,13 @@ def _promote_verify_fab(
     )
     config_path = project_dir / f"{stem}_autoplacer.json"
     config_error = None
+    authority_error = None
     recipe_release_holds = {}
     copper_proof = None
     try:
-        config = json.loads(config_path.read_text()) if config_path.is_file() else {}
+        config = _read_layout_authority(state_path, state, config_path, do_fab=do_fab)
         _canonical_usb_for_config(state, config)
         _require_bench_power_authority(state, config)
-        if getattr(state, "electrical_plan", None) is not None or "electrical_plan_sha256" in config:
-            from kicraft.server.electrical_session import verify_promotion
-
-            verify_promotion(state_path, state, config, do_fab=do_fab)
         config = _configure_usb_geometry_mode(
             project_dir, stem, config,
             engineering_review=config.get("usb_geometry_mode") == "engineering_review",
@@ -7654,6 +7825,10 @@ def _promote_verify_fab(
                 from .reviewed_highside import finish_power_paths
 
                 copper_proof = finish_power_paths(pcb, state.bom)
+    except ElectricalAuthorityError as exc:
+        config = {}
+        authority_error = exc
+        config_error = str(exc)
     except Exception as exc:
         config = {}
         config_error = f"physical contract authority verification failed: {exc}"
@@ -7784,20 +7959,6 @@ def _promote_verify_fab(
         gate.update(fab_acceptable=False, physical_ok=False)
         gate.setdefault("reasons", []).append(
             "unresolved stage fabrication gates: " + ", ".join(sorted(set(semantic_fab_gates)))
-        )
-    if verify_summary_out is not None:
-        # Caller wants the gate diagnosis regardless of exit path (the
-        # manual-route flow persists it so the editor can overlay the
-        # failure on the canvas when the user comes back).
-        verify_summary_out.update(
-            shorts=gate.get("shorts", 0),
-            unconnected=gate.get("unconnected", 0),
-            courtyard=gate.get("courtyard", 0),
-            keepout=gate.get("keepout", 0),
-            reasons=list(gate.get("reasons", []) or []),
-            unconnected_nets=list(gate.get("unconnected_nets", []) or []),
-            violations=list(gate.get("violations", []) or []),
-            missing_refs=list(missing_refs or []),
         )
     # 4a'. Standard form-factor conformance. A validated standard is a hard
     #      mechanical contract: when enforcement placed the board, a non-conformant
@@ -7963,10 +8124,7 @@ def _promote_verify_fab(
                 "physical_ok": physical_ok,
                 "run_id": run_id,
                 "run_started_at": run_started_at,
-                "attempt_generation": (
-                    int(os.environ["KICRAFT_ATTEMPT_GENERATION"])
-                    if os.environ.get("KICRAFT_ATTEMPT_GENERATION", "").isdigit() else None
-                ),
+                "attempt_generation": _attempt_generation(),
                 "board_sha256": gate["board_sha256"],
                 "usb_geometry_ok": gate.get("usb_routing", {}).get("geometry_ok", False),
                 "shorts": gate["shorts"],
@@ -7975,9 +8133,23 @@ def _promote_verify_fab(
                 "limitation": "Full physical verification is reported separately; no fabrication release.",
             }, indent=2) + "\n",
         )
-    atomic_write_text(pcb.with_suffix(".verification.receipt.json"),
-                      json.dumps(gate, indent=2) + "\n")
-    if not physical_ok:
+    verification_path = pcb.with_suffix(".verification.receipt.json")
+
+    def reject_candidate(authority_error=None) -> int:
+        if authority_error is not None:
+            reason = str(authority_error)
+            reasons = gate.setdefault("reasons", [])
+            if reason not in reasons:
+                reasons.append(reason)
+                verify_summary["reasons"].append(reason)
+            gate.update(_electrical_refusal(authority_error, rc=7), physical_ok=False)
+            verify_summary.update(
+                message=reason, failure_kind=authority_error.failure_kind,
+            )
+            if verify_summary_out is not None:
+                verify_summary_out.update(verify_summary)
+            _write_build_gate(state_path, gate)
+        atomic_write_text(verification_path, json.dumps(gate, indent=2) + "\n")
         print(
             f"[build]     kept failed board {pcb.name} for inspection "
             "(no fab package exported; any earlier package is now stale)",
@@ -8051,6 +8223,10 @@ def _promote_verify_fab(
             _persist_artifacts(state, state_path, artifacts)
         return 7
 
+    if not physical_ok:
+        return reject_candidate(authority_error)
+    atomic_write_text(verification_path, json.dumps(gate, indent=2) + "\n")
+
     # 4a. Non-blocking warnings (a minor, fraction-of-a-mm courtyard clip on an
     #     otherwise electrically-perfect board). The board IS fab-exported and
     #     3D-rendered -- the warning is surfaced for visual review, not a gate.
@@ -8104,6 +8280,12 @@ def _promote_verify_fab(
     from kicraft.design.synthesis.fab_export import export_fab
 
     bom_parts = [p.model_dump() for p in state.bom.parts]
+    try:
+        # Verification and warning persistence take time. Re-read both sides
+        # of the binding at the export boundary, not just the worker snapshot.
+        _read_layout_authority(state_path, state, config_path, do_fab=True)
+    except ElectricalAuthorityError as exc:
+        return reject_candidate(exc)
     fab = export_fab(str(pcb), str(project_dir), stem, bom_parts=bom_parts,
                      state=state, project_root=state_path.parent.parent)
 
@@ -8167,29 +8349,12 @@ def _preflight_project_router(project_dir: Path) -> dict[str, str]:
     return runtime
 
 
-def _cmd_manual_route(args: argparse.Namespace) -> int:
+def _capture_manual_route(state_path, state, project_dir, pcb, callback) -> int:
     from kicraft.layout_history import run_capture
-    try:
-        state = _load_state(Path(args.state))
-        project_dir = Path(args.out_dir)
-        stem = state.project_stem
-        if stem and project_dir.name != stem:
-            project_dir /= stem
-        if not stem or not project_dir.is_dir():
-            return _cmd_manual_route_impl(args)
-    except (OSError, ValueError):
-        return _cmd_manual_route_impl(args)
-    rc, manifest = run_capture(
-        project_dir, project_dir / f"{stem}.kicad_pcb", lambda: _cmd_manual_route_impl(args),
-    )
+
+    rc, manifest = run_capture(project_dir, pcb, callback)
     if manifest is not None:
-        try:
-            state = _load_state(Path(args.state))
-            if state.artifacts is not None:
-                state.artifacts.layout_history_manifest = manifest
-                _persist_artifacts(state, Path(args.state), state.artifacts)
-        except (OSError, ValueError) as exc:
-            print(f"[layout-history] artifact persistence failed: {exc}", file=sys.stderr)
+        _persist_layout_history_manifest(state, state_path, project_dir, manifest)
     return rc
 
 
@@ -8202,35 +8367,41 @@ def _cmd_manual_route_impl(args: argparse.Namespace) -> int:
     editor. Runs compose --manual-layout --route under a host-wide
     build slot, then the same promote/verify/fab tail as `build`.
     """
-    import subprocess
-
-    from kicraft.build_slots import build_slot
+    from kicraft.server.electrical_session import ElectricalAuthorityError
 
     from .models import ArtifactPaths
-
-    # manual-route does not go through _layout_route_fab, so establish this run's
-    # identity here -- before the compose subprocess spawns -- so metadata.json
-    # carries this run's id and the promote freshness gate has a run to compare to.
-    artifact_paths.ensure_run_context()
 
     state_path = Path(args.state)
     out_dir = Path(args.out_dir)
     try:
         state = _load_state(state_path)
-    except ValidationError as e:
-        print(f"schema validation failed:\n{e}", file=sys.stderr)
-        return 2
-    except (OSError, json.JSONDecodeError) as e:
-        print(f"could not read {state_path}: {e}", file=sys.stderr)
+    except (OSError, ValueError) as e:
+        # The worker passes the synthesized project directory directly. Its
+        # binding still applies when the state cannot supply a stem or plan.
+        try:
+            _read_layout_authority(
+                state_path, None, out_dir / f"{out_dir.name}_autoplacer.json", do_fab=False,
+            )
+        except ElectricalAuthorityError as exc:
+            return _refuse_electrical_input(state_path, exc)
+        detail = (
+            f"schema validation failed:\n{e}" if isinstance(e, ValidationError)
+            else f"could not read {state_path}: {e}"
+        )
+        print(detail, file=sys.stderr)
         return 2
 
-    if state.bom is None:
-        print("error: manual-route needs a staged state with a BOM.", file=sys.stderr)
-        return 3
-    if state.project_stem and out_dir.name != state.project_stem:
-        out_dir = out_dir / state.project_stem
     stem = state.project_stem
-    project_dir = out_dir
+    project_dir = out_dir / stem if stem and out_dir.name != stem else out_dir
+    config_path = project_dir / f"{stem or project_dir.name}_autoplacer.json"
+    try:
+        config = _read_layout_authority(state_path, state, config_path, do_fab=False)
+    except ElectricalAuthorityError as exc:
+        return _refuse_electrical_input(state_path, exc)
+
+    if not stem or state.bom is None:
+        print("error: manual-route needs a staged project with a BOM.", file=sys.stderr)
+        return 3
     pcb = project_dir / f"{stem}.kicad_pcb"
     manual_layout = project_dir / ".experiments" / "manual" / "manual_layout.json"
     if not manual_layout.is_file():
@@ -8257,8 +8428,6 @@ def _cmd_manual_route_impl(args: argparse.Namespace) -> int:
         )
 
     try:
-        config_path = project_dir / f"{stem}_autoplacer.json"
-        config = json.loads(config_path.read_text()) if config_path.is_file() else {}
         _canonical_usb_for_config(state, config)
         _require_bench_power_authority(state, config)
         config = _configure_usb_geometry_mode(
@@ -8273,6 +8442,19 @@ def _cmd_manual_route_impl(args: argparse.Namespace) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 6
 
+    return _capture_manual_route(
+        state_path, state, project_dir, pcb,
+        lambda: _route_manual_layout(state_path, state, artifacts, stem, project_dir, pcb, manual_layout),
+    )
+
+
+def _route_manual_layout(state_path, state, artifacts, stem, project_dir, pcb, manual_layout) -> int:
+    import subprocess
+
+    from kicraft.build_slots import build_slot
+
+    # Compose and promotion share this run identity even when capture is off.
+    artifact_paths.ensure_run_context()
     with build_slot(echo=lambda line: print(line, flush=True)):
         print("[build] 2/5 autoroute the saved manual layout (KRT) -- may take minutes ...")
         cmd = [
@@ -8415,10 +8597,14 @@ def _record_build_meta(args: argparse.Namespace, state_path: Path) -> None:
 
 
 def _cmd_build_impl(args: argparse.Namespace) -> int:
+    from kicraft.server.electrical_session import ElectricalAuthorityError
+
     state_path = Path(args.state)
     out_dir = Path(args.out_dir)
     try:
         state = _load_state(state_path, require_current_recipe_bom=True)
+    except ElectricalAuthorityError as e:
+        return _refuse_electrical_input(state_path, e)
     except LegacyRecipeStateError as e:
         print(f"error: {e}", file=sys.stderr)
         return 3
@@ -8527,9 +8713,12 @@ def _layout_route_fab(args, state, state_path, artifacts, results, stem: str,
             args, state, state_path, artifacts, results, stem, project_dir, root_sch, pcb,
         ),
     )
-    if artifacts is not None:
-        artifacts.layout_history_manifest = manifest
-        _persist_artifacts(state, state_path, artifacts)
+    if state is not None and artifacts is not None:
+        if state.artifacts is not artifacts or state_path is None:
+            artifacts.layout_history_manifest = manifest
+            _persist_artifacts(state, state_path, artifacts)
+        else:
+            _persist_layout_history_manifest(state, state_path, project_dir, manifest)
     return rc
 
 
@@ -8820,24 +9009,25 @@ def _discover_stem(project_dir: Path) -> str | None:
     return candidates[0] if len(candidates) == 1 else None
 
 
-def _find_state_json(project_dir: Path, stem: str) -> Path | None:
-    """Locate the workspace's ``state.json`` by walking up from the project dir
-    (a synthesized workspace lives at ``<work>/generated/<STEM>/`` with the state
-    at ``<work>/.kicraft/state.json``). Only returns a state whose
-    ``project_stem`` matches ``stem`` so an unrelated ancestor state is ignored."""
+def _find_replay_state(project_dir: Path, stem: str) -> tuple[Path | None, ConversationState | None]:
+    """Find the matching workspace state, ignoring unrelated ancestor projects."""
     base = project_dir
     for _ in range(6):
         cand = base / ".kicraft" / "state.json"
         if cand.is_file():
             try:
-                if _load_state(cand).project_stem == stem:
-                    return cand
-            except (OSError, json.JSONDecodeError, ValidationError):
-                pass
+                payload = json.loads(cand.read_bytes())
+            except (OSError, ValueError):
+                payload = None
+            if isinstance(payload, dict) and payload.get("project_stem") == stem:
+                try:
+                    return cand, ConversationState.model_validate(payload)
+                except ValidationError as exc:
+                    raise _ReplayInputError(f"schema validation failed:\n{exc}") from exc
         if base.parent == base:
             break
         base = base.parent
-    return None
+    return None, None
 
 
 def _resolve_synthesized_workspace(args: argparse.Namespace):
@@ -8861,8 +9051,7 @@ def _resolve_synthesized_workspace(args: argparse.Namespace):
                 "(need exactly one <stem>.kicad_pro with sibling .kicad_pcb + "
                 ".kicad_sch). Use the `replay STATE.json OUT_DIR` form instead."
             )
-        state_path = _find_state_json(project_dir, stem)
-        state = _load_state(state_path) if state_path is not None else None
+        state_path, state = _find_replay_state(project_dir, stem)
     else:
         if not getattr(args, "state", None) or not getattr(args, "out_dir", None):
             raise _ReplayInputError(
@@ -8873,7 +9062,7 @@ def _resolve_synthesized_workspace(args: argparse.Namespace):
             state = _load_state(state_path)
         except ValidationError as e:
             raise _ReplayInputError(f"schema validation failed:\n{e}") from e
-        except (OSError, json.JSONDecodeError) as e:
+        except (OSError, ValueError) as e:
             raise _ReplayInputError(f"could not read {state_path}: {e}") from e
         out_dir = Path(args.out_dir)
         if state.project_stem and out_dir.name != state.project_stem:
@@ -8888,9 +9077,15 @@ def _resolve_synthesized_workspace(args: argparse.Namespace):
     kicad_pro = project_dir / f"{stem}.kicad_pro"
     autoplacer_json = project_dir / f"{stem}_autoplacer.json"
 
-    # Validate the artifacts the placement engine actually consumes. The
-    # autoplacer.json is part of a complete synthesized set but is read only by
-    # the UI panels, not the placer -- a missing one is a warning, not a failure.
+    from kicraft.server.electrical_session import ElectricalAuthorityError
+
+    try:
+        _read_layout_authority(state_path, state, autoplacer_json, do_fab=False)
+    except ElectricalAuthorityError as exc:
+        _write_electrical_input_refusal(state_path, exc)
+        raise _ReplayInputError(str(exc)) from exc
+
+    # A missing sidecar is only a warning for genuinely unbound legacy projects.
     missing = [p for p in (root_sch, pcb, kicad_pro) if not p.is_file()]
     if missing:
         raise _ReplayInputError(
@@ -9766,7 +9961,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     p_mroute.add_argument("state", help="path to state.json")
     p_mroute.add_argument("out_dir", help="output directory (project_stem appended if absent)")
-    p_mroute.set_defaults(func=_cmd_manual_route)
+    p_mroute.set_defaults(func=_cmd_manual_route_impl)
 
     p_artifacts = sub.add_parser(
         "artifacts",

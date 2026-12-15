@@ -42,6 +42,22 @@ def test_commit_slot_stamps_manual_zero_provider_snapshot(tmp_path):
 # ---- remaining_stages (resume math) ---------------------------------------
 
 
+@pytest.mark.parametrize("warnings", [[], ["Check pin choices"]])
+def test_old_zip_cannot_restore_missing_board_or_unperformed_review(warnings):
+    from kicraft.server.session import DESIGN_STAGES, derive_stage_statuses
+
+    state = {"stage_status": {s: {"ok": True} for s in DESIGN_STAGES},
+             "electrical_plan": {"profile": "approved"}, "artifacts": {"warnings": warnings}}
+    statuses = derive_stage_statuses(state, sheets_exist=True, zip_ok=True)
+    assert statuses["fab"] == "pending"
+    built = derive_stage_statuses(state, sheets_exist=True, pcb_ready=True, zip_ok=True)
+    assert built["electrical_review"] == "pending"
+    state["electrical_plan"]["pending_requirements"] = "changed"
+    state["open_questions"] = [{"stage": "architecture", "blocking": True}]
+    pending = derive_stage_statuses(state, sheets_exist=True, pcb_ready=True, zip_ok=True)
+    assert pending["architecture"] == "parked" and pending["fab"] == "pending"
+
+
 def test_remaining_stages_from_scratch():
     assert remaining_stages({}) == ["intent", "functional_spec", "architecture", "bom", "wiring"]
 
@@ -378,7 +394,65 @@ def test_run_session_defaults_direct_question_without_parking(tmp_path, monkeypa
     assert state["stage_status"]["intent"]["ok"] is True
 
 
-def test_full_session_parks_after_interpretation_before_any_circuit_draft(tmp_path):
+@pytest.mark.parametrize("blocking", [False, True])
+def test_explicit_material_question_survives_automatic_policy(tmp_path, blocking):
+    from kicraft.server.stage_runtime import NONINTERACTIVE_DEFAULTS_INSTRUCTION
+    from kicraft.design.stage_state import DESIGN_STAGES
+
+    question = {"text": "Which voltage?", "options": ["5 V", "12 V"],
+                "stage": "intent", "blocking": blocking, "material": True}
+    client = _FakeClient([json.dumps({"questions": [question]})])
+    result = run_session(tmp_path, "Power input", DESIGN_STAGES, client=client,
+                         instruction=NONINTERACTIVE_DEFAULTS_INSTRUCTION,
+                         auto_default_questions=True)
+    assert result["status"] == "awaiting_input"
+    saved = read_state(tmp_path)
+    assert saved["open_questions"] == result["questions"]
+    assert result["questions"][0]["material"] and not saved.get("electrical_plan")
+
+
+@pytest.mark.parametrize("opted_in", [False, True])
+def test_earlier_answer_reinterprets_only_intent_then_requests_consent(tmp_path, opted_in):
+    from kicraft.design.models import ConversationState, IntentSlot, Question
+    from kicraft.design.stage_state import DESIGN_STAGES
+    from kicraft.eval.electrical_baseline import inventory
+    from kicraft.server.electrical_session import CONFIRM, digest
+
+    _, brief, facts, _, _ = next(inventory())
+    intent = IntentSlot(goal=brief, **{k: facts[k] for k in ("constraints", "named_parts", "obligations")})
+    question = Question(stage="intent", blocking=True, text="What signal should be filtered?")
+    state = ConversationState(intent=intent, open_questions=[question],
+                              electrical_plan={"brief": digest(brief)} if opted_in else None)
+    _write_state(tmp_path, state.model_dump(mode="json"))
+    path = tmp_path / ".kicraft/state.json"
+    before = path.read_bytes()
+    client = _FakeClient([json.dumps({**intent.model_dump(mode="json"), "project_stem": "FILTER"})])
+    stale = run_session(tmp_path, brief, DESIGN_STAGES, client=client,
+                        answers=[{"text": "An old question", "answer": CONFIRM}])
+    assert stale["failure_kind"] == "electrical_conflict" and path.read_bytes() == before
+    follow_up = [
+        {"text": text, "stage": "intent", "material": True, "blocking": True, "options": ["Yes", "No"]}
+        for text in ("Is the source low impedance?", "Is the load high impedance?")
+    ]
+    parked = run_session(tmp_path, brief, DESIGN_STAGES,
+                         client=_FakeClient([json.dumps({"questions": follow_up})]),
+                         answers=[{"text": question.text, "answer": "Analog signal"}])
+    assert parked["status"] == "awaiting_input" and len(parked["questions"]) == 1
+    assert [q["text"] for q in read_state(tmp_path)["open_questions"]] == [q["text"] for q in follow_up]
+    path.write_bytes(before)
+    result = run_session(tmp_path, brief, DESIGN_STAGES, client=client,
+                         answers=[{"text": question.text, "answer": "Analog signal"}])
+    assert result["reviewed"] and result["status"] == "awaiting_input"
+    assert [r["stage"] for r in result["results"]] == ["intent"]
+    approval, = result["questions"]
+    assert approval["text"] != question.text and CONFIRM in approval["options"]
+    assert not approval["answer"]
+    assert read_state(tmp_path)["open_questions"] == [approval]
+
+
+@pytest.mark.parametrize("unattended", [False, True])
+def test_full_session_parks_after_interpretation_before_any_circuit_draft(tmp_path, unattended):
+    from kicraft.server.stage_runtime import NONINTERACTIVE_DEFAULTS_INSTRUCTION
     from kicraft.eval.electrical_baseline import inventory
     from kicraft.server.electrical_session import CONFIRM, PROFILE
     from kicraft.design.stage_state import DESIGN_STAGES
@@ -387,14 +461,19 @@ def test_full_session_parks_after_interpretation_before_any_circuit_draft(tmp_pa
     intent = {k: facts[k] for k in ("constraints", "named_parts", "obligations")}
     intent.update(goal="A tunable passive filter", project_stem="FILTER")
     client = _FakeClient([json.dumps(intent)])
-    result = run_session(tmp_path, brief, DESIGN_STAGES, client=client, auto_default_questions=True)
-    assert result["status"] == "awaiting_input"
+    policy = NONINTERACTIVE_DEFAULTS_INSTRUCTION if unattended else None
+    result = run_session(tmp_path, brief, DESIGN_STAGES, client=client,
+                         auto_default_questions=True, instruction=policy)
+    assert result["status"] == "awaiting_input" and result["reviewed"]
     question, = result["questions"]
     assert question["blocking"] and PROFILE in question["text"]
     assert not question["default_applied"] and CONFIRM in question["options"]
     state = read_state(tmp_path)
     assert not state.get("architecture") and not state.get("bom")
     assert state["open_questions"] == [question]
+    reopened = run_session(tmp_path, brief, DESIGN_STAGES[1:], instruction=policy)
+    assert reopened["questions"] == [question]
+    assert read_state(tmp_path) == state
     answers = [{"text": question["text"], "answer": CONFIRM}]
     changed = run_session(tmp_path, brief + " at 50 ohms", ["architecture"], answers=answers)
     assert changed["failure_kind"] == "electrical_conflict"

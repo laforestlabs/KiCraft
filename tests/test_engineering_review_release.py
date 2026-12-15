@@ -96,8 +96,10 @@ def test_review_promotion_blocks_fabrication_even_with_green_verification(
             autoplacer_json=project / "BOARD_autoplacer.json",
         )
         summary = {}
+        state_path = project / "state.json"
+        state_path.write_text(state.model_dump_json())
         result = cli_app._promote_verify_fab(
-            state, project / "state.json", artifacts, "BOARD", project, pcb,
+            state, state_path, artifacts, "BOARD", project, pcb,
             do_fab=do_fab, verify_summary_out=summary,
         )
         return result, pcb, summary

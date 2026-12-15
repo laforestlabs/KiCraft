@@ -283,9 +283,17 @@ def _review(architecture: Architecture, bom: BOM, *, transfer: bool) -> BenchPow
     (usb_connector,) = usb_roles["connector"]
     (esd,) = usb_roles["esd"]
     _require_identity(esd, "USBLC6-2SC6", "C7519")
-    expected_host = {(usb_connector.ref, "A4B9"), (usb_connector.ref, "B4A9"), (esd.ref, "5")}
+    (bypass,) = usb_roles["vbus_clamp_bypass"]
+    _require_identity(bypass, "CL10B104KB8NNNC", "C1591")
+    if (bypass.symbol != "Device:C" or bypass.footprint != "Capacitor_SMD:C_0603_1608Metric"
+            or bypass.value != "100nF 50V X7R, CL10B104KB8NNNC"
+            or not on(bypass.ref, "1", vbus) or not on(bypass.ref, "2", ground)):
+        raise ValueError("USB clamp requires its fitted 100 nF 50 V X7R 0603 bypass from VBUS to ground")
+    expected_host = {
+        (usb_connector.ref, "A4B9"), (usb_connector.ref, "B4A9"), (esd.ref, "5"), (bypass.ref, "1"),
+    }
     if {key for key, nets in nets_by_pin.items() if vbus in nets} != expected_host:
-        raise ValueError("USB VBUS must reach only the two receptacle contacts and USB clamp, never VIN or 3V3")
+        raise ValueError("USB VBUS must reach only the two receptacle contacts, clamp and its 100 nF bypass, never VIN or 3V3")
     # All permitted fitted paths have been re-proved above. No second source,
     # bridged VBUS path or unbudgeted active/passive branch is part of this scope.
     if extras := sorted(parts.keys() - covered):
