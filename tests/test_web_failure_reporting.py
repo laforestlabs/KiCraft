@@ -567,10 +567,12 @@ def test_native_success_without_valid_package_fails_publication(
 
 def test_reviewed_rebuild_regenerates_invalidated_silk_before_queue(store, user_id, monkeypatch):
     from kicraft.design import cli_app
-    from kicraft.design.models import Architecture, ConversationState, IntentSlot, SilkPlan
+    from kicraft.design.models import Architecture, BOM, ConversationState, IntentSlot, SilkPlan
     from kicraft.eval.electrical_baseline import inventory
     from kicraft.server.electrical_session import digest
-    from kicraft.server.reviewed_filter import _construct, prepare_filter
+    from kicraft.server.reviewed_filter import prepare_filter
+    from kicraft.server.stage_contracts import _normalize_stage_response
+    from kicraft.server.stage_work_units import probe_architecture_construction
 
     _, brief, facts, _, _ = next(inventory())
     pid = seed_project(store, user_id, brief)
@@ -580,10 +582,19 @@ def test_reviewed_rebuild_regenerates_invalidated_silk_before_queue(store, user_
     path.parent.mkdir(parents=True)
     intent = IntentSlot(goal=brief, **{k: facts[k] for k in ("named_parts", "constraints", "obligations")})
     draft = prepare_filter(intent)
-    architecture, bom = _construct(intent, root, draft)
+    # Exercise the real lowerers without loading native footprint libraries
+    # during setup of this portable web recovery test.
+    inputs = {"intent": intent.model_dump(exclude_none=True)}
+    inputs["functional_spec"], _ = _normalize_stage_response(
+        "functional_spec", draft.spec.model_dump(exclude_none=True), inputs
+    )
+    inputs["architecture"], _ = _normalize_stage_response(
+        "architecture", draft.architecture.model_dump(by_alias=True, exclude_none=True), inputs
+    )
+    bom = BOM.model_validate(probe_architecture_construction(inputs, project_root=root))
     plan = {"profile": "approved", "brief": digest(brief)}
     saved = ConversationState(
-        intent=intent, functional_spec=draft.spec, architecture=Architecture.model_validate(architecture),
+        intent=intent, functional_spec=draft.spec, architecture=Architecture.model_validate(inputs["architecture"]),
         bom=bom, electrical_plan=plan, silk_plan=SilkPlan(board_code="KC-OLD"),
     ).model_dump(mode="json")
     path.write_text(json.dumps(saved))
