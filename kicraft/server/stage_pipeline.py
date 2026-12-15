@@ -20,6 +20,7 @@ from .stage_runtime import (
     drive_stage,
 )
 from .stage_state_io import KICRAFT, run_design_cli
+from .storage import _state_path
 
 SUPPORTED_STAGES = DESIGN_STAGES
 
@@ -168,18 +169,52 @@ def run_pipeline(
     """Full end-to-end run: drive the LLM design stages (budget-capped), then —
     if every stage committed — run the deterministic build. This is the harness
     for testing LLM-prompt / guardrail changes against a real board."""
-    client = client or make_budget_client(budget_usd)
-    results, guard, state_path = drive_chain(
-        list(stages),
-        brief,
-        workspace,
-        max_tokens=max_tokens,
-        max_retries=max_retries,
-        client=client,
-        progress=progress,
-        core_defaults=core_defaults,
-    )
-    all_committed = len(results) == len(stages) and all(r.get("commit_ok") for r in results)
+    stages = tuple(stages)
+
+    def capped_client():
+        nonlocal client
+        if client is None:
+            client = make_budget_client(budget_usd)
+        return client
+
+    session_fields = {}
+    if stages == DESIGN_STAGES:
+        # The full run owns the same interpretation/consent boundary as the web.
+        # Import locally because session builds on drive_chain.
+        from .session import read_state, remaining_stages, run_session
+
+        ws = Path(workspace).resolve()
+        outcome = run_session(
+            ws,
+            brief,
+            stages,
+            client_factory=capped_client,
+            max_tokens=max_tokens,
+            max_retries=max_retries,
+            client=client,
+            progress=progress,
+            core_defaults=core_defaults,
+        )
+        results, guard = outcome["results"], outcome.get("guard")
+        state_path = outcome.get("state_path") or _state_path(ws)
+        all_committed = outcome["status"] == "ok" and not remaining_stages(read_state(ws))
+        session_fields = {
+            key: outcome.get(key) for key in (
+                "status", "questions", "last_stage", "failure_kind", "message"
+            )
+        }
+    else:
+        results, guard, state_path = drive_chain(
+            list(stages),
+            brief,
+            workspace,
+            max_tokens=max_tokens,
+            max_retries=max_retries,
+            client=capped_client(),
+            progress=progress,
+            core_defaults=core_defaults,
+        )
+        all_committed = len(results) == len(stages) and all(r.get("commit_ok") for r in results)
     build_rc = None
     recovery = None
     if build and all_committed:
@@ -222,6 +257,7 @@ def run_pipeline(
         )
         build_rc = recovery.get("rc")
     return {
+        **session_fields,
         "stages": results,
         "all_committed": all_committed,
         "guard": guard,

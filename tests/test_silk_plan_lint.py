@@ -333,6 +333,58 @@ def test_required_silk_lifecycle_survives_disabled_and_failed_provider(tmp_path,
     assert saved.stage_status["silk_plan"].semantic_clean
 
 
+def test_approved_plan_regenerates_required_labels_and_code_without_provider(tmp_path, monkeypatch):
+    import kicraft.design.cli_app as cli
+    from kicraft.design.synthesis.silk_plan import required_labels
+
+    state = _reviewed_interfaces_state()
+    state.electrical_plan = {"profile": "approved"}
+    state.silk_plan = None
+    path = tmp_path / "state.json"
+    path.write_text(state.model_dump_json())
+    calls = []
+
+    def optional_provider(*args, **kwargs):
+        calls.append(True)
+        raise AssertionError("optional provider used on an approved design")
+
+    monkeypatch.setenv("KICRAFT_SILK_PLAN", "1")
+    monkeypatch.setattr(cli, "_review_client_and_settings", optional_provider)
+    result = cli.run_silk_plan_authoring(path, tmp_path, lambda event: None, board_code="KC-EXAMPLE")
+
+    assert not calls and not result["ran"] and result["errors"] == []
+    saved = ConversationState.model_validate_json(path.read_bytes())
+    expected = required_labels(state, tmp_path)
+    assert expected and saved.silk_plan.labels == expected
+    assert saved.silk_plan.board_code == "KC-EXAMPLE"
+    assert saved.stage_status["silk_plan"].ok
+
+
+def test_required_silk_cannot_restore_the_design_it_started_with(tmp_path, monkeypatch):
+    import kicraft.design.cli_app as cli
+
+    state = _reviewed_interfaces_state()
+    state.electrical_plan = {"profile": "approved"}
+    path = tmp_path / "state.json"
+    path.write_text(state.model_dump_json())
+    refresh = cli._refresh_required_silk
+    newer = state.model_copy(deep=True)
+    newer.bom.connections[0].sheet = "CHANGED"
+    newer.silk_plan.board_code = "KC-NEW"
+    replacement = newer.model_dump_json().encode()
+
+    def refresh_while_replaced(*args):
+        errors = refresh(*args)
+        path.write_bytes(replacement)
+        return errors
+
+    monkeypatch.setattr(cli, "_refresh_required_silk", refresh_while_replaced)
+    result = cli.run_silk_plan_authoring(path, tmp_path, lambda event: None, board_code="KC-OLD")
+
+    assert result["errors"]
+    assert path.read_bytes() == replacement
+
+
 def test_reopening_plan_keeps_only_the_reviewed_marking_on_each_contact(tmp_path, monkeypatch):
     from kicraft.design.cli_app import run_silk_plan_authoring
     from kicraft.design.models import SilkAnchor, SilkLabel, SilkPinText

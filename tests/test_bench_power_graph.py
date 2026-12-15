@@ -71,6 +71,9 @@ def test_bench_envelope_is_reproved(composed_bench, field, value, transfer, diag
     ("input_cap", "2", "GND", "+3V3", False),
     ("aux", "5", "GND", "VBUS", True),
     ("esd", "5", "VBUS", "+3V3", True),
+    ("vbus_clamp_bypass", "1", "VBUS", "VIN24", False),
+    ("vbus_clamp_bypass", "1", "VBUS", "+3V3", True),
+    ("vbus_clamp_bypass", "2", "GND", "+3V3", True),
 ])
 def test_bench_rejects_tampered_actual_contacts(composed_bench, owner, pin, from_net, to_net, transfer):
     arch, bom = composed_bench
@@ -85,6 +88,35 @@ def test_bench_rejects_tampered_actual_contacts(composed_bench, owner, pin, from
     assert not any(fact["notes"] for fact in reviewed_interface_facts(
         ConversationState(architecture=arch, bom=broken)
     ) if fact["kind"] == "power_input")
+
+
+@pytest.mark.parametrize("changes", [
+    {"assembly": False}, {"mpn": "CL10B104KB8NNND"}, {"lcsc": "C385906"},
+    {"symbol": "Device:R"}, {"footprint": "Capacitor_SMD:C_0805_2012Metric"},
+    {"value": "10nF"}, {"lcsc": None, "sourcing_note": "LCSC C385906"},
+    {"lcsc": "C1591", "sourcing_note": "LCSC C385906"},
+])
+def test_bench_rejects_changed_clamp_bypass(composed_bench, changes):
+    arch, bom = composed_bench
+    broken = bom.model_copy(deep=True)
+    cap = next(p for p in broken.parts if p.recipe_role == "vbus_clamp_bypass")
+    for field, value in changes.items():
+        setattr(cap, field, value)
+    assert reviewed_bench_power(arch, broken) is None
+
+
+@pytest.mark.parametrize("extra", [True, False])
+def test_bench_rejects_extra_vbus_contact_or_open_return(composed_bench, extra):
+    arch, bom = composed_bench
+    broken = bom.model_copy(deep=True)
+    cap = next(p for p in broken.parts if p.recipe_role == "vbus_clamp_bypass")
+    if extra:
+        next(n for n in broken.connections if n.net_name == "VBUS").endpoints.append(
+            PinEndpoint(ref="C999", pin="1"))
+    else:
+        next(n for n in broken.connections if n.net_name == "GND").endpoints.remove(
+            PinEndpoint(ref=cap.ref, pin="2"))
+    assert reviewed_bench_power(arch, broken) is None
 
 
 def test_bench_rejects_mismatched_fitted_capacitor_catalog_identity(composed_bench):

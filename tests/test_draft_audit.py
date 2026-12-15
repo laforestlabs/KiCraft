@@ -239,7 +239,8 @@ def test_construction_refusal_is_not_audited_and_replacement_is(tmp_path, monkey
         tmp_path, review_before_commit=True,
     )
     assert result.get("needs_review")
-    assert result["attempts"] == 3
+    # Reserving the audit is not a third model draft.
+    assert len(client.calls) == 2 and not client.replies
     assert seen == [good]
     correction = client.calls[1]["messages"]
     assert any(m["role"] == "assistant" and json.loads(m["content"]) == bad for m in correction)

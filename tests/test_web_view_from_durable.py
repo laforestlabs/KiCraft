@@ -181,6 +181,45 @@ async def test_reopen_reads_durable_and_makes_no_workspace(reopen_harness):
 
 
 @pytest.mark.anyio
+async def test_boardless_project_cannot_offer_its_old_archive(reopen_harness):
+    u, web_mod, store, acct, _ = reopen_harness
+    pid = _persist_durable(store, acct.id, "bmp280 reader", "USB_BMP280_READER")
+    root = store.projects_dir / str(acct.id) / str(pid)
+    archive = root / "kicraft_project.zip"
+
+    pres = web_mod._project_presentation(store.get_project(pid))
+    assert pres["derived"]["fab"] not in ("done", "warning")
+    assert pres["zip_path"] is None
+    await _login(u)
+    await u.open(f"/?project={pid}")
+    await u.should_see("Files unavailable")
+    await u.should_not_see("Download KiCad project (.zip)")
+    await u.should_see("Rebuild board")
+    assert archive.read_bytes() == b"package"
+
+
+@pytest.mark.anyio
+async def test_existing_download_button_rechecks_the_board(reopen_harness):
+    from nicegui import ui
+
+    u, _, store, acct, _ = reopen_harness
+    stem = "USB_BMP280_READER"
+    pid = _persist_durable(store, acct.id, "bmp280 reader", stem)
+    root = store.projects_dir / str(acct.id) / str(pid)
+    board = root / "generated" / stem / f"{stem}.kicad_pcb"
+    board.write_text("(kicad_pcb)")
+    await _login(u)
+    await u.open("/projects")
+    button = u.find("Download", kind=ui.button)
+
+    board.unlink()
+    button.click()
+
+    await u.should_see("This fabrication package is no longer current.")
+    assert (root / "kicraft_project.zip").read_bytes() == b"package"
+
+
+@pytest.mark.anyio
 async def test_ok_row_without_a_package_offers_no_download(reopen_harness):
     """An `ok` legacy row whose package is gone says so, and never offers a
     Download of something that is not on disk."""

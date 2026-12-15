@@ -13,6 +13,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from kicraft.build_outcome import REVIEW_REQUIRED_RC
 from kicraft.fsutil import atomic_write_text
 from kicraft.server.session import (
@@ -228,6 +230,20 @@ def test_failed_erc_does_not_rewrite_a_confirmed_electrical_plan(tmp_path):
     recovery = saved["stage_status"].pop("build_recovery")
     assert not recovery["ok"]
     assert saved == json.loads(before)
+
+
+def test_lost_binding_during_build_cannot_authorize_a_model_redrive(tmp_path):
+    _state(tmp_path, electrical_plan={"graph": "confirmed"})
+
+    def build():
+        _state(tmp_path)
+        _failing(tmp_path, [("9.12 ERC", ["Pin U1.3 not connected"])])
+        return 5
+
+    result = run_build_recovery(tmp_path, "a 5 V buck", build,
+                                redrive=lambda *_: pytest.fail("unauthorized revision"))
+    assert result["status"] == "exhausted" and result["attempts"] == 0
+    assert "electrical_plan" not in json.loads((tmp_path / ".kicraft/state.json").read_bytes())
 
 
 def test_local_repair_preserves_siblings_and_recovers(tmp_path):
@@ -708,6 +724,40 @@ def test_headless_pipeline_returns_review_required(tmp_path, monkeypatch):
                              client=object())
     assert result["build_rc"] == REVIEW_REQUIRED_RC
     assert result["build_recovery"]["status"] == "review_required"
+
+
+@pytest.mark.parametrize("approved", [False, True])
+def test_headless_pipeline_builds_only_after_reviewed_revalidation(tmp_path, monkeypatch, approved):
+    from types import SimpleNamespace
+
+    from kicraft.server import electrical_session, stage_pipeline as sp
+
+    state_path = tmp_path / ".kicraft" / "state.json"
+    saved = _state(tmp_path, electrical_plan={"brief": "test binding"}, wiring_complete=True)
+    questions = None if approved else [{"text": "Confirm the updated operating conditions?"}]
+    status = "ok" if approved else "awaiting_input"
+
+    def revalidate(root, brief, state, *_args):
+        assert root == tmp_path and brief == saved["intent"]["goal"] and state == saved
+        return {"status": status, "results": [], "guard": None, "questions": questions}
+
+    def build(*_args, **_kwargs):
+        assert approved, "an occupied set of slots does not supersede an unresolved question"
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(electrical_session, "compile_reviewed", revalidate)
+    monkeypatch.setattr(sp, "drive_stage", lambda *a, **kw: pytest.fail("redrafted saved plan"))
+    monkeypatch.setattr(sp, "run_design_cli", build)
+
+    result = sp.run_pipeline(saved["intent"]["goal"], tmp_path, client=object())
+    assert result["all_committed"] is approved
+    assert result["build_rc"] == (0 if approved else None)
+    assert result["status"] == status and result["questions"] == questions
+    assert result["stages"] == []
+    after = json.loads(state_path.read_text(encoding="utf-8"))
+    if approved:
+        after["stage_status"].pop("build_recovery")
+    assert after == saved
 
 
 def test_usb_architecture_backtrack_accepts_a_binding_only_change(tmp_path):

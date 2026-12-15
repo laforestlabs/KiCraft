@@ -394,6 +394,39 @@ async def test_reviewed_operating_point_requires_explicit_approval_on_reopen(har
     assert any(e.value == CONFIRM for e in u.find(ui.input).elements)
     assert path.read_bytes() == saved
 
+    u.find("Other operating point").click()
+    u.find("Submit & continue").click()
+    await u.should_see("Start a new design from this brief", retries=15)
+    assert store.get_project(pid).status == "failed"
+    assert path.read_bytes() == saved
+
+
+async def test_reopen_shows_earlier_intent_question_before_compiler_consent(harness):
+    import json
+    from kicraft.server.electrical_session import CONFIRM
+
+    u, _, store, acct = harness
+    brief = "Two-channel filter"
+    pid = seed_project(store, acct.id, brief)
+    root = store.projects_dir / str(acct.id) / str(pid)
+    path = root / ".kicraft/state.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({
+        "intent": {"goal": brief},
+        "electrical_plan": {"pending_requirements": "current"},
+        "open_questions": [
+            {"stage": "architecture", "text": "Approve the conditions?", "blocking": True,
+             "options": [CONFIRM, "Other operating point"]},
+            {"stage": "intent", "text": "What voltage is present?", "material": True},
+            {"stage": "intent", "text": "What temperature range is needed?", "material": True},
+        ],
+    }))
+    store.finish_project(pid, "awaiting_input", stem="FILTER", dir_path=str(root))
+    await _login(u)
+    await u.should_see("What voltage is present?")
+    await u.should_not_see("What temperature range is needed?")
+    await u.should_not_see(CONFIRM)
+
 
 async def test_interactive_policy_reopens_and_requires_every_blocker(harness, monkeypatch):
     from nicegui import ui

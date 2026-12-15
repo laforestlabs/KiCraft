@@ -9,6 +9,9 @@ from pathlib import Path
 
 import pytest
 
+from account_fixtures import seed_project
+from kicraft.server import web
+from kicraft.server.accounts import AccountStore
 from kicraft.server.web import _zip_generated
 
 
@@ -16,8 +19,11 @@ def _sha(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def _release(tmp_path):
-    project = tmp_path / "generated" / "BOARD"
+def _release(tmp_path, *, generation=None):
+    generated = tmp_path / "generated"
+    if generation is not None:
+        generated /= f"attempt-{generation}"
+    project = generated / "BOARD"
     project.mkdir(parents=True)
     board = project / "BOARD.kicad_pcb"
     board.write_text("promoted copper")
@@ -48,7 +54,7 @@ def test_release_excludes_intermediate_and_binds_receipts(tmp_path):
     project, board = _release(tmp_path)
     usb = board.with_suffix(".usb-routing.receipt.json")
     usb.write_text(json.dumps({"board_sha256": _sha(board), "ok": True}))
-    result = _zip_generated(tmp_path, project)
+    result = _zip_generated(tmp_path, project, require_board=True)
     with zipfile.ZipFile(result) as archive:
         names = archive.namelist()
         assert "BOARD/BOARD.kicad_pcb" in names
@@ -138,6 +144,137 @@ def test_invalid_staged_release_does_not_replace_download(tmp_path, monkeypatch,
         assert not receipt.exists()
     with zipfile.ZipFile(_zip_generated(tmp_path, project)) as zf:
         assert zf.read("BOARD/BOARD.kicad_sch") == b"changed after manifest"
+
+
+@pytest.mark.parametrize("boardless", ["absent", "symlink", "directory"])
+def test_required_board_preserves_previous_release(tmp_path, boardless):
+    project, board = _release(tmp_path)
+    result = _zip_generated(tmp_path, project, require_board=True)
+    archive = Path(result)
+    receipt = archive.with_suffix(".receipt.json")
+    previous = (archive.read_bytes(), receipt.read_bytes())
+    board.unlink()
+    if boardless == "symlink":
+        board.symlink_to(project / "BOARD_best.kicad_pcb")
+    elif boardless == "directory":
+        board.mkdir()
+
+    assert _zip_generated(tmp_path, project, require_board=True) is None
+    assert (archive.read_bytes(), receipt.read_bytes()) == previous
+
+
+@pytest.mark.parametrize("failed_replace", ["zip", "receipt.json"])
+def test_publish_failure_keeps_previous_release_pair(tmp_path, monkeypatch, failed_replace):
+    project, _ = _release(tmp_path)
+    archive = Path(_zip_generated(tmp_path, project, require_board=True))
+    receipt = archive.with_suffix(".receipt.json")
+    previous = (archive.read_bytes(), receipt.read_bytes())
+    (project / "BOARD.kicad_sch").write_text("changed schematic")
+    replace = Path.replace
+
+    def fail_publication(source, target):
+        if target == archive.with_suffix(f".{failed_replace}"):
+            raise PermissionError("injected publication failure")
+        return replace(source, target)
+
+    monkeypatch.setattr(Path, "replace", fail_publication)
+    with pytest.raises(PermissionError, match="publication failure"):
+        _zip_generated(tmp_path, project, require_board=True)
+    assert (archive.read_bytes(), receipt.read_bytes()) == previous
+
+
+@pytest.fixture
+def orphan(tmp_path, monkeypatch):
+    store = AccountStore(tmp_path / "accounts.db", tmp_path / "projects")
+    user = store.create_user("orphan@example.com", "hunter2hunter2")
+    pid = seed_project(store, user.id, "build after a restart")
+    root = store.projects_dir / str(user.id) / str(pid)
+    monkeypatch.setattr(web, "_STORE", store)
+    monkeypatch.setattr(web.notify, "notify_run_event", lambda *args, **kwargs: None)
+    return store, user.id, pid, root
+
+
+def _finalize_job(store, user_id, pid, workspace, generation, rc):
+    job_id = store.enqueue_build(workspace=str(workspace), project_id=pid, user_id=user_id,
+                                 attempt_generation=generation)
+    assert store.claim_build(job_id, "test-worker")
+    assert store.finish_build(job_id, rc=rc)
+    job = store.get_build_job(job_id)
+    web._finalize_orphan(job)
+    return job
+
+
+@pytest.mark.parametrize("output", ["boardless", "invalid_receipt", "missing_workspace", "valid"])
+def test_restart_only_publishes_a_current_valid_board(orphan, output):
+    store, uid, pid, root = orphan
+    prior, _ = _release(root, generation=0)
+    archive = Path(_zip_generated(root, prior, require_board=True))
+    receipt = archive.with_suffix(".receipt.json")
+    previous = (archive.read_bytes(), receipt.read_bytes())
+    store.finish_project(pid, "ok", stem="BOARD", dir_path=str(root), zip_path=str(archive))
+    generation = store.begin_project_attempt(pid)
+    run = {"project_id": pid, "user_id": uid, "run_id": "orphaned-attempt"}
+    web._record_progress_event(run, {"kind": "run_started", "mode": "build"})
+    web._close_journal(run)
+
+    project, board = _release(root, generation=generation)
+    (project / "BOARD.kicad_sch").write_text("current schematic")
+    (root / ".kicraft" / "state.json").write_text(json.dumps({
+        "project_stem": "BOARD", "artifacts": {"project_dir": str(project)},
+        "stage_status": {stage: {"ok": True} for stage in web.DESIGN_STAGES},
+    }))
+    if output == "boardless":
+        board.unlink()
+    elif output == "invalid_receipt":
+        board.with_suffix(".verification.receipt.json").write_text("{}")
+    workspace = root / "missing" if output == "missing_workspace" else root
+
+    job = _finalize_job(store, uid, pid, workspace, generation, 0)
+
+    p = store.get_project(pid)
+    assert p.attempt_generation == generation
+    assert p.project_stem == "BOARD"
+    attempt = web._durable_attempt_outcome(root)
+    assert attempt["run_id"] == run["run_id"]
+    pres = web._project_presentation(p, job=job)
+    if output == "valid":
+        assert p.status == "ok"
+        assert pres["zip_path"] == str(archive)
+        with zipfile.ZipFile(archive) as zf:
+            assert zf.read("BOARD/BOARD.kicad_sch") == b"current schematic"
+    else:
+        assert p.status == "failed"
+        assert p.zip_path is None
+        assert (archive.read_bytes(), receipt.read_bytes()) == previous
+        assert pres["download_ready"] is False
+        assert pres["stage"] == "fab"
+        assert "verifiable board package" in pres["detail"]
+
+
+@pytest.mark.parametrize("evidence_generation, evidence_rc", [(0, 7), (1, 7), (0, 3)])
+def test_restart_adopts_only_current_native_refusal(orphan, evidence_generation, evidence_rc):
+    store, uid, pid, root = orphan
+    metadata = root / ".kicraft"
+    metadata.mkdir(parents=True)
+    message = "The accepted wiring needs revalidation."
+    (metadata / "build_gate.json").write_text(json.dumps({
+        "attempt_generation": evidence_generation, "rc": evidence_rc,
+        "stage": "wiring", "failure_kind": "electrical_inconclusive", "message": message,
+    }))
+
+    job = _finalize_job(store, uid, pid, root, 0, 7)
+
+    p = store.get_project(pid)
+    assert p.status == "failed"
+    assert p.zip_path is None
+    pres = web._project_presentation(p, job=job)
+    if (evidence_generation, evidence_rc) == (0, 7):
+        assert pres["stage"] == "wiring"
+        assert pres["detail"] == message
+        assert pres["block_blind_retry"] is True
+    else:
+        assert "revalidation" not in pres["detail"]
+        assert pres["block_blind_retry"] is False
 
 
 def test_release_rejects_stale_fab_board(tmp_path):

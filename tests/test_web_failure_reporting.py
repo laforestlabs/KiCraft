@@ -430,3 +430,184 @@ def test_typed_usb_failure_survives_reopen_at_the_native_stage_only(store, user_
                     {"kind": "run_finished", "status": "ok", "run_id": "new"}):
             stream.write(json.dumps(row) + "\n")
     assert not web._durable_attempt_outcome(root).get("failure")
+
+
+def test_brief_is_bound_before_interpretation_and_never_replaced(store, user_id, monkeypatch):
+    brief = "  Étage de filtrage\r\nConnecteurs BNC.\n"
+    pid = seed_project(store, user_id, brief)
+    root = store.projects_dir / str(user_id) / str(pid)
+    root.mkdir(parents=True)
+    state = web._fresh_run_state()
+    state.update(project_id=pid, user_id=user_id, ws=str(root), brief=brief,
+                 attempt_generation=0, running=True)
+    question = {"text": "Which BNC connectors?", "stage": "intent", "blocking": True}
+
+    def interpret(ws, original, stages, **kwargs):
+        assert (ws / "brief.txt").read_bytes() == original.encode("utf-8") == brief.encode("utf-8")
+        return {"status": "awaiting_input", "last_stage": "intent", "questions": [question]}
+
+    monkeypatch.setattr(web, "run_session", interpret)
+    web._run_design(state, web.DESIGN_STAGES)
+    try:
+        assert store.get_project(pid).status == "awaiting_input"
+        assert state["questions"] == [question]
+        generation = store.begin_project_attempt(pid)
+        state.update(brief="A different brief", running=True, attempt_generation=generation)
+        monkeypatch.setattr(web, "run_session", lambda *a, **kw: pytest.fail("mismatched brief drove design"))
+        web._run_design(state, web.DESIGN_STAGES, mode="continue")
+        p = store.get_project(pid)
+        assert p.status == "failed"
+        assert web._project_presentation(p)["action"] == "new_from_brief"
+        assert (root / "brief.txt").read_bytes() == brief.encode("utf-8")
+    finally:
+        web._LIVE_RUNS.pop(pid, None)
+
+
+@pytest.mark.parametrize("mode", ["design", "build", "manual_route"])
+@pytest.mark.parametrize("gate_mismatch", [None, "attempt_generation", "rc"])
+def test_native_refusal_is_adopted_only_for_its_own_attempt(
+        store, user_id, monkeypatch, mode, gate_mismatch):
+    from kicraft.design import cli_app
+    from kicraft.server.electrical_session import digest
+
+    brief = "Two BNC terminations"
+    pid = seed_project(store, user_id, brief)
+    p = store.get_project(pid)
+    root = store.projects_dir / str(user_id) / str(pid)
+    metadata = root / ".kicraft"
+    metadata.mkdir(parents=True)
+    plan = {"brief": digest(brief), "profile": "approved"}
+    (metadata / "state.json").write_text(json.dumps({
+        "intent": {"goal": brief}, "electrical_plan": plan,
+        "silk_plan": {"board_code": p.board_code}, "stage_status": {"silk_plan": {"ok": True}},
+    }))
+    state = web._fresh_run_state()
+    state.update(project_id=pid, user_id=user_id, ws=str(root), brief=brief,
+                 attempt_generation=p.attempt_generation, running=True)
+    sessions = []
+
+    def reviewed_session(ws, original, stages, **kwargs):
+        assert original == brief
+        sessions.append(tuple(stages))
+        return {"status": "ok", "receipt": plan}
+
+    def native_build(*args, **kwargs):
+        message = "Reviewed BOM binding is stale. Revalidate the electrical plan."
+        gate = {"attempt_generation": p.attempt_generation, "stage": "bom", "rc": 3,
+                "failure_kind": "electrical_inconclusive", "message": message}
+        if gate_mismatch:
+            gate[gate_mismatch] += 1
+        (metadata / "build_gate.json").write_text(json.dumps(gate))
+        return 3
+
+    monkeypatch.setattr(web, "run_session", reviewed_session)
+    monkeypatch.setattr(cli_app, "run_post_wiring_lifecycle",
+                        lambda *a, **kw: {"silkscreen": {"status": "completed"}})
+    monkeypatch.setattr(web, "_drive_build_queue", native_build)
+    if mode == "design":
+        web._run_design(state, web.DESIGN_STAGES)
+    else:
+        web._rerun_build_worker(state, mode)
+
+    p = store.get_project(pid)
+    pres = web._project_presentation(p)
+    assert p.status == "failed" and not pres["download_ready"]
+    if mode == "manual_route":
+        assert sessions == []
+    else:
+        assert sessions == [tuple(web.DESIGN_STAGES if mode == "design" else web.DESIGN_STAGES[1:])]
+    if not gate_mismatch:
+        assert pres["stage"] == "bom"
+        assert pres["derived"]["bom"] == "failed"
+        assert pres["derived"]["fab"] not in ("done", "warning")
+        assert pres["action"] == "revalidate"
+        assert pres["detail"] == "Reviewed BOM binding is stale. Revalidate the electrical plan."
+        assert not state["retryable"]
+    else:
+        assert pres["action"] != "revalidate"
+        assert "Reviewed BOM binding is stale" not in pres["detail"]
+
+
+@pytest.mark.parametrize("mode", ["design", "build"])
+@pytest.mark.parametrize("unpublishable", ["boardless", "broken_provenance"])
+def test_native_success_without_valid_package_fails_publication(
+        store, user_id, monkeypatch, mode, unpublishable):
+    from kicraft.design import cli_app
+
+    pid = seed_project(store, user_id, "Connector board")
+    project = store.get_project(pid)
+    root = store.projects_dir / str(user_id) / str(pid)
+    root.mkdir(parents=True)
+    previous = root / "kicraft_project.zip"
+    previous.write_bytes(b"prior delivery")
+    boardless = root / "generated" / f"attempt-{project.attempt_generation}" / "INPUT"
+    boardless.mkdir(parents=True)
+    (boardless / "INPUT.kicad_sch").write_text("(kicad_sch)")
+    if unpublishable == "broken_provenance":
+        (boardless / "INPUT.kicad_pcb").write_text("(kicad_pcb)")
+        (boardless / "INPUT.provenance.json").write_text("{")
+    state = web._fresh_run_state()
+    state.update(project_id=pid, user_id=user_id, ws=str(root), brief=project.brief,
+                 attempt_generation=project.attempt_generation, zip=str(previous), running=True)
+    monkeypatch.setattr(web, "run_session", lambda *a, **kw: {"status": "ok"})
+    monkeypatch.setattr(cli_app, "run_post_wiring_lifecycle", lambda *a, **kw: {})
+    monkeypatch.setattr(web, "_drive_build_queue", lambda *a, **kw: 0)
+    monkeypatch.setattr(web, "_current_attempt_project_dir", lambda *a: boardless)
+    if mode == "design":
+        web._run_design(state, web.DESIGN_STAGES)
+    else:
+        web._rerun_build_worker(state, "build")
+    project = store.get_project(pid)
+    assert project.status == "failed" and project.zip_path is None
+    assert previous.read_bytes() == b"prior delivery"
+    outcome = web._durable_attempt_outcome(root)
+    assert outcome["failure"]["kind"] == "release_package_unavailable"
+    assert outcome["stage"] == "fab"
+
+
+def test_reviewed_rebuild_regenerates_invalidated_silk_before_queue(store, user_id, monkeypatch):
+    from kicraft.design import cli_app
+    from kicraft.design.models import Architecture, ConversationState, IntentSlot, SilkPlan
+    from kicraft.eval.electrical_baseline import inventory
+    from kicraft.server.electrical_session import digest
+    from kicraft.server.reviewed_filter import _construct, prepare_filter
+
+    _, brief, facts, _, _ = next(inventory())
+    pid = seed_project(store, user_id, brief)
+    p = store.get_project(pid)
+    root = store.projects_dir / str(user_id) / str(pid)
+    path = root / ".kicraft/state.json"
+    path.parent.mkdir(parents=True)
+    intent = IntentSlot(goal=brief, **{k: facts[k] for k in ("named_parts", "constraints", "obligations")})
+    draft = prepare_filter(intent)
+    architecture, bom = _construct(intent, root, draft)
+    plan = {"profile": "approved", "brief": digest(brief)}
+    saved = ConversationState(
+        intent=intent, functional_spec=draft.spec, architecture=Architecture.model_validate(architecture),
+        bom=bom, electrical_plan=plan, silk_plan=SilkPlan(board_code="KC-OLD"),
+    ).model_dump(mode="json")
+    path.write_text(json.dumps(saved))
+    state = web._fresh_run_state()
+    state.update(project_id=pid, user_id=user_id, ws=str(root), brief=brief,
+                 attempt_generation=p.attempt_generation, running=True)
+    observed = []
+
+    def revalidate(ws, original, stages, **kwargs):
+        saved["silk_plan"] = None  # a refreshed compiler projection invalidates silk
+        path.write_text(json.dumps(saved))
+        return {"status": "ok", "receipt": plan}
+
+    def native_build(*args, **kwargs):
+        durable = json.loads(path.read_bytes())
+        silk = durable["silk_plan"]
+        observed.append((silk["board_code"], durable["stage_status"]["silk_plan"]["ok"],
+                         {label["anchor"]["ref"] for label in silk["labels"] if label["required"]}))
+        return 3
+
+    monkeypatch.setattr(web, "run_session", revalidate)
+    monkeypatch.setattr(web, "_drive_build_queue", native_build)
+    monkeypatch.setattr(cli_app, "_review_client_and_settings",
+                        lambda *a, **kw: pytest.fail("reviewed rebuild created a provider"))
+    web._rerun_build_worker(state, "build")
+    connectors = {part.ref for part in bom.parts if part.lowering_role == "bnc"}
+    assert connectors and observed == [(p.board_code, True, connectors)]

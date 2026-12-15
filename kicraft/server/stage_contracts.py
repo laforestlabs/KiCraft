@@ -1861,8 +1861,9 @@ def _normalize_stage_response(
         questions = payload.get("questions")
         if isinstance(questions, list) and questions:
             return (
+                # Durable Question defaults are not claims made by the provider.
                 StageQuestionResponse.model_validate({"questions": questions}).model_dump(
-                    exclude_none=True
+                    exclude_none=True, exclude_unset=True
                 ),
                 0,
             )

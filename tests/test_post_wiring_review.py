@@ -10,15 +10,17 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
 
 import kicraft.design.cli_app as cli_app
 from kicraft.design.cli_app import run_post_wiring_review
 from kicraft.design.models import (
-    BOM,
-    BomPart,
+    ArtifactPaths,
     ConversationState,
-    NetConnection,
-    PinEndpoint,
+    Question,
+    ReviewFinding,
 )
 from kicraft.server.stagetabs import _build_substage
 from kicraft.server.web import _REVIEW_FINDING_RE
@@ -256,3 +258,186 @@ def test_wiring_replacement_invalidates_previous_clean_review():
     }, project_stem=None)
     assert state.review_coverage is None
     assert "electrical_review" not in state.stage_status
+
+
+def test_reviewed_advisory_is_not_run_and_keeps_existing_caveats(tmp_path, monkeypatch):
+    monkeypatch.setenv("KICRAFT_ELECTRICAL_REVIEW", "1")
+    sp = _write_state(tmp_path)
+    state = cli_app._load_state(sp)
+    state.electrical_plan = {"profile": "approved"}
+    state.open_questions = [Question(text="First-flash wiring unresolved", stage="review", material=True)]
+    state.review_findings = [ReviewFinding(
+        severity="blocker", area="programming", issue="First-flash wiring unresolved",
+    )]
+    sp.write_text(state.model_dump_json())
+    calls = []
+
+    def unexpected(*args, **kwargs):
+        calls.append(True)
+        raise AssertionError("reviewed design asked for a provider")
+
+    monkeypatch.setattr(cli_app, "_review_client_and_settings", unexpected)
+    events = []
+    rewires = []
+    result = run_post_wiring_review(
+        sp, tmp_path, events.append, rewires.append,
+        settings=SimpleNamespace(model="ordinary", review_model=None),
+    )
+
+    assert result["not_run"] and not result["ran"] and result["cost_usd"] == 0
+    assert not calls and not rewires
+    saved = cli_app._load_state(sp)
+    assert saved.review_findings == state.review_findings
+    assert saved.open_questions == state.open_questions
+    status = saved.stage_status["electrical_review"]
+    assert status.execution_source == "not_started"
+    assert not status.ok and status.semantic_clean is None and status.provider_ok is None
+    assert _events_of("stage_done", events)[0]["ok"] is False
+
+
+@pytest.mark.parametrize("replace_after_review", [False, True])
+def test_reviewed_lifecycle_cannot_switch_to_provider_on_receipt_loss(
+    tmp_path, monkeypatch, replace_after_review,
+):
+    sp = _write_state(tmp_path)
+    unbound = sp.read_bytes()
+    approval = {"profile": "approved"}
+    if replace_after_review:
+        approved = cli_app._load_state(sp)
+        approved.electrical_plan = approval
+        sp.write_text(approved.model_dump_json())
+    calls = []
+
+    def unexpected(*args, **kwargs):
+        calls.append(True)
+        raise AssertionError("lost approval turned into an ordinary provider request")
+
+    monkeypatch.setenv("KICRAFT_ELECTRICAL_REVIEW", "1")
+    monkeypatch.setenv("KICRAFT_SILK_PLAN", "1")
+    monkeypatch.setattr(cli_app, "_review_client_and_settings", unexpected)
+
+    def on_progress(event):
+        if replace_after_review and event["kind"] == "stage_done":
+            sp.write_bytes(unbound)
+
+    outcome = cli_app.run_post_wiring_lifecycle(
+        sp, tmp_path, on_progress, expected_reviewed_plan=approval,
+    )
+
+    assert not calls
+    assert outcome["post_wiring_review"]["status"] == "not-run"
+    assert outcome["silkscreen"]["status"] == "incomplete"
+    assert sp.read_bytes() == unbound
+
+
+def test_stale_advisory_neither_rewires_nor_overwrites_reviewed_state(tmp_path, monkeypatch):
+    sp = _write_state(tmp_path)
+    updates = []
+
+    def review_replaced_design(state, project_dir, **kwargs):
+        newer = cli_app._load_state(sp)
+        newer.electrical_plan = {"profile": "approved"}
+        newer.bom.connections[0].sheet = "B"
+        newer.open_questions = [Question(text="Keep the new electrical decision", stage="architecture")]
+        updates.append(newer.model_dump_json().encode())
+        sp.write_bytes(updates[-1])
+        return {"ran": True, "blocked": True, "findings": [BLOCKER], "cost_usd": 0.02}
+
+    monkeypatch.setattr(cli_app, "_maybe_electrical_review", review_replaced_design)
+    rewires = []
+    result = run_post_wiring_review(sp, tmp_path, lambda event: None, rewires.append)
+
+    assert rewires == []
+    assert result["cost_usd"] == 0.02
+    assert not result["ran"]
+    assert sp.read_bytes() == updates[-1]
+
+
+def _build_artifacts(project_dir):
+    return ArtifactPaths(project_stem="DEMO", project_dir=project_dir,
+                         root_sch=project_dir / "DEMO.kicad_sch", leaf_schs=[],
+                         kicad_pro=project_dir / "DEMO.kicad_pro",
+                         autoplacer_json=project_dir / "DEMO_autoplacer.json")
+
+
+@pytest.mark.parametrize("invalidated", ["sheet", "plan", "unreadable"])
+def test_reviewed_native_merges_refuse_changed_authority(tmp_path, invalidated):
+    sp = _write_state(tmp_path)
+    work = tmp_path / "generated" / "DEMO"
+    snapshot = cli_app._load_state(sp)
+    snapshot.electrical_plan = {"profile": "approved"}
+    snapshot.artifacts = _build_artifacts(work)
+    newer = snapshot.model_copy(deep=True)
+    if invalidated == "sheet":
+        newer.bom.connections[0].sheet = "OTHER"
+    elif invalidated == "plan":
+        newer.electrical_plan = {"pending_requirements": "new"}
+    before = b"unreadable" if invalidated == "unreadable" else newer.model_dump_json().encode()
+    sp.write_bytes(before)
+
+    artifacts = snapshot.artifacts.model_copy(update={"fab_zip": work / "old.zip"})
+    cli_app._persist_artifacts(snapshot, sp, artifacts)
+    cli_app._surface_build_warnings(snapshot, sp, artifacts, ["old board warning"])
+    cli_app._persist_layout_history_manifest(snapshot, sp, work, work / "old-layout.json")
+
+    assert sp.read_bytes() == before
+
+
+def test_reviewed_native_merges_preserve_fresh_user_and_output_state(tmp_path):
+    sp = _write_state(tmp_path)
+    snapshot = cli_app._load_state(sp)
+    snapshot.electrical_plan = {"profile": "approved"}
+    work = tmp_path / "generated" / "DEMO"
+    snapshot.artifacts = _build_artifacts(work)
+    newer = snapshot.model_copy(deep=True)
+    newer.open_questions = [Question(text="Is the new decision approved?", stage="architecture")]
+    newer.bom.assumptions.append("electrical review (warning): another writer's evidence")
+    newer.stage_status["silk_plan"] = cli_app.StageStatus(ok=True)
+    newer.artifacts.layout_history_manifest = work / "first-layout.json"
+    sp.write_text(newer.model_dump_json())
+
+    artifacts = snapshot.artifacts.model_copy(update={"fab_zip": work / "DEMO.zip"})
+    cli_app._persist_artifacts(snapshot, sp, artifacts)
+    saved = cli_app._load_state(sp)
+    assert saved.artifacts.fab_zip == work / "DEMO.zip"
+    assert saved.artifacts.layout_history_manifest == work / "first-layout.json"
+
+    # Warning and capture writers must update only their own artifact fields.
+    cli_app._surface_build_warnings(snapshot, sp, snapshot.artifacts, ["edge courtyard"])
+    cli_app._persist_layout_history_manifest(snapshot, sp, work, work / "manual-layout.json")
+    saved = cli_app._load_state(sp)
+    assert saved.artifacts.fab_zip == work / "DEMO.zip"
+    assert saved.artifacts.build_warnings == ["edge courtyard"]
+    assert saved.artifacts.layout_history_manifest == work / "manual-layout.json"
+    assert saved.open_questions == newer.open_questions
+    assert saved.stage_status["silk_plan"] == newer.stage_status["silk_plan"]
+    assert saved.bom.assumptions == newer.bom.assumptions + ["fab warning: edge courtyard"]
+
+
+@pytest.mark.parametrize("change", ["generation", "sheet"])
+def test_manual_layout_capture_cannot_attach_to_intervening_state(tmp_path, monkeypatch, change):
+    import kicraft.layout_history as history
+
+    sp = _write_state(tmp_path)
+    work = tmp_path / "generated" / "attempt-1" / "DEMO"
+    snapshot = cli_app._load_state(sp)
+    snapshot.electrical_plan = {"profile": "approved"}
+    snapshot.artifacts = _build_artifacts(work)
+    sp.write_text(snapshot.model_dump_json())
+    newer = snapshot.model_copy(deep=True)
+    if change == "generation":
+        newer.artifacts = _build_artifacts(tmp_path / "generated" / "attempt-2" / "DEMO")
+    else:
+        newer.bom.connections[0].sheet = "OTHER"
+    replacement = newer.model_dump_json().encode()
+
+    def route():
+        sp.write_bytes(replacement)
+        return 7
+
+    monkeypatch.setattr(history, "run_capture",
+                        lambda project, pcb, callback: (callback(), work / "manual-layout.json"))
+    rc = cli_app._capture_manual_route(sp, snapshot, work, work / "DEMO.kicad_pcb", route)
+
+    assert rc == 7
+    assert sp.read_bytes() == replacement

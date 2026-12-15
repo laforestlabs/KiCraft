@@ -1,4 +1,5 @@
 from copy import deepcopy
+import json
 
 import pytest
 
@@ -119,6 +120,363 @@ def test_named_capacitor_cannot_be_replaced(pilot):
         prepare_filter(pilot, capacitor="C2012C0G1H103JT000N")
 
 
+def test_unrelated_intent_does_not_enter_reviewed_lane(tmp_path):
+    from kicraft.server.electrical_session import offer_reviewed
+
+    unrelated = IntentSlot(
+        goal="Power another board from USB-C",
+        named_parts=["USB-C"],
+        obligations=[dict(kind="physical", original_obligation_id="usb",
+                          component_class="usb-c-receptacle")],
+    )
+    assert offer_reviewed(tmp_path, unrelated.goal, {"intent": unrelated.model_dump()}, None) is None
+    assert offer_reviewed(tmp_path, "Legacy", {"intent": {"requirements": "Legacy"}}, None) is None
+
+
+@pytest.mark.parametrize(
+    ("refusal", "message"),
+    [
+        ("orders", "conflicting exact timing orders"),
+        ("count", "incompatible connector count"),
+        ("incomplete", "missing filter obligations"),
+    ],
+)
+def test_claimed_rejections_never_become_model_work(pilot, tmp_path, refusal, message):
+    from kicraft.design.models import ConversationState
+    from kicraft.server.electrical_session import offer_reviewed
+
+    count = next(o for o in pilot.obligations if o.kind == "quantity")
+    if refusal == "orders":
+        pilot.named_parts.extend(["C2012C0G1H103JT000N", "C0805C103J5GACTU"])
+    elif refusal == "count":
+        count.minimum = 3
+    else:
+        pilot.obligations.remove(count)
+    path = tmp_path / ".kicraft/state.json"
+    path.parent.mkdir()
+    path.write_text(ConversationState(intent=pilot).model_dump_json())
+    original = path.read_bytes()
+    result = offer_reviewed(tmp_path, pilot.goal, json.loads(original), None)
+    assert result["reviewed"] and result["failure_kind"] == "electrical_unsupported"
+    assert message in result["message"]
+    assert path.read_bytes() == original
+
+
+@pytest.mark.parametrize(
+    ("slug", "facts_to_display"),
+    [
+        ("rc-lowpass-bnc", ["At least 2 × bnc-connector", "Exclude microcontroller", "Named component: BNC"]),
+        ("usb-c-full-breakout", ["header pitch: equal 0.1 in"]),
+        ("hex-env-sensor", ["Board form factor: shape: hexagon"]),
+    ],
+)
+def test_decision_displays_typed_facts(slug, facts_to_display, tmp_path):
+    from kicraft.design.models import ConversationState
+    from kicraft.server.electrical_session import CONFIRM, offer_reviewed, operating_point
+
+    _, brief, facts, _, shape = next(c for c in inventory() if c[0]["slug"] == slug)
+    # Keep quantities, units, and outline exclusively in their typed fields.
+    intent = IntentSlot(goal=brief, named_parts=facts["named_parts"], obligations=facts["obligations"],
+                        form_factor={"shape": shape} if shape else None)
+    state = ConversationState(intent=intent).model_dump(mode="json")
+    path = tmp_path / ".kicraft/state.json"
+    path.parent.mkdir()
+    path.write_text(json.dumps(state))
+    result = offer_reviewed(tmp_path, brief, state, None)
+    assert result["reviewed"] and result["status"] == "awaiting_input"
+    (question,) = result["questions"]
+    assert question["answer"] is None and CONFIRM in question["options"]
+    assert operating_point(intent)[1] in question["text"]
+    for fact in facts_to_display:
+        assert fact in question["text"]
+
+
+def test_reviewed_brief_matches_exact_utf8_and_does_not_replace_bound_input(pilot, tmp_path):
+    from kicraft.design.models import ConversationState
+    from kicraft.server.electrical_session import CONFIRM, compile_reviewed, digest
+
+    path = tmp_path / ".kicraft/state.json"
+    path.parent.mkdir()
+    path.write_text(ConversationState(intent=pilot).model_dump_json())
+    bound = "Circuit à vérifier\r\nNo active load."
+    input_path = tmp_path / "brief.txt"
+    input_path.write_bytes(bound.encode())
+    parked = compile_reviewed(tmp_path, bound, json.loads(path.read_bytes()))
+    (question,) = parked["questions"]
+    original = path.read_bytes()
+    assert json.loads(original)["electrical_plan"]["brief"] == digest(bound)
+
+    modified = bound.replace("\r\n", "\n")
+    for caller_brief in (modified, bound):
+        if caller_brief == bound:
+            input_path.write_bytes(modified.encode())
+        result = compile_reviewed(
+            tmp_path, caller_brief, json.loads(original),
+            answers=[{"text": question["text"], "answer": CONFIRM}],
+        )
+        assert (result["failure_kind"], result["retry_action"]) == (
+            "electrical_conflict", "new_from_brief",
+        )
+        assert path.read_bytes() == original
+
+
+@pytest.fixture
+def reviewed_workspace(pilot, tmp_path, monkeypatch):
+    import sqlite3
+
+    from kicraft.design.models import ConversationState
+    from kicraft.parts_library import lcsc_retail
+
+    assembly_rows = [
+        (2837587, "KH-BNC50-3511", "Through Hole", "Shenzhen Kinghelm Elec", "BNC Jack", 4),
+        (34846, "3296W-1-103LF", "Through Hole", "BOURNS", "10kΩ Trimmer Potentiometer", 3),
+        (76626, "C2012C0G1H103JT000N", "0805", "TDK", "10nF 50V C0G 0805 MLCC", 2),
+        (2167597, "C0805C103J5GACTU", "0805", "KEMET", "10nF 50V C0G 0805 MLCC", 2),
+    ]
+    db_path = tmp_path / "catalog.sqlite3"
+    with sqlite3.connect(db_path) as db:
+        db.execute(
+            "CREATE TABLE jlc_components (lcsc INTEGER PRIMARY KEY, mfr TEXT, package TEXT, "
+            "manufacturer TEXT, library_type TEXT, stock INTEGER, price TEXT, description TEXT, "
+            "joints INTEGER, attributes TEXT DEFAULT '{}', datasheet TEXT DEFAULT '')"
+        )
+        db.executemany(
+            "INSERT INTO jlc_components (lcsc,mfr,package,manufacturer,description,joints,"
+            "library_type,stock,price) VALUES (?,?,?,?,?,?,'expand',1000,'1-:0.2')",
+            assembly_rows,
+        )
+    retail = {
+        f"C{code}": dict(product_code=f"C{code}", lcsc=f"C{code}", stock=1000, min_buy=1,
+                         product_model=mpn, manufacturer=brand)
+        for (code, mpn, _, maker, _, _), brand in zip(
+            assembly_rows, ("Kinghelm", "BOURNS", "TDK", "KEMET"), strict=True
+        )
+    }
+    monkeypatch.setenv("KICRAFT_JLCPARTS_DB", str(db_path))
+    monkeypatch.setattr(lcsc_retail, "enabled", lambda: True)
+    monkeypatch.setattr(lcsc_retail, "stock", retail.__getitem__)
+    root = tmp_path / "workspace"
+    path = root / ".kicraft/state.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(ConversationState(intent=pilot).model_dump_json())
+    return root, path
+
+
+@pytest.fixture
+def in_process_commits(monkeypatch):
+    from contextlib import redirect_stdout
+    from io import StringIO
+
+    from kicraft.design.cli_app import main
+    from kicraft.server import electrical_session
+
+    # Run the real commit validator with the same local observations as preflight,
+    # without child process startup for every stage.
+    def commit(stage, payload, staged, brief, project_stem, workspace):
+        slot = staged.with_name("slot.json")
+        slot.write_text(json.dumps(payload))
+        monkeypatch.chdir(workspace)
+        with redirect_stdout(StringIO()) as output:
+            rc = main([
+                "stage-commit", stage, str(staged), "--slot-file", str(slot), "--no-archive",
+                "--project-stem", project_stem or "REVIEWED",
+            ])
+        return rc == 0, json.loads(output.getvalue())
+
+    monkeypatch.setattr(electrical_session, "commit_stage", commit)
+    return commit
+
+
+def _approve(root, path, goal):
+    from kicraft.server.electrical_session import CONFIRM, compile_reviewed
+
+    parked = compile_reviewed(root, goal, json.loads(path.read_bytes()))
+    (question,) = parked["questions"]
+    result = compile_reviewed(
+        root, goal, json.loads(path.read_bytes()),
+        answers=[{"text": question["text"], "answer": CONFIRM}],
+    )
+    assert result["status"] == "ok", result.get("message")
+    return result
+
+
+def test_engineering_pilot_commits_only_after_explicit_confirmation(
+    reviewed_workspace, in_process_commits, pilot,
+):
+    from kicraft.design.stage_state import DESIGN_STAGES
+    from kicraft.eval.electrical_pilot import probe_project
+
+    root, _ = reviewed_workspace
+    project = root / "pilot"
+    project.mkdir()
+    witness = {}
+    result = probe_project(pilot, project, witness)
+    assert result["status"] == "ok", result.get("message")
+    assert witness["committed_stages"] == list(DESIGN_STAGES)
+    assert witness["resumed"] and witness["engineering_profile"] == result["receipt"]["profile"]
+
+
+def test_layout_receipt_refresh_reuses_consent_and_does_not_recommit_unchanged_state(
+    reviewed_workspace, in_process_commits, pilot,
+):
+    from kicraft.design.models import ConversationState
+    from kicraft.server.electrical_session import (
+        ElectricalAuthorityError, compile_reviewed, digest, verify_saved,
+    )
+
+    root, path = reviewed_workspace
+    fresh = _approve(root, path, pilot.goal)
+    durable = ConversationState.model_validate_json(path.read_bytes())
+    legacy_bom = durable.bom.model_dump(mode="json", exclude={"connections", "no_connect_pins"})
+    durable.electrical_plan["layout"] = digest(legacy_bom)
+    path.write_text(durable.model_dump_json())
+    with pytest.raises(ElectricalAuthorityError, match="stale") as refusal:
+        verify_saved(root, durable)
+    assert refusal.value.stage == "bom"
+
+    refreshed = compile_reviewed(root, pilot.goal, json.loads(path.read_bytes()))
+    assert refreshed["status"] == "ok", refreshed.get("message")
+    assert refreshed["receipt"] == fresh["receipt"]
+    assert [row["stage"] for row in refreshed["results"]] == ["bom", "wiring"]
+    original = path.read_bytes()
+    resumed = compile_reviewed(root, pilot.goal, json.loads(original))
+    assert resumed["status"] == "ok" and resumed["results"] == []
+    assert path.read_bytes() == original
+
+
+def test_renewed_consent_preserves_old_approval_until_atomic_success(
+    reviewed_workspace, in_process_commits, pilot, monkeypatch,
+):
+    from kicraft.design.models import ConversationState, Question
+    from kicraft.server import electrical_session as electrical
+
+    root, path = reviewed_workspace
+    previous = _approve(root, path, pilot.goal)["receipt"]
+    state = ConversationState.model_validate_json(path.read_bytes())
+    independent = Question(text="Use the bench's BNC fixture?", stage="intent", blocking=True)
+    state.open_questions.append(independent)
+    path.write_text(state.model_dump_json())
+    original = path.read_bytes()
+    parked = electrical.compile_reviewed(root, pilot.goal, json.loads(original))
+    assert parked["questions"] == [independent.model_dump()] and parked["reviewed"]
+    assert path.read_bytes() == original
+
+    # A successful Intent answer is staged separately by the session. The
+    # resulting changed interpretation needs its own explicit confirmation.
+    state.open_questions[0].answer = "Yes"
+    state.intent.named_parts.append("3296W-1-103LF")
+    updated = state.model_dump(mode="json")
+    parked = electrical.compile_reviewed(
+        root, pilot.goal, updated, original_state=json.loads(original),
+    )
+    (superseded,) = parked["questions"]
+    old_pending = json.loads(path.read_bytes())
+    assert old_pending["architecture"] == updated["architecture"]
+    assert old_pending["bom"] == updated["bom"]
+    assert {
+        key: value for key, value in old_pending["electrical_plan"].items()
+        if key != "pending_requirements"
+    } == previous
+    with pytest.raises(electrical.ElectricalAuthorityError, match="unresolved"):
+        electrical.verify_saved(root, ConversationState.model_validate(old_pending))
+
+    state = deepcopy(old_pending)
+    state["intent"]["constraints"].append("Use the bench fixture.")
+    renewed = electrical.compile_reviewed(root, pilot.goal, state, original_state=old_pending)
+    (question,) = renewed["questions"]
+    assert question["text"] != superseded["text"]
+    original = path.read_bytes()
+    state = json.loads(original)
+    assert state["open_questions"] == [updated["open_questions"][0], question]
+    assert electrical.compile_reviewed(root, pilot.goal, state)["questions"] == [question]
+    assert path.read_bytes() == original
+
+    stale = electrical.compile_reviewed(
+        root, pilot.goal, state, answers=[{"text": superseded["text"], "answer": electrical.CONFIRM}],
+    )
+    assert stale["failure_kind"] == "electrical_conflict" and stale["retry_action"] is None
+    alternate = electrical.compile_reviewed(
+        root, pilot.goal, state, answers=[{"text": question["text"], "answer": "50 Ω load"}],
+    )
+    assert alternate["retry_action"] == "new_from_brief" and not alternate["retryable"]
+    assert path.read_bytes() == original
+
+    answers = [{"text": question["text"], "answer": electrical.CONFIRM}]
+    with monkeypatch.context() as failure:
+        stock = electrical.assess_reviewed(root=root, source=IntentSlot.model_validate(state["intent"]))
+        from dataclasses import replace
+
+        failure.setattr(
+            electrical, "assess_reviewed",
+            lambda *a: replace(stock, errors=("fixture: insufficient stock",)),
+        )
+        refused = electrical.compile_reviewed(root, pilot.goal, state, answers=answers)
+        assert refused["failure_kind"] == "electrical_unavailable"
+        assert path.read_bytes() == original
+    approved = electrical.compile_reviewed(root, pilot.goal, state, answers=answers)
+    assert approved["status"] == "ok", approved.get("message")
+    published = json.loads(path.read_bytes())
+    assert published["electrical_plan"] == approved["receipt"]
+    assert "pending_requirements" not in published["electrical_plan"]
+    assert published["open_questions"] == updated["open_questions"]
+
+
+def test_native_authority_rechecks_questions_added_during_verification(
+    reviewed_workspace, in_process_commits, pilot, monkeypatch,
+):
+    from kicraft.design.models import ConversationState, Question
+    from kicraft.server import electrical_session as electrical
+
+    root, path = reviewed_workspace
+    _approve(root, path, pilot.goal)
+    snapshot = ConversationState.model_validate_json(path.read_bytes())
+    config = dict(electrical_plan_sha256=electrical.digest(snapshot.electrical_plan))
+    electrical.verify_promotion(path, snapshot, config, do_fab=True)
+    verify = electrical.verify_saved
+
+    def verify_then_require_user_input(root, saved):
+        verify(root, saved)
+        saved.open_questions.append(Question(
+            stage="wiring", text="Change the confirmation requirements?", material=True,
+        ))
+        path.write_text(saved.model_dump_json())
+
+    monkeypatch.setattr(electrical, "verify_saved", verify_then_require_user_input)
+    with pytest.raises(electrical.ElectricalAuthorityError, match="outstanding") as refusal:
+        electrical.verify_promotion(path, snapshot, config, do_fab=True)
+    assert refusal.value.stage == "wiring"
+    assert refusal.value.failure_kind == "electrical_conflict"
+
+
+def test_final_wiring_projection_cannot_move_a_net_to_another_sheet(
+    reviewed_workspace, in_process_commits, pilot, monkeypatch,
+):
+    from kicraft.server import electrical_session as electrical
+
+    root, path = reviewed_workspace
+
+    def change_sheet(stage, slot, staged, *args, **kwargs):
+        ok, result = in_process_commits(stage, slot, staged, *args, **kwargs)
+        if stage == "wiring" and ok:
+            state = json.loads(staged.read_bytes())
+            connection = state["bom"]["connections"][0]
+            connection["sheet"] = next(
+                p["sheet"] for p in state["bom"]["parts"] if p["sheet"] != connection["sheet"]
+            )
+            staged.write_text(json.dumps(state))
+        return ok, result
+
+    monkeypatch.setattr(electrical, "commit_stage", change_sheet)
+    parked = electrical.compile_reviewed(root, pilot.goal, json.loads(path.read_bytes()))
+    original = path.read_bytes()
+    result = electrical.compile_reviewed(
+        root, pilot.goal, json.loads(original),
+        answers=[{"text": parked["questions"][0]["text"], "answer": electrical.CONFIRM}],
+    )
+    assert (result["failure_kind"], result["last_stage"]) == ("electrical_projection", "wiring")
+    assert path.read_bytes() == original
+
+
 def test_extra_channel_is_not_silently_discarded(pilot):
     next(row for row in pilot.obligations if row.kind == "quantity").minimum = 3
     with pytest.raises(ValueError, match="count"):
@@ -152,6 +510,24 @@ def test_reviewed_decisions_are_not_auto_defaulted_or_retried(pilot, tmp_path, m
     assert path.read_bytes() == saved
 
 
+def test_saved_intent_offers_before_client_under_unattended_policy(pilot, tmp_path, monkeypatch):
+    from kicraft.design.models import ConversationState
+    from kicraft.design.stage_state import DESIGN_STAGES
+    from kicraft.server import client, session
+    from kicraft.server.stage_runtime import NONINTERACTIVE_DEFAULTS_INSTRUCTION
+
+    path = tmp_path / ".kicraft/state.json"
+    path.parent.mkdir()
+    path.write_text(ConversationState(intent=pilot).model_dump_json())
+    monkeypatch.setattr(client, "make_client", lambda: pytest.fail("unexpected client"))
+    result = session.run_session(tmp_path, pilot.goal, DESIGN_STAGES[1:],
+                                 instruction=NONINTERACTIVE_DEFAULTS_INSTRUCTION)
+    assert result["reviewed"] and result["status"] == "awaiting_input"
+    assert result["questions"][0]["answer"] is None
+    conflict = session.run_session(tmp_path, pilot.goal, DESIGN_STAGES, instruction="Change load")
+    assert conflict["failure_kind"] == "electrical_conflict"
+
+
 def test_material_user_question_precedes_operating_point_even_with_defaults(pilot, tmp_path):
     from kicraft.design.models import ConversationState, Question
     from kicraft.design.stage_state import DESIGN_STAGES
@@ -165,6 +541,30 @@ def test_material_user_question_precedes_operating_point_even_with_defaults(pilo
     result = run_session(tmp_path, pilot.goal, DESIGN_STAGES, auto_default_questions=True)
     assert result["status"] == "awaiting_input" and result["questions"] == [question.model_dump()]
     assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize("plan", [None, {"profile": "Previously reviewed"}])
+def test_non_interpretation_questions_on_reviewed_claims_need_support(pilot, tmp_path, plan):
+    from kicraft.design.models import ConversationState, Question
+    from kicraft.server.electrical_session import compile_reviewed, offer_reviewed
+
+    question = Question(
+        text="A material question for engineering support.", stage="architecture", blocking=True,
+    )
+    path = tmp_path / ".kicraft/state.json"
+    path.parent.mkdir()
+    path.write_text(ConversationState(intent=pilot, electrical_plan=plan,
+                                      open_questions=[question]).model_dump_json())
+    original = path.read_bytes()
+    state = json.loads(original)
+    result = (
+        offer_reviewed(tmp_path, pilot.goal, state, None) if plan is None
+        else compile_reviewed(tmp_path, pilot.goal, state)
+    )
+    assert result["reviewed"] and result["failure_kind"] == "electrical_projection"
+    assert result["last_stage"] == "architecture" and not result["retryable"]
+    assert question.text in result["message"]
+    assert path.read_bytes() == original
 
 
 def test_interrupted_decision_write_preserves_existing_intent(pilot, tmp_path, monkeypatch):
@@ -204,7 +604,7 @@ def test_reviewed_promotion_refuses_detached_or_changed_receipts(tmp_path):
 
 
 def test_reviewed_scope_changes_with_ports_or_stock(pilot, tmp_path):
-    from kicraft.server.electrical_session import resume_scope, digest, PROFILE
+    from kicraft.server.electrical_session import resume_scope, digest, PROFILE, graph_digest, _layout_digest
     from kicraft.server.reviewed_filter import _construct
     from kicraft.design.models import Architecture
 
@@ -215,14 +615,27 @@ def test_reviewed_scope_changes_with_ports_or_stock(pilot, tmp_path):
         spec=digest(draft.spec.model_dump()),
         architecture=digest(Architecture.model_validate(arch).model_dump()),
         profile=PROFILE,
+        graph=graph_digest(bom.model_dump()),
+        layout=_layout_digest(bom),
         inventory="next",
     )
     state = dict(
         electrical_plan={**expected, "inventory": "old"},
+        intent=pilot.model_dump(),
         functional_spec=draft.spec.model_dump(),
         architecture=arch,
         bom=bom.model_dump(),
     )
     assert resume_scope(state, expected) == "bom"
+    wrong_sheet = deepcopy(state)
+    connection = wrong_sheet["bom"]["connections"][0]
+    connection["sheet"] = next(
+        p["sheet"] for p in wrong_sheet["bom"]["parts"] if p["sheet"] != connection["sheet"]
+    )
+    wrong_sheet["electrical_plan"] = expected
+    assert resume_scope(wrong_sheet, expected) == "bom"
+    wrong_name = deepcopy(state)
+    wrong_name["bom"]["connections"][0]["net_name"] = "OTHER_NET"
+    assert resume_scope(wrong_name, expected) == "architecture"
     state["architecture"]["requirements"][0]["ports"]["input"] = "ANOTHER_SOURCE"
     assert resume_scope(state, expected) == "architecture"

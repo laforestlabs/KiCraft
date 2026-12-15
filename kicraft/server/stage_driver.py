@@ -122,13 +122,24 @@ def _cmd_run(args) -> int:
         build=not args.no_build,
         quality=args.quality,
     )
-    guard = out["guard"]
+    if out.get("status") == "awaiting_input":
+        print("\nparked on a question for the user:")
+        for question in out["questions"] or []:
+            print(f"  Q: {question['text']}")
+            for option in question.get("options") or []:
+                print(f"     - {option}")
+    elif out.get("status") == "failed" and out.get("message"):
+        print(f"\n{out['message']}")
     print(f"\ncommitted stages: {'all' if out['all_committed'] else 'partial/failed'}")
     print(f"build rc: {out['build_rc'] if out['build_rc'] is not None else 'skipped'}")
-    print(
-        f"total spent: ${guard['spent_total_usd']:.6f}  "
-        f"(today remaining ${guard['daily_remaining_usd']:.4f})"
-    )
+    guard = out.get("guard")
+    if guard:
+        print(
+            f"total spent: ${guard['spent_total_usd']:.6f}  "
+            f"(today remaining ${guard['daily_remaining_usd']:.4f})"
+        )
+    else:
+        print("total spent: unavailable")
     print(f"state: {out['state_path']}")
     return 0 if out["all_committed"] else 1
 

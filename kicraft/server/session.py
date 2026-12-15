@@ -14,15 +14,17 @@ reports status "ok".
 
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 
 from kicraft.build_outcome import REVIEW_REQUIRED_RC
-from kicraft.design.models import StageDiagnostic
+from kicraft.design.models import IntentSlot, StageDiagnostic
 from kicraft.design.stage_state import (
     downstream_stages as _downstream_stages,
     invalidate_downstream,
@@ -32,6 +34,7 @@ from kicraft.design.stage_state import (
 from kicraft.fsutil import atomic_write_text
 
 from .stage_pipeline import DESIGN_STAGES, drive_chain
+from .stage_runtime import NONINTERACTIVE_DEFAULTS_INSTRUCTION
 from .storage import _state_path
 
 # The deterministic build sub-phases, in pipeline order after DESIGN_STAGES.
@@ -97,9 +100,12 @@ def derive_stage_statuses(
             out[s] = "done"  # legacy project predating stage_status
         else:
             out[s] = "pending"
+    pending_review = (state.get("electrical_plan") or {}).get("pending_requirements")
     for q in state.get("open_questions") or []:
         s = q.get("stage")
-        if not q.get("answer") and out.get(s) not in (None, "done", "warning"):
+        if not q.get("answer") and s in DESIGN_STAGES and (
+            out[s] not in ("done", "warning") or (pending_review and q.get("blocking"))
+        ):
             out[s] = "parked"
 
     design_complete = all(out[s] in {"done", "warning"} for s in DESIGN_STAGES)
@@ -153,9 +159,9 @@ def derive_stage_statuses(
         else "warning"
         if design_complete and pcb_ready and project_status == "review_required"
         else "warning"
-        if design_complete and zip_ok and has_warnings
+        if design_complete and pcb_ready and zip_ok and has_warnings
         else "done"
-        if design_complete and zip_ok
+        if design_complete and pcb_ready and zip_ok
         else "pending"
     )
     # Electrical review: the post-wiring review writes its durable outcome to
@@ -176,7 +182,7 @@ def derive_stage_statuses(
     elif findings:
         # Legacy build-tail review: persisted findings but no stage_status.
         out["electrical_review"] = "warning" if has_blocker else "done"
-    elif design_complete and zip_ok and not failed:
+    elif design_complete and pcb_ready and zip_ok and not failed and state.get("electrical_plan") is None:
         # Legacy successful build with no recorded review outcome: the
         # (build-tail) review gate passed or was disabled — either way it did
         # not block, so a finished project's review tab must not sit gray.
@@ -262,6 +268,56 @@ def null_downstream(ws, stage: str) -> list[str]:
     return cleared
 
 
+def _answer_reviewed_intent(root, brief, state, question, answers, **options):
+    """Reinterpret only the answered fact, without invalidating the approved board."""
+    from .electrical_session import _stop, compile_reviewed, digest
+
+    progress = options["progress"]
+    path = _state_path(root)
+    plan = state.get("electrical_plan") or {}
+    bound = root / "brief.txt"
+    if (plan.get("brief", digest(brief)) != digest(brief)
+            or (bound.exists() and bound.read_bytes() != brief.encode())
+            or len(answers) != 1 or answers[0].get("text") != question["text"]
+            or not str(answers[0].get("answer") or "").strip()):
+        return _stop(path, "conflict", "Reopen the current question before answering.", progress, stage="intent")
+
+    # A stage commit invalidates downstream slots. Keep that work private until
+    # the compiler has validated the new interpretation and checked the old state.
+    with TemporaryDirectory(dir=root, prefix=".interpret-") as tmp:
+        shadow = Path(tmp)
+        staged = _state_path(shadow)
+        staged.parent.mkdir()
+        staged.write_text(json.dumps({
+            "intent": state["intent"], "project_stem": state.get("project_stem"),
+            "open_questions": [question],
+        }))
+        result = run_session(shadow, brief, ["intent"], answers=answers, **options)
+        result.update(reviewed=True, state_path=str(path))
+        if result["status"] == "failed":
+            return result
+        interpreted = json.loads(staged.read_bytes())
+
+    remaining = [q for q in state["open_questions"] if q != question]
+    if result["status"] == "awaiting_input":
+        with (path.parent / "electrical.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            if json.loads(path.read_bytes()) != state:
+                refusal = _stop(path, "conflict", "Project changed. Reopen before continuing.", progress, stage="intent")
+                return {**result, **refusal, "results": result["results"], "guard": result["guard"]}
+            updated = {**state, "open_questions": [*result["questions"], *remaining]}
+            if updated != state:
+                atomic_write_text(path, json.dumps(updated, indent=2) + "\n")
+        # As on reopen, consume one exact decision at a time.
+        return {**result, "questions": result["questions"][:1]}
+    updated = {
+        **state, "intent": interpreted["intent"], "open_questions": remaining,
+        "stage_status": {**state.get("stage_status", {}), "intent": interpreted["stage_status"]["intent"]},
+    }
+    compiled = compile_reviewed(root, brief, updated, progress=progress, original_state=state)
+    return {**compiled, "results": result["results"] + compiled["results"], "guard": result["guard"]}
+
+
 def run_session(
     ws,
     brief: str,
@@ -273,6 +329,10 @@ def run_session(
     run_id=None,
     core_defaults=None,
     auto_default_questions: bool | None = None,
+    *,
+    max_tokens=4096,
+    max_retries=2,
+    client_factory=None,
 ) -> dict:
     """Drive `stages` over the workspace's state.json.
 
@@ -293,10 +353,28 @@ def run_session(
     state = _read_state_for_update(ws)
     if state is None:
         raise RuntimeError(f"state.json unreadable in {ws}; cannot resume stages")
+    edit = None if instruction == NONINTERACTIVE_DEFAULTS_INSTRUCTION else instruction
+    if answers and not edit and state.get("intent") and state.get("open_questions"):
+        from .electrical_session import reviewed_user_questions
+        from .reviewed_filter import claims_reviewed
+
+        pending = reviewed_user_questions(state)
+        if (pending and pending[0]["stage"] == "intent"
+                and (state.get("electrical_plan") is not None
+                     or (stages in (list(DESIGN_STAGES), list(DESIGN_STAGES[1:]))
+                         and claims_reviewed(IntentSlot.model_validate(state["intent"]))))):
+            result = _answer_reviewed_intent(
+                Path(ws), brief, state, pending[0], answers, instruction=instruction,
+                progress=progress, client=client, run_id=run_id, core_defaults=core_defaults,
+                auto_default_questions=auto_default_questions, max_tokens=max_tokens,
+                max_retries=max_retries, client_factory=client_factory,
+            )
+            return {**result, "reviewed": True}
     if state.get("electrical_plan") is not None:
         from .electrical_session import compile_reviewed
 
-        return compile_reviewed(Path(ws), brief, state, answers, instruction, progress)
+        result = compile_reviewed(Path(ws), brief, state, answers, edit, progress)
+        return {**result, "reviewed": True}
     legacy_stage = legacy_recipe_resume_stage(state)
     if legacy_stage is not None:
         first = min(DESIGN_STAGES.index(stages[0]), DESIGN_STAGES.index(legacy_stage))
@@ -309,29 +387,49 @@ def run_session(
     # Keep one client/guard across the split; a reopened intent needs no client
     # at all if it can be compiled. Do not take over edits or partial requests.
     tail = list(DESIGN_STAGES[1:])
-    full_run = stages == list(DESIGN_STAGES) and not instruction
+    full_run = stages == list(DESIGN_STAGES) and not edit
     if full_run and state.get("intent") and not answers:
         from .electrical_session import offer_reviewed
 
         offer = offer_reviewed(Path(ws), brief, state, progress)
         if offer is not None:
-            return offer
-    if full_run and client is None:
+            return {**offer, "reviewed": True}
+    if full_run and not state.get("intent"):
+        # Intent may summarize or reword the submitted goal. Bind the original
+        # bytes before the first interpretation, including headless CLI runs.
+        root = Path(ws)
+        state_path = _state_path(root)
+        state_path.parent.mkdir(parents=True, exist_ok=True)
+        with (state_path.parent / "electrical.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            bound = root / "brief.txt"
+            if not bound.exists():
+                atomic_write_text(bound, brief)
+            elif bound.read_bytes() != brief.encode():
+                from .electrical_session import _stop
+
+                return _stop(state_path, "conflict", "This project is bound to a different brief.",
+                             progress, stage="intent", retry_action="new_from_brief")
+    if full_run and client is None and client_factory is None:
         from .client import make_client
 
-        client = make_client()
+        client_factory = make_client
     results, guard = [], None
     for segment in ([["intent"], tail] if full_run else [stages]):
-        if segment == tail and not instruction and not answers:
+        if segment == tail and not edit and not answers:
             from .electrical_session import offer_reviewed
 
             offer = offer_reviewed(Path(ws), brief, state, progress)
             if offer is not None:
-                return {**offer, "results": results, "guard": guard}
+                return {**offer, "reviewed": True, "results": results, "guard": guard}
+        if client is None and client_factory is not None:
+            client = client_factory()
         batch, guard, state_path = drive_chain(
             segment,
             brief,
             Path(ws),
+            max_tokens=max_tokens,
+            max_retries=max_retries,
             progress=progress,
             client=client,
             answers=answers,
@@ -361,6 +459,10 @@ def run_session(
         "guard": guard,
         "state_path": state_path,
         "questions": (last.get("questions") if last else None),
+        "reviewed": bool(last and last.get("needs_input") and any(
+            q.get("material") is True and not q.get("reconcile_target")
+            for q in last.get("questions") or []
+        )),
         "last_stage": (last.get("stage") if last else None),
         "failure_kind": (last.get("failure_kind") if last else None),
         "retryable": bool(last and last.get("failure_kind") == "provider_rate_limited"),
@@ -1925,6 +2027,7 @@ def run_build_recovery(
         after = _synthesis_check_identity(ws)
         return result, after is not None and after != before
 
+    reviewed_at_entry = read_state(ws).get("electrical_plan") is not None
     rc, synthesis_current = build_once()
     if rc in (0, REVIEW_REQUIRED_RC):
         write_build_recovery(
@@ -1965,7 +2068,7 @@ def run_build_recovery(
                 "events": state.events, "needs_input": False, "questions": [],
             }
         if (failure.kind in ("compiler_defect", "capability_gap", "architecture_rebuild_required")
-                or read_state(ws).get("electrical_plan") is not None):
+                or reviewed_at_entry or read_state(ws).get("electrical_plan") is not None):
             # A failed physical build cannot authorize invalidation of an
             # approved graph or a model-driven revision of the user's choices.
             state = _record_recovery_event(

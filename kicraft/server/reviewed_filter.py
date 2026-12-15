@@ -255,6 +255,43 @@ def active_capability(source):
     return None
 
 
+def claims_reviewed(source: IntentSlot) -> bool:
+    """Recognize a typed capability claim without validating its fit or exact orders."""
+    if active_capability(source):
+        return True
+    classes = {o.component_class for o in source.obligations if o.kind == "physical"}
+    if "bnc-connector" in classes or any(
+        o.kind == "quantity" and o.subject == "bnc-connector" for o in source.obligations
+    ):
+        return True
+    conversions = [o for o in source.obligations if o.kind == "conversion"]
+    if conversions:
+        from kicraft.design import reviewed_highside, reviewed_rs485, reviewed_usb_led
+
+        # These exact typed functions can claim the circuit before the required
+        # component list is complete. The resolver must still refuse it.
+        if any(
+            capability.matches_conversion(conversion)
+            for conversion in conversions
+            for capability in (reviewed_highside, reviewed_rs485, reviewed_usb_led)
+        ):
+            return True
+    # A Type-C receptacle alone is common on powered boards. Require a typed
+    # fanout witness, not a mention of USB-C in a goal, constraint, or order.
+    return (
+        "usb-c-receptacle" in classes
+        and classes <= {"usb-c-receptacle", "pin-header"}
+        and not conversions
+        and (
+            "pin-header" in classes
+            or any(
+                o.kind == "quantitative" and _words(o.quantity) == ["header", "pitch"]
+                for o in source.obligations
+            )
+        )
+    )
+
+
 def prepare_reviewed(source: IntentSlot) -> ReviewedDraft:
     capability = active_capability(source)
     return capability.prepare(source) if capability else prepare_passive(source)
