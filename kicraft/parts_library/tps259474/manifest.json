@@ -1,0 +1,22 @@
+{
+  "content_hash": "sha256:cbea0162e1b7e82b0359267d136bfac715bafb549fa95347e69e0e6c3aa32ab9",
+  "datasheet_url": "https://www.ti.com/lit/ds/symlink/tps25947.pdf",
+  "description": "TI 4225183/A RPW0010A copper and stencil land example",
+  "footprint_name": "VQFN-HR-10_2x2mm_RPW0010A",
+  "kicad_version_min": "9.0.0",
+  "maturity": "reviewed",
+  "mpn": "TPS259474LRPWR",
+  "name": "tps259474",
+  "provenance": {
+    "added_at": "2026-12-15T00:00:00Z",
+    "kicad_version": "9.0.0",
+    "source": "manual"
+  },
+  "schema_version": "1",
+  "sourcing": {
+    "lcsc": "C2864845"
+  },
+  "symbol_name": "TPS259474LRPWR",
+  "version": "1.0.0",
+  "watch_out_for": "TI 4225183/A RPW0010A copper and stencil land example. Wide through-package lands 5 and 6 are distinct IN and OUT; no common exposed pad."
+}

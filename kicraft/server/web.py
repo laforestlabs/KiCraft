@@ -2611,6 +2611,8 @@ def _finish_attempt(state: dict) -> None:
             event[key] = state.get(key)
     if state.get("failure_kind") == "draft_evidence_unavailable":
         event.update(stage="place_route", message=_DRAFT_EVIDENCE_UNAVAILABLE)
+    if str(state.get("failure_kind")).startswith("electrical_"):
+        event.update(stage="architecture", message=state.get("electrical_message"))
     if status == "failed" and (cause := state.get("build_cause")):
         event.update(stage=cause["stage"], owner_stage=cause["owner_stage"],
                      diagnostic=cause["diagnostic"], message=cause["message"])
@@ -2909,6 +2911,7 @@ def _durable_attempt_outcome(root: Path | None) -> dict:
     if outcome.get("status") not in ("failed", "interrupted"):
         return identity
     message = (outcome.get("message") if outcome.get("failure_kind") == "draft_evidence_unavailable"
+               or str(outcome.get("failure_kind")).startswith("electrical_")
                else cause_text or stage_statement)
     if not message:
         return identity
@@ -4190,7 +4193,8 @@ def _project_presentation(p, *, live=None, job=None, activity=None,
         if not act.get("stage") and durable.get("stage"):
             act["stage"] = durable["stage"]
         durable_failure = live_cause or durable.get("failure") or {}
-        if _activity.is_usb_diagnostic(durable_failure.get("diagnostic")):
+        if (_activity.is_usb_diagnostic(durable_failure.get("diagnostic"))
+                or str(durable_failure.get("kind")).startswith("electrical_")):
             act.update(failure=durable_failure, stage=durable_failure["stage"], phase_status="failed")
         elif not (act.get("failure") or {}).get("message") and durable_failure:
             act["failure"] = durable_failure
@@ -4336,6 +4340,10 @@ def _project_presentation(p, *, live=None, job=None, activity=None,
                for issue in issues)
     )
     if block_blind_retry:
+        action = "support"
+    if stopped and str(failure.get("kind")).startswith("electrical_"):
+        block_blind_retry = True
+        detail = failure.get("message") or detail
         action = "support"
     # The honest assurance reading of this project's own evidence (see
     # _project_assurance). Derived, never stored: a reopen reads the same files
@@ -4961,6 +4969,7 @@ def _run_design(state: dict, stages, answers=None, *, mode: str = "design") -> N
         if res["status"] != "ok":
             state["failure_kind"] = res.get("failure_kind")
             state["retryable"] = bool(res.get("retryable"))
+            state["electrical_message"] = res.get("message")
             state["retry_action"] = res.get("retry_action")
             state["ok"] = False
             return
@@ -5007,7 +5016,7 @@ def _run_design(state: dict, stages, answers=None, *, mode: str = "design") -> N
                 ws / ".kicraft" / "state.json",
                 ws,
                 progress,
-                _rewire,
+                None if res.get("receipt") else _rewire,
                 board_code=board_code,
                 run_id=run_id,
                 execution_mode="web",
@@ -8323,14 +8332,17 @@ def index(prompt: str = "", project: str = ""):
                             with ui.row().classes("items-center gap-2 flex-wrap"):
                                 ui.label("Quick pick").classes("text-xs") \
                                     .style("color:var(--kc-dim)")
+                                from .electrical_session import CONFIRM
+
                                 for index, opt in enumerate(opts):
+                                    recommended = index == 0 and opt != CONFIRM
                                     ui.button(
-                                        f"{opt} (Recommended default)" if index == 0 else opt,
+                                        f"{opt} (Recommended default)" if recommended else opt,
                                         on_click=lambda o=opt, a=ans: (
                                             a.set_value(o), a.run_method("focus"))) \
                                         .props("flat dense no-caps") \
                                         .classes("kc-qchip text-xs" + (
-                                            " kc-qchip-recommended" if index == 0 else ""))
+                                            " kc-qchip-recommended" if recommended else ""))
                         else:
                             ui.label("No recommendation was recorded for this older question.") \
                                 .classes("text-xs").style("color:var(--kc-dim)")
@@ -8371,7 +8383,8 @@ def index(prompt: str = "", project: str = ""):
             except ValueError as exc:
                 ui.notify(str(exc), color="warning")
                 return
-            record_answers(ws, stage, answers)
+            if read_state(ws).get("electrical_plan") is None:
+                record_answers(ws, stage, answers)
             runs = [stage] + downstream_stages(stage)
             state.update(running=True, done=False, ok=None,
                          awaiting_input=False, questions=[])

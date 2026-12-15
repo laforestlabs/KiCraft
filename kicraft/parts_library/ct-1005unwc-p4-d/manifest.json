@@ -1,0 +1,21 @@
+{
+  "schema_version": "1",
+  "name": "ct-1005unwc-p4-d",
+  "version": "0.1.0",
+  "mpn": "CT-1005UNWC-P4-D",
+  "description": "Chongtian warm-white 1.0 × 0.5 mm top-view LED. Forward voltage 2.6–3.1 V at 5 mA, 25 °C.",
+  "datasheet_url": "https://www.lcsc.com/datasheet/C54741550.pdf",
+  "symbol_name": "CT-1005UNWC-P4-D",
+  "footprint_name": "LED_CT-1005UNWC-P4-D",
+  "content_hash": "sha256:2cf6b2533b2edb3e695e7733819c4e862cffc3f75d48f24b98eaf6b37fc4a5d7",
+  "kicad_version_min": "9.0.0",
+  "maturity": "reviewed",
+  "provenance": {
+    "added_at": "2026-12-15T00:00:00Z",
+    "kicad_version": "9.0.0",
+    "source": "Chongtian CT-1005UNWC-P4-D manufacturer specification A2, package and polarity p. 2, optical and electrical data p. 3"
+  },
+  "sourcing": {"lcsc": "C54741550", "jlcpcb": "C54741550"},
+  "tags": ["led", "0402", "warm-white"],
+  "watch_out_for": "Pad 1 is cathode and pad 2 anode. The 5 mA voltage and light-output bins are not low-current brightness guarantees."
+}

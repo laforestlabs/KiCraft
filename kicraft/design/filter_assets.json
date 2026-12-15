@@ -1,0 +1,649 @@
+{
+  "C616056": [
+    "Microchip DS40002318A, SOIC-8, GPIO and UPDI",
+    "450847e1d8f1abfaed62f9ea55b8ca2356e2e9bcc94e92c85b6185f5fa2e0266"
+  ],
+  "C2979167": [
+    "MYOUNG MY-CP-0292 BS-07-A1BJ001, 2021-12-25",
+    "c4e00d240c8e86ed2ca5fa34d8f7bb65797ae2b7ce1c260a03f792ec46df831a"
+  ],
+  "C54741550": [
+    "Chongtian CT-1005UNWC-P4-D A2 pp. 2–3",
+    "48cc6b08f5ea03d9952f039269a66cdc3a009e6a428002d9c926e24b1667efb6"
+  ],
+  "C20917": [
+    "Alpha & Omega AO3400A SOT-23 and RDS(on)",
+    "9c60d0b6c1ddc7609a4b788a91181468d8ffe6c3e9ba425c3d8ffc5ba88c5033"
+  ],
+  "C23848": [
+    "onsemi MBR0520LT1/D Rev. 7 SOD-123 Case 425 Style 1",
+    "ed69fca3db9414be5b1a466593322e7d838fd078a978f2d3f8b873b7f5bc1629"
+  ],
+  "C49066": [
+    "Samsung MLCC CL32A107MQVNNNE product code / nominal X5R",
+    "96baebe4bd0ce363e87be28b5b003f511f1502e084a6fc4f02333ded56c808f6"
+  ],
+  "C15850": [
+    "Samsung MLCC CL21A106KAYNNNE coding table, November 2015",
+    "96baebe4bd0ce363e87be28b5b003f511f1502e084a6fc4f02333ded56c808f6"
+  ],
+  "C114610": [
+    "Yageo RC0603FR-0718KL RC_L 12",
+    "e7dbabb0611925227ccfc429c14c8833a7b1f2c755684444124446f20b22a229"
+  ],
+  "C105579": [
+    "Yageo RC0603FR-0747KL RC_L 12",
+    "e7dbabb0611925227ccfc429c14c8833a7b1f2c755684444124446f20b22a229"
+  ],
+  "C14675": [
+    "Yageo RC0603FR-07100KL RC_L 12",
+    "e7dbabb0611925227ccfc429c14c8833a7b1f2c755684444124446f20b22a229"
+  ],
+  "attiny402-ssnr/attiny402-ssnr.kicad_sym": "54f7613f037ca9a74e86512102149dbe485d52382f0dcf61968628303dfc4468",
+  "attiny402-ssnr/attiny402-ssnr.pretty/SOIC-8_L5.0-W4.0-P1.27-LS6.0-BL.kicad_mod": "a7588bd4b40727b44dde4735fd66299c1651e961d59e6cfbd2856887e807deee",
+  "attiny402-ssnr/manifest.json": "23eba75e6dda88507746bb61ef9c094f2e2938c400b5bb2068fc97d0454b03d7",
+  "ct-1005unwc-p4-d/ct-1005unwc-p4-d.kicad_sym": "190f8b654697bd43998d2b0487750c614c09e01759b6bc859d962c965ee3df3a",
+  "ct-1005unwc-p4-d/ct-1005unwc-p4-d.pretty/LED_CT-1005UNWC-P4-D.kicad_mod": "6949ebf68d0c46551be37db7c4d39231006690d524b6b70b213aa2fa312a236a",
+  "ct-1005unwc-p4-d/manifest.json": "c5cec0161493506ba61b77aa1e25ed74b8d65b838e7a0b2fea0d9d0aace30a96",
+  "Transistor_FET.kicad_sym": "862468bf3d7d7e6624dbc273a8beb72e573c84f2a19da4c8093a021a722d27ef",
+  "Diode.kicad_sym": "3af4f2d6adfae4c353d647d5296cbc1934a561fdde6ced81adea341ce8078263",
+  "D_SOD-123.kicad_mod": "c6832ecba7d34fbbe578f709bf8948b621c6ec058c924c2e0860acb93aad6eee",
+  "BatteryHolder_MYOUNG_BS-07-A1BJ001_CR2032.kicad_mod": "601908e559bda32010ce5bedfd5289ac098d98d9c797b4cd54c9a6bb68852a20",
+  "C_1210_3225Metric.kicad_mod": "dc1d0a7bce3d19e41856e1e02896abcc84ef4ee752999c7f4162f4519df9d5f8",
+  "Mechanical.kicad_sym": "dc5bd2c19609509a454dd6d581af350c308e9774ad740658c95716622d99acce",
+  "MountingHole_3.2mm_M3.kicad_mod": "2ba7f517f7eee2a5644aaa8f6b038579bacc38aef2117213a6c04baa7335af1d",
+  "C92489": [
+    "Bosch BST-BME280-DS001-24, Figure 17",
+    "a2ccdb449fec94380742fe8eec851a11d9bd4142252d332b34682b4deecd7d89"
+  ],
+  "C160404": [
+    "JST SH side entry 4-position layout",
+    "27aaa74dc8ee840dff5e50ea387ed777e097f2b23182036c7368604da7e73a6e"
+  ],
+  "bme280-bosch-sensor/bme280-bosch-sensor.kicad_sym": "8bcf0082d187327c9bbcdb8bcad0f4c022e3e687997de023fbc9184bb97ad5bd",
+  "bme280-bosch-sensor/bme280-bosch-sensor.pretty/LGA-8_BME280_BL.kicad_mod": "19cf8c28b43f930682b9b1c36fcb79894bf6692f418200ce79e5f10b192af6f4",
+  "bme280-bosch-sensor/manifest.json": "bcf5cecffc243e4c4cca71b2140efd0e948d69c6d5a207a4a639d10bf4cffe69",
+  "jst-sh-4p-qwiic/jst-sh-4p-qwiic.kicad_sym": "648459017b4b1f085bc566a7dfe98b7506cf3902d6db1ec05d253f87fd8e6914",
+  "jst-sh-4p-qwiic/jst-sh-4p-qwiic.pretty/CONN-SMD_4P-P1.00_SM04B-SRSS-TB-LF-SN.kicad_mod": "5bb45d11cfefbd524727f23c7137617a7fa66360d71fbf6868ea1c6e58ba7014",
+  "jst-sh-4p-qwiic/manifest.json": "143b1220033a7fbe1599c4820dbcfabf6b640210a8377c4e6fcb28dab9b47409",
+  "C12084": [
+    "TI SN65HVD230D SLOS346K",
+    "76966170b1ae887b1c0fd93b9e66eb208df6532713c7e562a214350f23ad94bb"
+  ],
+  "C77831": [
+    "CONNFLY DS1034-09FUNSi44 PCB layout",
+    "3cd37d1ec38078f54932fae833be7da0eb0ba8a13801c4a4843e5ebddbe50ffd"
+  ],
+  "C114928": [
+    "Yageo RC1206FR-07120RL RC_L 12",
+    "e7dbabb0611925227ccfc429c14c8833a7b1f2c755684444124446f20b22a229"
+  ],
+  "Interface_CAN_LIN.kicad_sym": "69dbeb045c739c9c6c087bcca09c7ed7424a4dc0d1735012e2d3c4cb6fa14000",
+  "R_1206_3216Metric.kicad_mod": "cb7734a40a336eea42fa813fbb36e45c6a16703ff3d5ae8eeb6ef0c1f3ce88f4",
+  "Jumper.kicad_sym": "5e5a5c646151011faeb5bcbf85ad638db2899dd8268b0a6e085c9dd8196942cf",
+  "SolderJumper-2_P1.3mm_Open_RoundedPad1.0x1.5mm.kicad_mod": "aaed7e7a9d31de6c22cf9674f71a4f4920889293edf41bb6208160643ed088b9",
+  "DSUB-9_Socket_Vertical_P2.77x2.84mm_MountingHoles.kicad_mod": "fc797cec9f69fac9c28351e5285e2341fef0d4a9fd0da42705d07dd50281f5e2",
+  "C8734": [
+    "ST STM32F103x8/xB DS5319 Rev 18",
+    "0596dd57693c93d214c9cb69186429883c853bad8650926def57c1ed3cdf2e9f"
+  ],
+  "C7519": [
+    "ST USBLC6-2 Doc ID 11265 Rev 5",
+    "8ba7ab4ec1781b7f6052f5999a2304bd611c0ed2b5e8f36ffa5092552932a42e"
+  ],
+  "C23630": [
+    "Samsung MLCC CL10A225KO8NNN, X5R series, November 2015",
+    "96baebe4bd0ce363e87be28b5b003f511f1502e084a6fc4f02333ded56c808f6"
+  ],
+  "C39051": [
+    "Microchip MCP1700 DS20001826C",
+    "9fdcf07713347004d159dca6cc58a6337275af6b32d15669e6ea217c7be711ff"
+  ],
+  "C221681": [
+    "C&K KMR2 NG ULC",
+    "5f0af4e05fac4ae60363777054dfcd78c0a13d05d688055e2c9935fae17e8629"
+  ],
+  "C2682774": [
+    "YXC YSX321SL 8 MHz four-pad",
+    "7bc18549e407d8e381075b0f5fc696e48cf0fa060aeee67971925f43cfdfbb8b"
+  ],
+  "C21390358": [
+    "KEMET C1003_C0G 2025-02-20",
+    "02d179914aeb9585eb2229ba8e18ef9d6b01c77c056de2af295d6950a2a5cc0d"
+  ],
+  "C1591": [
+    "Samsung MLCC CL10B104KB8NNNC coding table, November 2015",
+    "96baebe4bd0ce363e87be28b5b003f511f1502e084a6fc4f02333ded56c808f6"
+  ],
+  "C86038": [
+    "Murata GRM C02E part numbering, GRM21BR71A106KE51L",
+    "9a8a89cd730ba1b1b678b51bad5ab28083f45ed6a8d1ee61fcf7180834feebb5"
+  ],
+  "C77096": [
+    "Murata C02E GRM31CR71H475KA12",
+    "9a8a89cd730ba1b1b678b51bad5ab28083f45ed6a8d1ee61fcf7180834feebb5"
+  ],
+  "C107701": [
+    "Yageo RC0603FR-0722RL RC_L 12",
+    "e7dbabb0611925227ccfc429c14c8833a7b1f2c755684444124446f20b22a229"
+  ],
+  "C114668": [
+    "Yageo RC0603FR-071K5L RC_L 12",
+    "e7dbabb0611925227ccfc429c14c8833a7b1f2c755684444124446f20b22a229"
+  ],
+  "C98220": [
+    "Yageo RC0603FR-0710KL RC_L 12",
+    "e7dbabb0611925227ccfc429c14c8833a7b1f2c755684444124446f20b22a229"
+  ],
+  "Regulator_Linear.kicad_sym": "0668d6043b5213767a7f45ff376b06c1cb1edec1309cc6ce51e7a0e0cbecf3fc",
+  "stm32f103c8t6/stm32f103c8t6.kicad_sym": "3a5e5c820875157e39bff03eaee200f3218f57f35d1ad85ac7edbe95a5637e07",
+  "stm32f103c8t6/stm32f103c8t6.pretty/LQFP-48_L7.0-W7.0-P0.50-LS9.0-BL.kicad_mod": "c8bffcef1c3badf7f011c3f8000157caeb0e1c9d13f78742408540403e4c22ee",
+  "stm32f103c8t6/manifest.json": "eb4198dd68de107589fcdcd231a316865e27b022a875e785b3da649b9c3810d3",
+  "crystal-8mhz-3225/crystal-8mhz-3225.kicad_sym": "486d5d657c86db5bdac7ff724fd28303f5f849716efb0acb38c76ec882b8d818",
+  "crystal-8mhz-3225/crystal-8mhz-3225.pretty/CRYSTAL-SMD_4P-L3.2-W2.5-BL.kicad_mod": "587366fcd13af879c90f2221fd54e0c674687d420c66e4a306420cd44710effb",
+  "crystal-8mhz-3225/manifest.json": "743979b47d6ed4cdbefb5abe8284615e94dc73dede98b028d5d8570d6f34e421",
+  "st-usblc6-2sc6/st-usblc6-2sc6.kicad_sym": "257409e04c0e50a72ba0a27e32724d2ebe233ed5e2ba616252de7a52740fbf59",
+  "st-usblc6-2sc6/st-usblc6-2sc6.pretty/SOT-23-6_L2.9-W1.6-P0.95-LS2.8-BL.kicad_mod": "c0ccaca022cb7c4c23af8e56287b91055afb285005c19c599d171ba7704fec68",
+  "st-usblc6-2sc6/manifest.json": "12bdeeefe2b19c7fb7ca63ef8c0abd6fa06af17dbb80330e64e0f8235353d5ac",
+  "kmr232ngulclfs/kmr232ngulclfs.kicad_sym": "c3c6f83ca8b5c964579a1a74642b4e8e44dac4cfc6f614b434fa221e41c0ca10",
+  "kmr232ngulclfs/kmr232ngulclfs.pretty/KMR232NGULCLFS.kicad_mod": "9429a85d058eb76e59da16fe87d5b70650868b516a880dfeeaf6823602ae2202",
+  "kmr232ngulclfs/manifest.json": "42106b450d39412ae5a0582121b3a19a402e4a50875ba4bcc15a1f14a97a2be6",
+  "C178289": [
+    "Amphenol BERGSTIK II 68000 Rev DC",
+    "d8a8be6fd4a0034d1fb59d2a7f95f8a5d659450f4306d5877327545e6061c2cc"
+  ],
+  "C77093": [
+    "Murata C02E GRM31CR71E106KA12",
+    "9a8a89cd730ba1b1b678b51bad5ab28083f45ed6a8d1ee61fcf7180834feebb5"
+  ],
+  "C2931152": [
+    "Kangnex WJ126V-5.0 A, 2024-03-10",
+    "c61f515167fce8578cdcda050d3a1de4035f9b37e67ef4ec37c21579ae910d2c"
+  ],
+  "C94085": [
+    "STM32L031x6 DocID027063 Rev 4",
+    "dfdbba3a554ab2da399ff0677e250e29532683d13c360e59adc9c7136be5d072"
+  ],
+  "C2844472": [
+    "DreamLNK DL-RFM95 V1.0",
+    "9dcc4069858fd7897b23cb76d40981dc2d9fb890e9e390b0a528dc4010442c39"
+  ],
+  "C3172723": [
+    "Amphenol 132289 Rev B",
+    "3456bf4b332f2d98bcfc067d6ee9ba5cce049419ee66606831fd38340101ae07"
+  ],
+  "dl-rfm95-868m/dl-rfm95-868m.kicad_sym": "f9c494dce8416f2447c780fb33956654f2692dd9006a80e161ebb528856c64e8",
+  "dl-rfm95-868m/dl-rfm95-868m.pretty/COMM-SMD_RFM95W.kicad_mod": "375fa20bf279dc802888a3450e326ed405f591ccff045db5f461dde6bad50722",
+  "dl-rfm95-868m/manifest.json": "d9c5ea0dfacca8bd9d7f399ac6bf100b42c248cb1b984d9df6cbbd025f936ef1",
+  "MCU_ST_STM32L0.kicad_sym": "6facc232859ba8c86e32da30b84a186de764454fa6fab48f0e753dd86edde43a",
+  "LQFP-32_7x7mm_P0.8mm.kicad_mod": "41522bbc94fd04784793b7a536103f4198a02729395832e87ad5c623369da07c",
+  "SMA_Amphenol_132289_EdgeMount.kicad_mod": "53ef245b274fa08bb9995ba1a269398d5fe3c4f6c5d69d8d89cf361f8c3f47cd",
+  "screw-terminal-5mm-4p/screw-terminal-5mm-4p.kicad_sym": "48b33ccc319e2cd49bb5c4b259ff226c0c5e6a382b39b4b529b79778b690cbe4",
+  "screw-terminal-5mm-4p/screw-terminal-5mm-4p.pretty/CONN-TH_4P-P5.00_WJ126V-5.0-4P-1.kicad_mod": "8913fabf4b80d38a16b80a5b406cebe6cac18f4f1de57d3d8224e4c8d7a51b70",
+  "screw-terminal-5mm-4p/manifest.json": "e6399ab32ac85c5e008194a13065b8b68f155541963f3bbb82ef9886cae03aa8",
+  "amphenol-68000-406hlf/manifest.json": "cf202a3b498d6214b5e1eec9605aa4831350d7f88e52b9f0f3c3415d946a05f1",
+  "amphenol-68000-406hlf/amphenol-68000-406hlf.pretty/HDR-TH_6P-P2.54-V-M-1.kicad_mod": "c98b763e1968a5769769436fd36fa12a6c0f151f004574cc62351d378a35eeb7",
+  "C_1206_3216Metric.kicad_mod": "0bbfd1e461a7affe3ccb4f4dfe2534925ca853c7537e23addb29066df8015135",
+  "C19738": [
+    "Maxim MAX485 Rev 10 extracted text",
+    "fa5c2d29bd45f64203aa5c7d878174603665b5455bd1f0db213214d18d54f96a"
+  ],
+  "C22261": [
+    "Analog Devices ADuM1301 Rev M extracted text",
+    "1b31c182ff59803e826f72b6fe70366a92041a44a84df6e99ffd137a9fac8531"
+  ],
+  "Interface_UART.kicad_sym": "bd15543b11fad8d46e89663cf17c5f984cacee5a62675b503e3ee3d1c678d3a2",
+  "SOIC-8_3.9x4.9mm_P1.27mm.kicad_mod": "623e154d907cd3e49387a81775898feee35c4ed5fd3317865ad11c322f72adfb",
+  "C7402729": [
+    "Samtec TSW-102-07-G-S",
+    "48690a44341cbe55f2a0c854c959f29c49d81e69097525044264df96657d25fc"
+  ],
+  "C6680974": [
+    "Samtec SNT-100-BL-G",
+    "9fe35d3789d0a6e70dd626cfbf3c5355fc7e29f99638fc1ef5b0ddb5da76e941"
+  ],
+  "C55266": [
+    "TI TPS2553DBVR",
+    "704b57b451b0748942a3da3a04b86372dbb90295ad8866d02906777a33578256"
+  ],
+  "C530629": [
+    "Hroparts U-A-24SS-W-2",
+    "1ef1c256ef1eabbabaf59b7f393cfd1f163bd0547624c6dc29c997bd6b958215"
+  ],
+  "C125094": [
+    "Lite-On LTST-C190KGKT",
+    "0ef529fd409afaaa2cde085f4d631e95553565f08592e1e3c3ed6cf654b86f87"
+  ],
+  "C165948": [
+    "Hroparts TYPE-C-31-M-12",
+    "6ae33d50ac47820114661138dc4e4659f40fdc5d4f485b46685dfec338da1a9e"
+  ],
+  "C105580": [
+    "Yageo RC0603FR-075K1L RC_L 12",
+    "e7dbabb0611925227ccfc429c14c8833a7b1f2c755684444124446f20b22a229"
+  ],
+  "C126359": [
+    "Yageo RC0603FR-0733KL RC_L 12",
+    "e7dbabb0611925227ccfc429c14c8833a7b1f2c755684444124446f20b22a229"
+  ],
+  "PinHeader_1x02_P2.54mm_Vertical.kicad_mod": "5a656ff149fccf131618c4f56ab3c7f72c2a14c2d763fbfaacd61a8581e3b4c5",
+  "adum1301arwz-rl/adum1301arwz-rl.kicad_sym": "0ee7d7a9a2725cbdd631c87f849214bd974c463dd78b6d820ef8ebd1139c8b5c",
+  "adum1301arwz-rl/adum1301arwz-rl.pretty/SOIC-16W_L10.3-W7.5-P1.27-LS10.3-BL.kicad_mod": "ee1d2e63c16aca52164cb9137bbccbed77e3c483b3fda9b3d096925f68eea132",
+  "adum1301arwz-rl/manifest.json": "1b8724d96f46fa9c860c41b03f905702e97a6482082619fb0d3bb45b7c197879",
+  "tps2553dbvr/tps2553dbvr.kicad_sym": "8e21c91128ca02c353521d355d0e4e8c896d2111e46accf4bc793aaaa5d19cb8",
+  "tps2553dbvr/tps2553dbvr.pretty/SOT-23-6_DBV.kicad_mod": "7559c476ec28836435adc06b98e6ff6e1ecd96463d3a3d4398efde8c05cf70ee",
+  "tps2553dbvr/manifest.json": "7165b0459a8e24bfe89db478ccd7d1c64477f9400da9d3b9145d168857bfeb3a",
+  "usb-a-24ss-w-2/usb-a-24ss-w-2.kicad_sym": "fdf6d9625d10ce262f89dc46bd33af9cdbcfbda9fb4e176df5da0f17142a0340",
+  "usb-a-24ss-w-2/usb-a-24ss-w-2.pretty/USB-A-SMD_U-A-24SS-W-2.kicad_mod": "cb45128887869bebb5baacf9f826f4d4e06d9afd7fa1006d8110593a46bcf26e",
+  "usb-a-24ss-w-2/manifest.json": "86edebb6be7313387a09d436e5b49fe58de2b7665444becc8f31467e5d72411b",
+  "LED_0603_1608Metric.kicad_mod": "813026fb584d47b87fb701e748b473ab50c923fd4d6e92a286e39362887a37c8",
+  "usb-c-16p/usb-c-16p.kicad_sym": "827ac165d4e79e48c8a01ccd713291f604a04bc39ad4dd40d73a0493d6e6a8ac",
+  "usb-c-16p/usb-c-16p.pretty/USB-C_SMD-TYPE-C-31-M-12_1.kicad_mod": "6036154c35bc423a91ae7f61ee6347ff128d38b1eb6edf492e381161d8db81b0",
+  "usb-c-16p/manifest.json": "4d88785879ff6b00e77348d67ba528fe3fac388472cd35725449e67a51234895",
+  "C431196": [
+    "AOS AONR21357 DFN-8",
+    "786303e7ce160e29f224ea2c7915d9cb63012cc2d31e0c86b1a1c70ad3c5fe66"
+  ],
+  "C173431": [
+    "MDD BZT52C10 2025A6",
+    "08e6b35c15019212ad07755560542157b65da781130b575d7d10c2ae6e875c1a"
+  ],
+  "C81464": [
+    "onsemi MMBT3904LT1G rev 13",
+    "8d63fa245f101a602466c615461acef86a7321cd37015d2655ea352531c687d9"
+  ],
+  "C116692": [
+    "YAGEO AC0603FR-071KL",
+    "a601b4c4d33a69ed5e3173e8b92e0a5a4fc2bf5fef2aa740f8bca4c057ed43ae"
+  ],
+  "C25804": [
+    "UNI-ROYAL 0603WAF1002T5E",
+    "11cd644d5d8a34a6d12775afb80bf58d8fc11f0c3b700dbd0f7a59942ceaa5ef"
+  ],
+  "C8401": [
+    "Kangnex WJ126V-5.0 A, 2024-03-10",
+    "c61f515167fce8578cdcda050d3a1de4035f9b37e67ef4ec37c21579ae910d2c"
+  ],
+  "C20617261": [
+    "ReSine WRA2412S-3WR2 Fig 2",
+    "749a48a69ac53483f55434651f5fd3172dfa9165daef21323fd565d01ed10dc7"
+  ],
+  "C3911753": [
+    "Coilcraft XAL7070-682ME",
+    "9bb7b523fa75218340ed3f1fa1dd34674de3d991fa90295d25b8bb2dbfe1e0c7"
+  ],
+  "C729678": [
+    "Nichicon UCM1E101MCL1GS",
+    "ba6059bd4e6bb30925ef7c33b0cbb1c97f783bb007b7db7792195fac7483b8d9"
+  ],
+  "C5370002": [
+    "YAGEO CC0805KKX7R0BB105",
+    "61a606825ab314ea318cfb5362848a62fdffb851efa9818d642e9a541c56a648"
+  ],
+  "C970664": [
+    "DMBJ RVT1H220M0605",
+    "4d792c822bc945ce5872a3f5bcdeb4ed4dd707555ff5d0c1c2f7f00528be9aaa"
+  ],
+  "C72482": [
+    "ROQANG RVT2A100M0607",
+    "f1d2436b835db1d66a9009a93d3f0a4479807aa9824bf054a8e18d7e858e8fdb"
+  ],
+  "xal7070-682mec/xal7070-682mec.kicad_sym": "c9dd628b3a4deb4282e5be43c9552aada150cf8bb7981fd24836797ad4fdadca",
+  "xal7070-682mec/xal7070-682mec.pretty/XAL7070-682MEC.kicad_mod": "fd27dd260d832ed41c76dbed31da0467d15b952985b0db18654c00fadb1956db",
+  "xal7070-682mec/manifest.json": "e28cb52084da95c1d9bde67d473e3b78f4258b74af7be9390b6ae25bc5cbfbb8",
+  "screw-terminal-5mm-3p/screw-terminal-5mm-3p.kicad_sym": "704bb8a64919f9a0fd65b1179009c5a22da21606e0387a6cc6be2c4d75f2d224",
+  "screw-terminal-5mm-3p/screw-terminal-5mm-3p.pretty/CONN-TH_3P-P5.00_WJ126V-5.0-3P.kicad_mod": "adad088261601a9b8d2f95fcd0d402d75d50c2ef974b20d3f42125cc9418cf1b",
+  "screw-terminal-5mm-3p/manifest.json": "d27f477b8221776459150dba7a1c76a303e1cb63eb17402e4cd359d65cd29f31",
+  "aonr21357/aonr21357.kicad_sym": "69ce75213d86be604ea7cff6f4fb9cd5f28f33c59e27d054e146377c497313b8",
+  "aonr21357/aonr21357.pretty/DFN-8_L3.0-W3.0-P0.65-BL.kicad_mod": "738cd65f50c0c387b236bfcc5f589685e9f65ed07e8669ab1236071bbf031736",
+  "aonr21357/manifest.json": "e65a23a1b3d0a6ea7548f580b8af6aaff2ae4a5a2e185d873db078b372c45cf0",
+  "wra2412s-3wr2/wra2412s-3wr2.kicad_sym": "71ac1640304a0592363fc04e5d7abbff4439a6437fdc57661f661136bd6c8717",
+  "wra2412s-3wr2/wra2412s-3wr2.pretty/Converter_DCDC_ReSine_WRAxxxxS-3WR2_THT.kicad_mod": "fcef5b4b16f700f879bccc9dec6d7def9fef184178d755d41f55220e40ae89b9",
+  "wra2412s-3wr2/manifest.json": "b27d0a87e3c2fc405b527da9967d719f22a8f1a06240e2434a23687aaab7c569",
+  "CP_Elec_6.3x5.8.kicad_mod": "984b5d5fc095d8b29106905f6020e16a4b1e80f409cc4b4250461a4385f8e60f",
+  "Transistor_BJT.kicad_sym": "1ce4b02388dc8b11c81c6635946bae2974437e7210077e26668569ff5e4adc66",
+  "SOT-23.kicad_mod": "5fbcd830e62b2a7096210c50f4507b6110c79a844412200da276e0ee2e27ed14",
+  "CP_Elec_6.3x5.4.kicad_mod": "8c11f817cb7e0749dd6b144b84b6f24794e23c34627f7c4e33ce24fc14dfbaa5",
+  "CP_Elec_6.3x7.7.kicad_mod": "81b72303abbe9d8b2d736276a64002df29937b29faf6959e3a627f2d7c253ce2",
+  "C116490": [
+    "Microchip DS20001733L MCP6001 SOT-23-5",
+    "a9b33cface59f4cdd12f6b3a17617237297a8f5d5c543457776861e644342384"
+  ],
+  "C66501": [
+    "Samsung MLCC CL10B104KO8NNNC coding table, November 2015",
+    "96baebe4bd0ce363e87be28b5b003f511f1502e084a6fc4f02333ded56c808f6"
+  ],
+  "C2678753": [
+    "NXP PCA9685PW rev 4, 2015-04-16",
+    "237d47f339cac4c3a0d56a5f0b4d3c93df71e3eb43f36ac57ea4ff38e6b2e585"
+  ],
+  "C8404": [
+    "Kangnex WJ126V-5.0 A, 2024-03-10",
+    "c61f515167fce8578cdcda050d3a1de4035f9b37e67ef4ec37c21579ae910d2c"
+  ],
+  "C124376": [
+    "Ckmtw B-2100 series A, 2010-08-12",
+    "53219f777f842b9c4552c9b0cebe7a9b0d3cd4359781e84dc912006c6c6606af"
+  ],
+  "C46595973": [
+    "XFCN PM254V-11-XX-H85 A1, 2024-05-24",
+    "3b351a2a70788c1de2a45cf47a399dc79d186bc231e7d38c097aee7055221c51"
+  ],
+  "C95204": [
+    "Yageo RT0603 B D, 10 kOhm",
+    "0a729d144519a7021c82a0ef242b064e467c70d44afcf9eabd6c7ffdc4b673a3"
+  ],
+  "C723637": [
+    "Yageo RT0603 B D, 20 kOhm",
+    "0a729d144519a7021c82a0ef242b064e467c70d44afcf9eabd6c7ffdc4b673a3"
+  ],
+  "screw-terminal-5mm-2p/screw-terminal-5mm-2p.kicad_sym": "92afe388c7b4b120cc88030c477ab38a77dbf71e3ff7522979a5fd4ea6ba1276",
+  "screw-terminal-5mm-2p/screw-terminal-5mm-2p.pretty/CONN-TH_WJ126V-5.0-2P.kicad_mod": "952aaeceab7d3f7637cb716eade4935c06348ef52089fb14f70167df6b1a0449",
+  "screw-terminal-5mm-2p/manifest.json": "1ceb33ec05caabdd73895a6772b0e2dd1642c3860ec5f8a239bafc8edb1c9e96",
+  "xfcn-pm254v-11-08-h85/xfcn-pm254v-11-08-h85.kicad_sym": "84363f4949b4481b48ba163e9e7a9601c974a94608cb7f5f6e8af5bac17a6ed0",
+  "xfcn-pm254v-11-08-h85/xfcn-pm254v-11-08-h85.pretty/XFCN_PM254V_11_08_H85.kicad_mod": "39395b3d6a9220d78efa2ba6774f58ee0bfe515fdf3ad5346700e5b5a625b4c4",
+  "xfcn-pm254v-11-08-h85/manifest.json": "f1b366db519c9f6d6b0cfc55d7bcd483914913b049c5c1fe6f7f62406e823d01",
+  "PinHeader_1x03_P2.54mm_Vertical.kicad_mod": "05fa5e02cf58c822430aaccc2d4e048b704caa95316b6c44d50f635608ee9093",
+  "pca9685/pca9685.kicad_sym": "e435469a0a90891611f63818b57c879ba71982ba19c1c64d417ab8416729409c",
+  "pca9685/pca9685.pretty/TSSOP-28_L9.7-W4.4-P0.65-LS6.4-TL.kicad_mod": "3cd30a6b1c05f26d8af4b04e030ad8e2ddfe52cca34416f76f3cfc1e89fe5b4b",
+  "pca9685/manifest.json": "4685a3b39b646b56715d25e6f38956c922988fffbff4817561bb1246ec92756e",
+  "mcp6001/mcp6001.kicad_sym": "5604472ccdadfa1f680d6248479e9931fcf721088c1a6952cb0a78ba421c588d",
+  "mcp6001/mcp6001.pretty/SOT-23-5_L3.0-W1.7-P0.95-LS2.8-BR.kicad_mod": "071d622b06934af85e29834075c07b7c537c90acd3a7fee2e1a1c2e466a7b34f",
+  "mcp6001/manifest.json": "064d47847c779b55268ba8b458e597ab02e0247e504caff2065010d37a2505df",
+  "R_0603_1608Metric.kicad_mod": "32e6f926b4be772aeabae6060210133fbf78854a3fe12ca7011b4916ed49f134",
+  "C_0603_1608Metric.kicad_mod": "86a101f1dbc512aa9a73532f4b837db141edd5bded65094b0d13dca3fc3f6c68",
+  "C5119948": [
+    "Amphenol 12401610E4#2A C, 2018-10-10",
+    "bb82ebf0b7d24e7ca9f6c3163cee95e57c55d724ffbb41dc3a7157d114ac0bb3"
+  ],
+  "C124378": [
+    "Ckmtw B-2100 series A, 2010-08-12",
+    "53219f777f842b9c4552c9b0cebe7a9b0d3cd4359781e84dc912006c6c6606af"
+  ],
+  "Connector.kicad_sym": "5c46ee679a6d5ef5d67115ce3f3217636385de49f316db649f44376861de31c9",
+  "Connector_Generic.kicad_sym": "c44a0a561694b37a58027539b4e215067f64b5789cd7855bc001890dc484d51b",
+  "PinHeader_1x04_P2.54mm_Vertical.kicad_mod": "62f240288a76b5d38f3310d004da9db832149af3c29d9890ee4f96764fc9c444",
+  "USB_C_Receptacle_Amphenol_12401610E4-2A.kicad_mod": "12f3bc4aa9eaf3d555ec105eb72206828fa0b2ec20346973253464ce81ec9864",
+  "C2167597": [
+    "KEMET C0805C103J5GACTU 2026-12-14",
+    "4b7f07fa6aa3c3bf80b8e290c03c57c9ac766b9351c187631c5bb9d56f185640"
+  ],
+  "C2837587": [
+    "Kinghelm KH-801-0038 B 2020-05-05",
+    "b414b9bad0eb9abd18fef274311b805b80e8f0728c8ffffea2a88677030164c4"
+  ],
+  "C34846": [
+    "Bourns 3296 REV 02/26",
+    "8492a5d67ee2785d4716ec3131b8fa6f9aaef9fa9e9eff65999b1d1a50d9baef"
+  ],
+  "C76626": [
+    "TDK C2012 commercial C0G 20150309",
+    "22def52a5f8bb4f795d7017cd452cea9414faa4cc1256f48970a8926f92c516e"
+  ],
+  "C_0805_2012Metric.kicad_mod": "1e9871a31457c9d9932d22edb68ed91c275a6270066239b08d192eead990c301",
+  "Device.kicad_sym": "bf466eecad72ed640dd9a279bce4741c1fcf3d0eecfb07e933c945f7a64744ae",
+  "bnc-pcb-jack/bnc-pcb-jack.kicad_sym": "fe9ab268a507c5cf22a66a34b05305c40e76ee47c8046b7a5009c89d3666d4c5",
+  "bnc-pcb-jack/bnc-pcb-jack.pretty/ANT-TH_KH-BNC50-3511.kicad_mod": "2cb444826f506e68a95d2e91eb8107dd0234a4420329f387a251df24b85e200c",
+  "bnc-pcb-jack/manifest.json": "3f2af01c78984d1d8403f60638bc2076057f2749294fe788bf49fcbbf93b467f",
+  "c0805c103j5gactu/c0805c103j5gactu.kicad_sym": "2c75032f57376d9acb356a84b3f5030af4a281360d445576f278041faef2543c",
+  "c0805c103j5gactu/c0805c103j5gactu.pretty/C_0805_2012Metric.kicad_mod": "4e4c1af791cf071a522ad51caf71dfcb1f57c37f8f689a5df5f840234f86b19f",
+  "c0805c103j5gactu/manifest.json": "1fb14e71fd1dc3b1bcb7469d4920f32c6763b3d0a3d9ad5317b6c28f69e76347",
+  "trim-pot-3296w-10k/manifest.json": "d4cb9a3776c543546910ec3e7877b134f2f0c6a7ddb95bd5f9fa874400093f9c",
+  "trim-pot-3296w-10k/trim-pot-3296w-10k.kicad_sym": "a3f7539d9a4adff24d37ab5004ffaee2d99449ca3a729a008eb08e681eec48bf",
+  "trim-pot-3296w-10k/trim-pot-3296w-10k.pretty/RES-ADJ-TH_3296W.kicad_mod": "d9888759bbf33b0664422d23a8c67c0b4bcdfdefce3f1f6091110fa2606e5ca6",
+  "C2040": [
+    "Raspberry Pi RP2040 Datasheet",
+    "a4c31537d6052d2b83a12c0d550b1e0a172ca12a342d3dee40d8d03416028b4d"
+  ],
+  "C20625731": [
+    "Abracon ABM8-272-T3 Drawing 456603",
+    "aead22b6bd9d6f8ad4472352f70fce3ade633e90b9772ba80fabe8fd0856ae91"
+  ],
+  "C179173": [
+    "Winbond W25Q32JV rev G, SS package and ordering sections",
+    "a835e8ae41ea71e950dac9a54e6c31237fc782f703a2584fc282ccd8e7fa6c5d"
+  ],
+  "C60490": [
+    "Yageo RC_L series 0402 10 kΩ",
+    "e7dbabb0611925227ccfc429c14c8833a7b1f2c755684444124446f20b22a229"
+  ],
+  "C106235": [
+    "Yageo RC_L series 0402 1 kΩ",
+    "e7dbabb0611925227ccfc429c14c8833a7b1f2c755684444124446f20b22a229"
+  ],
+  "C854236": [
+    "Yageo RT series 0402 27 Ω",
+    "0a729d144519a7021c82a0ef242b064e467c70d44afcf9eabd6c7ffdc4b673a3"
+  ],
+  "C161530": [
+    "Murata GRM1555C1H150FA01 reference sheet",
+    "06bd5929e0d9d6ab594fd621256ac0c6c5482734a8c5c8cbdbf8b143826ac12d"
+  ],
+  "C408142": [
+    "Murata GRM21BR71C106KE51 reference sheet",
+    "a28ce6f3cffeace633cfcaabe72accb19ec659832a8226ecbc801f288bcfb88f"
+  ],
+  "C71629": [
+    "Murata GRM155R71C104KA88 reference sheet",
+    "5418c3534e3c90092df203dedfcbb943216e3902417ceb821264fbb56ebfe8cd"
+  ],
+  "Crystal_SMD_3225-4Pin_3.2x2.5mm.kicad_mod": "4d7cc6e99752c0973cd8d87fa2e5a52df5611eccce0fb95165d67c22dbf6716b",
+  "Memory_Flash.kicad_sym": "cf74df8246551a9d26d6165a4b4c2d9cdbc8f9702b71cf512d37faf6f4cc940b",
+  "SOIC-8_5.3x5.3mm_P1.27mm.kicad_mod": "f1e0c38853533124658835d81f20f634b4a9f2b660b6d11fe2d14fdac7545356",
+  "R_0402_1005Metric.kicad_mod": "3d0936db48c6ab489699460947c0404419ffeb7b715a627460c54e101212ce02",
+  "C_0402_1005Metric.kicad_mod": "88232454c8ab84afbcda21beeeccc8a2b0b745b15c0515a83e3d56ff9be2d412",
+  "MCU_RaspberryPi.kicad_sym": "345e4cfb8de8fe788e029bb805667e87a65572ef624bb88ab38280e1b943f016",
+  "QFN-56-1EP_7x7mm_P0.4mm_EP3.2x3.2mm.kicad_mod": "c49151b2af371333d08540c31fbdba1a20fbd411dd10d4ff7b82146409ad303d",
+  "castellated-pad-2p54/castellated-pad-2p54.kicad_sym": "962a4400623d49015673c6cbc7f8a320ec25e6d8b28b2fdbd7fcf6d5b5f482ce",
+  "castellated-pad-2p54/castellated-pad-2p54.pretty/Castellated_Pad_2.54mm.kicad_mod": "2763b2e7e00b67d25a6c78080e609b237d7ade09ec22456a59ab4bd43ce7bed4",
+  "castellated-pad-2p54/manifest.json": "727a3a1e0bf1da570740c83949a0bceaeeb2bed25ba8369391ed798957ce0e1b",
+  "C2913201": [
+    "Espressif ESP32-S3-WROOM-1/1U v1.8, Tables 3-1/4-5/6-2 and Figs 8-1/9-1",
+    "27d71971da07c280c6068d08c74720d1a25b8f20cf8494dc1765bdd28d40d435"
+  ],
+  "C40256": [
+    "TI TPS6216x SLVSAM2E and DSG0008A 4218900/E",
+    "abc824ca04ee985ede3a513172ccdd2a42c8e1fdcfc3af5acdbe2c1af31aaa72"
+  ],
+  "C131941": [
+    "TI TPS22918 SLVSD76C and DBV0006A 4214840/G",
+    "766d8364c068a616f89506ab8bc777162d8716edc8a6a5d939ebdf4ed2aeb046"
+  ],
+  "C167218": [
+    "Cjiang FXL0630, FXL0630-2R2-M rating and recommended land",
+    "08581db7f8aec514acbd7cfbbe06b5677638edb607a749c2bb9527b590f6b7dd"
+  ],
+  "C52923": [
+    "Samsung MLCC CL05A105KA5NQNC coding table, November 2015",
+    "96baebe4bd0ce363e87be28b5b003f511f1502e084a6fc4f02333ded56c808f6"
+  ],
+  "C5673": [
+    "Samsung MLCC CL10A105KA8NNNC coding table, November 2015",
+    "96baebe4bd0ce363e87be28b5b003f511f1502e084a6fc4f02333ded56c808f6"
+  ],
+  "C77026": [
+    "Murata C02E GRM1885C1H102JA01D",
+    "9a8a89cd730ba1b1b678b51bad5ab28083f45ed6a8d1ee61fcf7180834feebb5"
+  ],
+  "C77042": [
+    "Murata C02E GRM188R60J226MEA0D",
+    "9a8a89cd730ba1b1b678b51bad5ab28083f45ed6a8d1ee61fcf7180834feebb5"
+  ],
+  "C385906": [
+    "Taiyo Yuden EMK316BB7226ML-T",
+    "50364c6a67349b07f82a4135d54bd2c2b3bf3b41e2c122b9ec17997b31540489"
+  ],
+  "C137714": [
+    "Yageo RC0603FR-07499RL RC_L 12",
+    "e7dbabb0611925227ccfc429c14c8833a7b1f2c755684444124446f20b22a229"
+  ],
+  "esp32-s3-wroom-1/esp32-s3-wroom-1.kicad_sym": "233f97a8f50ee97d2e7ee8f91694a15f8170adb683445a9431358deb7354d3d1",
+  "esp32-s3-wroom-1/esp32-s3-wroom-1.pretty/WIRELM-SMD_ESP32-S3-WROOM-1.kicad_mod": "956ab15cc0ca0c896bcd18ff4653bf848a830f445b824c7dd1e664cac1d43a7a",
+  "esp32-s3-wroom-1/manifest.json": "5920d9b09a1a2655d072d00474680f9beff0015daa06a0a94c3e41f8dc002bfd",
+  "tps22918dbvr/tps22918dbvr.kicad_sym": "fbabab607e533ac3e8d2f1673f8580bbe98d1bed3ae928d83e836e3ced25bb38",
+  "tps22918dbvr/tps22918dbvr.pretty/DBV0006A.kicad_mod": "9282c670264c773ab72eb796956e4aa30fdfe396f570f0d86a9e9ef10ece49bb",
+  "tps22918dbvr/manifest.json": "a5e01574c88fc98cf8813b533b0027fadf9a5fee5b18b40b6f97c3ca19a9166a",
+  "Regulator_Switching.kicad_sym": "63a3ff699b61501c20fc1a2e3523728f1b37794b915f2da0b0664d188c972a34",
+  "WSON-8-1EP_2x2mm_P0.5mm_EP0.9x1.6mm.kicad_mod": "f7cd67dde368e3596aff799993e062b85d6c1a7b21fb4f562d886580af2a38d0",
+  "cjiang-fxl0630-2r2-m/cjiang-fxl0630-2r2-m.kicad_sym": "69f043f851b533639916d43c24733ff08912fbc7ea16d30cd8baeab41ae8d0b5",
+  "cjiang-fxl0630-2r2-m/cjiang-fxl0630-2r2-m.pretty/FXL0630_Cjiang_Recommended.kicad_mod": "2838e675cd6cc6edadf75847496e3cf88429790fe56549c497ee32b843dc722e",
+  "cjiang-fxl0630-2r2-m/manifest.json": "a378d5edf7eea4fcf350ef31f808a96579ad5df858d967cd17c304c251a0f7e2",
+  "C127629": [
+    "Walsin ASC_RFANT3216120A5T_V05 pp. 2–4",
+    "26b9c674a9d802b0bfefa3a2ea6457520a24d9ac8f717c70b66ca56e69bcef77"
+  ],
+  "C190794": [
+    "Nordic 4413_417 v1.11 QIAA configuration 6, Fig. 223 and Table 81",
+    "6e5950cc7e8272d1803279b8cfe3a6ea2c48be46735db3bc3b0a351e3665ecdf"
+  ],
+  "C2886894": [
+    "E-Switch TL3342F260QG ordering information and four-pad contact drawing",
+    "417970875850c881b84247e4ccab4d3004be718894711c651565e97bddd15a44"
+  ],
+  "C2636238": [
+    "ECS ECX-1637B Rev.2022 exact order guide and Figure 1",
+    "c3676bf496b291531f92b79e95caed4590a5b162a405a5f7e64426d0fd987f52"
+  ],
+  "C519280": [
+    "NDK NX3215SA EXS10B-16522 STD-MUA-9",
+    "e98832ffeb3176273410b2cda361e7a8db77d1a8eef9008a7ca5790b04eb9d04"
+  ],
+  "C107368": [
+    "Samsung MLCC part numbering CL10B475KQ8NQNC",
+    "96baebe4bd0ce363e87be28b5b003f511f1502e084a6fc4f02333ded56c808f6"
+  ],
+  "C1525": [
+    "Samsung MLCC part numbering CL05B104KO5NNNC",
+    "96baebe4bd0ce363e87be28b5b003f511f1502e084a6fc4f02333ded56c808f6"
+  ],
+  "C29936": [
+    "Samsung MLCC part numbering CL10B105KA8NNNC",
+    "96baebe4bd0ce363e87be28b5b003f511f1502e084a6fc4f02333ded56c808f6"
+  ],
+  "C161304": [
+    "Murata C02E GJM1555C1H120FB01D coding and land",
+    "8305fb2890fb88e3eb81309413d3996161db5a08a4eda011dbd9a47c27f221a0"
+  ],
+  "C77177": [
+    "Murata GRM1555C1H101JA01 reference sheet",
+    "041b3694f94897c3c630146106849a6410af8a484aaf24e7fe634626c930dc9b"
+  ],
+  "C76915": [
+    "Murata GJM1555C1HR80BB01 reference sheet",
+    "d0f4d03975e851bf94f66fe515dfdc222a80eb2db17f1678a6b1aad8b8dfcda0"
+  ],
+  "C2912277": [
+    "Murata GCM1555C1HR50WA16 reference sheet",
+    "7d3aababd61ef1436861faf2e8670db5631438694daa50850e70cb281564db7e"
+  ],
+  "C2903683": [
+    "Chilisin HP0402 wirewound RF series 4N7, H tolerance",
+    "295b7df0f2b643565aa1b55a7964d9b6a021823c915e1f52dd69862ef5c21c9b"
+  ],
+  "C77110": [
+    "Murata JELF243B-0010Q-01 LQG15HS6N8J02D",
+    "94fcf692fb70c4110986f4431991aa53c2bf65ee7ef6d718b288e74284a6ae6d"
+  ],
+  "C694499": [
+    "TDK CGA3E2C0G1H821JT0Y0N drawing and characteristics",
+    "dab662bf1e46892fb9892e49abe2694ae3bb036b8e363b7b2913c86e87daf025"
+  ],
+  "L_0402_1005Metric.kicad_mod": "90e9f52aeda653121cb4b67766fc204f2d16714c388a43cb0dd6f1c931e22c62",
+  "Crystal_SMD_2016-4Pin_2.0x1.6mm.kicad_mod": "ab96c35044c6594c08e78051b09f8ec4d4169cd5b595944e525810bfa0e14b98",
+  "walsin-rfant3216120a5t/walsin-rfant3216120a5t.kicad_sym": "058c938890c30ba43003b7f0f58f3f4150a4258f3cbdb33edbbc8b3735e512c3",
+  "walsin-rfant3216120a5t/walsin-rfant3216120a5t.pretty/RFANT3216120A5T.kicad_mod": "0cde319cfd77ffaa15d617b63c23ee22f3c0b5ea686086eb3aad840808321c6f",
+  "walsin-rfant3216120a5t/manifest.json": "20a602f9622300da8759b3496e3acf61f8f0d4071ddbcd57615b6228cb26ff79",
+  "nrf52840-qiaa-r/nrf52840-qiaa-r.kicad_sym": "a3953742dfb70ea802c99cbe427fbedc20cf4d0d38b2476fad9293b5f38838f2",
+  "nrf52840-qiaa-r/nrf52840-qiaa-r.pretty/AQFN-73_L7.0-W7.0-P0.50-BL-EP4.8.kicad_mod": "e24a8b5e426bbdf09392602d899fc16cc3df2d7c5bbe0e52824e67cc40aa7a06",
+  "nrf52840-qiaa-r/manifest.json": "625261c2e41ff00ec5d06ab7efcba77dcea391f8815821f6fc90ac610638368b",
+  "Crystal_SMD_3215-2Pin_3.2x1.5mm.kicad_mod": "be7bb4d0d1ca63720a2543bc1babb8dbcb61f1289adb3de72aefb96bd2c43627",
+  "Switch.kicad_sym": "a93607f7bb68bce50996f458d7be86e1e187ac661877548a5119f8b890748fef",
+  "SW_SPST_TL3342.kicad_mod": "5529a38017a0115b81f9762ded4c845a9d51abbe807690996e39b10e3de22423",
+  "C10425": [
+    "TI SN74LVC1G17 DCK pin functions and land pattern",
+    "008258178704e94bd61b81ca2bf082cc16c0ba765e1afaab6a1019812e1b27b9"
+  ],
+  "C895444": [
+    "onsemi FUSB303B/D Rev 3, case 722AG issue A",
+    "d0194e4ea5931931671622545332ecb87a4c4bb1cbc78781b050ff2c4ded9f0a"
+  ],
+  "C2864845": [
+    "TI TPS25947 SLVSFC9C, RPW0010A",
+    "8f96de389903091650d4f462dcfad3210071c3ae7093623a7978f34baf8a65b4"
+  ],
+  "C89347": [
+    "TI TPS709 SBVS186H, Figure 5-1 and DBV0005A",
+    "8ac3e060d3902febc8f87c9bdd4ce8948f3d18d9d0a9ef723b343802cce67163"
+  ],
+  "C15127": [
+    "AOS AO3401A Rev 4 SOT-23",
+    "0d8e3261ae280e007b5837fff60c55142f2d92af71edc4d02aee6f7a760a785c"
+  ],
+  "C77055": [
+    "Murata C02E GRM 100 nF 50 V X7R",
+    "9a8a89cd730ba1b1b678b51bad5ab28083f45ed6a8d1ee61fcf7180834feebb5"
+  ],
+  "C77095": [
+    "Murata C02E GRM 2.2 µF 50 V X7R",
+    "9a8a89cd730ba1b1b678b51bad5ab28083f45ed6a8d1ee61fcf7180834feebb5"
+  ],
+  "C694521": [
+    "TDK CGA series 1210 X7R 22 µF 25 V",
+    "abf066648e0a368a0f6ceb8c6f2f0c0aa9de72c4999cab14e554f133c4643e15"
+  ],
+  "C85980": [
+    "Murata C02E GRM 4700 pF 50 V C0G",
+    "9a8a89cd730ba1b1b678b51bad5ab28083f45ed6a8d1ee61fcf7180834feebb5"
+  ],
+  "C246015": [
+    "Yageo RC0603FR-07887KL RC_L 12",
+    "e7dbabb0611925227ccfc429c14c8833a7b1f2c755684444124446f20b22a229"
+  ],
+  "C163425": [
+    "Yageo RC0603FR-0737K4L RC_L 12",
+    "e7dbabb0611925227ccfc429c14c8833a7b1f2c755684444124446f20b22a229"
+  ],
+  "C137752": [
+    "Yageo RC0603FR-0729K4L RC_L 12",
+    "e7dbabb0611925227ccfc429c14c8833a7b1f2c755684444124446f20b22a229"
+  ],
+  "C185343": [
+    "Yageo RC0603FR-072K67L RC_L 12",
+    "e7dbabb0611925227ccfc429c14c8833a7b1f2c755684444124446f20b22a229"
+  ],
+  "C85098": [
+    "Diodes B320A–B360A DS30891 Rev 20-2",
+    "1e56d67e7ebfbbd7f13518ef39f0faf9019b41e2761227873101ad9de165211d"
+  ],
+  "C500782": [
+    "Diodes AL8860 DS39014 Rev 9-2 MSOP-8EP",
+    "c073c82323b27e84fc4205c1a71533535718f0f90aa9172187595e7329975847"
+  ],
+  "C840530": [
+    "Bourns SRP1265A 47 µH ordering row, curves and land pattern",
+    "30b470999b737a6350ce5b09a917a5f12090c2e0895a78ddc15285e3d44ec649"
+  ],
+  "C844904": [
+    "Vishay WSL document 30100, WSL2512 0.100 ohm",
+    "3edc90430580e47b09c77c70b47ac1afd876971e89b4783d243661e8ff6a1300"
+  ],
+  "74xGxx.kicad_sym": "575d2e70b6981df80e339ee652819160619e28a84cc290509cb7701caaf5a691",
+  "SOT-353_SC-70-5.kicad_mod": "d8e6216828b8832e895d6a5663ed823e4eed143bd775fc4ee7e239f65dab14ed",
+  "fusb303b/fusb303b.kicad_sym": "cbe418a2e65f68264f1df2d481ae427a59653d3aeaba89fd6f08b3c4baf676cb",
+  "fusb303b/fusb303b.pretty/X2QFN-12_1.6x1.6mm_P0.4mm_722AG.kicad_mod": "0c1d1510bac2c59ec45dc3e9a832158420cd0d8ad49f467ffaa3cc272e07acc5",
+  "fusb303b/manifest.json": "fd2f8c036079f965a9334eb31aa92e7b0eb2f0e27759cc2a05b10dca4cc8b5e5",
+  "tps259474/tps259474.kicad_sym": "536935fdde8a1eb010d19e7c037dcbf3c5f0e0726ca4848fb17ca6b13bf0bf37",
+  "tps259474/tps259474.pretty/VQFN-HR-10_2x2mm_RPW0010A.kicad_mod": "9825e2f67c410f17e45733d3d754cee04e266e4994eb990397bb1913554899cd",
+  "tps259474/manifest.json": "2ef2c28ba4f417dc302b6e57f5f3fe4501c5ec18ed7c6f6337f7c09df25d45fd",
+  "tps70933/tps70933.kicad_sym": "2d1494fcf3effa1ec8f91e238013eaeae69abc5fe5f6c2692d1c6e15795b199f",
+  "tps70933/tps70933.pretty/SOT-23-5_DBV0005A.kicad_mod": "cfef4da6aaeb97ae29874164c11f41aa09c1a0776b09e02c8c6cb0b8e0bff859",
+  "tps70933/manifest.json": "3ae86e71fc87d7494845cdcf3ba099f1055ca85c6fd2029dd48f0ddff1db41cf",
+  "srp1265a/srp1265a.kicad_sym": "515b6b47302cc74b8103c36269b8cd0a913792d1d22046f3b5334c0ac66f5e7f",
+  "srp1265a/srp1265a.pretty/SRP1265A_13.5x12.5mm.kicad_mod": "604d3613c677e1b16bb2a287eca1a8e8dd1052f722b552ab7fa5d6aa4376cb99",
+  "srp1265a/manifest.json": "39663769ca250a9e2f2d02666e89982f28a614ae5a7f06e1d99b22df497f6ad4",
+  "al8860/al8860.kicad_sym": "7bc260496ec257191a17d7388ac25c7421d39ac1eb705061faeb96fcb30f1e6a",
+  "al8860/al8860.pretty/MSOP-8_L3.0-W3.0-P0.65-LS4.9-BL-EP1.8.kicad_mod": "23af35160be055236f5d60c7137572e82e6e2fc141c082d41cb24a8bd57e78c4",
+  "al8860/manifest.json": "9c9c8b2075cc2ceec2d7604c26d3b5741dff3fb5aeba09eb241239c587455eed",
+  "R_2512_6332Metric.kicad_mod": "5b21a75a329ffda1a2f6a355fd5ca5241c3fac2265d592a758aca2b667e9b90b",
+  "D_SMA.kicad_mod": "b3365739de128e75186439cbdda353beab3ccfd08fa7a6fe407b6d779d922129"
+}

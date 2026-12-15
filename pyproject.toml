@@ -134,6 +134,7 @@ inspect-solved-subcircuits = "kicraft.cli.inspect_solved_subcircuits:main"
 include = ["kicraft*"]
 
 [tool.setuptools.package-data]
+"kicraft.design" = ["filter_assets.json"]
 "kicraft.eval" = ["rubric.yaml", "corpora/*/*.json", "stage_reliability_corpus.json", "acceptance_reference_evidence.json"]
 "kicraft.layout_editor" = ["static/*.js"]
 "kicraft.loadtest" = ["fixtures/transcript_rc_lowpass.json"]

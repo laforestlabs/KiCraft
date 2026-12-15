@@ -365,6 +365,36 @@ async def test_clone_deep_link_outranks_parked_default(harness):
     await u.should_see(store.get_project(pid).brief)
 
 
+async def test_reviewed_operating_point_requires_explicit_approval_on_reopen(harness):
+    from nicegui import ui
+    from kicraft.design.models import ConversationState, IntentSlot
+    from kicraft.eval.electrical_baseline import inventory
+    from kicraft.server.electrical_session import CONFIRM, PROFILE
+    from kicraft.server.session import remaining_stages, run_session
+
+    u, _, store, acct = harness
+    _, brief, facts, _, _ = next(inventory())
+    pid = seed_project(store, acct.id, brief)
+    root = store.projects_dir / str(acct.id) / str(pid)
+    (root / ".kicraft").mkdir(parents=True)
+    intent = IntentSlot(goal=brief, **{k: facts[k] for k in ("constraints", "named_parts", "obligations")})
+    state = ConversationState(intent=intent)
+    path = root / ".kicraft/state.json"
+    path.write_text(state.model_dump_json())
+    result = run_session(root, brief, remaining_stages(state.model_dump()), auto_default_questions=True)
+    assert result["status"] == "awaiting_input"
+    saved = path.read_bytes()
+    store.finish_project(pid, "awaiting_input", stem="FILTER", dir_path=str(root))
+    await _login(u)
+    await u.should_see(PROFILE)
+    await u.should_not_see(f"{CONFIRM} (Recommended default)")
+    u.find("Submit & continue").click()
+    await u.should_see("Answer each required question before continuing.")
+    u.find(CONFIRM).click()
+    assert any(e.value == CONFIRM for e in u.find(ui.input).elements)
+    assert path.read_bytes() == saved
+
+
 async def test_interactive_policy_reopens_and_requires_every_blocker(harness, monkeypatch):
     from nicegui import ui
     from nicegui.testing.user_interaction import UserInteraction

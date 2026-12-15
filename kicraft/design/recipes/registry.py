@@ -79,6 +79,29 @@ def registered_recipes() -> tuple[RegisteredRecipe, ...]:
     return tuple(_REGISTRY[key] for key in sorted(_REGISTRY) if _REGISTRY[key].selectable)
 
 
+# An electrically qualified composition is not a released standalone reference.
+# Keep the published board and its exact expansion together across updates.
+_COMPOSITION_REFERENCES = {
+    "stm32f103c8t6-minimal@3": "stm32f103c8t6-minimal@2",
+    "mcp1700-3v3@4": "mcp1700-3v3@3",
+    "rp2040-castellated@1": None,
+    "esp32-s3-wroom-1-environment-uart@1": None,
+    "tps62162-usb-bench-buck@2": None,
+    "tps22918-usb-bench-entry@1": None,
+    "usb-c-rp-gated-5v-source@2": None,
+    "al8860-external-led-current@2": None,
+}
+
+
+def published_recipes() -> Iterable[RegisteredRecipe]:
+    for registered in registered_recipes():
+        recipe = registered.definition.recipe
+        if recipe not in _COMPOSITION_REFERENCES:
+            yield registered
+        elif reference := _COMPOSITION_REFERENCES[recipe]:
+            yield get_registered_recipe(reference)
+
+
 def recipe_summaries(
     allowed_maturities: frozenset[str] = frozenset({"production"}),
 ) -> list[dict]:
@@ -141,7 +164,7 @@ def recipe_summaries(
                 if all(capability in capabilities for _, capability in members)
             },
         }
-        for definition in (registered.definition for registered in registered_recipes())
+        for definition in (registered.definition for registered in published_recipes())
         if definition.maturity in allowed_maturities
     ]
 

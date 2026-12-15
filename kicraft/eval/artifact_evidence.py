@@ -51,7 +51,7 @@ _FEATURE_TO_CLASS = {
     "screw-terminal": "screw_terminal",
     "speaker-crossover-capacitor": "film_capacitor",
     "momentary-button": "button", "spst-switch": "button",
-    "sma-connector": "sma_connector", "qwiic-i2c-connector": "qwiic_connector",
+    "sma-connector": "sma_connector", "qwiic-connector": "qwiic_connector",
     "i2c-oled-display": "smt_i2c_oled",
     "rotary-encoder": "through_hole_rotary_encoder",
     "stacking-header": "arduino_stacking_header",
@@ -225,6 +225,56 @@ def _ordered_package_is_qualified(
     return selected is not None
 
 
+def _fabricated_contacts(board, bom):
+    """Observe PCB features, never a general exemption for non-assembly rows."""
+    import pcbnew
+    from kicraft.design.models import BomPart
+    from kicraft.design.reviewed_ornament import is_hanger
+    from kicraft.server.reviewed_can import is_termination_link
+    from kicraft.server.reviewed_filter import is_fabricated_edge_contact
+
+    edge_refs = {
+        ref for bank in bom.get("edge_interfaces", ()) if isinstance(bank, dict)
+        for ref in bank.get("refs", ())
+    }
+    candidates = {
+        part["ref"]: part for part in bom.get("parts", ())
+        if isinstance(part, dict) and part.get("assembly") is False and part.get("ref")
+    }
+    observed = {}
+    if not candidates:
+        return observed
+    for fp in board.GetFootprints():
+        ref = fp.GetReferenceAsString()
+        if ref not in candidates:
+            continue
+        try:
+            part = BomPart.model_validate(candidates[ref])
+        except ValueError:
+            continue
+        if part.accessories:
+            continue
+        pads = list(fp.Pads())
+        if is_hanger(part) and len(pads) == 1:
+            pad = pads[0]
+            drill = pad.GetDrillSize()
+            if (pad.GetAttribute() == pcbnew.PAD_ATTRIB_NPTH
+                    and not pad.GetNumber() and not pad.GetNetname()
+                    and drill.x == drill.y == pcbnew.FromMM(3.2)):
+                observed[ref] = ()
+        elif is_fabricated_edge_contact(part, edge_refs) and len(pads) == 1:
+            pad = pads[0]
+            drill = pad.GetDrillSize()
+            if (pad.GetAttribute() == pcbnew.PAD_ATTRIB_PTH and pad.GetNumber() == "1"
+                    and drill.x == drill.y == pcbnew.FromMM(1.0)):
+                observed[ref] = ("1",)
+        elif (is_termination_link(part) and len(pads) == 2
+              and {p.GetNumber() for p in pads} == {"1", "2"}
+              and all(p.GetAttribute() == pcbnew.PAD_ATTRIB_SMD for p in pads)):
+            observed[ref] = ("1", "2")
+    return observed
+
+
 def _reconcile_inventory(facts: dict[str, Any]) -> None:
     """Reconcile board pads with semantic records and stock-independent pin maps."""
     board_footprints = facts.get("board_footprints")
@@ -250,14 +300,18 @@ def _reconcile_inventory(facts: dict[str, Any]) -> None:
             [part for part in facts.get("all_bom_parts", []) if isinstance(part, dict)]
         )
     )
+    features = facts.pop("fabricated_contacts", {})
     for part in facts.pop("bom_parts", []):
         if not isinstance(part, dict):
             continue
         record = _physical_record(part)
         ref = str(part.get("ref") or "")
-        contacts = record.contacts if record is not None else _standard_pin_contacts(part)
+        row = receipt_by_ref.get(ref) if receipt_digest_ok else None
+        fabricated = ref in features and row == {"ref": ref, "verdict": "excluded_not_assembled"}
+        contacts = (features[ref] if fabricated else
+                    record.contacts if record is not None else _standard_pin_contacts(part))
         expected_footprint = record.footprint if record is not None else str(part.get("footprint") or "")
-        if not contacts or not electrical_artifact_evidence._reviewed_footprint_agrees(
+        if (not contacts and not fabricated) or not electrical_artifact_evidence._reviewed_footprint_agrees(
             expected_footprint, str(board_footprints.get(ref) or "")
         ):
             unclassified.append(ref or "<unreferenced>")
@@ -283,7 +337,8 @@ def _reconcile_inventory(facts: dict[str, Any]) -> None:
                 {"symbol_pin": f"{ref}.{contact}", "footprint_pad": f"{ref}.{contact}"}
                 for contact in contacts
             )
-        row = receipt_by_ref.get(ref) if receipt_digest_ok else None
+        if fabricated:
+            continue
         if row is None:
             source_unverified.append(ref)
         elif row.get("verdict") == "pass":
@@ -309,7 +364,8 @@ def _reconcile_inventory(facts: dict[str, Any]) -> None:
                     "ref": ref, "mpn": row.get("catalog_mpn"), "manufacturer": row.get("manufacturer"),
                     "source_url": f"https://www.lcsc.com/product-detail/{row.get('exact_lcsc')}",
                     "manufacturer_sources": list(selected.manufacturer_sources) if rated else [],
-                    "package": row.get("package"), "rated_limits": rated,
+                    "package": row.get("package") or (selected.package if rated else None),
+                    "rated_limits": rated,
                 })
             else:
                 source_unverified.append(ref)
@@ -573,7 +629,8 @@ def _manufacturing_verdicts(facts: dict[str, Any], rundir: Path, artifacts: list
     ]
     if erc:
         gates["erc"] = "pass" if all(row.get("ok") is True for row in erc) else "fail"
-    if gate is not None:
+    # A synthesis refusal writes a blocking build gate without running DRC.
+    if gate is not None and "synthesis_failed" not in (gate.get("reasons") or []):
         blocking = ("shorts", "unconnected", "courtyard", "keepout")
         gates["drc"] = (
             "pass"
@@ -602,9 +659,15 @@ def extract_artifact_facts(rundir: Path, contract: dict[str, Any] | None = None)
         receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         receipt = None
+    plan = state.get("electrical_plan")
+    if isinstance(plan, dict):
+        # The reviewed transaction publishes its exact-order evidence with the
+        # graph. Never inherit a separate receipt from a previous design.
+        receipt = plan.get("sourcing")
+    elif isinstance(receipt, dict):
+        artifacts.extend(_existing(rundir, receipt_path))
     if isinstance(receipt, dict):
         facts["sourcing_validation"] = receipt
-        artifacts.extend(_existing(rundir, receipt_path))
     generated = rundir / "generated"
     board_path = _delivered_board_path(rundir, state, generated)
     board = None
@@ -620,6 +683,8 @@ def extract_artifact_facts(rundir: Path, contract: dict[str, Any] | None = None)
             if not isinstance(delta, Mapping):
                 raise TypeError("specialized artifact extractor must return a mapping")
             _merge_fact_delta(facts, delta)
+    if board is not None and isinstance(state.get("bom"), dict):
+        facts["fabricated_contacts"] = _fabricated_contacts(board, state["bom"])
     _reconcile_inventory(facts)
     archives = (
         [path for path in board_path.parent.glob("*.zip") if path.is_file()]

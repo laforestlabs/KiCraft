@@ -1,0 +1,22 @@
+(kicad_symbol_lib (version 20231120) (generator kicad_symbol_editor)
+  (symbol "CT-1005UNWC-P4-D"
+    (pin_names hide) (pin_numbers hide) (in_bom yes) (on_board yes)
+    (property "Reference" "D" (at 0 3.81 0) (effects (font (size 1.27 1.27))))
+    (property "Value" "CT-1005UNWC-P4-D" (at 0 -2.54 0) (effects (font (size 1.27 1.27))))
+    (property "Footprint" "ct-1005unwc-p4-d:LED_CT-1005UNWC-P4-D"
+      (at 0 0 0) (effects (font (size 1.27 1.27)) hide))
+    (property "Datasheet" "https://www.lcsc.com/datasheet/C54741550.pdf"
+      (at 0 0 0) (effects (font (size 1.27 1.27)) hide))
+    (symbol "CT-1005UNWC-P4-D_0_1"
+      (polyline (pts (xy -1.27 1.27) (xy -1.27 -1.27)) (stroke (width 0.254) (type default)) (fill (type none)))
+      (polyline (pts (xy -1.27 0) (xy 1.27 -1.27) (xy 1.27 1.27) (xy -1.27 0))
+        (stroke (width 0.254) (type default)) (fill (type none)))
+      (polyline (pts (xy -0.51 1.52) (xy -1.91 2.92) (xy -1.15 2.67) (xy -1.91 2.92) (xy -1.66 2.16))
+        (stroke (width 0.1524) (type default)) (fill (type none)))
+      (polyline (pts (xy 0.76 1.52) (xy -0.64 2.92) (xy 0.12 2.67) (xy -0.64 2.92) (xy -0.39 2.16))
+        (stroke (width 0.1524) (type default)) (fill (type none))))
+    (symbol "CT-1005UNWC-P4-D_1_1"
+      (pin passive line (at -3.81 0 0) (length 2.54)
+        (name "K" (effects (font (size 1.27 1.27)))) (number "1" (effects (font (size 1.27 1.27)))))
+      (pin passive line (at 3.81 0 180) (length 2.54)
+        (name "A" (effects (font (size 1.27 1.27)))) (number "2" (effects (font (size 1.27 1.27))))))))

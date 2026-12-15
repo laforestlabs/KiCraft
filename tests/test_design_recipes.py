@@ -646,7 +646,7 @@ def test_architecture_unique_family_prefix_selects_registered_exact_part():
     )
 
     assert canonical["requirements"][0]["exact_part"] == "STM32F103C8T6"
-    assert canonical["recipe_selections"][0]["recipe"] == "stm32f103c8t6-minimal@2"
+    assert canonical["recipe_selections"][0]["recipe"] == "stm32f103c8t6-minimal@3"
 
 
 def test_stm32_recipe_does_not_claim_unowned_crystal_by_value_overlap():
@@ -774,7 +774,7 @@ def test_named_peripheral_cannot_disappear_when_mcu_requirement_exists():
 
     result = resolve_architecture_recipes(payload, {"named_parts": ["SN65HVD230"]})
 
-    assert result.selections[0].recipe == "stm32f103c8t6-minimal@2"
+    assert result.selections[0].recipe == "stm32f103c8t6-minimal@3"
     assert "missing_recipe_requirement" in {row.code for row in result.blocking}
     assert "conflicting_exact_variant" not in {row.code for row in result.blocking}
 
@@ -939,7 +939,7 @@ def test_tlv62569_old_derived_graph_requires_upstream_regeneration(obsolete):
 
 @pytest.mark.parametrize(("old", "new"), [
     ("me6211-3v3@1", "me6211-3v3@3"),
-    ("mcp1700-3v3@1", "mcp1700-3v3@3"),
+    ("mcp1700-3v3@1", "mcp1700-3v3@4"),
     ("ams1117-3v3@1", "ams1117-3v3@3"),
 ])
 def test_old_ldo_graph_requires_architecture_regeneration(old, new):
@@ -3454,6 +3454,7 @@ def test_explicit_gpio_and_adc_on_same_net_cannot_move_to_a_capable_neighbor():
         "esp32-wroom-32e-minimal@2",
         "esp32-c3-mini-1-minimal@3",
         "stm32f103c8t6-minimal@2",
+        "stm32f103c8t6-minimal@3",
         "attiny402-updi-minimal@2",
         "attiny402-ssnr-updi-minimal@2",
         "attiny412-updi-minimal@2",
@@ -3505,7 +3506,7 @@ def test_wave_a_mcu_recipes_expand_with_complete_ownership(recipe):
         assert net_by_endpoint["U1", "8"] == net_by_endpoint["J1", "1"]
         assert net_by_endpoint["U1", "2"] == net_by_endpoint["J1", "2"] == "GND"
         assert net_by_endpoint["U1", "4"] == net_by_endpoint["J1", "3"] == "+3V3"
-    elif recipe == "stm32f103c8t6-minimal@2":
+    elif definition.exact_part == "STM32F103C8T6":
         assert net_by_endpoint["U1", "34"] == net_by_endpoint["J1", "1"]
         assert net_by_endpoint["U1", "37"] == net_by_endpoint["J1", "2"]
         assert net_by_endpoint["U1", "7"] == net_by_endpoint["J1", "3"]

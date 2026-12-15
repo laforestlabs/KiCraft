@@ -1,0 +1,298 @@
+{
+  "dual-rail-supply": {
+    "named_parts": ["DC-DC converter", "screw terminals"],
+    "constraints": [
+      "Use DC-DC conversion from a 24 V input to provide both +12 V and -12 V output rails.",
+      "Bring both output rails out on screw terminals."
+    ],
+    "obligations": [
+      {"kind": "conversion", "original_obligation_id": "dual-rail-supply-conversion", "input_kind": "24 V DC", "output_kind": "+12 V and -12 V DC rails", "behavior": "Produce both output rails from the same input using DC-DC conversion."},
+      {"kind": "quantitative", "original_obligation_id": "dual-rail-supply-input-voltage", "quantity": "DC input voltage", "relation": "equal", "value": 24, "unit": "V"},
+      {"kind": "quantitative", "original_obligation_id": "dual-rail-supply-positive-rail-voltage", "quantity": "positive output rail voltage", "relation": "equal", "value": 12, "unit": "V"},
+      {"kind": "quantitative", "original_obligation_id": "dual-rail-supply-negative-rail-voltage", "quantity": "negative output rail voltage", "relation": "equal", "value": -12, "unit": "V"},
+      {"kind": "physical", "original_obligation_id": "dual-rail-supply-terminals", "component_class": "screw-terminal"}
+    ],
+    "questions": ["What load current must each output rail support, and over what input voltage range must the supply operate?"]
+  },
+  "relay-quad": {
+    "named_parts": ["ULN2003", "screw terminals"],
+    "constraints": [
+      "Provide four independent relay channels with through-hole relays.",
+      "Drive the relays with an SMT ULN2003.",
+      "Optically isolate the control inputs.",
+      "Expose the switched relay outputs on screw terminals."
+    ],
+    "obligations": [
+      {"kind": "physical", "original_obligation_id": "relay-quad-through-hole-relay", "component_class": "through-hole-relay"},
+      {"kind": "quantity", "original_obligation_id": "relay-quad-relays", "subject": "through-hole-relay", "minimum": 4},
+      {"kind": "physical", "original_obligation_id": "relay-quad-drive", "component_class": "uln2003"},
+      {"kind": "physical", "original_obligation_id": "relay-quad-isolation", "component_class": "optocoupler"},
+      {"kind": "physical", "original_obligation_id": "relay-quad-outputs", "component_class": "screw-terminal"}
+    ],
+    "questions": [
+      "What voltages are available for the control inputs and relay supply?",
+      "What load voltage, current, and load type must the relay contacts switch?"
+    ]
+  },
+  "encoder-oled-panel": {
+    "named_parts": ["through-hole rotary encoder with push button", "SMT I2C OLED"],
+    "constraints": [
+      "Provide a front-panel board with a through-hole rotary encoder that includes a push button.",
+      "Fit an SMT OLED display with an I2C interface.",
+      "Fit three additional buttons, separate from the encoder push button.",
+      "Provide four board mounting holes."
+    ],
+    "obligations": [
+      {"kind": "physical", "original_obligation_id": "encoder-oled-panel-encoder", "component_class": "through-hole-rotary-encoder"},
+      {"kind": "physical", "original_obligation_id": "encoder-oled-panel-oled", "component_class": "smt-i2c-oled"},
+      {"kind": "physical", "original_obligation_id": "encoder-oled-panel-additional-buttons", "component_class": "momentary-button"},
+      {"kind": "quantity", "original_obligation_id": "encoder-oled-panel-oled-buttons", "subject": "momentary-button", "minimum": 3},
+      {"kind": "fabrication", "original_obligation_id": "encoder-oled-panel-mounting", "feature": "mounting-hole", "minimum": 4}
+    ],
+    "questions": ["Does the board need to fit an existing panel? If so, what mounting-hole pattern and control and display locations must it match?"]
+  },
+  "proto-shield": {
+    "named_parts": ["stacking through-hole headers", "3.3 V regulator"],
+    "constraints": [
+      "Match the Arduino Uno shield form factor and header layout.",
+      "Provide an area usable for prototyping.",
+      "Use through-hole stacking headers.",
+      "Fit an onboard SMT regulator providing 3.3 V."
+    ],
+    "obligations": [
+      {"kind": "fabrication", "original_obligation_id": "proto-shield-uno-geometry", "feature": "arduino-uno-shield-outline"},
+      {"kind": "physical", "original_obligation_id": "proto-shield-stacking", "component_class": "stacking-header"},
+      {"kind": "fabrication", "original_obligation_id": "proto-shield-prototyping-area", "feature": "prototyping-area"},
+      {"kind": "physical", "original_obligation_id": "proto-shield-regulator", "component_class": "smt-3v3-regulator"},
+      {"kind": "quantitative", "original_obligation_id": "proto-shield-regulator-output-voltage", "quantity": "regulator output voltage", "relation": "equal", "value": 3.3, "unit": "V"}
+    ],
+    "questions": ["How much current must the onboard 3.3 V regulator supply to the prototype circuit?"]
+  },
+  "esp32-dual-motor": {
+    "named_parts": ["ESP32-S3", "DRV8833", "buck regulator", "2S battery", "screw terminals"],
+    "constraints": [
+      "Use an ESP32-S3 as the robot controller.",
+      "Use two DRV8833 motor drivers controlled by the ESP32-S3.",
+      "Provide a buck regulator operating from a 2S battery.",
+      "Provide screw terminals for the motors."
+    ],
+    "obligations": [
+      {"kind": "physical", "original_obligation_id": "esp32-dual-motor-esp32-s3", "component_class": "esp32-s3"},
+      {"kind": "physical", "original_obligation_id": "esp32-dual-motor-motor-driver", "component_class": "drv8833"},
+      {"kind": "quantity", "original_obligation_id": "esp32-dual-motor-parts", "subject": "drv8833", "minimum": 2},
+      {"kind": "conversion", "original_obligation_id": "esp32-dual-motor-buck", "input_kind": "2S battery DC", "output_kind": "regulated lower-voltage DC", "behavior": "Step down the 2S battery supply using a buck regulator."},
+      {"kind": "physical", "original_obligation_id": "esp32-dual-motor-screw-terminals", "component_class": "screw-terminal"}
+    ],
+    "questions": [
+      "What 2S battery chemistry and operating voltage range should the board support?",
+      "How many motors should be connected, and what are their rated voltages and stall currents?"
+    ]
+  },
+  "can-node": {
+    "named_parts": ["STM32", "SN65HVD230", "DB9"],
+    "constraints": [
+      "Use an STM32 MCU and an SN65HVD230 transceiver for the CAN bus node.",
+      "Expose the CAN bus through a DB9 connector.",
+      "Make the CAN bus termination switchable."
+    ],
+    "obligations": [
+      {"kind": "physical", "original_obligation_id": "can-node-mcu", "component_class": "microcontroller"},
+      {"kind": "physical", "original_obligation_id": "can-node-parts", "component_class": "can-transceiver"},
+      {"kind": "physical", "original_obligation_id": "can-node-db9", "component_class": "db9-connector"},
+      {"kind": "adjustability", "original_obligation_id": "can-node-termination", "parameter": "CAN bus termination enabled or disabled", "mechanism": "switch"}
+    ],
+    "questions": ["Does the DB9 need to match the pinout or connector gender of an existing CAN installation?"]
+  },
+  "daq-8ch": {
+    "named_parts": ["ADS1115", "screw terminals", "USB-C"],
+    "constraints": [
+      "Provide eight analog acquisition channels with inputs on screw terminals.",
+      "Use an MCU reading two ADS1115 ADCs over I2C.",
+      "Provide a USB-C connector."
+    ],
+    "obligations": [
+      {"kind": "physical", "original_obligation_id": "daq-8ch-mcu", "component_class": "microcontroller"},
+      {"kind": "physical", "original_obligation_id": "daq-8ch-ads1115", "component_class": "ads1115"},
+      {"kind": "quantity", "original_obligation_id": "daq-8ch-adc", "subject": "ads1115", "minimum": 2},
+      {"kind": "quantity", "original_obligation_id": "daq-8ch-inputs", "subject": "analog-input-channel", "minimum": 8},
+      {"kind": "physical", "original_obligation_id": "daq-8ch-input-terminals", "component_class": "screw-terminal"},
+      {"kind": "physical", "original_obligation_id": "daq-8ch-usb-c", "component_class": "usb-c-receptacle"}
+    ],
+    "questions": [
+      "What voltage range, source impedance, sample rate, and accuracy are required for the analog inputs?",
+      "Should USB-C carry acquired data, supply power, or do both?"
+    ]
+  },
+  "gpio-expander": {
+    "named_parts": ["MCP23017", "screw terminals", "I2C header"],
+    "constraints": [
+      "Use an MCP23017 as the I2C GPIO expander.",
+      "Expose all sixteen GPIO lines on screw terminals.",
+      "Provide a chainable I2C header."
+    ],
+    "obligations": [
+      {"kind": "physical", "original_obligation_id": "gpio-expander-mcp23017", "component_class": "i2c-gpio-expander"},
+      {"kind": "quantity", "original_obligation_id": "gpio-expander-gpio", "subject": "gpio-lines-on-screw-terminals", "minimum": 16},
+      {"kind": "physical", "original_obligation_id": "gpio-expander-gpio-terminals", "component_class": "screw-terminal"},
+      {"kind": "physical", "original_obligation_id": "gpio-expander-i2c", "component_class": "pin-header"}
+    ],
+    "questions": ["What I2C bus voltage and connector pinout must the header match, and are any I2C addresses already reserved?"]
+  },
+  "servo-driver-16": {
+    "named_parts": ["PCA9685", "3-pin servo headers", "power screw terminal"],
+    "constraints": [
+      "Use a PCA9685 to provide sixteen servo driver channels.",
+      "Expose the sixteen channels on sixteen 3-pin servo headers along the board edge.",
+      "Provide a screw terminal for power."
+    ],
+    "obligations": [
+      {"kind": "physical", "original_obligation_id": "servo-driver-16-pca9685", "component_class": "pwm-driver"},
+      {"kind": "physical", "original_obligation_id": "servo-driver-16-servo-header", "component_class": "pin-header"},
+      {"kind": "quantity", "original_obligation_id": "servo-driver-16-headers", "subject": "pin-header", "minimum": 16},
+      {"kind": "quantitative", "original_obligation_id": "servo-driver-16-header-pin-count", "quantity": "pins per servo header", "relation": "equal", "value": 3, "unit": "pins"},
+      {"kind": "physical", "original_obligation_id": "servo-driver-16-power", "component_class": "screw-terminal"}
+    ],
+    "questions": ["What servo supply voltage and maximum combined current should the power terminal and distribution support?"]
+  },
+  "stepper-a4988": {
+    "named_parts": ["A4988", "DIP switches", "motor connector", "screw terminal"],
+    "constraints": [
+      "Use an A4988 to drive a stepper motor through a motor connector.",
+      "Select the microstepping mode using DIP switches.",
+      "Provide a screw terminal for the 12 V supply."
+    ],
+    "obligations": [
+      {"kind": "physical", "original_obligation_id": "stepper-a4988-a4988", "component_class": "stepper-driver"},
+      {"kind": "physical", "original_obligation_id": "stepper-a4988-dip-switch", "component_class": "dip-switch"},
+      {"kind": "adjustability", "original_obligation_id": "stepper-a4988-switches", "parameter": "microstepping mode", "mechanism": "DIP switches"},
+      {"kind": "physical", "original_obligation_id": "stepper-a4988-motor-connector", "component_class": "motor-connector"},
+      {"kind": "physical", "original_obligation_id": "stepper-a4988-motor-power", "component_class": "screw-terminal"},
+      {"kind": "quantitative", "original_obligation_id": "stepper-a4988-supply-voltage", "quantity": "screw-terminal supply voltage", "relation": "equal", "value": 12, "unit": "V"}
+    ],
+    "questions": [
+      "What motor phase current and connector or harness must the board support?",
+      "What will supply the step and direction commands, and at what logic voltage?"
+    ]
+  },
+  "audio-jack-buffer": {
+    "named_parts": ["3.5 mm jacks", "op-amp"],
+    "constraints": [
+      "Place exactly four 3.5 mm audio jacks along the board edge.",
+      "Use an op-amp to buffer the audio signals at unity gain.",
+      "Do not fit a microcontroller."
+    ],
+    "obligations": [
+      {"kind": "physical", "original_obligation_id": "audio-jack-buffer-audio-jack", "component_class": "audio-jack-3-5mm"},
+      {"kind": "quantity", "original_obligation_id": "audio-jack-buffer-jacks", "subject": "audio-jack-3-5mm", "minimum": 4},
+      {"kind": "physical", "original_obligation_id": "audio-jack-buffer-op-amp", "component_class": "operational-amplifier"},
+      {"kind": "conversion", "original_obligation_id": "audio-jack-buffer-channels", "input_kind": "analog audio", "output_kind": "buffered analog audio", "behavior": "Buffer the jack audio with an operational amplifier at unity voltage gain."},
+      {"kind": "negative", "original_obligation_id": "audio-jack-buffer-no-mcu", "absent_class": "microcontroller"}
+    ],
+    "questions": [
+      "Which jacks are inputs and outputs, and which must carry stereo rather than mono?",
+      "What signal levels and output loads must the buffer support?"
+    ]
+  },
+  "round-led-ring": {
+    "named_parts": ["WS2812B", "ATtiny412", "2-pin JST-PH header"],
+    "constraints": [
+      "Use a circular board outline with a 60 mm diameter.",
+      "Place twelve WS2812B addressable LEDs at equal intervals around a circle.",
+      "Drive the LEDs with an ATtiny412.",
+      "Take power from a 2-pin JST-PH header.",
+      "Do not include edge connectors."
+    ],
+    "obligations": [
+      {"kind": "fabrication", "original_obligation_id": "round-led-ring-outline", "feature": "circular-board-outline"},
+      {"kind": "quantitative", "original_obligation_id": "round-led-ring-board-diameter", "quantity": "board diameter", "relation": "equal", "value": 60, "unit": "mm"},
+      {"kind": "physical", "original_obligation_id": "round-led-ring-ws2812b", "component_class": "ws2812b"},
+      {"kind": "quantity", "original_obligation_id": "round-led-ring-leds", "subject": "ws2812b", "minimum": 12},
+      {"kind": "physical", "original_obligation_id": "round-led-ring-attiny412", "component_class": "attiny412"},
+      {"kind": "physical", "original_obligation_id": "round-led-ring-controller-power", "component_class": "jst-ph"},
+      {"kind": "quantitative", "original_obligation_id": "round-led-ring-power-header-pin-count", "quantity": "JST-PH power header pin count", "relation": "equal", "value": 2, "unit": "pins"},
+      {"kind": "negative", "original_obligation_id": "round-led-ring-no-edge", "absent_class": "edge-connector"}
+    ],
+    "questions": ["What supply voltage will be present at the JST-PH header?"]
+  },
+  "rounded-c3-devboard": {
+    "named_parts": ["ESP32-C3", "USB-C", "2x10 0.1-inch GPIO header"],
+    "constraints": [
+      "Use an ESP32-C3 on a development board with rounded corners.",
+      "Place the USB-C connector on one board edge.",
+      "Place a 2x10 GPIO header with 0.1-inch pitch along the opposite edge."
+    ],
+    "obligations": [
+      {"kind": "physical", "original_obligation_id": "rounded-c3-devboard-controller", "component_class": "esp32-c3"},
+      {"kind": "fabrication", "original_obligation_id": "rounded-c3-devboard-outline", "feature": "rounded-corner-board-outline"},
+      {"kind": "physical", "original_obligation_id": "rounded-c3-devboard-usb-c", "component_class": "usb-c-receptacle"},
+      {"kind": "physical", "original_obligation_id": "rounded-c3-devboard-edge-interfaces", "component_class": "pin-header"},
+      {"kind": "quantitative", "original_obligation_id": "rounded-c3-devboard-gpio-header-pitch", "quantity": "GPIO header pin pitch", "relation": "equal", "value": 0.1, "unit": "in"}
+    ],
+    "questions": ["What should the USB-C port support besides power, if anything?"]
+  },
+  "chamfered-badge": {
+    "named_parts": ["ATtiny1614", "0805 LEDs", "CR2032 coin-cell holder"],
+    "constraints": [
+      "Make a conference badge board with chamfered corners.",
+      "Use an ATtiny1614 to drive six 0805 LEDs.",
+      "Fit a CR2032 coin-cell holder.",
+      "Provide two capacitive-touch pads."
+    ],
+    "obligations": [
+      {"kind": "fabrication", "original_obligation_id": "chamfered-badge-outline", "feature": "chamfered-corner-board-outline"},
+      {"kind": "physical", "original_obligation_id": "chamfered-badge-attiny1614", "component_class": "attiny1614"},
+      {"kind": "physical", "original_obligation_id": "chamfered-badge-led-package", "component_class": "led-0805"},
+      {"kind": "quantity", "original_obligation_id": "chamfered-badge-parts", "subject": "led-0805", "minimum": 6},
+      {"kind": "physical", "original_obligation_id": "chamfered-badge-cell-holder", "component_class": "coin-cell-holder"},
+      {"kind": "fabrication", "original_obligation_id": "chamfered-badge-touch", "feature": "capacitive-touch-pad", "minimum": 2}
+    ],
+    "questions": []
+  },
+  "hex-env-sensor": {
+    "named_parts": ["BME280", "Qwiic"],
+    "constraints": [
+      "Use a hexagonal board outline.",
+      "Fit a BME280 for temperature, humidity, and pressure sensing.",
+      "Expose the sensor's I2C interface through a Qwiic header.",
+      "Fit a power indicator LED."
+    ],
+    "obligations": [
+      {"kind": "fabrication", "original_obligation_id": "hex-env-sensor-outline", "feature": "hexagonal-board-outline"},
+      {"kind": "physical", "original_obligation_id": "hex-env-sensor-sensor", "component_class": "environmental-sensor"},
+      {"kind": "physical", "original_obligation_id": "hex-env-sensor-qwiic", "component_class": "qwiic-connector"},
+      {"kind": "physical", "original_obligation_id": "hex-env-sensor-led", "component_class": "indicator-led"}
+    ],
+    "questions": []
+  },
+  "star-ornament": {
+    "named_parts": ["ATtiny402", "CR2032"],
+    "constraints": [
+      "Make a star-shaped holiday ornament with a hang hole at the top.",
+      "Fit five warm-white LEDs, one at each star point, driven by an ATtiny402.",
+      "Power the ornament from a CR2032 coin cell."
+    ],
+    "obligations": [
+      {"kind": "fabrication", "original_obligation_id": "star-ornament-outline", "feature": "star-shaped-board-outline"},
+      {"kind": "physical", "original_obligation_id": "star-ornament-warm-white-led", "component_class": "warm-white-led"},
+      {"kind": "quantity", "original_obligation_id": "star-ornament-leds", "subject": "warm-white-led", "minimum": 5},
+      {"kind": "physical", "original_obligation_id": "star-ornament-controller-power", "component_class": "attiny402"},
+      {"kind": "fabrication", "original_obligation_id": "star-ornament-hang-hole", "feature": "hang-hole", "minimum": 1}
+    ],
+    "questions": []
+  },
+  "snowman-ornament": {
+    "named_parts": ["ATtiny402", "CR2032"],
+    "constraints": [
+      "Make a snowman-shaped board with three stacked sections: base, body, and head.",
+      "Fit warm-white LEDs in each section and drive them with an ATtiny402.",
+      "Power the ornament from a CR2032 coin cell."
+    ],
+    "obligations": [
+      {"kind": "fabrication", "original_obligation_id": "snowman-ornament-outline", "feature": "snowman-shaped-board-outline"},
+      {"kind": "physical", "original_obligation_id": "snowman-ornament-warm-white-led", "component_class": "warm-white-led"},
+      {"kind": "quantity", "original_obligation_id": "snowman-ornament-leds", "subject": "warm-white-led", "minimum": 3},
+      {"kind": "physical", "original_obligation_id": "snowman-ornament-controller-power", "component_class": "attiny402"}
+    ],
+    "questions": []
+  }
+}

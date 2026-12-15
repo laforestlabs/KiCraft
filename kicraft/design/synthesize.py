@@ -403,8 +403,13 @@ def run(
         form_factor=state.intent.form_factor if state.intent else None,
         intent=state.intent,
     )
-    record_written(ap)
     physical_cfg = json.loads(ap.read_text())
+    if state.electrical_plan is not None:
+        from kicraft.server.electrical_session import digest
+
+        physical_cfg["electrical_plan_sha256"] = digest(state.electrical_plan)
+        atomic_write_text(ap, json.dumps(physical_cfg, indent=2) + "\n")
+    record_written(ap)
     routing_power_nets = set(physical_cfg["power_nets"])
     pro = write_kicad_pro(
         project_dir, state.project_stem, state.architecture, routing_power_nets,

@@ -61,6 +61,43 @@ def _state():
     return SimpleNamespace(bom=SimpleNamespace(edge_interfaces=[interface]))
 
 
+def test_inventory_exemption_requires_declared_native_plated_pad(tmp_path):
+    from kicraft.eval.artifact_evidence import _fabricated_contacts
+
+    board = pcbnew.LoadBoard(str(_board(tmp_path, {"TP1": (0, 4)})))
+    part = dict(ref="TP1", sheet="IO", assembly=False, value="Castellated pad",
+                symbol="castellated-pad-2p54:Conn_01x01",
+                footprint="castellated-pad-2p54:Castellated_Pad_2.54mm")
+    bom = {"parts": [part], "edge_interfaces": [i.model_dump() for i in _state().bom.edge_interfaces]}
+    assert _fabricated_contacts(board, bom) == {"TP1": ("1",)}
+    assert not _fabricated_contacts(board, {"parts": [part]})
+    pad = list(board.FindFootprintByReference("TP1").Pads())[0]
+    pad.SetAttribute(pcbnew.PAD_ATTRIB_NPTH)
+    assert not _fabricated_contacts(board, bom)
+
+
+def test_delivered_castellation_evidence_requires_both_complete_plated_banks(tmp_path):
+    from kicraft.eval.geometry_artifact_evidence import extract_geometry_facts
+
+    interfaces = [
+        EdgeInterface(name=side, refs=[f"TP{i + offset}" for i in range(1, 18)],
+                      side=side, pitch_mm=2.54, behavior="castellated")
+        for side, offset in (("left", 0), ("right", 17))
+    ]
+    path, _ = _native_mixed_board(tmp_path, interfaces)
+    board = pcbnew.LoadBoard(str(path))
+    state = {"bom": {"edge_interfaces": [row.model_dump() for row in interfaces]}}
+    assert extract_geometry_facts(tmp_path, state, board, {})["gates"]["castellations"] == "pass"
+
+    omitted = {"bom": {"edge_interfaces": [interfaces[0].model_dump()]}}
+    assert extract_geometry_facts(tmp_path, omitted, board, {})["gates"]["castellations"] == "fail"
+
+    # A drilled, correctly centred hole with no plating is not a castellation.
+    pad = list(board.FindFootprintByReference("TP34").Pads())[0]
+    pad.SetAttribute(pcbnew.PAD_ATTRIB_NPTH)
+    assert extract_geometry_facts(tmp_path, state, board, {})["gates"]["castellations"] == "fail"
+
+
 def test_castellation_gate_accepts_exact_edge_pitch_and_rejects_interior_pad(tmp_path):
     valid = _board(tmp_path, {"TP1": (0, 5), "TP2": (0, 7.54), "TP3": (0, 10.08)})
     assert _castellation_geometry_violations(_state(), valid) == []

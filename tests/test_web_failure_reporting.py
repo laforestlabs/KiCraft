@@ -254,6 +254,23 @@ def _failed_project(store, user_id, brief, *, failing_stage, pending_question=Fa
     return store.get_project(pid)
 
 
+def test_reviewed_order_refusal_survives_reopen_without_paid_retry(store, user_id):
+    p = _failed_project(store, user_id, "Passive filter", failing_stage="architecture")
+    root = store.projects_dir / str(user_id) / str(p.id)
+    message = "C2167597: insufficient stock. Review the required order. Saved design unchanged."
+    event = dict(kind="run_finished", status="failed", failure_kind="electrical_unavailable",
+                 stage="architecture", run_id="p1-x", seq=2, retryable=False, message=message)
+    (root / "events.jsonl").write_text(
+        json.dumps(dict(kind="run_started", run_id="p1-x", seq=1)) + "\n" + json.dumps(event) + "\n")
+    activity_state = activity.reduce_activity(None, event)
+    for live in (dict(done=True, ok=False, activity=activity_state), None):
+        web._DISK_SIGNALS.clear()
+        pres = web._project_presentation(p, live=live)
+        assert pres["status"] == "failed"
+        assert pres["action"] == "support"
+        assert message == pres["detail"]
+
+
 def test_driver_prose_is_not_quoted_as_a_failure_cause():
     """A driver's informational line describes what the pipeline is doing. Only a
     self-identifying gate sentence may be reported as the reason a run stopped."""

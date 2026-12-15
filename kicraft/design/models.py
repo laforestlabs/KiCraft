@@ -13,7 +13,7 @@ from __future__ import annotations
 import re
 from datetime import datetime
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, field_validator, model_validator
 
@@ -997,6 +997,9 @@ class I2CBusContract(BaseModel):
     supply_net: str
     reference_net: str
     controller_requirement: str
+    # For a host-powered peripheral the controller boundary is the inlet;
+    # the fitted target still needs an independent contact proof.
+    external_target_requirement: str | None = Field(default=None, exclude_if=lambda v: v is None)
     connector_requirements: list[str] = Field(min_length=1)
     bias_owners: list[str]
     pullup_policy: Literal["board", "external"]
@@ -2127,6 +2130,9 @@ class ConversationState(BaseModel):
     # Compiler-owned connections can exist before the wiring stage commits.
     # None identifies saved projects predating this explicit completion marker.
     wiring_complete: bool | None = None
+    # Explicit reviewed lane. None keeps legacy projects on the ordinary driver.
+    # A receipt is never authority: replay rebuilds it from the reviewed intent.
+    electrical_plan: dict[str, Any] | None = None
     # User placement rules (deterministic; not a design stage). Edited
     # by the web rules panel via `stage-commit placement`; consumed by
     # write_autoplacer_json with the highest merge precedence.

@@ -237,9 +237,6 @@ _USB_POUR_ONLY_PREFIX = "kicraft-usb-front-pour-clearance:"
 
 def _review_usb_fill_frame(board, cfg):
     """Recreate pour-only F.Cu clearance in the final native coordinate frame."""
-    from kicraft.autoplacer.hardware.keepout_extract import review_esp_antenna_keepout
-
-    review_esp_antenna_keepout(board)
     for zone in list(board.Zones()):
         if zone.GetIsRuleArea() and zone.GetZoneName().startswith(_USB_POUR_ONLY_PREFIX):
             board.Delete(zone)
@@ -447,6 +444,9 @@ def _pour_gnd_planes(
     if not gnd_name:
         return {"zones": 0}
     board = pcbnew.LoadBoard(pcb_path)
+    from kicraft.autoplacer.hardware.keepout_extract import review_esp_antenna_keepout
+
+    review_esp_antenna_keepout(board, native_usb=four_layer_review)
     if four_layer_review:
         _review_usb_fill_frame(board, cfg)
     from kicraft.autoplacer.hardware.history_geometry import capture_board

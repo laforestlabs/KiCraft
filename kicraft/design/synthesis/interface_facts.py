@@ -12,8 +12,10 @@ from kicraft.design.lowering import requires_power_output_header, verified_lower
 from kicraft.design.models import BenchPowerContract, I2CBusContract
 from kicraft.design.part_identity import reviewed_part
 from kicraft.design.qwiic import LOW_V, MIN_SINK_A, STANDARD_RISE_S
-from kicraft.design.recipe_versions import RP2040_RECIPE_IDS
-from kicraft.design.recipes.registry import expand_recipe, get_recipe
+from kicraft.design.recipe_versions import RP2040_CASTELLATED_RECIPE, RP2040_RECIPE_IDS
+from kicraft.design.recipes.esp32_environment import ESP32_S3_ENV_UART
+from kicraft.design.recipes.registry import complete_unused_published_ports, expand_recipe, get_recipe
+from kicraft.design.recipes.usb_c_constant_current import CURRENT_GRANTED_USB_C, EXTERNAL_LED_CURRENT
 from kicraft.design.recipes.wave_a_mcus import STM32G030F6P6_MINIMAL, STM32G030K6T6_MINIMAL
 from kicraft.design.recipes.wave_b_power import TPS54331_3V3_SHUNT_CONTROLS
 from kicraft.design.recipes.wave_c_interfaces import CH340C_USB_UART
@@ -26,6 +28,10 @@ _STM32G030_SWD_RECIPES = frozenset({STM32G030F6P6_MINIMAL.recipe, STM32G030K6T6_
 
 
 def _qwiic_operating_notes(contract: I2CBusContract, *, interface: str = "Qwiic") -> list[str]:
+    if contract.external_target_requirement:
+        from kicraft.design.reviewed_environment import PROFILE
+
+        return [PROFILE]
     # Report a conservative load: rounding to nearest could exceed the
     # reduced limit calculated for weaker, already-owned pull-ups.
     capacitance = math.floor(contract.capacitance_pf)
@@ -144,12 +150,27 @@ def reviewed_interface_facts(state, project_root=None) -> list[dict]:
     owners = {(o.recipe, o.instance): o for o in bom.recipe_ownership}
     expansions = {}
     no_connects = {(pin.ref, str(pin.pin)) for pin in bom.no_connect_pins}
+    led_ports = {
+        (s.port_bindings.get("led_anode"), s.port_bindings.get("led_cathode"))
+        for s in arch.recipe_selections if s.recipe == EXTERNAL_LED_CURRENT.recipe
+    }
+    led_verified = False
+    if led_ports:
+        from kicraft.design.reviewed_usb_led import verify
+        from .validation import check_reviewed_constant_current_led_feedback
+
+        try:
+            verify(bom)
+        except ValueError:
+            pass
+        else:
+            led_verified = check_reviewed_constant_current_led_feedback(arch, bom).ok
 
     def verified(owner, selection, part, definition, *, pins=None):
         key = (selection.recipe, selection.instance)
         if key not in expansions:
             try:
-                expansions[key] = expand_recipe(selection)
+                expansions[key], = complete_unused_published_ports([expand_recipe(selection)], arch)
             except ValueError:
                 expansions[key] = None
         canonical = expansions[key]
@@ -315,6 +336,12 @@ def reviewed_interface_facts(state, project_root=None) -> list[dict]:
                 continue
             kind, lines = "pd_power", [f"USB PD {voltage:g}V IN"]
             extra["voltage_v"] = voltage
+        elif recipe == CURRENT_GRANTED_USB_C.recipe and role == "receptacle":
+            if not led_verified or arch.rail_voltages.get(selection.port_bindings.get("vout")) != 5.0:
+                continue
+            kind, lines = "usb_power", ["USB-C 5V IN"]
+            extra["voltage_v"] = 5.0
+            notes = ["Requires 5 V Type-C current advertisement of 1.5 A or 3 A; no USB data or PD."]
         elif recipe == "usb-c-5v-sink@2" and role == "connector":
             if not verified_usb_5v_sink(owner, selection, part, definition):
                 continue
@@ -352,10 +379,26 @@ def reviewed_interface_facts(state, project_root=None) -> list[dict]:
             vbus = selection.port_bindings.get("vbus")
             power_ports = {o.port_bindings.get(port) for o in bom.recipe_ownership
                            if o.recipe != recipe for port in ("input", "vdd", "vdd_5v", "vbus")}
-            if not vbus or vbus in power_ports:
+            if not vbus:
                 continue
-            kind, lines = "usb_programming", ["USB PROGRAM", "BOARD POWER SEPARATE"]
-            notes = ["Programming USB is data only; power the board separately."]
+            if vbus in power_ports:
+                supplies = [s for s in arch.recipe_selections if s.recipe == "mcp1700-3v3@4"
+                            and s.port_bindings.get("input") == vbus]
+                if len(supplies) != 1 or not verified_usb_5v_sink(owner, selection, part, definition):
+                    continue
+                supply = supplies[0]
+                regulator = owners.get((supply.recipe, supply.instance))
+                if (not regulator or regulator.port_bindings != supply.port_bindings
+                        or supply.port_bindings.get("gnd") != selection.port_bindings.get("gnd")
+                        or arch.rail_voltages.get(supply.port_bindings.get("output")) != 3.3
+                        or not verified_roles(regulator, supply, get_recipe(supply.recipe),
+                                              ("regulator", "input_cap", "output_cap"))):
+                    continue
+                kind, lines = "usb_power", ["USB 5V / DATA"]
+                extra["voltage_v"] = 5.0
+            else:
+                kind, lines = "usb_programming", ["USB PROGRAM", "BOARD POWER SEPARATE"]
+                notes = ["Programming USB is data only; power the board separately."]
         elif recipe in {"hub75-sn74hct245-interface@3", "led-matrix-hub75-interface@2"} and role == "connector":
             kind, lines, names = "hub75", ["HUB75"], [("1", "1 R0")]
             notes = ["Panel power is external; connect the common signal ground."]
@@ -396,11 +439,41 @@ def reviewed_interface_facts(state, project_root=None) -> list[dict]:
                 notes.append(f"Estimated low-frequency output {estimate:g} W into {impedance:g} ohm; unmeasured.")
         elif role in {"boot_button", "reset_button"} and definition.family in {
             "esp32-c3-mini-1-module", "esp32-s3-module", "esp32-s3-wroom-1-module",
+            ESP32_S3_ENV_UART.family,
         }:
             if not verified_roles(owner, selection, definition, ("mcu",)):
                 continue
             kind = "boot" if role == "boot_button" else "reset"
             lines = [kind.upper()]
+        elif recipe == ESP32_S3_ENV_UART.recipe and role == "program_header":
+            from kicraft.design.reviewed_esp import PROFILE
+            from .validation import _rom_uart_programming_proven
+
+            core = role_parts(owner, selection, "mcu")
+            if (
+                len(core) != 1
+                or not verified_roles(owner, selection, definition, (
+                    "mcu", "reset_button", "boot_button", "uart_tx_series",
+                ))
+                or not _rom_uart_programming_proven(bom, core[0], architecture=arch)
+            ):
+                continue
+            kind, lines = "programming", ["3V3 UART"]
+            names = list(zip("123456", ("VTREF", "GND", "TX", "RX", "EN", "BOOT")))
+            notes = [
+                PROFILE,
+                "Pin 1 is voltage sense only. Cross target TX/RX at the programmer. "
+                "With board power on, hold BOOT, pulse RESET, then release BOOT.",
+            ]
+        elif recipe == "stm32f103c8t6-minimal@3" and role == "program_header":
+            if not verified_roles(owner, selection, definition, ("mcu", "boot0_pulldown", "reset_pullup")):
+                continue
+            kind, lines = "programming", ["SWD"]
+            names = list(zip("123456", ("SWDIO", "SWCLK", "NRST", "BOOT0", "GND", "VTREF")))
+        elif recipe == "sn65hvd230-can-node@2" and role == "termination_jumper":
+            if not verified_roles(owner, selection, definition, ("transceiver", "termination")):
+                continue
+            kind, lines = "jumper", ["TERM"]
         elif role == "updi_header":
             support = ("updi_pullup",) if any(
                 group.role == "updi_pullup" for group in definition.parts
@@ -441,7 +514,7 @@ def reviewed_interface_facts(state, project_root=None) -> list[dict]:
                 kind, lines = "programming", ["SWD"]
                 names = [(pin.pin, labels[pin.net]) for pin in contacts]
                 notes = ["Contact 6 is intentionally not connected."]
-        elif recipe in RP2040_RECIPE_IDS:
+        elif recipe == RP2040_CASTELLATED_RECIPE or recipe in RP2040_RECIPE_IDS:
             if role == "bootsel":
                 if not verified_roles(owner, selection, definition, ("mcu", "flash", "bootsel_resistor")):
                     continue
@@ -546,6 +619,9 @@ def reviewed_interface_facts(state, project_root=None) -> list[dict]:
                 kind, title = "power_output", "5V OUT"
                 names = [(pin, "5V" if arch.rail_voltages[net] == 5.0 else "GND")
                          for pin, net in owned.items()]
+            elif artifact.lowerer_id == "reviewed-de9-connector@1" and set(requirement.ports) == {"can_h", "can_l", "gnd"}:
+                kind, title = "connector", "CAN"
+                names = [("2", "CANL"), ("3", "GND"), ("7", "CANH")]
             elif artifact.lowerer_id == "reviewed-connector@1" and requirement.role == "power_input":
                 # verified_lowering has matched the reviewed jack and its complete contact graph.
                 contacts = reviewed_part(parts[ref].mpn).port_pins
@@ -564,6 +640,15 @@ def reviewed_interface_facts(state, project_root=None) -> list[dict]:
                           bus.supply_net: "3V3", bus.reference_net: "GND"}
                 names = [(pin, labels[net]) for pin, net in owned.items() if net in labels]
                 notes = _qwiic_operating_notes(bus, interface="I2C header")
+            elif (
+                artifact.lowerer_id == "screw-terminal@1" and role == "connector"
+                and (owned.get("1"), owned.get("2")) in led_ports
+            ):
+                if not led_verified:
+                    continue
+                kind, title = "led_output", "LED 1A NOM"
+                names = [("1", "A+"), ("2", "K-")]
+                notes = ("Floating LED terminals; neither contact is ground. Connect an externally heatsinked LED before power-on.",)
             elif artifact.lowerer_id in connector_titles and role == "connector" and owned:
                 kind, title = connector_titles[artifact.lowerer_id]
                 bench_input = bench if bench_contract and bench and ref == bench.terminal_ref else None
@@ -596,6 +681,60 @@ def reviewed_interface_facts(state, project_root=None) -> list[dict]:
                         # facts; the PCB can identify an otherwise long net by
                         # its unambiguous physical contact number.
                         names.append((pin, f"PIN {pin}"))
+            elif artifact.lowerer_id == "usb-a-power-only-distribution@1" and role == "output_connector":
+                if not all((ref, pin) in no_connects for pin in ("2", "3")):
+                    continue
+                kind, title = "power_output", f"POWER OUT {index + 1}"
+                notes = ("Power only; no data or charging negotiation.",)
+            elif artifact.lowerer_id == "isolated-half-duplex-rs485@1" and role == "jumper":
+                kind, title = "direction", "FIT TX / OPEN RX"
+                notes = ("Select direction with power off. Do not enable two bus drivers.",)
+            elif artifact.lowerer_id == "stm32l031-spi-radio@1" and role == "swd":
+                kind, title = "programming", "SWD"
+                names = [("1", "VTREF"), ("2", "GND"), ("3", "SWDIO"), ("4", "SWCLK"), ("5", "NRST")]
+            elif artifact.lowerer_id == "nrf52840-walsin-ble@2" and role == "button":
+                kind, title = "button", "USER"
+                notes = ("Active low, with debounce in firmware.",)
+            elif artifact.lowerer_id == "coin-cell-pulsed-emitter-array@1" and role == "program":
+                kind, title = "programming", "UPDI"
+                names = [("1", "VDD"), ("2", "UPDI"), ("3", "GND")]
+                notes = ("Remove the primary cell before applying programmer power.",)
+            elif artifact.lowerer_id == "nrf52840-walsin-ble@2" and role == "swd":
+                kind, title = "programming", "SWD"
+                names = [("1", "VTREF"), ("2", "GND"), ("3", "SWDIO"), ("4", "SWCLK"), ("5", "NRST")]
+                notes = ("VTREF is sense only; no debugger power. Contact 6 is unconnected.",)
+            elif artifact.lowerer_id == "coin-cell-holder@1" and role == "holder":
+                if arch.rail_voltages.get(owned["1"]) != 3.0 or owned["2"] != "GND":
+                    continue
+                kind, title = "power_input", "CR2032"
+                names = [("1", "+"), ("2", "-")]
+                notes = ("Primary CR2032 only; observe polarity. Cell supplied separately.",)
+            elif artifact.lowerer_id == "stm32l031-spi-radio@1" and role == "sma":
+                kind, title = "coax", "RF"
+                notes = ("Antenna port. Verify the launch and return before use.",)
+            elif artifact.lowerer_id == "usb-c-breakout@1" and role == "connector":
+                if len(owned) != 24 or (ref,"S1") not in no_connects:
+                    continue
+                add_fact(ref, "breakout", ["USB-C"], [], source,
+                         notes=("Passive contacts only; no termination or negotiated power.",))
+                continue
+            elif artifact.lowerer_id == "bnc-connector@1" and role == "bnc":
+                # The jack itself has no direction. Derive it from an independently
+                # reconstructed receiver/driver with a common shield return.
+                directions = {
+                    direction
+                    for peer in arch.requirements
+                    if peer.family == "adjustable-rc-lowpass"
+                    and peer.ports.get("gnd") == owned["2"]
+                    and verified_lowering(peer, bom) is not None
+                    for direction in ("input", "output")
+                    if peer.ports.get(direction) == owned["1"]
+                }
+                if len(directions) != 1 or owned["1"] == owned["2"]:
+                    continue
+                kind = "coax"
+                title = "IN" if "input" in directions else "OUT"
+                notes = ("Centre contact: signal; shield: common return. No termination fitted.",)
             elif artifact.lowerer_id == "relay-output@2" and role == "relay_contact_terminal":
                 # verified_lowering proved this terminal and its matched physical
                 # relay, including the contact graph. No load rating is inferred.

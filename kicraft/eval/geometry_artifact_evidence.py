@@ -1143,6 +1143,20 @@ def _rf_antenna_geometry(board: Any, records: Mapping[str, Any], box: tuple[floa
 
     evidence: list[dict[str, Any]] = []
     for ref, fp, metadata, shape in declared:
+        if "feed_window" in metadata:
+            from kicraft.design.synthesis.rf_layout import corner_violations
+
+            launch = [r for r, record in records.items()
+                      if getattr(record, "identity", None) == metadata["matching_part"]]
+            if len(launch) != 1:
+                return {"status": "fail", "reason": "reviewed_matching_element_missing", "ref": ref}
+            violations = corner_violations(board, ref, launch[0], metadata)
+            if violations:
+                return {"status": "fail", "reason": "reviewed_rf_corner_violation",
+                        "ref": ref, "violations": violations}
+            evidence.append({"ref": ref, "rule_area": metadata["rule_area_name"],
+                             "source": metadata["source"], "clearance_area_mm2": _polygon_area(shape)})
+            continue
         zone_name = str(metadata.get("rule_area_name") or "")
         source = str(metadata.get("source") or "")
         prohibited = frozenset(str(item) for item in metadata.get("prohibited") or ())
@@ -1473,25 +1487,32 @@ def extract_geometry_facts(rundir: Path, state: dict, board: object, contract: d
         top_holes = [hole for hole in holes if hole["y"] <= top_limit]
         if top_holes:
             facts["geometry_counts"]["hang_hole"] = len(top_holes)
-    if slug == "rp2040-min":
-        # A castellated pad's copper/drill centre must land on Edge.Cuts, not just
-        # be adjacent to an arbitrary board side.  The conservative 0.25 mm band
-        # tolerates manufacturing datum error while rejecting interior GPIO rows.
-        candidates = []
-        for fp in _iter(board.GetFootprints()):
-            try:
-                ref = str(fp.GetReferenceAsString())
-            except Exception:
-                continue
-            record = records.get(ref)
-            if not ({"castellated-gpio", "gpio-castellations"} & _features(record)):
-                continue
-            for pad in _iter(fp.Pads()):
-                point = _pad_center(pad)
-                if point is not None and _outline_distance(point, vertices, box) <= 0.25:
-                    candidates.append(f"{ref}.{pad.GetNumber()}")
-        facts["geometry_diagnostics"]["castellations"] = {"pads": candidates, "edge_band_mm": 0.25}
-        facts["gates"]["castellations"] = "pass" if candidates else "fail"
+    raw_interfaces = (state.get("bom") or {}).get("edge_interfaces") or []
+    if raw_interfaces or any(
+        (row.get("check") or {}).get("gate") == "castellations"
+        for row in contract.get("obligations", [])
+    ):
+        from pydantic import ValidationError
+
+        from kicraft.design.models import EdgeInterface
+        from kicraft.design.synthesis.castellations import castellation_geometry_violations
+
+        try:
+            interfaces = [EdgeInterface.model_validate(row) for row in raw_interfaces]
+            if not interfaces:
+                violations = ["missing declared castellated edge contacts"]
+            elif not has_closed_outline:
+                violations = ["no closed Edge.Cuts outline"]
+            else:
+                violations = castellation_geometry_violations(board, interfaces)
+        except ValidationError:
+            violations = ["malformed castellated edge interfaces"]
+        facts["geometry_diagnostics"]["castellations"] = {
+            "declared_contacts": sum(len(row.get("refs") or []) for row in raw_interfaces
+                                     if isinstance(row, Mapping)),
+            "violations": violations,
+        }
+        facts["gates"]["castellations"] = "fail" if violations else "pass"
     if slug in {"buck-3a", "highside-switch-10a", "led-cc-driver"}:
         # Only the buck contract asks for thermal-via copper; the other two ask
         # for the declared thermal feature, so a same-net track or pour suffices.

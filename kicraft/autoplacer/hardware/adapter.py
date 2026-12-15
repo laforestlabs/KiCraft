@@ -817,7 +817,7 @@ class KiCadAdapter:
         # we hand the same list to the outline stamper. Falls back to a
         # sharp rectangle only when no leaf-outline silk exists (unlabeled
         # leaf, parent flow), which is the legacy shape.
-        leaf_outline_poly = _extract_leaf_outline_polyline_mm(state.silkscreen)
+        leaf_outline_poly = self._leaf_board_polygon(state)
 
         self._apply_board_outline(
             max(1.0, outline_right_mm - outline_left_mm),
@@ -940,6 +940,13 @@ class KiCadAdapter:
             write_escape_receipt(out, board, escape_owners)
         print(f"Subcircuit board stamped to {out}")
 
+    def _leaf_board_polygon(self, state):
+        if self.cfg.get("fixed_board"):
+            from kicraft.autoplacer.brain.fixed_board import FixedBoard
+
+            return FixedBoard.from_config(self.cfg).translated_outline(state.components)
+        return _extract_leaf_outline_polyline_mm(state.silkscreen)
+
     # ------ subprocess-safe stamping (default) ------
     use_subprocess = True  # class-level flag; set False to use in-process path
 
@@ -1048,7 +1055,7 @@ class KiCadAdapter:
                     "font_thickness": elem.font_thickness,
                 })
 
-        outline_polyline = _extract_leaf_outline_polyline_mm(state.silkscreen)
+        outline_polyline = self._leaf_board_polygon(state)
 
         payload = {
             "pcb_path": self.pcb_path,

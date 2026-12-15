@@ -39,6 +39,32 @@ class PadBindingError(ValueError):
     """
 
 
+def _heavy_usb_shield(pcbnew, fp, part):
+    """Grow only the copper lands on the 2 oz power-entry shield slots."""
+    from ..recipes.usb_c_constant_current import CURRENT_GRANTED_USB_C
+
+    if part.recipe_id != CURRENT_GRANTED_USB_C.recipe or part.recipe_role != "receptacle":
+        return
+    expected = next(p for p in CURRENT_GRANTED_USB_C.parts if p.role == "receptacle")
+    if (part.mpn, part.footprint) != (expected.mpn, expected.footprint):
+        raise PadBindingError("unreviewed heavy-copper USB receptacle")
+    # Retain the manufacturer's drill lengths, slot centres and orientation.
+    # 0.26 mm annulus clears the 0.254 mm component floor on both axes.
+    slots = {"1": 1.7, "2": 1.2, "3": 1.2, "4": 1.7}
+    for pad in fp.Pads():
+        number = pad.GetNumber()
+        if number not in slots:
+            continue
+        drill = pad.GetDrillSize()
+        if (pad.GetAttribute() != pcbnew.PAD_ATTRIB_PTH
+                or (drill.x, drill.y) != (pcbnew.FromMM(0.6), pcbnew.FromMM(slots.pop(number)))):
+            raise PadBindingError(f"unexpected shield drill at {part.ref}.{number}")
+        extra = pcbnew.FromMM(0.52)
+        pad.SetSize(pcbnew.VECTOR2I(drill.x + extra, drill.y + extra))
+    if slots:
+        raise PadBindingError(f"missing shield slots on {part.ref}")
+
+
 def _split_footprint_id(fid: str) -> tuple[str, str]:
     library, _, name = fid.partition(":")
     if not library or not name:
@@ -116,13 +142,19 @@ def write_empty_pcb(
 
     def save_seed(board) -> None:
         from kicraft.pcb_layers import USB_FOUR_LAYER_PROFILE, stamp_usb_four_layer_stack
+        from .rf_layout import corner_antennas
+
+        rf_thickness = {spec["board_thickness_mm"] for _, _, spec in corner_antennas(bom)} if bom else set()
+        if rf_thickness:
+            if copper_layers != 2 or len(rf_thickness) != 1:
+                raise ValueError("incompatible copper stack for the reviewed chip antenna corner")
+            board.GetDesignSettings().SetBoardThickness(pcbnew.FromMM(rf_thickness.pop()))
 
         if usb_stack_profile is not None and (usb_stack_profile != USB_FOUR_LAYER_PROFILE or copper_layers != 4):
             raise ValueError("unsupported native USB review stack")
-        if usb_stack_profile:
-            from kicraft.autoplacer.hardware.keepout_extract import review_esp_antenna_keepout
+        from kicraft.autoplacer.hardware.keepout_extract import review_esp_antenna_keepout
 
-            review_esp_antenna_keepout(board, extend=True)
+        review_esp_antenna_keepout(board, extend=True, native_usb=bool(usb_stack_profile))
         board.Save(str(out))
         if usb_stack_profile:
             stamp_usb_four_layer_stack(out)
@@ -150,6 +182,7 @@ def write_empty_pcb(
             pcbnew, lib, name, project_root=project_root, stock_dir=stock_dir
         )
         _normalize_text_heights(pcbnew, fp)
+        _heavy_usb_shield(pcbnew, fp, part)
         fp.SetReference(part.ref)
         fp.SetValue(part.value)
         if not part.assembly:

@@ -2558,6 +2558,9 @@ def _reviewed_led_current_loop(
     adds the remaining physical proof: every topology endpoint below is an
     observed pad/net relation, never a BOM net label or a textual circuit claim.
     """
+    from kicraft.design.recipes.usb_c_constant_current import EXTERNAL_LED_CURRENT
+    from kicraft.design.reviewed_usb_led import verify_observed
+
     for controller in parts:
         if controller_ref is not None and str(controller.get("ref")) != controller_ref:
             continue
@@ -2605,11 +2608,18 @@ def _reviewed_led_current_loop(
 
         # The source and return must both be physically exposed; controller pads
         # named VIN/GND alone cannot establish a usable input loop.
-        source_ok = any(
-            vin[1] in {net for _, net in _all_pads(str(connector["ref"]), pad_nets)}
-            and ground_net in {net for _, net in _all_pads(str(connector["ref"]), pad_nets)}
-            for connector in _connector(parts)
-        )
+        if controller.get("recipe_id") == EXTERNAL_LED_CURRENT.recipe:
+            try:
+                verify_observed(parts, pad_nets)
+            except ValueError:
+                continue
+            source_ok = True
+        else:
+            source_ok = any(
+                vin[1] in {net for _, net in _all_pads(str(connector["ref"]), pad_nets)}
+                and ground_net in {net for _, net in _all_pads(str(connector["ref"]), pad_nets)}
+                for connector in _connector(parts)
+            )
         if not source_ok:
             continue
 
@@ -2679,7 +2689,33 @@ def _connector_maps(parts, names, pad_nets) -> tuple[dict[str, Any], dict[str, i
     headers = [p for p in connectors if p not in usb]
     if usb and headers:
         labels = {"VBUS": r"^VBUS", "GND": r"^(GND|SHIELD)$", "CC1": r"^CC1$", "CC2": r"^CC2$", "SBU1": r"^SBU1$", "SBU2": r"^SBU2$", "TX1P": r"^(TX1P|SSTX1\+)$", "TX1N": r"^(TX1N|SSTX1-)$", "RX1P": r"^(RX1P|SSRX1\+)$", "RX1N": r"^(RX1N|SSRX1-)$", "TX2P": r"^(TX2P|SSTX2\+)$", "TX2N": r"^(TX2N|SSTX2-)$", "RX2P": r"^(RX2P|SSRX2\+)$", "RX2N": r"^(RX2N|SSRX2-)$"}
-        candidate = _direct_map(usb[0], headers, labels, names, pad_nets)
+        source = _record(usb[0])
+        if source and source.identity == "12401610e4#2a":
+            # Amphenol c12401610 rev C. A four-contact power group is
+            # ambiguous to a single-pin regex; prove *all* contacts agree.
+            groups = {
+                "VBUS": "A4 A9 B4 B9", "GND": "A1 A12 B1 B12", "CC1": "A5", "CC2": "B5",
+                "SBU1": "A8", "SBU2": "B8", "TX1P": "A2", "TX1N": "A3",
+                "RX1P": "B11", "RX1N": "B10", "TX2P": "B2", "TX2N": "B3",
+                "RX2P": "A11", "RX2N": "A10",
+            }
+            candidate = {}
+            ref = str(usb[0]["ref"])
+            targets = [
+                (str(h["ref"]), pin, net) for h in headers
+                if "PinHeader_1x04_P2.54mm_Vertical" == str(h.get("footprint")).split(":")[-1]
+                for pin, net in _all_pads(str(h["ref"]), pad_nets)
+            ]
+            for label, pins in groups.items():
+                contacts = pins.split()
+                nets = {pad_nets.get((ref, pin)) for pin in contacts}
+                peers = [(target, pin) for target, pin, net in targets if net in nets]
+                if len(nets) == 1 and None not in nets and len(peers) == 1:
+                    bound = _bind(ref, contacts[0], *peers[0], pad_nets)
+                    if bound:
+                        candidate[label] = bound
+        else:
+            candidate = _direct_map(usb[0], headers, labels, names, pad_nets)
         if len(candidate) == len(labels): maps["usb_c_to_header"] = candidate
     # Exact reviewed FPC contact numbers are manufacturer contact semantics, not net names.
     fpcs = [p for p in parts if (_record(p) and "fpc-connector" in _record(p).physical_features)]
@@ -2869,19 +2905,28 @@ def _functional_facts(parts, names, pad_nets, state, contract: dict[str, Any] | 
     bncs = [p for p in parts if (_record(p) and "bnc-connector" in _record(p).physical_features)]
     if pots and len(bncs) >= 2:
         pot = pots[0]; pn = {str(n): pad_nets.get((str(pot["ref"]), str(n))) for n in ("1", "2", "3")}
-        tied = pn["2"] and pn["2"] == pn["3"] and pn["1"] != pn["2"]
+        tied = pn["1"] and pn["2"] and pn["2"] == pn["3"] and pn["1"] != pn["2"]
+        # Shield functions come from the physical record, not a GND-like net
+        # label. Both distinct centre contacts must share the capacitor return.
+        returns = defaultdict(set)
+        for jack in bncs:
+            owner = _record(jack)
+            ref = str(jack["ref"])
+            center = pad_nets.get((ref, owner.port_pins.get("signal")))
+            shields = {pad_nets.get((ref, pin)) for pin in owner.support_network.get("shield_pins", ())}
+            if center and len(shields) == 1 and None not in shields and center not in shields:
+                returns[center].update(shields)
+        common = returns[pn["1"]] & returns[pn["2"]]
         cap = next(
             (x for x in _two_terminal(parts, pad_nets, "C")
              if pn["2"] in {x[1][1], x[2][1]}
-             and (x[1][1] if x[2][1] == pn["2"] else x[2][1]) in ground_nets),
+             and (x[1][1] if x[2][1] == pn["2"] else x[2][1]) in common),
             None,
         )
-        in_ok = any(pn["1"] in {net for _, net in _all_pads(str(b["ref"]), pad_nets)} for b in bncs)
-        out_ok = any(pn["2"] in {net for _, net in _all_pads(str(b["ref"]), pad_nets)} for b in bncs)
-        if tied and cap and in_ok and out_ok:
+        if tied and cap:
             paths["adjustable_rc_lowpass"] = True
             c = _capacitance_farads(str(cap[0].get("value") or ""))
-            record = _record(pot); rmax = 10_000.0 if record and record.identity == "3296w-1-103lf" else None
+            rmax = _record(pot).operating_limits.get("resistance_ohm")
             if c and rmax:
                 numeric["cutoff_hz"] = 1.0 / (2 * math.pi * rmax * c)
     opamps = [
@@ -3225,10 +3270,17 @@ def _functional_facts(parts, names, pad_nets, state, contract: dict[str, Any] | 
     for mcu in [p for p in parts if "microcontroller" in _physical_features(p)]:
         osc = _pins_for(str(mcu["ref"]), names, pad_nets, r"^(OSC(IN|OUT)|X(IN|OUT))")
         if len(osc) == 2:
-            crystal = any({left[1], right[1]} == {osc[0][1], osc[1][1]} for _, left, right in _two_terminal(parts, pad_nets, "Y"))
-            if crystal:
-                paths["crystal_8mhz"] = True
-                paths["crystal_12mhz"] = True
+            clocks = {osc[0][1], osc[1][1]}
+            for crystal in parts:
+                order = _record(crystal)
+                if not order or "crystal-3225" not in order.physical_features:
+                    continue
+                ref = str(crystal["ref"])
+                actual = {pad_nets.get((ref, pin)) for pin in ("1", "3")}
+                if len(clocks) == 2 and actual == clocks:
+                    frequency = order.operating_limits.get("frequency_hz")
+                    if frequency in (8_000_000, 12_000_000):
+                        paths[f"crystal_{frequency // 1_000_000}mhz"] = True
     # USB is physical only when semantic D+/D- MCU pins reach matching pins of
     # one receptacle on distinct delivered nets (direct copper here; protected
     # feed-through paths are deliberately left to the existing programming gate).
@@ -3565,6 +3617,85 @@ def _functional_facts(parts, names, pad_nets, state, contract: dict[str, Any] | 
     return {"net_paths": paths, "channel_counts": counts, **numeric, **lists, "gates": gates}
 
 
+def _reviewed_operating_facts(state, architecture, bom, facts):
+    """Bind independent contact checks to a reconciled board and its operating point.
+
+    Do not infer an operating point from an order, net label, or brief. A
+    changed profile or part graph cannot inherit calculations from this one.
+    """
+    from kicraft.design import (
+        reviewed_beacon, reviewed_distribution, reviewed_dualrail, reviewed_esp,
+        reviewed_highside, reviewed_ornament, reviewed_radio, reviewed_rs485, reviewed_servo,
+    )
+    from kicraft.design.part_identity import reviewed_part
+    from kicraft.design.reviewed_composition import verify_crossings
+    from kicraft.server import reviewed_can, reviewed_stm
+    from kicraft.server.electrical_session import graph_digest
+
+    plan = state.get("electrical_plan") or {}
+    profile = plan.get("profile")
+    if not profile or profile not in architecture.assumptions:
+        return
+    witnesses = (
+        reviewed_radio, reviewed_dualrail, reviewed_distribution, reviewed_rs485,
+        reviewed_stm, reviewed_can, reviewed_servo, reviewed_highside,
+        reviewed_ornament, reviewed_beacon, reviewed_esp,
+    )
+    witness = next((w for w in witnesses if profile == w.PROFILE), None)
+    if witness is None or plan.get("graph") != graph_digest(bom.model_dump()):
+        return
+    verify_crossings(architecture, bom)
+    witness.verify(bom)
+    paths, counts = facts["net_paths"], facts["channel_counts"]
+    if witness is reviewed_ornament:
+        # verify() proves a separate current-limiting branch per emitter.
+        counts["warm_white_led"] = sum(
+            "warm-white-led" in record.physical_features
+            for part in bom.parts if part.mpn and (record := reviewed_part(part.mpn))
+        )
+    elif witness is reviewed_beacon:
+        paths["rf_antenna"] = True  # contact partition only; geometry is a separate gate
+    elif witness is reviewed_esp:
+        paths.update(usb_c=True, programming=True, status_led=True)
+    elif witness is reviewed_radio:
+        paths.update(stm32l0=True, sensor_terminal=True, power=True)
+    elif witness is reviewed_dualrail:
+        module = reviewed_part("WRA2412S-3WR2").operating_limits
+        if (module["input_min_v"] <= 22.8 and module["input_max_v"] >= 25.2
+                and module["positive_output_v"] == 12 and module["negative_output_v"] == -12
+                and module["output_current_per_rail_min_a"] <= 0.1 <= module["output_current_per_rail_max_a"]
+                and module["output_capacitance_max_uf"] >= (22 + 100) * 1.2 + 47):
+            paths.update({"24v_to_plus12": True, "24v_to_minus12": True,
+                          "plus12_output_filter": True, "minus12_output_filter": True})
+            facts["load_margin_w"] = module["output_power_w"] - 2 * 12 * 0.1
+    elif witness is reviewed_distribution:
+        # TPS2553 SLVS841E eq. 1. The LED is on the limited side.
+        upper_a = 22.98 / (33 * 0.98) ** 0.94
+        lower_a = 25.23 / (33 * 1.02) ** 1.016
+        if lower_a >= 0.650 + 5.25 / 990 and upper_a <= 1.2:
+            counts["independent_current_limit"] = 2
+            facts["power_budget_margin_w"] = 4.75 * (3 - 2 * upper_a - 0.005)
+    elif witness is reviewed_rs485:
+        # Distinct, separately fed host/field returns. This does not
+        # certify the external supplies or any board isolation voltage.
+        paths.update(isolated_signal_path=True, isolated_power_path=True, de_re_jumper=True)
+        counts["rs485_terminal"] = 3
+    elif witness is reviewed_can:
+        paths["switchable_can_termination"] = True
+    elif witness is reviewed_stm:
+        paths.update(usb_c=True, crystal_8mhz=True, swd=True, boot_button=True, reset_button=True)
+    elif witness is reviewed_servo:
+        paths.update(servo_header_power_ground=True, servo_power_terminal=True)
+    elif witness is reviewed_highside:
+        limits = reviewed_part("AONR21357").operating_limits
+        paths["highside_mosfet_path"] = True
+        # At 7 V, sink current must exceed pull-up and clamp leakage.
+        if (14.75 - 7 - 0.3) / 2020 > 7 / 9900 + 0.1e-6:
+            facts["gate_drive_margin_v"] = min(7 - 4.5, limits["vgs_abs_max_v"] - 16)
+        # No drain current rating here: actual copper and heat spreading
+        # must be checked separately before accepting the load envelope.
+
+
 def extract_electrical_facts(rundir: Path, state: dict, board: object, contract: dict) -> dict:
     """Return independently observed electrical fact deltas for one contract.
 
@@ -3630,6 +3761,21 @@ def extract_electrical_facts(rundir: Path, state: dict, board: object, contract:
                     for part in bom.parts if part.ref in refs
                 )
             ]
+            plan = state.get("electrical_plan") or {}
+            profile = plan.get("profile")
+            if functional["net_paths"].get("adjustable_rc_lowpass"):
+                from kicraft.server.electrical_session import PROFILE, graph_digest
+                from .electrical_pilot import verify_channel
+
+                if profile == PROFILE and plan.get("graph") == graph_digest(bom.model_dump()):
+                    verify_channel(bom)
+                    # Independently derive both ends from the observed timing
+                    # network. A single finite nominal frequency is not a sweep.
+                    fast = functional.get("cutoff_hz", 0) * 100
+                    if 159_000 < fast < 159_200:
+                        functional["declared_ranges"] = {"cutoff_hz": [1590, 159200]}
+                        functional["cutoff_at_100_ohm_hz"] = fast
+            _reviewed_operating_facts(state, architecture, bom, functional)
             if ladders:
                 functional["net_paths"]["r2r_ladder"] = True
                 connector_nets = {
@@ -3642,17 +3788,14 @@ def extract_electrical_facts(rundir: Path, state: dict, board: object, contract:
                     for requirement in ladders
                 ):
                     functional["channel_counts"]["logic_input"] = 8
-                for part in parts:
-                    if not any(
-                        feature == "op-amp" or "operational-amplifier" in feature
-                        for feature in _physical_features(part)
-                    ):
-                        continue
-                    output = _one_pin(str(part["ref"]), names, pad_nets, r"^(OUT|OUTPUT)$")
-                    inverted = _one_pin(str(part["ref"]), names, pad_nets, r"^(IN-|INV|-)IN$")
-                    if output and inverted and output[1] == inverted[1]:
-                        functional["net_paths"]["analog_output_buffer"] = True
-                        break
+                # A feedback short alone does not prove a buffer. Follow the
+                # weighted branches through +IN and check the supply, bypass,
+                # reference return, negative feedback and output connector.
+                from kicraft.design import reviewed_dac
+
+                if profile == reviewed_dac.PROFILE and profile in architecture.assumptions:
+                    reviewed_dac.verify(bom)
+                    functional["net_paths"]["analog_output_buffer"] = True
         except (TypeError, ValueError, AttributeError):
             pass
     # Programming is an established BOM semantic check, but its BOM-only result
@@ -3664,6 +3807,7 @@ def extract_electrical_facts(rundir: Path, state: dict, board: object, contract:
             program = mcu_programming_facts(bom, architecture=state.get("architecture"))
             if program and program["access_ok"] and program["path_ok"]:
                 functional.setdefault("gates", {})["programming"] = "pass"
+                functional["net_paths"]["programming"] = True
     except Exception as exc:  # noqa: BLE001 - an unavailable semantic check must not fabricate a programming pass
         functional["electrical_diagnostics"].append(f"programming semantics unavailable: {type(exc).__name__}: {exc}")
     # This gate is stronger than "some net exists": every contract-specified

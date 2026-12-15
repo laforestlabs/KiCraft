@@ -1708,8 +1708,8 @@ def _schema_error_detail(exc: Exception) -> str:
 
 def _validate_constructed_architecture(
     architecture: dict, prompt_state: dict, *, project_root: str,
-) -> None:
-    """Probe the actual covered composition without adopting downstream state."""
+) -> models.BOM | None:
+    """Return the validated composition, or None for a model-owned remainder."""
     _validate_converter_ratings(architecture, prompt_state)
     from pathlib import Path
     from kicraft.design.cli_app import (
@@ -1773,7 +1773,7 @@ def _validate_constructed_architecture(
         ))
     failures = [check for check in checks if not check.ok]
     if not failures:
-        return
+        return bom
     owners_by_ref: dict[str, set[str]] = {}
     for ownership in bom.recipe_ownership:
         for ref in ownership.refs:

@@ -86,7 +86,7 @@ def test_recipe_output_current_range_uses_upper_requested_load(maximum, blocked)
 @pytest.mark.parametrize(("family", "recipe", "limit_a"), [
     ("tps54331-adjustable", "tps54331-adjustable@5", 0.5),
     ("ams1117-3v3", "ams1117-3v3@3", 0.25),
-    ("mcp1700-3v3", "mcp1700-3v3@3", 0.075),
+    ("mcp1700-3v3", "mcp1700-3v3@4", 0.075),
     ("me6211-3v3", "me6211-3v3@3", 0.05),
 ])
 @pytest.mark.parametrize("blocked", [False, True])
@@ -814,8 +814,8 @@ def test_converter_input_rail_respects_reviewed_voltage_envelope(vin, incompatib
         ("ap63205-5v@3", 28.1, False),
         ("me6211-3v3@3", 5.0, True),
         ("me6211-3v3@3", 6.1, False),
-        ("mcp1700-3v3@3", 5.0, True),
-        ("mcp1700-3v3@3", 6.1, False),
+        ("mcp1700-3v3@4", 5.0, True),
+        ("mcp1700-3v3@4", 6.1, False),
         ("ams1117-3v3@3", 5.0, True),
         ("ams1117-3v3@3", 6.0, False),
         ("ylptec-k7803m-1000r3@3", 24.0, True),

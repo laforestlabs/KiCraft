@@ -135,7 +135,7 @@ def usb_routing_contracts(architecture: Architecture, bom: BOM):
     from kicraft.design.models import PinEndpoint, USBPairSegment
     from kicraft.design.recipe_versions import RP2040_PINNED_RECIPE
     from kicraft.design.recipes.registry import expand_recipe, get_recipe
-    from kicraft.design.recipes.wave_a_mcus import STM32F103C8T6_MINIMAL
+    from kicraft.design.recipes.wave_a_mcus import STM32F103_USB_PINS
     from kicraft.design.usb_identity import (
         DATA_PORTS, DEVICE_RECIPE, canonical_usb_pair, canonicalize_usb_identity,
         native_usb_pins, usb_error, usb_router_base,
@@ -330,7 +330,7 @@ def usb_routing_contracts(architecture: Architecture, bom: BOM):
         else:
             positive, negative = c("esd", "4"), c("esd", "6")
         dm_pin, dp_pin = mcu_pins[device.recipe]
-        if device.recipe == STM32F103C8T6_MINIMAL.recipe:
+        if device.recipe in STM32F103_USB_PINS:
             # The published STM32F103 circuit places its D+ attach pull-up on
             # the PHY side. Admit only that recipe-owned branch, including its
             # fixed power connection; any additional contact still fails proof.
@@ -802,6 +802,18 @@ def write_autoplacer_json(
 
         body["bench_power_copper_refs"] = bench_power_copper_refs(architecture, bom)
         body["bench_power_contract"] = architecture.bench_power_contract.model_dump(mode="json")
+    from kicraft.design.reviewed_beacon import board_geometry
+    from .ornament_geometry import approved_geometry
+
+    if geometry := approved_geometry(architecture, bom, form_factor):
+        body["fixed_board"] = geometry
+        # Gap between expanded assembly courtyards, including silk reservations.
+        # The general solver's 2.5 mm routing allowance is not a fabrication rule.
+        body["placement_clearance_mm"] = 0.4
+    if geometry := board_geometry(architecture, bom, form_factor):
+        body["fixed_board"] = geometry
+        body["legality_clearance_mm"] = 0.2
+        body["edge_margin_mm"] = 0.5
     reservations = canonical_silk_label_reservations(architecture, bom, intent, project_dir)
     if reservations:
         body["silk_label_reservations"] = reservations
@@ -815,7 +827,9 @@ def write_autoplacer_json(
     # metadata. The canonical check includes all roles and their wired nets.
     from kicraft.design.lowering import lower_requirement
     from kicraft.design.synthesis.validation import _canonical_lowerer_refs
+    from .rf_layout import corner_antennas
 
+    rf_corners = {ref: spec["corner"] for ref, _, spec in corner_antennas(bom)}
     local_bypasses = []
     for requirement in architecture.requirements:
         try:
@@ -862,6 +876,19 @@ def write_autoplacer_json(
             for part in bom.parts if part.ref in refs
         }
         for local in artifact.local_bypasses:
+            if artifact.lowerer_id == "nrf52840-walsin-ble@2" and local.bypass_role != "rf_shunt_ic":
+                # The 7 mm QIAA's exposed-pad centre is not a physical
+                # return target for a capacitor outside its courtyard.
+                # Require a native, connected local ground-plane via instead.
+                owner = by_role[(local.owner_role, local.owner_index)]
+                local_bypasses.append({
+                    "owner_ref": owner, "bypass_ref": by_role[(local.bypass_role, local.bypass_index)],
+                    "pin_pairs": [list(local.power_pins)], "max_distance_mm": local.max_distance_mm,
+                    "ground_return": {"owner_ref": owner, "owner_pin": local.ground_pins[0],
+                                      "member_pin": local.ground_pins[1], "net": "GND",
+                                      "max_via_distance_mm": 2.0},
+                })
+                continue
             local_bypasses.append({
                 "owner_ref": by_role[(local.owner_role, local.owner_index)],
                 "bypass_ref": by_role[(local.bypass_role, local.bypass_index)],
@@ -869,6 +896,15 @@ def write_autoplacer_json(
                 "ground_pins": list(local.ground_pins),
                 "max_distance_mm": local.max_distance_mm,
             })
+        if artifact.lowerer_id == "nrf52840-walsin-ble@2":
+            local_bypasses.extend({
+                "owner_ref": by_role[(owner_role, 0)], "bypass_ref": by_role[(member, 0)],
+                "pin_pairs": [[owner_pin, member_pin]], "max_distance_mm": distance,
+            } for owner_role, member, owner_pin, member_pin, distance in (
+                ("mcu", "rf_series_ic", "H23", "1", 2.5),
+                ("rf_series_ic", "rf_shunt_line", "2", "1", 2.5),
+                ("antenna", "launch", "1", "2", 1.6),
+            ))
     local_bypasses.extend(_recipe_local_bypasses(architecture, bom))
     local_bypasses.extend(_usb_local_placement(usb_contracts))
     current_nets = {spec["current_carrying_net"] for spec in local_bypasses
@@ -914,6 +950,11 @@ def write_autoplacer_json(
     ).items():
         component_zones[ref] = spec
 
+    from kicraft.design.reviewed_servo import output_edges
+
+    for ref, edge in output_edges(bom).items():
+        component_zones[ref] = {"edge": edge}
+
     # User placement rules: highest precedence. Stale refs are dropped
     # (with a warning) rather than emitted, because §9.6 fails synthesis
     # for any autoplacer.json ref absent from the schematic.
@@ -937,6 +978,11 @@ def write_autoplacer_json(
                 "[autoplacer] warning: dropping placement rule(s) for ref(s) "
                 f"not in the BOM: {', '.join(sorted(set(dropped)))}"
             )
+
+    for ref, corner in rf_corners.items():
+        # The footprint's PCB Edge marker gives the parent solver the corner
+        # datum independently of the chip or courtyard bounding box.
+        component_zones[ref] = {"corner": corner}
 
     required_refs = required_same_edge_connector_refs(intent, bom)
     if required_refs is not None:

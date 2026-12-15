@@ -1716,7 +1716,21 @@ def _load_state(
             invalidate_downstream(data, "architecture")
         elif resume_stage and (require_current_recipe_bom or repair_stage in {"bom", "wiring"}):
             raise LegacyRecipeStateError(resume_stage)
-    return ConversationState.model_validate(data)
+    state = ConversationState.model_validate(data)
+    if require_current_recipe_bom:
+        from .reviewed_ornament import FAMILY as PULSED_ORNAMENT_FAMILY
+
+        # The reviewed transaction validates wiring in a private stage before
+        # publishing its receipt. Native build/synthesis must require that receipt.
+        requires_ornament_profile = (
+            repair_stage is None and state.architecture is not None
+            and any(req.family == PULSED_ORNAMENT_FAMILY for req in state.architecture.requirements)
+        )
+        if state.electrical_plan is not None or requires_ornament_profile:
+            from kicraft.server.electrical_session import verify_saved
+
+            verify_saved(path.parent.parent, state)
+    return state
 
 
 def _cmd_validate(args: argparse.Namespace) -> int:
@@ -4347,7 +4361,7 @@ def _cmd_stage_commit(args: argparse.Namespace) -> int:
         # §9.22 (advisory): on a breakout/adapter brief, the connectors must be
         # bridged. Surface a missing bridge as a wiring caveat (#11 fpc-breakout
         # left J1<->J2 entirely disconnected). Detector, not a fab gate.
-        breakout = check_breakout_connectivity(state.intent, state.bom)
+        breakout = check_breakout_connectivity(state.intent, state.bom, state.architecture)
         for off in breakout.offenders:
             new_questions.append(
                 Question(
@@ -5108,6 +5122,9 @@ def _cmd_synthesize(args: argparse.Namespace) -> int:
     except (OSError, json.JSONDecodeError) as e:
         print(f"could not read {state_path}: {e}", file=sys.stderr)
         return 2
+    except ValueError as e:
+        print(f"electrical plan rejected: {e}", file=sys.stderr)
+        return 3
 
     if state.project_stem and out_dir.name != state.project_stem:
         out_dir = out_dir / state.project_stem
@@ -7163,59 +7180,19 @@ def _surface_review_findings(state, state_path: Path, findings: list[dict]) -> N
 
 
 def _castellation_geometry_violations(state, pcb_path: Path) -> list[str]:
-    """Prove each declared castellation intersects one assigned rectangular edge."""
-    interfaces = list(getattr(getattr(state, "bom", None), "edge_interfaces", None) or [])
+    """Prove the physical geometry of every declared castellated contact."""
+    interfaces = getattr(getattr(state, "bom", None), "edge_interfaces", None)
     if not interfaces:
         return []
     try:
         import pcbnew
 
+        from .synthesis.castellations import castellation_geometry_violations
+
         board = pcbnew.LoadBoard(str(pcb_path))
-        box = board.GetBoardEdgesBoundingBox()
-        left = pcbnew.ToMM(box.GetLeft())
-        right = pcbnew.ToMM(box.GetRight())
-        top = pcbnew.ToMM(box.GetTop())
-        bottom = pcbnew.ToMM(box.GetBottom())
+        return castellation_geometry_violations(board, interfaces)
     except Exception as exc:
         return [f"castellation geometry unreadable: {exc}"]
-    edge_coordinate = {"left": left, "right": right, "top": top, "bottom": bottom}
-    violations: list[str] = []
-    tolerance_mm = 0.15
-    for interface in interfaces:
-        ordered: list[float] = []
-        for ref in interface.refs:
-            footprint = board.FindFootprintByReference(ref)
-            if footprint is None:
-                violations.append(f"castellation {ref} missing from board")
-                continue
-            pads = list(footprint.Pads())
-            if len(pads) != 1:
-                violations.append(f"castellation {ref} must have exactly one pad")
-                continue
-            pad = pads[0]
-            drill = pad.GetDrillSize()
-            if pcbnew.ToMM(max(drill.x, drill.y)) <= 0:
-                violations.append(f"castellation {ref} is not plated through-hole geometry")
-            position = pad.GetPosition()
-            x, y = pcbnew.ToMM(position.x), pcbnew.ToMM(position.y)
-            touches = [
-                side
-                for side, coordinate in edge_coordinate.items()
-                if abs((x if side in {"left", "right"} else y) - coordinate) <= tolerance_mm
-            ]
-            if touches != [interface.side]:
-                violations.append(
-                    f"castellation {ref} touches {touches or 'no edge'}, expected {interface.side}"
-                )
-            ordered.append(y if interface.side in {"left", "right"} else x)
-        if len(ordered) >= 2:
-            gaps = [abs(b - a) for a, b in zip(ordered, ordered[1:])]
-            if any(abs(gap - interface.pitch_mm) > tolerance_mm for gap in gaps):
-                violations.append(
-                    f"castellation bank {interface.name} pitch/order does not match "
-                    f"{interface.pitch_mm:.3f} mm"
-                )
-    return violations
 
 
 def _shipped_advisory_codes(state) -> list[str]:
@@ -7640,16 +7617,6 @@ def _promote_verify_fab(
     except Exception as _silk_err:
         silk_errors.append(f"required silk placement unverified: {_silk_err}")
         print(f"[build]     required silk placement failed ({_silk_err})", file=sys.stderr)
-    artifact_paths.write_promote_provenance(
-        pcb,
-        run_id=run_id,
-        run_started_at=run_started_at,
-        source_board=routed,
-        source_kind="routed",
-        fresh=True,
-        advisories=_shipped_advisory_codes(state),
-    )
-
     # 4. Verification gate: no shorts, no unconnected, and no silently-dropped
     #    components (a board that dropped parts can still verify "clean").
     from kicraft.design.synthesis.autoplacer import required_same_edge_connector_refs
@@ -7661,10 +7628,15 @@ def _promote_verify_fab(
     config_path = project_dir / f"{stem}_autoplacer.json"
     config_error = None
     recipe_release_holds = {}
+    copper_proof = None
     try:
         config = json.loads(config_path.read_text()) if config_path.is_file() else {}
         _canonical_usb_for_config(state, config)
         _require_bench_power_authority(state, config)
+        if getattr(state, "electrical_plan", None) is not None or "electrical_plan_sha256" in config:
+            from kicraft.server.electrical_session import verify_promotion
+
+            verify_promotion(state_path, state, config, do_fab=do_fab)
         config = _configure_usb_geometry_mode(
             project_dir, stem, config,
             engineering_review=config.get("usb_geometry_mode") == "engineering_review",
@@ -7678,9 +7650,22 @@ def _promote_verify_fab(
                 for assertion in get_recipe(recipe).electrical_assertions
                 if assertion.code == "pcb_release_hold"
             }
+            if state.bom is not None:
+                from .reviewed_highside import finish_power_paths
+
+                copper_proof = finish_power_paths(pcb, state.bom)
     except Exception as exc:
         config = {}
         config_error = f"physical contract authority verification failed: {exc}"
+    artifact_paths.write_promote_provenance(
+        pcb,
+        run_id=run_id,
+        run_started_at=run_started_at,
+        source_board=routed,
+        source_kind="routed",
+        fresh=True,
+        advisories=_shipped_advisory_codes(state),
+    )
     engineering_review = config.get("usb_geometry_mode") == "engineering_review"
     if engineering_review:
         do_fab = False
@@ -7694,7 +7679,11 @@ def _promote_verify_fab(
     atomic_write_text(pcb.with_suffix(".silk.receipt.json"),
                       json.dumps(silk_receipt, indent=2) + "\n")
     gate["silk"] = silk_receipt
-    cleanup_receipt["board_sha256"] = hashlib.sha256(pcb.read_bytes()).hexdigest()
+    if copper_proof is not None:
+        gate["highside_copper"] = copper_proof
+        if copper_proof["board_sha256"] != silk_receipt["board_sha256"]:
+            config_error = "power-path proof does not bind the promoted board"
+    cleanup_receipt["board_sha256"] = silk_receipt["board_sha256"]
     atomic_write_text(cleanup_path, json.dumps(cleanup_receipt, indent=2) + "\n")
     gate["escape_cleanup"] = cleanup_receipt
     if not cleanup_receipt["ok"]:
@@ -7872,6 +7861,13 @@ def _promote_verify_fab(
             print(f"[build]     connector-facing warning: {w}")
     # Persisted antenna support-line and orientation contract.
     antenna_violations = _antenna_edge_contract_violations(pcb)
+    if state is not None and state.bom is not None:
+        from kicraft.design.synthesis.rf_layout import promoted_antenna_violations
+
+        try:
+            antenna_violations.extend(promoted_antenna_violations(pcb, state.bom))
+        except Exception as exc:
+            antenna_violations.append(f"antenna corner verification failed: {exc}")
     if antenna_violations:
         gate.update(fab_acceptable=False, physical_ok=False)
         for reason in antenna_violations:
@@ -8432,6 +8428,9 @@ def _cmd_build_impl(args: argparse.Namespace) -> int:
     except (OSError, json.JSONDecodeError) as e:
         print(f"could not read {state_path}: {e}", file=sys.stderr)
         return 2
+    except ValueError as e:
+        print(f"electrical plan rejected: {e}", file=sys.stderr)
+        return 3
 
     _record_build_meta(args, state_path)
 

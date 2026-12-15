@@ -1,0 +1,22 @@
+{
+  "content_hash": "sha256:db48c770c78085464da672acc3b52f8f6e96d28219d5e2c366785210fa6ccc5c",
+  "datasheet_url": "https://www.bourns.com/docs/product-datasheets/SRP1265A.pdf",
+  "description": "Bourns SRP1265A Series page 1 land example: 14.2 mm outside span, 8 mm gap, two lands 3.1 x 5 mm.",
+  "footprint_name": "SRP1265A_13.5x12.5mm",
+  "kicad_version_min": "9.0.0",
+  "maturity": "reviewed",
+  "mpn": "SRP1265A-470M",
+  "name": "srp1265a",
+  "provenance": {
+    "added_at": "2026-12-15T00:00:00Z",
+    "kicad_version": "9.0.0",
+    "source": "manual"
+  },
+  "schema_version": "1",
+  "sourcing": {
+    "lcsc": "C840530"
+  },
+  "symbol_name": "SRP1265A-470M",
+  "version": "1.0.0",
+  "watch_out_for": "Bourns SRP1265A Series page 1 land example: 14.2 mm outside span, 8 mm gap, two lands 3.1 x 5 mm."
+}

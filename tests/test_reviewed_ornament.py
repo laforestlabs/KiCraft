@@ -1,0 +1,146 @@
+import pytest
+
+from kicraft.design.models import Architecture, IntentSlot
+from kicraft.design.reviewed_ornament import prepare, verify
+from kicraft.design.synthesis.ornament_geometry import approved_geometry
+from kicraft.design.synthesis.sheet_partition import isolate_owned_blocks
+from kicraft.server.reviewed_filter import _construct
+
+
+def _intent(shape, count):
+    return IntentSlot(
+        goal="Cell-powered decoration",
+        named_parts=["ATtiny402", "CR2032"], form_factor={"shape": shape},
+        obligations=[
+            dict(kind="physical", original_obligation_id="controller", component_class="attiny402"),
+            dict(kind="physical", original_obligation_id="emitters", component_class="warm-white-led"),
+            dict(kind="quantity", original_obligation_id="count", subject="warm-white-led", minimum=count),
+            dict(kind="fabrication", original_obligation_id="geometry", feature=f"{shape}-shaped-board-outline"),
+            dict(kind="fabrication", original_obligation_id="hole", feature="hang-hole", minimum=1),
+        ],
+    )
+
+
+@pytest.fixture(scope="module")
+def star(tmp_path_factory):
+    source = _intent("star", 5)
+    raw, bom = _construct(source, tmp_path_factory.mktemp("star"), prepare(source))
+    verify(bom)
+    return source, Architecture.model_validate(raw), bom
+
+
+def test_program_header_silk_requires_actual_updi(star):
+    from kicraft.design.models import ConversationState, SilkPlan
+    from kicraft.design.synthesis.interface_facts import reviewed_interface_facts
+    from kicraft.design.synthesis.silk_plan import required_labels, required_silk_defects
+
+    source, arch, original = star
+    state = ConversationState(intent=source, architecture=arch, bom=original.model_copy(deep=True))
+    header = next(p.ref for p in state.bom.parts if p.lowering_role == "program")
+    fact, = [f for f in reviewed_interface_facts(state) if f["ref"] == header]
+    assert [p["text"] for p in fact["pins"]] == ["VDD", "UPDI", "GND"]
+    state.silk_plan = SilkPlan(labels=required_labels(state))
+    assert not required_silk_defects(state)
+    contact = next(ep for net in state.bom.connections for ep in net.endpoints
+                   if ep.ref == header and ep.pin == "2")
+    contact.pin = "1"
+    assert not [f for f in reviewed_interface_facts(state) if f["ref"] == header]
+
+
+@pytest.mark.parametrize("role,pin,target", [
+    ("rectifier", "1", ("rectifier", "2")),       # rectifier flipped onto the cell side
+    ("flying", "2", ("holder", "1")),           # no doubled node reaches emitter branches
+    ("led_0", "1", ("switch", "2")),            # emitter leaks when the return switch opens
+    ("controller", "1", ("holder", "1")),       # current ballast bypassed
+    ("program", "2", ("program", "3")),         # UPDI pulled down instead of exposed
+])
+def test_open_or_miswired_pump_branch_is_rejected(star, role, pin, target):
+    _, _, original = star
+    bom = original.model_copy(deep=True)
+    refs = {p.lowering_role: p.ref for p in bom.parts}
+    contacts = {(ep.ref, ep.pin): (net, ep) for net in bom.connections for ep in net.endpoints}
+    old_net, endpoint = contacts[refs[role], pin]
+    target_net, _ = contacts[refs[target[0]], target[1]]
+    old_net.endpoints.remove(endpoint)
+    target_net.endpoints.append(endpoint)
+    with pytest.raises(ValueError, match="contact mismatch"):
+        verify(bom)
+
+
+def test_layout_cannot_claim_more_emitters_or_substitute_exact_controller():
+    with pytest.raises(ValueError, match="constraint"):
+        prepare(_intent("star", 6))
+    source = _intent("snowman", 3)
+    source.named_parts = ["CR2032", "ATTINY402-SSN"]
+    with pytest.raises(ValueError, match="controller order"):
+        prepare(source)
+
+
+def test_native_build_demands_the_user_approved_profile(star, tmp_path):
+    from kicraft.design.cli_app import _load_state
+    from kicraft.design.models import ConversationState
+
+    source, arch, bom = star
+    path = tmp_path / "state.json"
+    path.write_text(ConversationState(intent=source, architecture=arch, bom=bom).model_dump_json())
+    with pytest.raises(ValueError, match="Review the unresolved electrical operating point"):
+        _load_state(path, require_current_recipe_bom=True)
+
+
+@pytest.mark.parametrize("shape,count", [("star", 5), ("snowman", 3)])
+def test_native_geometry_has_distinct_emitters_and_a_real_top_drill(star, tmp_path, shape, count):
+    pcbnew = pytest.importorskip("pcbnew")
+    from kicraft.autoplacer.brain.fixed_board import FixedBoard
+    from kicraft.autoplacer.hardware.adapter import KiCadAdapter
+    from kicraft.design.synthesis.parts_lookup import resolve_footprint_library_path
+    from kicraft.eval.geometry_artifact_evidence import extract_geometry_facts
+
+    if shape == "star":
+        source, arch, bom = star
+    else:
+        source = _intent(shape, count)
+        raw, bom = _construct(source, tmp_path, prepare(source))
+        arch = Architecture.model_validate(raw)
+    assert not isolate_owned_blocks(bom.model_copy(deep=True), arch.model_copy(deep=True))
+    spec = approved_geometry(arch, bom, source.form_factor)
+    from types import SimpleNamespace
+    from kicraft.autoplacer.brain.leaf_geometry import repair_leaf_placement_legality
+
+    cfg = {"fixed_board": spec, "placement_clearance_mm": 0.4}
+    path = tmp_path / "unplaced.kicad_pcb"
+    board = pcbnew.BOARD()
+    for part in bom.parts:
+        lib, name = part.footprint.split(":")
+        directory = resolve_footprint_library_path(lib, project_root=tmp_path)
+        fp = pcbnew.FootprintLoad(str(directory), name)
+        fp.SetReference(part.ref)
+        fp.SetValue(part.value)
+        fp.SetFPID(pcbnew.LIB_ID(lib, name))
+        board.Add(fp)
+    pcbnew.SaveBoard(str(path), board)
+    adapter = KiCadAdapter(str(path), config=cfg)
+    state = adapter.load()
+    fixed = FixedBoard.from_config(cfg)
+    fixed.apply(state)
+    repaired, legality = repair_leaf_placement_legality(
+        SimpleNamespace(local_state=state), state.components, cfg
+    )
+    assert legality["resolved"], legality
+    fixed.offset(repaired)
+    path = tmp_path / "placed.kicad_pcb"
+    adapter.stamp_subcircuit_board(state, str(path))
+    evidence = extract_geometry_facts(
+        tmp_path, {"bom": bom.model_dump()}, pcbnew.LoadBoard(str(path)), {"slug": f"{shape}-ornament"}
+    )
+    assert evidence["outline"]["shape"] == shape
+    assert evidence["geometry_counts"]["hang_hole"] == 1
+    assert evidence["geometry_diagnostics"]["mounting_holes"][0]["drill_mm"] == 3.2
+    if shape == "star":
+        assert evidence["gates"]["star_point_led_placement"] == "pass"
+        assert len(evidence["geometry_diagnostics"]["star_leds"]["tip_leds"]) == count
+    else:
+        assert set(evidence["snowman_led_sections"]) == {"head", "body", "base"}
+    ref = next(p.ref for p in bom.parts if p.lowering_role == "led_0")
+    state.components[ref].pos.x += 1
+    with pytest.raises(ValueError, match="placement changed"):
+        fixed.translated_outline(state.components)

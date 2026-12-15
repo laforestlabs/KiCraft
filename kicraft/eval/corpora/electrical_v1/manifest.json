@@ -1,0 +1,311 @@
+{
+  "version": "benchmark-original-v1",
+  "cases": [
+    {
+      "index": 1,
+      "slug": "rc-lowpass-bnc",
+      "brief_sha256": "d14b411d4db6c0bb05407f03c98345a3f4b513a06e4feea9d8eee069491f4dad",
+      "predicates_sha256": "4a47f0bf8294dc144d9d3d06f8ab8a53be066ee2071c259da58e03f227ea37f5",
+      "support": "reviewed_feasible",
+      "sourcing": "reviewed_sourceable",
+      "fixture_sha256": "adb70b361866a883db4adff94f616057cf6474cb5b88dae7dfb1cc6f370d9b93"
+    },
+    {
+      "index": 2,
+      "slug": "r2r-dac",
+      "brief_sha256": "ce9061e987ec81102838c8b53466d79c86be91284fb61d09b84294c0b7db0a09",
+      "predicates_sha256": "b7128339adacc31ce0a4602ef6d3aff8e76da02583494787e5de9c981a9adb44",
+      "support": "reviewed_feasible",
+      "sourcing": "reviewed_sourceable",
+      "fixture_sha256": "a35f36d84e4cc8fe3a8d94d592bfe712a60e967b1455881961fcde884827d56d"
+    },
+    {
+      "index": 3,
+      "slug": "thermocouple-amp",
+      "brief_sha256": "ac1fd164c57de8c67bbec4781a9d52cdb5a89eeab0870fc445365f4d09e137c4",
+      "predicates_sha256": "6d064ca54915380311455e5d673afc355725c94e8f0d817f3a0fd9dc6671c8c3",
+      "support": "not_yet_reviewed",
+      "sourcing": "unverified",
+      "fixture_sha256": "a2e9cf2aaf55a55d8cd78546f4005ffb831e49de6f9f3780f58b7e557449a8c6"
+    },
+    {
+      "index": 4,
+      "slug": "speaker-crossover",
+      "brief_sha256": "2b6753e04135d61752e87eb48aa9c6355e9291a56dc3be97d6760ad52f295844",
+      "predicates_sha256": "7ffd22639ea1c4bfbe97eb2cbfae63686bf9403d7f32435a70cba9e44fb9292e",
+      "support": "not_yet_reviewed",
+      "sourcing": "sourcing_blocked",
+      "fixture_sha256": "d16682300f7dc3bda787600ad3117b18281c02058bc1fd0e5956c99fd4c0c770"
+    },
+    {
+      "index": 5,
+      "slug": "usb-pd-trigger",
+      "brief_sha256": "d4d18273166d29fc28d67ea3984c18a889e942f8024d7d8eba779891a43578b2",
+      "predicates_sha256": "9881446a7bc67755eb9b1187a3d1c512c02af7b6341fa33a3ccff1d36c5150d5",
+      "support": "not_yet_reviewed",
+      "sourcing": "unverified",
+      "fixture_sha256": "1562696cdde391957919d0d6039eeee127e92d8cf27b956a29e8531564140007"
+    },
+    {
+      "index": 6,
+      "slug": "usb-c-full-breakout",
+      "brief_sha256": "ff03da5184d34a522d968d579acda7b256d004189d3328ddcef0645d2a43ff92",
+      "predicates_sha256": "e9169fc5a36c4dc2416c74ff1a06a3e170f928afef0c620d3bff763678e6a298",
+      "support": "reviewed_feasible",
+      "sourcing": "reviewed_sourceable",
+      "fixture_sha256": "2c6df49b1e92d37841cfe408431858c244667acff3f080b739745d147e0a4c21"
+    },
+    {
+      "index": 7,
+      "slug": "usb-a-power-splitter",
+      "brief_sha256": "939bf958352684514744a82e2f41589f3e85475fa38922e612576a300dc30aa6",
+      "predicates_sha256": "8e17d82615c0ff3fb545489505ba191f1fb8c83fea2bf9ee410dcf934890c3f8",
+      "support": "reviewed_feasible",
+      "sourcing": "reviewed_sourceable",
+      "fixture_sha256": "434b9ea14d2ad2a5003dc0204cca85e0a26f65d4023339ed377c468670837dca"
+    },
+    {
+      "index": 8,
+      "slug": "rs485-terminal",
+      "brief_sha256": "b5f443bf2f75d1328ec81ef2bcb1eeff6b55ae6a47061610351de8746af0ce2e",
+      "predicates_sha256": "fcffed0ad50320469d937182531fa5c4fc9d5bcf27761a9cbff2fdf4d8d52397",
+      "support": "reviewed_feasible",
+      "sourcing": "reviewed_sourceable",
+      "fixture_sha256": "835fe193561811d5286cc566f38ed25b9085c6ed2127fad5ef7d3b66a815552b"
+    },
+    {
+      "index": 9,
+      "slug": "stm32-min",
+      "brief_sha256": "dd6144d0b944f8fe0b3b475858622ba5d0f652794a472078c53a1b3a977aad26",
+      "predicates_sha256": "d97508e62d1e9ef21aa3e350f711336ac6ad3a6278661a5641f9e64a2ad018f5",
+      "support": "reviewed_feasible",
+      "sourcing": "reviewed_sourceable",
+      "fixture_sha256": "9430a0ef65542391a1587d529efbae398a5107134423e56905ecf080fc9c8c3c"
+    },
+    {
+      "index": 10,
+      "slug": "rp2040-min",
+      "brief_sha256": "820f34ca6aedf5ff2bb5e5a988c3d2c14531cb29ec284df2c5c69aa816c27de3",
+      "predicates_sha256": "36cb1ad548fc7dbc0761a8a37c858aa9b066c3e41538d7a04081317715c61330",
+      "support": "reviewed_feasible",
+      "sourcing": "reviewed_sourceable",
+      "fixture_sha256": "b40a781084a160a9416c2c75ac879b2b62b94759bccbad3be5b5cf4bfac12e37"
+    },
+    {
+      "index": 11,
+      "slug": "fpc-breakout",
+      "brief_sha256": "cbd5860d9b87d94dd595619f38467fedaae8187ecb383da58cfae86a1c7d5934",
+      "predicates_sha256": "e9b7a3cb36d0804354860df765d97324b56446965e2406a6f71d9784a9a7548d",
+      "support": "not_yet_reviewed",
+      "sourcing": "reviewed_sourceable",
+      "fixture_sha256": "b8b42d715fbaed4a1c85447b41a2fd019983225202016b21771863ce553c03f6"
+    },
+    {
+      "index": 12,
+      "slug": "esp32-s3-sensor",
+      "brief_sha256": "5b4cb4101aa6d5bb116c119e0db766062bc17886143e3366293f0ba717c08f85",
+      "predicates_sha256": "9430cd70cae6851ea081a46982f1d7e652f69458e64b7f78573e2ef03ddd0676",
+      "support": "reviewed_feasible",
+      "sourcing": "reviewed_sourceable",
+      "fixture_sha256": "90834a966a0d696455b7342fc79430a68e2311934a2a435b6085942d7e83fc5e"
+    },
+    {
+      "index": 13,
+      "slug": "nrf52-beacon",
+      "brief_sha256": "c072803436dbfc7211670c3a69fcf4aeaf9d59c82d8b04644241a0fc889b9ac8",
+      "predicates_sha256": "c5100402b97af957762f0d75b2e2e7141785c7e2a83e2b17500f156f257c24b9",
+      "support": "reviewed_feasible",
+      "sourcing": "reviewed_sourceable",
+      "fixture_sha256": "379ad85937fee520d1337b61fcbb0cdd9cca80e97e7383d676aecaa68fea1229"
+    },
+    {
+      "index": 14,
+      "slug": "lora-node",
+      "brief_sha256": "0dfa2bc63fefa5a3492f71e806a8208131ed01f360fd6def6f7017b8bd163db5",
+      "predicates_sha256": "c1c50872218ef7c3643f5efb127d9460631d7e3df808e9341cfafb434d40f329",
+      "support": "reviewed_feasible",
+      "sourcing": "reviewed_sourceable",
+      "fixture_sha256": "fad18b97f74834d2dd97bd3685e3f45f27adeab5102857627c052f5ea62723db"
+    },
+    {
+      "index": 15,
+      "slug": "buck-3a",
+      "brief_sha256": "ce1acef032b56fcd86adc3ced92a8598269984240c0736d1c7d8aa00016675ec",
+      "predicates_sha256": "2efb5fd529084eb779b6041ad326011da882c399ffcc6ff799d52de9944cb529",
+      "support": "specification_conflict",
+      "sourcing": "reviewed_sourceable",
+      "fixture_sha256": "8606d355b934a9435a58e65189ca8fe8ed9b9b6ce1a8b683138ffde0dcbd75d7"
+    },
+    {
+      "index": 16,
+      "slug": "highside-switch-10a",
+      "brief_sha256": "12380c8c719c6c89363f8c9e55e2c76d6e0ccf04d4bffbf8b4dd80a1a46f64c5",
+      "predicates_sha256": "2bfcb6fc1edf515d68efec442d17dfd41f5c5f83b1cd81a6a26f14c245caf9f6",
+      "support": "reviewed_feasible",
+      "sourcing": "reviewed_sourceable",
+      "fixture_sha256": "14b385a01306cf8ac14c253591fb0f5cd983348447c60abbdfa0e72319c814bc"
+    },
+    {
+      "index": 17,
+      "slug": "led-cc-driver",
+      "brief_sha256": "662e5b4d3640b960b267f48042cfba3ac4c86c4730396a3999c86eb3facb1f23",
+      "predicates_sha256": "be736c8e0e4d0ab43b6acaec4ad474f191152ea9f22791fc452bfb11e5c2668d",
+      "support": "reviewed_feasible",
+      "sourcing": "reviewed_sourceable",
+      "fixture_sha256": "949262aaef276af5138afa04425b9888866ae500488840c7081044f6595d0730"
+    },
+    {
+      "index": 18,
+      "slug": "dual-rail-supply",
+      "brief_sha256": "3af594b081feaf287f80b0e6e66a16ab171e59e61107e0a5c12731a48781b99d",
+      "predicates_sha256": "8f53a6106c72845c7460756102e6f19cafeba0da04775b73acbeb522537167f4",
+      "support": "reviewed_feasible",
+      "sourcing": "reviewed_sourceable",
+      "fixture_sha256": "e3941fa582108cc0a27ae53fa5c013f01edf50d6561a2df318ba3155baad08f8"
+    },
+    {
+      "index": 19,
+      "slug": "relay-quad",
+      "brief_sha256": "ebffd2848aa20f405a78c353e23279d7b0024b94c7dc0833bd26c4542605d18b",
+      "predicates_sha256": "5705e02b8b6d91981cde10ccfa9fdbd90cdacaf00ed1af14a1ab95b7113c629f",
+      "support": "not_yet_reviewed",
+      "sourcing": "unverified",
+      "fixture_sha256": "1f8170605a950e5543c493774008535026ed71730442a7a8838a14f2ce950008"
+    },
+    {
+      "index": 20,
+      "slug": "encoder-oled-panel",
+      "brief_sha256": "f912d189c4d94baeee7b1acd20fb71d5ca39b188a3d6c7aaf644ffe6e28bb562",
+      "predicates_sha256": "6cd7f01efa560d4081d829ea54dcd42e3d788925469dd41667c6ea6fae1546c0",
+      "support": "not_yet_reviewed",
+      "sourcing": "unverified",
+      "fixture_sha256": "04329db6d7b1ca380a1fbc4465b3bea5608acda9236878325ddea31103b8e5c1"
+    },
+    {
+      "index": 21,
+      "slug": "proto-shield",
+      "brief_sha256": "fca5f44fb41d4758195147ff4603a7e7f9e66a850b135b61762a885ba2a39810",
+      "predicates_sha256": "4e23e572b76c3e3617e55c6e9ebe9af3fd43e1b765d1669a16c75b9cad9ecb56",
+      "support": "not_yet_reviewed",
+      "sourcing": "unverified",
+      "fixture_sha256": "6392ead162e869121887f306d73ede456719a7d374674f90baf9229cea8d7448"
+    },
+    {
+      "index": 22,
+      "slug": "esp32-dual-motor",
+      "brief_sha256": "b06ba8cc917f4e9850b1f41beb7d9d531e8ba577339c320887289d142fc8437f",
+      "predicates_sha256": "a75f575e0be97146f5cc149e0db4de077ff11ed09e6857e4a62997f35844b84e",
+      "support": "not_yet_reviewed",
+      "sourcing": "unverified",
+      "fixture_sha256": "d352808ceb1a1913d4f1fd5308c50f2fd82f8e9fe574c4961e64bbcf2d932861"
+    },
+    {
+      "index": 23,
+      "slug": "can-node",
+      "brief_sha256": "9392cb8243bf33949946ed4a169f1da383798c915d423f570ab35f0b4fbdbef3",
+      "predicates_sha256": "289f4282a278b0d9531bc498c77fe9bb9fb651b31d6f11d09aa50840b589c3c1",
+      "support": "reviewed_feasible",
+      "sourcing": "reviewed_sourceable",
+      "fixture_sha256": "ca7733551ed2feecb5cb789878560c07efa9e8965f95a1cf87cafb4ad0e07af6"
+    },
+    {
+      "index": 24,
+      "slug": "daq-8ch",
+      "brief_sha256": "dbc0903416ac1c2ff324bbb466379515a435152d2b07470d60d94c51933323cd",
+      "predicates_sha256": "95966f6e52078448c39b52ec11f490f3433deb2e33267c4e199a75e2f7473b1e",
+      "support": "not_yet_reviewed",
+      "sourcing": "unverified",
+      "fixture_sha256": "244cdef2bbb79031cc0e741152cc61cc1e78e798ad2b93fc8a52f22b5384ca44"
+    },
+    {
+      "index": 25,
+      "slug": "gpio-expander",
+      "brief_sha256": "f6c3b73135bd566bfeeaa67a9af2f3a4e0285cee8f024f59137a59d9668a25e2",
+      "predicates_sha256": "880e81a73570c4e26b6e2deaf3f4e7ce5d502c5585a5bdee3a45569cbf759578",
+      "support": "not_yet_reviewed",
+      "sourcing": "reviewed_sourceable",
+      "fixture_sha256": "8a4bf7d87fba79ffa848da949651b261214eb3626694078627234829c6a3241a"
+    },
+    {
+      "index": 26,
+      "slug": "servo-driver-16",
+      "brief_sha256": "8d6b5fd50a8fe70ae24fd06c2f05fd2a541b3d5bdfef8f6ac7b101ebf868c494",
+      "predicates_sha256": "4378e6cbe981ee391769c5f04781636fa1baf253e74bb773e1309fd63ab8ed4a",
+      "support": "reviewed_feasible",
+      "sourcing": "reviewed_sourceable",
+      "fixture_sha256": "648ef30fdfcb4805cf23bd8af07c2f4ba5009c9cb44e1367cc5a2e958ab66dff"
+    },
+    {
+      "index": 27,
+      "slug": "stepper-a4988",
+      "brief_sha256": "cc7e7594bbc0153bb4bbbc756fac2222366e293c0252b24181262c67a78b755b",
+      "predicates_sha256": "fb099568bc8372e09552329821dae848b7ad5907be0f60124a6caf4de3e567e2",
+      "support": "not_yet_reviewed",
+      "sourcing": "unverified",
+      "fixture_sha256": "39146d72e376a3d85ebb222a357a408ab1849fbfb3ca4e9dc4f195d0d8d90d52"
+    },
+    {
+      "index": 28,
+      "slug": "audio-jack-buffer",
+      "brief_sha256": "f5f107ccfea61287bf70838265ee61d4f3874927272cef46479befccbb18b85a",
+      "predicates_sha256": "d1f7dce3fe228d949378b0743c5113459c447d7faa371893b28536ca00af0b86",
+      "support": "not_yet_reviewed",
+      "sourcing": "reviewed_sourceable",
+      "fixture_sha256": "57b287c8138af45a1e279a7a2f8e5aad842726224c2474c1f7bda8ecd0326d65"
+    },
+    {
+      "index": 29,
+      "slug": "round-led-ring",
+      "brief_sha256": "efcab75733a75bb6d7022e8ba2516ced490ae3dc0fc417e2c15fc64e5e4b4015",
+      "predicates_sha256": "bd3d1f85322d864a8e453447334eeaa7d218c1a2d21e453d67455bb109bb84b0",
+      "support": "not_yet_reviewed",
+      "sourcing": "reviewed_sourceable",
+      "fixture_sha256": "14bae929e7d351c5557c65bb29f520ef0f5324e81d9f15d2fd527cafd0637769"
+    },
+    {
+      "index": 30,
+      "slug": "rounded-c3-devboard",
+      "brief_sha256": "6b1d9275d797538bdf0d09562991611e50a6251daacb6078937ff1ac40c4d3d1",
+      "predicates_sha256": "46267c88c780e0bf3c30ba62e6ba63c3bbbe2e280ff1759f78b3d6c6ff0fe2b8",
+      "support": "not_yet_reviewed",
+      "sourcing": "unverified",
+      "fixture_sha256": "930802686a669cb5188c2f85c4956e120072a1c0b709bbabb802aa3255f11840"
+    },
+    {
+      "index": 31,
+      "slug": "chamfered-badge",
+      "brief_sha256": "55b2b3595f2fdcc0dd6fa19ddb4738e2607dcec0d05183b271b259dca2298f8e",
+      "predicates_sha256": "20163537a55fdbe83131cbd04bb312b83c838641658082fb197f99dc046335b1",
+      "support": "not_yet_reviewed",
+      "sourcing": "unverified",
+      "fixture_sha256": "91d05c4d252455cc9d47e3ac3bbd863e00ad9195ee3a6994456185e841e647b7"
+    },
+    {
+      "index": 32,
+      "slug": "hex-env-sensor",
+      "brief_sha256": "5fe383f6b6b57317d204c04193c45a0bc70db52f11b5cc3d81ef6445c227b9a9",
+      "predicates_sha256": "ee1a40ce3c5b29f73154ad388478ba4b82f4edbf484188968c08682d80066944",
+      "support": "reviewed_feasible",
+      "sourcing": "reviewed_sourceable",
+      "fixture_sha256": "45f47a749afdb676d74a55332d6179d13fc7791547168c4a928480c674c83968"
+    },
+    {
+      "index": 33,
+      "slug": "star-ornament",
+      "brief_sha256": "875443e77fc225bac94d89ad7f3812438777bf67bfa229b206084128efeaaadf",
+      "predicates_sha256": "411b79fe4a1fc52aaa8f293a09b07ed654396165507724c8df3ee9ca44e57a16",
+      "support": "reviewed_feasible",
+      "sourcing": "reviewed_sourceable",
+      "fixture_sha256": "e0701867980721696ca5f993bc633eeac894857b37028e0302e7943ea0deaaa8"
+    },
+    {
+      "index": 34,
+      "slug": "snowman-ornament",
+      "brief_sha256": "d50d4c310784a677af24a4b8f87c8aa8eb645d6de57ec4753b3a5de11a09aeb0",
+      "predicates_sha256": "2db415ea6a1f8eaebdb4ca855c666ee3bd5da275f3572be9a959099627412f60",
+      "support": "reviewed_feasible",
+      "sourcing": "reviewed_sourceable",
+      "fixture_sha256": "92d2a054ad7268803273f6e920cf5b0fc556cca814b80e184f6f54bae49e0696"
+    }
+  ]
+}

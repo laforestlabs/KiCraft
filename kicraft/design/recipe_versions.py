@@ -3,6 +3,7 @@
 RP2040_PINNED_RECIPE = "rp2040-minimal@4"
 RP2040_ACTIVE_RECIPE = "rp2040-minimal@6"
 RP2040_RECIPE_IDS = frozenset({RP2040_PINNED_RECIPE, RP2040_ACTIVE_RECIPE})
+RP2040_CASTELLATED_RECIPE = "rp2040-castellated@1"
 MCU_OWNED_USB_SERIES_RECIPES = frozenset({
     "esp32-s3-mini-1-minimal@2",
     "esp32-s3-mini-1u-n4r2-minimal@2",
@@ -11,6 +12,7 @@ MCU_OWNED_USB_SERIES_RECIPES = frozenset({
     "esp32-c3-mini-1-minimal@3",
     "esp32-c3-mini-1-h4x-minimal@3",
     *RP2040_RECIPE_IDS,
+    RP2040_CASTELLATED_RECIPE,
 })
 K7803M_PRODUCTION_RECIPE = "ylptec-k7803m-1000r3@3"
 K7803M_REVERSE_BLOCKED_RECIPE = "k7803m-3v3-reverse-blocked@3"
@@ -60,8 +62,9 @@ _REQUIRES_ARCHITECTURE = {
     "led-matrix-hub75-interface@1": "led-matrix-hub75-interface@2",
     "max7219-four-digit-seven-segment@1": "max7219-four-digit-seven-segment@3",
     "max7219-four-digit-seven-segment@2": "max7219-four-digit-seven-segment@3",
-    "mcp1700-3v3@1": "mcp1700-3v3@3",
-    "mcp1700-3v3@2": "mcp1700-3v3@3",
+    "mcp1700-3v3@1": "mcp1700-3v3@4",
+    "mcp1700-3v3@2": "mcp1700-3v3@4",
+    "tps62162-usb-bench-buck@1": "tps62162-usb-bench-buck@2",
     "me6211-3v3@1": "me6211-3v3@3",
     "me6211-3v3@2": "me6211-3v3@3",
     "pam8302a-pwm-speaker@1": "pam8302a-pwm-speaker@2",

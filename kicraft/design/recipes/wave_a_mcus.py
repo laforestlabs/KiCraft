@@ -1510,7 +1510,7 @@ ATTINY1604_SSN_MINIMAL = RecipeDefinition(
 )
 
 
-STM32F103C8T6_MINIMAL = _simple_programmed_mcu(
+STM32F103C8T6_MINIMAL_V2 = _simple_programmed_mcu(
     recipe="stm32f103c8t6-minimal@2",
     family="stm32f103c8",
     part="STM32F103C8T6",
@@ -1627,19 +1627,19 @@ STM32F103C8T6_MINIMAL = _simple_programmed_mcu(
         Pin(role="hse_caps", index=1, pin="2", net="gnd"),
     ),
 )
-STM32F103C8T6_MINIMAL = STM32F103C8T6_MINIMAL.model_copy(
+STM32F103C8T6_MINIMAL_V2 = STM32F103C8T6_MINIMAL_V2.model_copy(
     update={
         "parameter_defaults": {"can_remap": "pb8-pb9"},
         "allowed_parameters": {"can_remap": ("pb8-pb9",)},
         "placement_constraints": (
-            *STM32F103C8T6_MINIMAL.placement_constraints,
+            *STM32F103C8T6_MINIMAL_V2.placement_constraints,
             PlacementConstraint(kind="owned_bypass", role="reset_capacitor", parameters={
                 "anchor_role": "mcu", "power_net": "nrst", "ground_net": "gnd", "max_mm": 3.0,
             }),
             usb_pair_placement("mcu"),
         ),
         "electrical_assertions": (
-            *STM32F103C8T6_MINIMAL.electrical_assertions,
+            *STM32F103C8T6_MINIMAL_V2.electrical_assertions,
             Assertion(code="stm32f103_hse_load", message=(
                 "Y1 is an 8 MHz/20 pF crystal; use 33 pF C0G loads with an estimated 3.5 pF stray. "
                 "Measure frequency, startup margin and drive at voltage/temperature extremes before relying on HSE."
@@ -1651,7 +1651,7 @@ STM32F103C8T6_MINIMAL = STM32F103C8T6_MINIMAL.model_copy(
             )),
         ),
         "source_documents": (
-            *STM32F103C8T6_MINIMAL.source_documents,
+            *STM32F103C8T6_MINIMAL_V2.source_documents,
             SourceDocument(
                 url="https://mm.digikey.com/Volume0/opasdata/d220001/medias/docus/1139/STM32F103x8%2CB.pdf",
                 title="ST STM32F103x8/xB datasheet (distributor mirror)",
@@ -1689,6 +1689,36 @@ STM32F103C8T6_MINIMAL = STM32F103C8T6_MINIMAL.model_copy(
             ),
         ),
     }
+)
+
+# Retain the version-2 circuit and references; only these orderable parts and
+# their lands change in the selectable version.
+_STM32F103_100NF = {"mpn": "CL10B104KO8NNNC", "sourcing_note": "LCSC C66501"}
+_STM32F103_RELEASED_PARTS = {
+    "decoupling": _STM32F103_100NF,
+    "reset_capacitor": _STM32F103_100NF,
+    "analog_bulk": {
+        "mpn": "CC0805KKX7R0BB105",
+        "footprint": "Capacitor_SMD:C_0805_2012Metric",
+        "sourcing_note": "LCSC C5370002",
+    },
+    "program_header": {
+        "footprint": "amphenol-68000-406hlf:HDR-TH_6P-P2.54-V-M-1",
+        "sourcing_note": "LCSC C178289",
+    },
+}
+STM32F103C8T6_MINIMAL = STM32F103C8T6_MINIMAL_V2.model_copy(
+    update={
+        "recipe": "stm32f103c8t6-minimal@3",
+        "parts": tuple(
+            group.model_copy(update=_STM32F103_RELEASED_PARTS[group.role])
+            if group.role in _STM32F103_RELEASED_PARTS else group
+            for group in STM32F103C8T6_MINIMAL_V2.parts
+        ),
+    }
+)
+STM32F103_USB_PINS = dict.fromkeys(
+    (STM32F103C8T6_MINIMAL_V2.recipe, STM32F103C8T6_MINIMAL.recipe), ("32", "33")
 )
 
 _CH32V003_DATASHEET = "https://www.wch-ic.com/download/file?id=359"
@@ -2013,13 +2043,9 @@ WAVE_A_MCU_RECIPES = (
 
 def expand_wave_a_mcu(resolved):
     """Materialize only explicitly enabled USB and programming support circuits."""
-    from .registry import expand_static_definition
+    from .registry import expand_static_definition, get_recipe
 
-    definition = next(
-        definition
-        for definition in WAVE_A_MCU_RECIPES
-        if definition.recipe == resolved.selection.recipe
-    )
+    definition = get_recipe(resolved.selection.recipe)
     pins = list(definition.pins)
     parts = list(definition.parts)
     internal_nets = list(definition.internal_nets)
@@ -2119,7 +2145,7 @@ def expand_wave_a_mcu(resolved):
                 pin = str(21 + index) if index < 8 else str(index - 7)
                 (pins.append(Pin(role="mcp23017", pin=pin, net=net)) if net else no_connects.append(NoConnect(role="mcp23017", pin=pin)))
             no_connects.extend((NoConnect(role="mcp23017", pin="11"), NoConnect(role="mcp23017", pin="14"), NoConnect(role="mcp23017", pin="19"), NoConnect(role="mcp23017", pin="20")))
-    if definition.exact_part == "STM32F103C8T6":
+    if definition.recipe in STM32F103_USB_PINS:
         usb = {"usb_dm", "usb_dp"} & bindings.keys()
         if usb and len(usb) != 2:
             raise ValueError(f"recipe {definition.recipe} requires usb_dm and usb_dp together")

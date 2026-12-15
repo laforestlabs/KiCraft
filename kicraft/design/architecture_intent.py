@@ -75,7 +75,9 @@ from .recipes.registry import registered_recipes
 from .recipes.resolver import (
     _PORT_ALIASES,
     _family_recipes,
+    _fixed_lowerer_owns_part,
     _net_identity,
+    _recipe_containing_exact_part,
     _recipe_for_exact,
     _rom_uart_variant_for,
     qualified_converter_alternatives,
@@ -817,6 +819,10 @@ def power_output_source_return_port(
     if catalog.lowerer is not None:
         direction = lowerer_port_direction(catalog.lowerer, port)
     if requirement.role == "power_input":
+        if catalog.lowerer and catalog.lowerer.lowerer_id == "qwiic-i2c-connector@1" and port == "vcc":
+            return "ground"
+        if catalog.lowerer and catalog.lowerer.lowerer_id == "coin-cell-holder@1" and port == "positive":
+            return "negative"
         if (
             catalog.lowerer is not None
             and catalog.lowerer.lowerer_id in {"pin-header@1", "screw-terminal@1"}
@@ -2547,6 +2553,9 @@ def _catalog(
     """One requirement's port vocabulary: curated recipe, lowerer family, or declared interface."""
     matches = list(_family_recipes(requirement.family, recipes))
     selected = _recipe_for_exact(requirement.exact_part, recipes)
+    if selected and _fixed_lowerer_owns_part(requirement, lowerers, recipes):
+        selected = None
+    selected = _recipe_containing_exact_part(requirement, matches, selected) or selected
     if len(matches) == 1 and matches[0].definition.family == TPS54331_3V3_SHUNT_CONTROLS.family and (
         not requirement.exact_part or requirement.exact_part.casefold() == "tps54331ddar"
     ):
@@ -5140,6 +5149,16 @@ def derive_architecture(
         if "jumper" not in mechanisms:
             continue
         owner_catalog = catalogs.get(requirement_id)
+        if (
+            owner_catalog is not None
+            and owner_catalog.lowerer is not None
+            and owner_catalog.lowerer.lowerer_id == "isolated-half-duplex-rs485@1"
+            and requirement.role == "bus_interface"
+            and not {"signal", "enable"} & bindings.get(requirement_id, {}).keys()
+        ):
+            # This lowerer has no externally driveable control. Its expansion
+            # validates every adjustment and owns the shunt, pull and DE + /RE.
+            continue
         if (
             owner_catalog is not None
             and owner_catalog.recipe is not None

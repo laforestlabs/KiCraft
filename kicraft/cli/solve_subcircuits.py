@@ -495,6 +495,8 @@ def _attempt_leaf_size_reduction(
     *,
     history=None,
 ) -> tuple[ExtractedSubcircuitBoard, SolveRoundResult, dict[str, Any]]:
+    if cfg.get("fixed_board"):
+        return extraction, best_round, {"attempted": False, "reason": "reviewed fixed board"}
     return attempt_leaf_size_reduction(extraction, best_round, cfg, **({"history": history} if history else {}))
 
 
@@ -612,7 +614,9 @@ def _solve_one_round(
 
     placement_start = time.monotonic()
     solver = PlacementSolver(local_state, cfg, seed=seed, **({"history": history} if history else {}))
-    solved_components = solver.solve()
+    # Reviewed poses are already set on the extraction. Keep legality repair,
+    # owned pad-locality checks, route stamping and native DRC unchanged.
+    solved_components = local_state.components if cfg.get("fixed_board") else solver.solve()
     round_timing["placement_solve_s"] = round(
         max(0.0, time.monotonic() - placement_start), 3
     )
@@ -989,6 +993,9 @@ def _solve_leaf_subcircuit(
     # canvas) so fab-ready rate cannot regress. Array leaves are exempt:
     # their grid is placed deterministically (skips force/SA) and the
     # size-reduction pass already crops the outline to the grid.
+    from kicraft.autoplacer.brain.fixed_board import FixedBoard
+
+    fixed_board = FixedBoard.from_config(cfg)
     canvas_mode = str(cfg.get("leaf_canvas_mode", "content"))
     _array_refs = {
         str(ref)
@@ -997,7 +1004,7 @@ def _solve_leaf_subcircuit(
     }
     is_array_leaf = bool(_array_refs & set(node.definition.component_refs))
     canvas_fills: list[float | None]
-    if canvas_mode == "content" and not is_array_leaf:
+    if not fixed_board and canvas_mode == "content" and not is_array_leaf:
         _fill_target = float(cfg.get("leaf_canvas_fill_target", 0.28))
         _ladder = [float(f) for f in (cfg.get("leaf_canvas_fill_ladder") or [])]
         canvas_fills = [_fill_target, *_ladder, None]
@@ -1014,7 +1021,11 @@ def _solve_leaf_subcircuit(
             ),
             ignored_nets=set(cfg.get("subcircuit_ignored_nets", [])),
         )
-        if fill is not None:
+        if fixed_board:
+            fixed_board.apply(extraction.local_state)
+            set_extraction_canvas(extraction, extraction.local_state.board_width,
+                                  extraction.local_state.board_height, note="reviewed fixed board")
+        elif fill is not None:
             width_mm, height_mm = derive_content_canvas(
                 extraction.local_state.components,
                 fill_target=fill,

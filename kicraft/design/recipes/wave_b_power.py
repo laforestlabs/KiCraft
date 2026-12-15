@@ -954,7 +954,7 @@ ME6211_3V3 = _three_pin_ldo(
     enable_pin="3",
 )
 MCP1700_3V3 = _three_pin_ldo(
-    recipe="mcp1700-3v3@3",
+    recipe="mcp1700-3v3@4",
     family="mcp1700-3v3",
     part="MCP1700T-3302E/TT",
     symbol="Regulator_Linear:MCP1700x-330xxTT",
@@ -963,7 +963,8 @@ MCP1700_3V3 = _three_pin_ldo(
     vin="3",
     gnd="1",
     vout="2",
-    cin=_catalog_cap("input_cap", "4.7uF 50V X7R"),
+    cin=_catalog_cap("input_cap", "2.2uF 16V X5R").model_copy(
+        update={"sourcing_note": "LCSC C23630"}),
     cout=_catalog_cap("output_cap", "4.7uF 50V X7R"),
     rated_output_current_a=0.075,
     supply_voltage_range_v=(4.3, 6.0),
@@ -977,13 +978,31 @@ MCP1700_3V3 = _three_pin_ldo(
             "125 °C and derate; thermal shutdown does not qualify the design."
         )),
         Assertion(code="ldo_stability_caps", message=(
+            "Keep 2.2 µF/16 V X5R at VIN and 4.7 µF/50 V X7R at VOUT within "
+            "3 mm of their respective supply and return pads. Check ≥1 µF effective "
+            "at each pin after bias, tolerance, temperature and aging, COUT ESR "
+            "≤2 Ω and load-step response. Do not back-drive VOUT."
+        )),
+    ),
+)
+# The published @3 board uses two 1206 capacitors. Do not relabel it as
+# the new compact input network or invalidate already approved @3 projects.
+MCP1700_3V3_V3 = MCP1700_3V3.model_copy(update={
+    "recipe": "mcp1700-3v3@3",
+    "parts": tuple(
+        _catalog_cap("input_cap", "4.7uF 50V X7R") if p.role == "input_cap" else p
+        for p in MCP1700_3V3.parts
+    ),
+    "electrical_assertions": tuple(
+        a.model_copy(update={"message": (
             "COUT must stay at or above 1.0 µF effective with ESR no greater than "
             "2 Ω. The specified 4.7 µF/50 V X7R 1206 parts have capacitance margin "
             "at 3.3 V and 6 V; confirm after bias, initial tolerance, temperature "
             "and aging, and check load-step response. Do not back-drive VOUT."
-        )),
+        )}) if a.code == "ldo_stability_caps" else a
+        for a in MCP1700_3V3.electrical_assertions
     ),
-)
+})
 AMS1117_3V3 = _three_pin_ldo(
     recipe="ams1117-3v3@3",
     family="ams1117-3v3",

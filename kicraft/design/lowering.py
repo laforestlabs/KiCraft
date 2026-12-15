@@ -18,6 +18,10 @@ from kicraft.design.models import (
     BOM, BOMAccessory, CircuitRequirement, JsonScalar, QuantitativeObligation, RequirementObligation,
 )
 from kicraft.design.part_identity import quantity_subject_binds, reviewed_header_geometry, reviewed_part
+from kicraft.design import (
+    reviewed_beacon, reviewed_distribution, reviewed_dualrail, reviewed_environment,
+    reviewed_highside, reviewed_ornament, reviewed_radio, reviewed_rs485,
+)
 from kicraft.design.qwiic import (
     I2C_HEADER_PROTOCOL, LOW_V, MIN_SINK_A, QWIIC_FAMILIES, STANDARD_RISE_S, TOTAL_CAPACITANCE_PF,
 )
@@ -2166,7 +2170,19 @@ def _r2r(requirement: CircuitRequirement) -> LoweringArtifact | None:
     )
     if not 2 <= bits <= 32 or not r_value or not two_r_value:
         return None
+    # A selected precision network must identify both arms. The ordinary
+    # generic ladder remains unqualified for procurement.
+    series_order = requirement.parameters.get("series_exact_part")
+    branch_order = requirement.parameters.get("branch_exact_part")
+    if {"series_exact_part", "branch_exact_part"} & requirement.parameters.keys():
+        if (series_order, branch_order) != ("RT0603BRD0710KL", "RT0603BRD0720KL"):
+            return None
+        for order, nominal in ((series_order, r_raw), (branch_order, two_r_raw)):
+            record = reviewed_part(order)
+            if not record or record.operating_limits["resistance_ohm"] != nominal:
+                return None
     series = LoweringGroup(
+        mpn=series_order,
         role="series",
         reference_prefix="R",
         quantity=bits - 1,
@@ -2175,6 +2191,7 @@ def _r2r(requirement: CircuitRequirement) -> LoweringArtifact | None:
         footprint="Resistor_SMD:R_0603_1608Metric",
     )
     branch = LoweringGroup(
+        mpn=branch_order,
         role="branch",
         reference_prefix="R",
         quantity=bits + 1,
@@ -2326,6 +2343,9 @@ def _led_resistor(requirement: CircuitRequirement) -> LoweringArtifact | None:
     )
 
 
+_RC_TIMING_ORDERS = ("C0805C103J5GACTU", "C2012C0G1H103JT000N")
+
+
 def _adjustable_rc_filter(requirement: CircuitRequirement) -> LoweringArtifact | None:
     """Reviewed 3296W rheostat plus capacitor low-pass path."""
 
@@ -2337,8 +2357,8 @@ def _adjustable_rc_filter(requirement: CircuitRequirement) -> LoweringArtifact |
         return None
     if (
         ports is None
-        or capacitor_exact_part.casefold() != "c0805c103j5gactu"
-        or not math.isclose(capacitance, 10e-9, rel_tol=0.0, abs_tol=1e-15)
+        or capacitor_exact_part.upper() not in _RC_TIMING_ORDERS
+        or capacitance != 10e-9
         or (
             requirement.exact_part is not None
             and requirement.exact_part.casefold() != "3296w-1-103lf"
@@ -2356,14 +2376,18 @@ def _adjustable_rc_filter(requirement: CircuitRequirement) -> LoweringArtifact |
         footprint="trim-pot-3296w-10k:RES-ADJ-TH_3296W",
         datasheet="https://www.lcsc.com/datasheet/C34846.pdf",
     )
+    timing = reviewed_part(capacitor_exact_part)
+    if not timing or not timing.is_portable_candidate or not timing.lcsc:
+        return None
     capacitor = LoweringGroup(
         role="capacitor",
         reference_prefix="C",
-        value="10nF 50V C0G/NP0 ±5%",
-        mpn="C0805C103J5GACTU",
-        symbol="c0805c103j5gactu:C0805C103J5GACTU",
-        footprint="c0805c103j5gactu:C_0805_2012Metric",
-        datasheet="https://www.lcsc.com/datasheet/lcsc/2304131050_KEMET-C0805C103J5GACTU_C2167597.pdf",
+        value="10nF 50V C0G ±5%" if timing.bundle == "kicad-standard" else "10nF 50V C0G/NP0 ±5%",
+        mpn=capacitor_exact_part.upper(),
+        symbol=timing.symbol,
+        footprint=timing.footprint,
+        datasheet=timing.manufacturer_sources[0],
+        sourcing_note=f"LCSC {timing.lcsc}" if timing.bundle == "kicad-standard" else None,
     )
     return _artifact(
         "adjustable-rc-lowpass@1",
@@ -4372,6 +4396,14 @@ from kicraft.design import analog_conditioner as _analog_conditioner  # noqa: F4
 
 
 for _lowerer in (
+    reviewed_highside.lowerer(),
+    reviewed_dualrail.lowerer(),
+    reviewed_distribution.lowerer(),
+    reviewed_rs485.lowerer(),
+    reviewed_radio.lowerer(),
+    reviewed_beacon.lowerer(),
+    reviewed_environment.lowerer(),
+    reviewed_ornament.lowerer(),
     RegisteredLowerer(
         "tmp102-i2c-temperature@1",
         frozenset({"tmp102-temperature", "temperature-sensor", "i2c-temperature-sensor"}),
@@ -4416,6 +4448,8 @@ for _lowerer in (
         (),
         ("signal", "gnd"),
         required_port_keys=("signal", "gnd"),
+        # The passive centre contact can carry either ingress or egress.
+        port_directions=(("signal", "bidirectional"),),
         reviewed_exact_part="KH-BNC50-3511",
     ),
     RegisteredLowerer(
@@ -4607,7 +4641,8 @@ for _lowerer in (
             }
         ),
         _r2r,
-        ("bits", "r_value", "two_r_value", "r_series", "r_shunt", "r"),
+        ("bits", "r_value", "two_r_value", "r_series", "r_shunt", "r",
+         "series_exact_part", "branch_exact_part"),
         ("bit0..bitN/output/gnd or digital_inputs/analog_output",),
         port_directions=(
             ("output", "output"),
@@ -4675,7 +4710,7 @@ for _lowerer in (
         required_parameter_keys=("capacitance_f", "capacitor_exact_part"),
         parameter_choices=(
             ("capacitance_f", (10e-9,)),
-            ("capacitor_exact_part", ("C0805C103J5GACTU",)),
+            ("capacitor_exact_part", _RC_TIMING_ORDERS),
         ),
         reviewed_exact_part="3296W-1-103LF",
     ),
