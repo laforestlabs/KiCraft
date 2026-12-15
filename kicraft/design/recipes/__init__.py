@@ -25,9 +25,11 @@ from .esp32_s3_mini_1_minimal import (
     ESP32_S3_MINI_1_MINIMAL,
     expand_esp32_s3_mini_1,
 )
+from .rp2040_castellated import RP2040_CASTELLATED
 from .rp2040_minimal_v2 import RP2040_MINIMAL_V4, RP2040_MINIMAL_V6, expand_rp2040_minimal
-from .wave_a_mcus import WAVE_A_MCU_RECIPES, expand_wave_a_mcu
+from .wave_a_mcus import STM32F103C8T6_MINIMAL_V2, WAVE_A_MCU_RECIPES, expand_wave_a_mcu
 from .wave_b_power import (
+    MCP1700_3V3_V3,
     TPS54331_3V3_SHUNT_CONTROLS,
     TPS54331_ADJUSTABLE,
     USB_C_USB2_DEVICE,
@@ -56,12 +58,17 @@ from .power_entry import TPS26631_PD_INRUSH_POWER_PATH
 from .al8860_power_indicator import AL8860_POWER_INDICATOR
 from .indicator_enable import CONTROLLER_BRANCH_ENABLE
 from .tpsm63606_power import TPSM63606_POWER
+from .esp32_environment import ESP32_S3_ENV_UART, USB_BENCH_BUCK, USB_BENCH_ENTRY
+from .usb_c_constant_current import CURRENT_GRANTED_USB_C, EXTERNAL_LED_CURRENT
 
 
 
 register_recipe(RP2040_MINIMAL_V4, expand_rp2040_minimal, selectable=False)
 register_recipe(RP2040_MINIMAL_V6, expand_rp2040_minimal)
+register_recipe(RP2040_CASTELLATED)
 register_recipe(ESP32_S3_MINI_1_MINIMAL, expand_esp32_s3_mini_1)
+register_recipe(STM32F103C8T6_MINIMAL_V2, expand_wave_a_mcu, selectable=False)
+register_recipe(MCP1700_3V3_V3, selectable=False)
 for definition in WAVE_A_MCU_RECIPES:
     register_recipe(definition, expand_wave_a_mcu)
 _POWER_EXPANDERS = {
@@ -80,6 +87,11 @@ for definition in WAVE_B_POWER_RECIPES:
         _POWER_EXPANDERS.get(definition.recipe),
     )
 register_recipe(TPS26631_PD_INRUSH_POWER_PATH)
+register_recipe(ESP32_S3_ENV_UART)
+register_recipe(USB_BENCH_BUCK)
+register_recipe(USB_BENCH_ENTRY)
+register_recipe(CURRENT_GRANTED_USB_C)
+register_recipe(EXTERNAL_LED_CURRENT)
 for definition in WAVE_C_INTERFACE_RECIPES:
     register_recipe(
         definition,

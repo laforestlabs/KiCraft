@@ -1730,6 +1730,21 @@ def _compose_artifacts(
             parent_local, loaded_artifacts
         )
 
+    from kicraft.autoplacer.brain.fixed_board import FixedBoard
+    from kicraft.layout_editor.model import ManualLeafPlacement
+    from kicraft.layout_editor.outline import OutlineSpec
+
+    fixed_board = FixedBoard.from_config(cfg)
+    if fixed_board:
+        if manual_layout is not None or len(loaded_artifacts) != 1 or parent_local:
+            raise ValueError("reviewed fixed board needs a single intact leaf and no layout override")
+        leaf = loaded_artifacts[0]
+        offset = fixed_board.offset(leaf.layout.components)
+        manual_layout = ManualLayout(
+            placements=[ManualLeafPlacement(leaf.instance_path, Point(-offset.x, -offset.y), 0)],
+            outline=OutlineSpec.rect(*fixed_board.bounds()),
+        )
+
     derived = derive_attachment_constraints(
         loaded_artifacts,
         parent_local,
@@ -2704,17 +2719,20 @@ def _compose_artifacts(
             )
         ),
         manual_outline=(
-            manual_layout.outline.to_dict() if manual_layout is not None else None
+            manual_layout.outline.to_dict() if manual_layout is not None and not fixed_board else None
+        ),
+        fitted_polygon=(
+            fixed_board.translated_outline(composition.board_state.components) if fixed_board else None
         ),
         # A standard form-factor scaffold's rect IS the spec: never grow it
         # (a design that doesn't fit the standard is rejected, not up-sized).
-        outline_authoritative=(_ff_scaffold is not None),
+        outline_authoritative=(_ff_scaffold is not None or fixed_board is not None),
         # Brief-captured outline shape (autoplacer.json ``board_outline``), only
         # when no manual layout supplies an authoritative outline. Resolved to
         # Edge.Cuts geometry by the compose pipeline (Phase 3).
         requested_shape=(
             cfg.get("board_outline")
-            if manual_layout is None and isinstance(cfg.get("board_outline"), dict)
+            if (manual_layout is None or fixed_board) and isinstance(cfg.get("board_outline"), dict)
             else None
         ),
         synthesized_footprints=list(synthesized_footprints),
@@ -3276,7 +3294,7 @@ def _search_best_layout(
     # Manual mode: collapse the candidate search to a single trial. The
     # user has chosen the layout, so seed-aspect sweeping is meaningless
     # and stamp_drc is informational rather than gating.
-    if manual_layout is not None:
+    if manual_layout is not None or base_cfg.get("fixed_board"):
         k = 1
 
     # Resolve artifact_dir for candidate stamping. Mirrors the path

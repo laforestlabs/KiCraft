@@ -215,6 +215,21 @@ def test_repair_can_finish_as_review_required(tmp_path):
     assert len(script.redrives) == 1
 
 
+def test_failed_erc_does_not_rewrite_a_confirmed_electrical_plan(tmp_path):
+    _state(tmp_path, electrical_plan={"graph": "confirmed"})
+    path = tmp_path / ".kicraft" / "state.json"
+    before = path.read_bytes()
+    _failing(tmp_path, [("9.12 ERC", ["Pin U1.3 not connected"])])
+    script = _Script(tmp_path, rcs=[5])
+    result = run_build_recovery(tmp_path, "a 5 V buck", script.build, redrive=script.redrive)
+    assert result["rc"] == 5 and result["status"] == "exhausted"
+    assert not script.redrives and script.builds == 1
+    saved = json.loads(path.read_bytes())
+    recovery = saved["stage_status"].pop("build_recovery")
+    assert not recovery["ok"]
+    assert saved == json.loads(before)
+
+
 def test_local_repair_preserves_siblings_and_recovers(tmp_path):
     _state(tmp_path)
     _failing(tmp_path, [("9.12 ERC", ["Pin U1.3 not connected"])])

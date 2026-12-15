@@ -206,7 +206,8 @@ def test_legacy_recipe_bom_requires_regeneration(recipe, ownership):
         "intent": {}, "functional_spec": {}, "architecture": {}, "bom": bom,
         "wiring_complete": True, "stage_status": {"bom": {"ok": True}, "wiring": {"ok": True}},
     }
-    needs_architecture = recipe.startswith("rp2040-minimal@")
+    # Only the adjustable variant retains the host contract in this set.
+    needs_architecture = recipe != "tps54331-adjustable@1"
     assert remaining_stages(state) == (
         ["architecture", "bom", "wiring"] if needs_architecture else ["bom", "wiring"]
     )
@@ -375,6 +376,29 @@ def test_run_session_defaults_direct_question_without_parking(tmp_path, monkeypa
     assert state["intent"]["goal"] == brief
     assert state["open_questions"] == []
     assert state["stage_status"]["intent"]["ok"] is True
+
+
+def test_full_session_parks_after_interpretation_before_any_circuit_draft(tmp_path):
+    from kicraft.eval.electrical_baseline import inventory
+    from kicraft.server.electrical_session import CONFIRM, PROFILE
+    from kicraft.design.stage_state import DESIGN_STAGES
+
+    _, brief, facts, _, _ = next(inventory())
+    intent = {k: facts[k] for k in ("constraints", "named_parts", "obligations")}
+    intent.update(goal="A tunable passive filter", project_stem="FILTER")
+    client = _FakeClient([json.dumps(intent)])
+    result = run_session(tmp_path, brief, DESIGN_STAGES, client=client, auto_default_questions=True)
+    assert result["status"] == "awaiting_input"
+    question, = result["questions"]
+    assert question["blocking"] and PROFILE in question["text"]
+    assert not question["default_applied"] and CONFIRM in question["options"]
+    state = read_state(tmp_path)
+    assert not state.get("architecture") and not state.get("bom")
+    assert state["open_questions"] == [question]
+    answers = [{"text": question["text"], "answer": CONFIRM}]
+    changed = run_session(tmp_path, brief + " at 50 ohms", ["architecture"], answers=answers)
+    assert changed["failure_kind"] == "electrical_conflict"
+    assert read_state(tmp_path) == state
 
 
 def test_run_session_preserves_explicit_interactive_question_policy(tmp_path):

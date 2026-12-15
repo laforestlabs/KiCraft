@@ -148,6 +148,7 @@ def derive_qwiic_contracts(architecture: Architecture) -> Architecture:
         pair = {sda, scl}
         bias: dict[str, list[tuple[str, float, float]]] = {sda: [], scl: []}
         controllers = []
+        targets = []
 
         def collect(req_id, value, nets):
             if not pair.intersection(nets):
@@ -200,6 +201,8 @@ def derive_qwiic_contracts(architecture: Architecture) -> Architecture:
                 artifacts[req.id] = lower_requirement(req)
             artifact = artifacts[req.id]
             if artifact:
+                if artifact.lowerer_id == "bme280-i2c-target@1" and req.role == "sensor":
+                    targets.append(req.id)
                 nets_by_group = defaultdict(set)
                 for pin in artifact.pins:
                     nets_by_group[pin.role, pin.index].add(pin.net)
@@ -208,6 +211,19 @@ def derive_qwiic_contracts(architecture: Architecture) -> Architecture:
                         for index in range(group.quantity):
                             collect(req.id, group.value, nets_by_group[group.role, index])
 
+        external_target = None
+        if owner.role == "power_input" and owner.family in QWIIC_FAMILIES:
+            if (controllers or len(targets) != 1 or len(peers) != 1
+                    or policy != "external" or explicit_load != 100
+                    or {req.id for req in requirements if (pair | {supply}).intersection(req.ports.values())}
+                    != {owner.id, targets[0]}):
+                raise QwiicContractError(owner, "qwiic_bus_controller_unproved",
+                                         "Host input needs one reviewed target and external 100 pF bus")
+            controllers.append(owner.id)
+            external_target = targets[0]
+        elif targets:
+            raise QwiicContractError(owner, "qwiic_bus_controller_unproved",
+                                     "This target requires its reviewed host-powered inlet")
         if len(controllers) != 1:
             raise QwiicContractError(owner, "qwiic_bus_controller_unproved",
                                      "each bus needs one reviewed controller on its actual supply and return")
@@ -254,6 +270,7 @@ def derive_qwiic_contracts(architecture: Architecture) -> Architecture:
         rows.append(I2CBusContract(
             sda=sda, scl=scl, supply_net=supply, reference_net=reference,
             controller_requirement=controllers[0], connector_requirements=[row.id for row in peers],
+            external_target_requirement=external_target,
             bias_owners=sorted({key for pulls in bias.values() for key, _, _ in pulls}),
             pullup_policy=policy, speed_hz=100000, capacitance_pf=cap, rail_max_v=QWIIC_RAIL_MAX_V,
             resistance_min_ohm=minimum, resistance_max_ohm=maximum,

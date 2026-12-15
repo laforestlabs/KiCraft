@@ -464,21 +464,27 @@ def extract_keepout_rects(board, cfg: dict) -> list[KeepoutRect]:
     return rects
 
 
-def review_esp_antenna_keepout(board, *, extend=False) -> None:
-    """Extend only the stock ESP32-S3 MINI antenna, or verify it after stamping."""
-    copper = pcbnew.LSET(board.GetEnabledLayers())
-    # Use named layer IDs: In1/In2 come after B.Cu numerically in KiCad 9.
-    required = {board.GetLayerID(name) for name in ("F.Cu", "In1.Cu", "In2.Cu", "B.Cu")}
+def review_esp_antenna_keepout(board, *, extend=False, native_usb=False) -> None:
+    """Stamp or verify the stock MINI and WROOM module keepouts on every copper layer."""
+    required = set(board.GetEnabledLayers().CuStack())
+    # Native USB still requires the reviewed four-layer stack, even on boards
+    # without an onboard antenna. The power-only WROOM may use two layers.
+    if native_usb and required != {board.GetLayerID(n) for n in ("F.Cu", "In1.Cu", "In2.Cu", "B.Cu")}:
+        raise ValueError("ESP antenna review requires all four copper layers for native USB")
     layers = pcbnew.LSET()
     for layer in required:
-        if not copper.Contains(layer):
-            raise ValueError("ESP antenna review requires all four copper layers")
         layers.AddLayer(layer)
     for fp in board.GetFootprints():
-        if not _matches_family(_footprint_name_candidates(fp), "*esp32-s3-mini-1-n8*"):
+        names = _footprint_name_candidates(fp)
+        wroom = _matches_family(names, "*wirelm-smd_esp32-s3-wroom-1")
+        if not wroom and not (native_usb and _matches_family(names, "*esp32-s3-mini-1-n8*")):
             continue
-        keepouts = [z for z in fp.Zones() if z.GetIsRuleArea() and z.GetZoneName() == "antenna_keepout"
-                    and z.GetDoNotAllowCopperPour() and z.GetDoNotAllowTracks() and z.GetDoNotAllowVias()]
+        keepouts = [
+            z for z in fp.Zones()
+            if z.GetIsRuleArea() and z.GetZoneName() == "antenna_keepout"
+            and z.GetDoNotAllowCopperPour() and z.GetDoNotAllowTracks() and z.GetDoNotAllowVias()
+            and (not wroom or (z.GetDoNotAllowPads() and z.GetDoNotAllowFootprints()))
+        ]
         if len(keepouts) != 1:
             raise ValueError(f"{fp.GetReference()}: reviewed ESP antenna rule area is missing or ambiguous")
         zone = keepouts[0]

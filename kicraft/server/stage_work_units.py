@@ -1517,9 +1517,12 @@ def _normalize_bom_optional_metadata(raw_group: object) -> object:
             # §9.26 sourcing gate then rejects as a non-orderable MPN and turns
             # into a hard unit failure. A real order code may equal the value
             # (for example, a connector's printed MPN), so equality is not
-            # descriptive evidence; whitespace is.
+            # descriptive evidence. Some exact catalog codes include spaces.
             if re.search(r"\s", value.strip()):
-                group[field] = None
+                from kicraft.design.part_identity import reviewed_part
+
+                record = reviewed_part(value)
+                group[field] = value.strip() if record and record.lcsc else None
     return group
 
 
@@ -2083,14 +2086,20 @@ def _validate_bom_unit(
 ):
     from kicraft.design.synthesis.validation import _resistance_ohms
 
+    authored = [
+        BomComponentGroup.model_validate(_normalize_bom_optional_metadata(group))
+        for group in (payload.get("groups") or [])
+    ]
     groups = _normalize_curated_group_identities(
-        [
-            _adopt_reviewed_library_pair(
-                BomComponentGroup.model_validate(_normalize_bom_optional_metadata(group))
-            )
-            for group in (payload.get("groups") or [])
-        ]
+        [_adopt_reviewed_library_pair(group) for group in authored]
     )
+    # Binding a known MPN to its reviewed CAD must not erase a conflict
+    # before we decide whether an authored group is an exact duplicate.
+    changed_pairs = {
+        original.id for original, normalized in zip(authored, groups, strict=True)
+        if (canonical_symbol_id(original.symbol).lower(), original.footprint.lower())
+        != (normalized.symbol.lower(), normalized.footprint.lower())
+    }
     groups, dropped_connectors = _keep_one_connector_group(groups, unit, prompt_state)
     assumptions = [str(value) for value in payload.get("assumptions") or []]
     if dropped_connectors:
@@ -2170,6 +2179,7 @@ def _validate_bom_unit(
         if (
             len(matching) == group.quantity
             and matching
+            and group.id not in changed_pairs
             and all(
                 part.footprint.lower() == group.footprint.lower()
                 and (not group.mpn or (part.mpn or "").lower() == group.mpn.lower())

@@ -40,15 +40,16 @@ def usb_error(
 
 def native_usb_pins() -> dict[str, tuple[str, str]]:
     """The reviewed negative/positive fixed PHY pins, not pin-allocation hints."""
-    from .recipe_versions import RP2040_RECIPE_IDS
+    from .recipe_versions import RP2040_CASTELLATED_RECIPE, RP2040_RECIPE_IDS
     from .recipes.rp2040_minimal_v2 import RP2040_USB_PINS
-    from .recipes.wave_a_mcus import STM32F103C8T6_MINIMAL, _NATIVE_USB_PINS
+    from .recipes.wave_a_mcus import STM32F103_USB_PINS, _NATIVE_USB_PINS
 
     return {
         **_NATIVE_USB_PINS,
         "esp32-s3-mini-1-minimal@2": ("23", "24"),
-        STM32F103C8T6_MINIMAL.recipe: ("32", "33"),
+        **STM32F103_USB_PINS,
         **dict.fromkeys(RP2040_RECIPE_IDS, RP2040_USB_PINS),
+        RP2040_CASTELLATED_RECIPE: RP2040_USB_PINS,
     }
 
 
@@ -89,11 +90,13 @@ def canonicalize_usb_identity(architecture: Architecture, *, draft: bool = False
     A provider draft may still need recipe resolution to identify the MCU
     and bind its ports. Never complete a partially specified data pair.
     """
-    from .recipes.registry import _scope_internal_net, registered_recipes
+    from .recipes.registry import _scope_internal_net, get_recipe, registered_recipes
     from .recipes.resolver import _family_recipes, _recipe_for_exact, _recipe_for_unique_family_prefix
 
     recipes = registered_recipes()
     reviewed = native_usb_pins().keys() | {DEVICE_RECIPE}
+    # A saved PHY may be pinned to a non-selectable version. Only search
+    # selectable recipes for new requirements, but validate every reviewed ID.
     definitions = {row.definition.recipe: row.definition for row in recipes}
     requirements = {row.id: row for row in architecture.requirements}
     by_requirement = {}
@@ -101,7 +104,8 @@ def canonicalize_usb_identity(architecture: Architecture, *, draft: bool = False
     for selection in architecture.recipe_selections:
         if selection.recipe not in reviewed:
             continue
-        definition = definitions[selection.recipe]
+        definition = get_recipe(selection.recipe)
+        definitions[selection.recipe] = definition
         ports = selection.port_bindings
         if selection.recipe != DEVICE_RECIPE and not any(k in ports for k in DATA_PORTS):
             continue
@@ -121,7 +125,14 @@ def canonicalize_usb_identity(architecture: Architecture, *, draft: bool = False
         family = {row.definition.family for row in _family_recipes(owner.family, recipes)}
         exact = (_recipe_for_exact(owner.exact_part, recipes)
                  or _recipe_for_unique_family_prefix(owner.exact_part, recipes))
-        if ((exact is not None and exact.definition.exact_part != definition.exact_part)
+        contained_exact = (
+            definition.exact_part is None and exact is not None and any(
+                part.role == "mcu" and part.mpn == exact.definition.exact_part
+                for part in definition.parts
+            )
+        )
+        if ((exact is not None and exact.definition.exact_part != definition.exact_part
+             and not contained_exact)
                 or (owner.exact_part and exact is None)
                 or definition.family not in family
                 or set(selection.sheets) != set(definition.required_sheet_roles)

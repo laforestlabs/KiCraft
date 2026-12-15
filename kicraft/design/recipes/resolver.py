@@ -474,6 +474,16 @@ def _coalesce_mcu_support_requirements(
     result.selections = retained
 
 
+def _fixed_lowerer_owns_part(requirement, lowerers, recipes) -> bool:
+    """A fixed device in a different circuit is not a selector for that circuit."""
+    builder = lowerers.get(requirement.family)
+    return bool(
+        builder and builder.required_exact_part and requirement.exact_part
+        and builder.required_exact_part.casefold() == requirement.exact_part.casefold()
+        and not _family_recipes(requirement.family, recipes)
+    )
+
+
 def _recipe_for_exact(
     identity: str | None,
     recipes: tuple[RegisteredRecipe, ...],
@@ -485,6 +495,29 @@ def _recipe_for_exact(
     if len(matches) > 1:
         raise ValueError(f"ambiguous exact recipe identity {identity!r}")
     return matches[0] if matches else None
+
+
+def _recipe_containing_exact_part(requirement, family_matches, direct):
+    """An explicit composite family may own a device with a different port contract."""
+    exact = _identity(requirement.exact_part) if requirement.exact_part else None
+    if exact is None:
+        return None
+    candidates = [
+        recipe for recipe in family_matches
+        if (
+            recipe.definition.exact_part is None
+            or (
+                len(family_matches) == 1
+                and _identity(requirement.family) == _identity(recipe.definition.family)
+            )
+        )
+        and (
+            direct is None
+            or _identity(recipe.definition.family or "") != _identity(direct.definition.family or "")
+        )
+        and any(part.mpn and _identity(part.mpn) == exact for part in recipe.definition.parts)
+    ]
+    return candidates[0] if len(candidates) == 1 else None
 
 
 def _recipe_for_unique_family_prefix(
@@ -2407,7 +2440,9 @@ def resolve_architecture_recipes(
     lowerers = {family: lowerer for lowerer in registered_lowerers() for family in lowerer.families}
     lowered: dict[str, LoweringArtifact] = {}
     for requirement in requirements:
-        if _recipe_for_exact(requirement.exact_part, recipes) is not None:
+        if _recipe_for_exact(requirement.exact_part, recipes) is not None and not (
+            _fixed_lowerer_owns_part(requirement, lowerers, recipes)
+        ):
             # An explicit reviewed construction is checked below as that
             # construction, not as a second builder sharing its family name.
             continue
@@ -2640,10 +2675,26 @@ def resolve_architecture_recipes(
             ),
             None,
         )
+        architecture_exact = _recipe_for_exact(
+            requirement.exact_part, recipes
+        ) or _recipe_for_unique_family_prefix(requirement.exact_part, recipes)
+        if _fixed_lowerer_owns_part(requirement, lowerers, recipes):
+            architecture_exact = None
+        contained = _recipe_containing_exact_part(requirement, family_matches, architecture_exact)
         if (
             named_exact is not None
             and named_exact not in family_matches
             and requirement.role == "mcu_core"
+            and not (
+                contained is not None
+                and architecture_exact == named_exact
+                and _identity(contained.definition.family) == _identity(requirement.family)
+                and any(
+                    part.role == "mcu" and _identity(part.mpn) == _identity(requirement.exact_part)
+                    for part in contained.definition.parts
+                )
+            )
+            and not _lowered_mpn_owns(named_exact.definition.exact_part or "", lowered.get(requirement.id))
         ):
             result.blocking.append(
                 ResolutionDiagnostic(
@@ -2657,9 +2708,6 @@ def resolve_architecture_recipes(
                 )
             )
             continue
-        architecture_exact = _recipe_for_exact(
-            requirement.exact_part, recipes
-        ) or _recipe_for_unique_family_prefix(requirement.exact_part, recipes)
         if user_exact and architecture_exact and user_exact != architecture_exact:
             result.blocking.append(
                 ResolutionDiagnostic(
@@ -2674,38 +2722,14 @@ def resolve_architecture_recipes(
                 )
             )
             continue
-        # An explicitly selected composite family may contain the exact controller
-        # as a component while exposing a different circuit-level contract.
-        contained = [
-            recipe
-            for recipe in family_matches
-            if (
-                recipe.definition.exact_part is None
-                or (
-                    len(family_matches) == 1
-                    and _identity(requirement.family) == _identity(recipe.definition.family)
-                )
-            )
-            and (
-                architecture_exact is None
-                or _identity(recipe.definition.family or "")
-                != _identity(architecture_exact.definition.family or "")
-            )
-            and requirement.exact_part
-            and any(
-                _identity(part.mpn) == _identity(requirement.exact_part)
-                for part in recipe.definition.parts
-                if part.mpn
-            )
-        ]
-        if len(contained) == 1:
-            architecture_exact = contained[0]
+        if contained is not None:
+            architecture_exact = contained
             if user_exact is not None and any(
                 _identity(part.mpn) in {_identity(named) for named in user_named}
-                for part in contained[0].definition.parts
+                for part in contained.definition.parts
                 if part.mpn
             ):
-                user_exact = contained[0]
+                user_exact = contained
         selected = user_exact or architecture_exact
         artifact = lowered.get(requirement.id)
         lowerer_owns_exact = artifact is not None and any(

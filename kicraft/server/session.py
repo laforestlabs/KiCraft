@@ -293,6 +293,10 @@ def run_session(
     state = _read_state_for_update(ws)
     if state is None:
         raise RuntimeError(f"state.json unreadable in {ws}; cannot resume stages")
+    if state.get("electrical_plan") is not None:
+        from .electrical_session import compile_reviewed
+
+        return compile_reviewed(Path(ws), brief, state, answers, instruction, progress)
     legacy_stage = legacy_recipe_resume_stage(state)
     if legacy_stage is not None:
         first = min(DESIGN_STAGES.index(stages[0]), DESIGN_STAGES.index(legacy_stage))
@@ -301,18 +305,49 @@ def run_session(
         state_path = _state_path(Path(ws))
         state_path.parent.mkdir(parents=True, exist_ok=True)
         atomic_write_text(state_path, json.dumps(state, indent=2) + "\n")
-    results, guard, state_path = drive_chain(
-        stages,
-        brief,
-        Path(ws),
-        progress=progress,
-        client=client,
-        answers=answers,
-        instruction=instruction,
-        run_id=run_id,
-        core_defaults=core_defaults,
-        auto_default_questions=auto_default_questions,
-    )
+    # Inspect committed facts before a downstream model can choose a circuit.
+    # Keep one client/guard across the split; a reopened intent needs no client
+    # at all if it can be compiled. Do not take over edits or partial requests.
+    tail = list(DESIGN_STAGES[1:])
+    full_run = stages == list(DESIGN_STAGES) and not instruction
+    if full_run and state.get("intent") and not answers:
+        from .electrical_session import offer_reviewed
+
+        offer = offer_reviewed(Path(ws), brief, state, progress)
+        if offer is not None:
+            return offer
+    if full_run and client is None:
+        from .client import make_client
+
+        client = make_client()
+    results, guard = [], None
+    for segment in ([["intent"], tail] if full_run else [stages]):
+        if segment == tail and not instruction and not answers:
+            from .electrical_session import offer_reviewed
+
+            offer = offer_reviewed(Path(ws), brief, state, progress)
+            if offer is not None:
+                return {**offer, "results": results, "guard": guard}
+        batch, guard, state_path = drive_chain(
+            segment,
+            brief,
+            Path(ws),
+            progress=progress,
+            client=client,
+            answers=answers,
+            instruction=instruction,
+            run_id=run_id,
+            core_defaults=core_defaults,
+            auto_default_questions=auto_default_questions,
+        )
+        results.extend(batch)
+        if not batch or not batch[-1].get("commit_ok") or batch[-1].get("needs_input"):
+            break
+        if full_run and segment == ["intent"]:
+            answers = None
+            state = _read_state_for_update(ws)
+            if state is None:
+                raise RuntimeError(f"state.json unreadable in {ws}; cannot continue stages")
     last = results[-1] if results else None
     if last and last.get("needs_input"):
         status = "awaiting_input"
@@ -1929,7 +1964,10 @@ def run_build_recovery(
                 "status": "blocked", "failure_kind": failure.kind,
                 "events": state.events, "needs_input": False, "questions": [],
             }
-        if failure.kind in ("compiler_defect", "capability_gap", "architecture_rebuild_required"):
+        if (failure.kind in ("compiler_defect", "capability_gap", "architecture_rebuild_required")
+                or read_state(ws).get("electrical_plan") is not None):
+            # A failed physical build cannot authorize invalidation of an
+            # approved graph or a model-driven revision of the user's choices.
             state = _record_recovery_event(
                 ws, failure=failure, action="none", outcome="exhausted",
                 choice_fingerprint=None, run_id=run_id, ok=False,

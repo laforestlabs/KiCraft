@@ -1,0 +1,134 @@
+import pytest
+
+from kicraft.design.lowering import inspect_lowerer
+from kicraft.design.models import Architecture, IntentSlot
+from kicraft.design.reviewed_composition import verify_crossings
+from kicraft.design.reviewed_highside import matches_conversion, prepare, verify
+from kicraft.design.synthesis.validation import check_fs_connections_mapped
+from kicraft.eval.electrical_baseline import inventory
+from kicraft.server.reviewed_filter import _construct
+
+
+@pytest.fixture(scope="module")
+def reviewed_intent():
+    _, _, facts, _, _ = next(
+        row for row in inventory()
+        if any(o.get("component_class") == "p-channel-mosfet" for o in row[2]["obligations"])
+    )
+    source = IntentSlot(
+        goal="A logic-controlled switch for an external resistive load",
+        **{key: facts[key] for key in ("named_parts", "constraints", "obligations")},
+    )
+    for index, obligation in enumerate(source.obligations):
+        obligation.original_obligation_id = f"reviewed-fact-{index}"
+    source.obligations.reverse()
+    source.named_parts = ["AONR21357", "MMBT3904LT1G", "BZT52C10"]
+    return source
+
+
+@pytest.fixture(scope="module")
+def constructed(reviewed_intent, tmp_path_factory):
+    draft = prepare(reviewed_intent)
+    raw, bom = _construct(reviewed_intent, tmp_path_factory.mktemp("highside"), draft)
+    return draft, Architecture.model_validate(raw), bom
+
+
+@pytest.fixture
+def candidate_bom(constructed):
+    return constructed[2].model_copy(deep=True)
+
+
+def test_reviewed_highside_has_real_load_and_control_paths(reviewed_intent, constructed):
+    draft, architecture, bom = constructed
+    verify_crossings(architecture, bom)
+    verify(bom)
+    mapping = check_fs_connections_mapped(draft.spec, architecture)
+    assert mapping.ok, mapping.offenders
+    req = {row.id: row for row in architecture.requirements}
+    switch = req["switch"]
+    assert switch.ports["vin"] == req["supply"].ports["positive"]
+    assert architecture.rail_voltages[switch.ports["vin"]] == 15
+    assert switch.ports["enable"] == req["logic"].ports["pin1"]
+    assert switch.ports["output"] == req["load"].ports["pin1"]
+    assert switch.ports["output"] != switch.ports["vin"]
+    assert {row.original_obligation_id: row for row in architecture.obligations} == {
+        row.original_obligation_id: row for row in reviewed_intent.obligations
+    }
+    assert any(row.kind == "conversion" and matches_conversion(row) for row in switch.obligations)
+    assert {row.component_class for row in req["load"].obligations if row.kind == "physical"} == {
+        "screw-terminal"
+    }
+
+
+@pytest.mark.parametrize(
+    ("owner", "role", "pins", "diagnostic"),
+    [
+        ("switch", "pfet", ("1", "5"), "MOSFET source"),
+        ("switch", "pfet", ("4", "9"), "exposed thermal pad"),
+        ("switch", "clamp", ("1", "2"), "clamp cathode"),
+        ("switch", "npn", ("1", "3"), "NPN collector"),
+        ("supply", "connector", ("1", "2"), "protected supply"),
+        ("logic", "connector", ("1", "2"), "logic enable"),
+        ("load", "connector", ("1", "2"), "thermal pad to load"),
+    ],
+)
+def test_witness_rejects_wrong_pin_mappings(candidate_bom, owner, role, pins, diagnostic):
+    ref = next(p.ref for p in candidate_bom.parts
+               if p.lowering_requirement_id == owner and p.lowering_role == role)
+    left, right = [p for net in candidate_bom.connections for p in net.endpoints
+                   if p.ref == ref and p.pin in pins]
+    left.pin, right.pin = right.pin, left.pin
+    with pytest.raises(ValueError, match=diagnostic):
+        verify(candidate_bom)
+
+
+def test_witness_rejects_disconnected_base_pulldown(candidate_bom):
+    ref = next(part.ref for part in candidate_bom.parts if part.lowering_role == "base_pulldown")
+    for net in candidate_bom.connections:
+        net.endpoints = [pin for pin in net.endpoints if (pin.ref, pin.pin) != (ref, "1")]
+    with pytest.raises(ValueError, match="base drive and pull-down"):
+        verify(candidate_bom)
+
+
+def test_witness_rejects_other_npn_with_same_footprint(candidate_bom):
+    npn = next(part for part in candidate_bom.parts if part.lowering_role == "npn")
+    npn.mpn = "MMBT3904"
+    with pytest.raises(ValueError, match="expected MMBT3904LT1G"):
+        verify(candidate_bom)
+
+
+def test_refuses_high_current_and_unreviewed_conversion(reviewed_intent):
+    source = reviewed_intent.model_copy(deep=True)
+    current = next(row for row in source.obligations if row.kind == "quantitative")
+    current.value = 11
+    with pytest.raises(ValueError, match="unreviewed high-side obligation or limit"):
+        prepare(source)
+    current.value = 10
+    path = next(row for row in source.obligations if row.kind == "conversion")
+    path.behavior += " for an inductive motor"
+    with pytest.raises(ValueError, match="unreviewed high-side obligation or limit"):
+        prepare(source)
+
+
+def test_wrong_exact_part_cannot_use_reviewed_architecture(reviewed_intent, tmp_path):
+    source = reviewed_intent.model_copy(deep=True)
+    source.named_parts = ["AO3401A"]
+    with pytest.raises(ValueError, match="exact named part"):
+        prepare(source)
+
+    draft = prepare(reviewed_intent)
+    req = next(row for row in draft.architecture.requirements if row.id == "switch")
+    req.exact_part = "AO3401A"
+    with pytest.raises(ValueError, match=r"switch.*AO3401A"):
+        _construct(source, tmp_path, draft)
+
+
+def test_refuses_unapproved_or_bypassed_lowering(constructed):
+    _, architecture, _ = constructed
+    req = next(row for row in architecture.requirements if row.id == "switch")
+    for altered in (
+        req.model_copy(update={"parameters": {}}),
+        req.model_copy(update={"ports": {**req.ports, "output": req.ports["vin"]}}),
+    ):
+        artifact, rejection = inspect_lowerer(altered)
+        assert artifact is None and rejection is not None

@@ -1466,6 +1466,11 @@ def check_power_pin_polarity(bom) -> CheckResult:
                 record = _reviewed_identity_for_bom_part(part) if part is not None else None
                 if record is not None and record.port_pins.get("external_vcc_select") == ep.pin:
                     continue  # manufacturer-defined logic-low selector, not a supply input
+                if record is not None and record.family == "nrf52840":
+                    from kicraft.design.reviewed_beacon import grounded_unused_vbus
+
+                    if grounded_unused_vbus(part, ep.pin, bom):
+                        continue  # Nordic configuration 6 deliberately grounds unused USB VBUS
                 bad.append(
                     f"{ep.ref}.{ep.pin} (pin {nm!r}, a positive supply) is wired to "
                     f"ground net {c.net_name!r} -- power pins look reversed"
@@ -2559,6 +2564,11 @@ def under_rated_capacitors(architecture, bom, nets=None) -> list[tuple[object, s
                 and record.symbol == part.symbol and record.footprint == getattr(part, "footprint", None)
             ):
                 rating = _fact_number(record.operating_limits, "voltage_max_v")
+                if (
+                    rating is None and record.symbol in {"Device:C", "Device:C_Polarized"}
+                    and _fact_number(record.operating_limits, "capacitance_uf") is not None
+                ):
+                    rating = _fact_number(record.operating_limits, "voltage_v")
         if rating is None or rating <= 0 or not stress <= rating:
             under.append((part, cid, stress, rating))
     return under
@@ -3204,14 +3214,33 @@ def check_reviewed_i2c_address_assignments(architecture, bom) -> CheckResult:
             )
         pin = _pin_number_named(info, part.ref, str(contract.get("pin") or "").upper())
         declared = parameters_by_ref.get(part.ref) or {}
+        strap_net = wired.get(pin) if pin else None
+        address = declared.get("i2c_address")
+        if mode := contract.get("mode_tie"):
+            def port_net(role):
+                return wired.get(_pin_number_named(info, part.ref, _fact_pin_name(fact, role) or ""))
+
+            select, rail = map(port_net, mode)
+            if not rail or select != rail:
+                # A shared serial pad pair alone does not establish I2C mode.
+                gaps.append(f"E_I2C_MODE_UNPROVEN {part.ref}: no fixed I2C mode tie")
+                continue
+            matches = [value for role, value in contract["addresses"].items()
+                       if strap_net and port_net(role) == strap_net]
+            if len(matches) != 1 or (address is not None and address != matches[0]):
+                strap_net = None
+            else:
+                address = matches[0]
+                # Different VDDIO nets still select the same address on a shared bus.
+                strap_net = f"0x{address:02x}"
         buses[(sda_net, scl_net)].append({
             "ref": part.ref,
             "identity": str(
                 fact.get("identity") or fact.get("family") or fact.get("mpn") or part.ref
             ),
-            "strap_net": wired.get(pin) if pin else None,
+            "strap_net": strap_net,
             "straps": straps,
-            "address": declared.get("i2c_address"),
+            "address": address,
         })
     bad: list[str] = []
     for (sda_net, _scl_net), devices in sorted(buses.items()):
@@ -3233,7 +3262,7 @@ def check_reviewed_i2c_address_assignments(architecture, bom) -> CheckResult:
                 if device["strap_net"] is None:
                     bad.append(
                         f"E_I2C_ADDRESS_UNPROVEN {device['ref']}: reviewed {identity!r} "
-                        "declares an address strap pin, but it carries no composed net, so "
+                        "declares an address strap pin, but it has no consistent supported tie, so "
                         "its address is unproven"
                     )
                     continue
@@ -3388,6 +3417,7 @@ def check_qwiic_bus_contracts(architecture: Architecture, bom: BOM) -> CheckResu
         owner for row in rows for owner in
         (row.controller_requirement, *row.connector_requirements, *row.bias_owners)
     }
+    owners.update(row.external_target_requirement for row in rows if row.external_target_requirement)
     requirements = {req.id: req for req in architecture.requirements if req.id in owners}
     by_ref = {part.ref: part for part in bom.parts}
     if len(by_ref) != len(bom.parts):
@@ -3490,6 +3520,31 @@ def check_qwiic_bus_contracts(architecture: Architecture, bom: BOM) -> CheckResu
     for row in rows:
         lines = (row.sda, row.scl)
         owner = row.controller_requirement
+        if row.external_target_requirement:
+            # The host is off-board. Both the inlet and the target have already
+            # passed canonical lowerer replay; also prove exclusive bus contacts.
+            targets = [p for p in owner_parts[row.external_target_requirement] if p.lowering_role == "sensor"]
+            inlet = owner_parts[owner]
+            if (len(targets) != 1 or len(inlet) != 1 or inlet[0].resolution_id != "qwiic-i2c-connector@1"
+                    or targets[0].resolution_id != "bme280-i2c-target@1"):
+                return failed("E_QWIIC_TARGET_INVALID: missing host entry or target")
+            sheets = {targets[0].sheet, inlet[0].sheet}
+            if len(sheets) > 1 and any(not sheets <= transfers.get(line, set()) for line in lines):
+                return failed("E_QWIIC_TARGET_INVALID: missing host-to-target hierarchy connection")
+            allowed_refs = {p.ref for p in (*inlet, *owner_parts[row.external_target_requirement])}
+            if any(ref not in allowed_refs and any(net == row.supply_net for _, net, _ in pins)
+                   for ref, pins in contacts.items()):
+                return failed("E_QWIIC_TARGET_INVALID: unreviewed load on host supply")
+            wanted = Counter((str(pin), net, inlet[0].sheet) for pin, net in enumerate(
+                (row.reference_net, row.supply_net, *lines), 1))
+            if contacts[inlet[0].ref] != wanted:
+                return failed("E_QWIIC_CONNECTOR_INVALID: host entry contact mismatch")
+            for pin, line in zip(("3", "4"), lines, strict=True):
+                actual = Counter((ref, number, sheet) for ref, pins in contacts.items()
+                                 for number, net, sheet in pins.elements() if net == line)
+                if actual != Counter((p.ref, pin, p.sheet) for p in (targets[0], inlet[0])):
+                    return failed("E_QWIIC_TARGET_INVALID: expected a direct unshared SDA/SCL pair")
+            continue
         selection = controller_selections.get(owner)
         controllers = [part for part in owner_parts[owner] if part.recipe_role == "mcu"]
         if selection is None or len(controllers) != 1:
@@ -3722,6 +3777,12 @@ def _requirement_reference_domain(
             ]
             if len(matches) == 1:
                 return matches[0]
+    else:
+        # Reviewed lowerers bind returns directly; they have no model-authored
+        # interface claim. Conflicting bindings are not a proven domain.
+        domains = {requirement.ports[key] for key in returns if requirement.ports.get(key)}
+        if domains:
+            return next(iter(domains)) if len(domains) == 1 else None
     gnd = requirement.ports.get("gnd")
     return gnd if gnd else None
 
@@ -4809,6 +4870,7 @@ def _canonical_lowerer_refs(
             or group.value != getattr(part, "value", None)
             or group.symbol != getattr(part, "symbol", None)
             or group.footprint != getattr(part, "footprint", None)
+            or group.assembly != getattr(part, "assembly", True)
             or (group.mpn is not None and group.mpn != getattr(part, "mpn", None))
         ):
             return set()
@@ -4839,11 +4901,11 @@ def _invalid_lowerer_ownership(architecture, bom) -> list[str]:
         requirement = requirements.get(requirement_id)
         refs = {row.ref for row in rows}
         canonical_refs = _canonical_lowerer_refs(requirement, bom) if requirement else set()
-        if not canonical_refs or refs != canonical_refs:
+        if not canonical_refs or not refs <= canonical_refs:
             invalid.extend(f"{row.ref}.{row.pin}" for row in rows)
             continue
         artifact = lower_requirement(requirement)
-        parts = {part.ref: part for part in bom.parts if part.ref in refs}
+        parts = {part.ref: part for part in bom.parts if part.ref in canonical_refs}
         if any(part.sheet != requirement.sheet for part in parts.values()):
             invalid.extend(f"{row.ref}.{row.pin}" for row in rows)
             continue
@@ -4861,10 +4923,10 @@ def _invalid_lowerer_ownership(architecture, bom) -> list[str]:
         actual = {
             (endpoint.ref, endpoint.pin, connection.net_name, connection.sheet)
             for connection in bom.connections for endpoint in connection.endpoints
-            if endpoint.ref in refs
+            if endpoint.ref in canonical_refs
         } | {
             (endpoint.ref, endpoint.pin, None, parts[endpoint.ref].sheet)
-            for endpoint in bom.no_connect_pins if endpoint.ref in refs
+            for endpoint in bom.no_connect_pins if endpoint.ref in canonical_refs
         }
         expected_graph = {
             (ref, pin, net, parts[ref].sheet) for ref, pin, net in expected
@@ -5905,6 +5967,7 @@ _USB_UART_BRIDGE_RE = re.compile(
 
 
 _ROM_UART_MODULE_PINS = {
+    "esp32-s3-wroom-1": ("2", "1", "37", "36", "3", "27"),
     "esp32-s3-mini-1u-n4r2": ("3", "1", "39", "40", "45", "4"),
     "esp32-c3-mini-1-h4x": ("3", "1", "31", "30", "8", "23"),
 }
@@ -5920,6 +5983,7 @@ def _rom_uart_headers(bom, info):
     return [
         part for part in bom.parts
         if _ref_prefix(part.ref) in ("J", "P", "CN", "H")
+        and getattr(part, "assembly", True)
         and (part.value or "").strip().upper() == "UART PROGRAM"
         and (part.symbol or "").lower() == "connector_generic:conn_01x06"
         and set(info.get(part.ref, {})) == set("123456")
@@ -6053,6 +6117,7 @@ def _rom_uart_programming_proven(bom, part, info=None, architecture=None):
         def connector_supplies(positive, negative):
             return any(
                 p.ref not in (part.ref, header.ref)
+                and getattr(p, "assembly", True)
                 and str(getattr(p, "recipe_role", None) or "") != "program_header"
                 and str(getattr(p, "value", None) or "").strip().upper() != "UART PROGRAM"
                 and _ref_prefix(p.ref) in ("J", "P", "CN")
@@ -6063,12 +6128,16 @@ def _rom_uart_programming_proven(bom, part, info=None, architecture=None):
 
         def reviewed_converter_supplies(p):
             record = _reviewed_identity_for_bom_part(p)
-            if record is None or record.support_network.get("topology") != "integrated-buck":
+            if record is None or not getattr(p, "assembly", True):
+                return False
+            topology = record.support_network.get("topology")
+            if topology not in {"integrated-buck", "buck-with-output-inductor"}:
                 return False
             voltage = record.operating_limits.get("output_voltage_v")
             ports = record.port_pins
             input_pin, output_pin, ground_pin = (
-                ports.get("input"), ports.get("output"), ports.get("ground")
+                ports.get("input"), ports.get("output", ports.get("output_sense")),
+                ports.get("ground", ports.get("power_ground")),
             )
             if (
                 not isinstance(voltage, (int, float))
@@ -6083,6 +6152,7 @@ def _rom_uart_programming_proven(bom, part, info=None, architecture=None):
             def reference_cap(mpn, rail):
                 return bool(mpn) and any(
                     _ref_prefix(cap.ref) == "C"
+                    and getattr(cap, "assembly", True)
                     and (cap.mpn or "").casefold() == str(mpn).casefold()
                     and set(info.get(cap.ref, {})) == {"1", "2"}
                     and (
@@ -6092,14 +6162,44 @@ def _rom_uart_programming_proven(bom, part, info=None, architecture=None):
                     for cap in bom.parts
                 )
 
-            return bool(
+            if not (
                 input_net not in (vdd, ground)
                 and unambiguous(input_net)
                 and connected(p.ref, input_pin, input_net)
-                and connector_supplies(input_net, ground)
                 and any(reference_cap(mpn, input_net)
                         for mpn in record.support_network.get("reviewed_input_cap_mpns", ()))
                 and reference_cap(record.support_network.get("reference_output_cap_mpn"), vdd)
+            ):
+                return False
+            if topology == "buck-with-output-inductor":
+                switch_pin = ports["switch_node"]
+                switch_nets = pin_nets[(p.ref, switch_pin)]
+                switch_net = next(iter(switch_nets)) if len(switch_nets) == 1 else None
+                if (switch_net in (None, input_net, vdd, ground)
+                        or not connected(p.ref, switch_pin, switch_net)):
+                    return False
+                endpoint = other_end(switch_net, (p.ref, switch_pin))
+                if endpoint is None or endpoint[1] not in {"1", "2"}:
+                    return False
+                inductor = next((item for item in bom.parts if item.ref == endpoint[0]), None)
+                fitted = (_reviewed_identity_for_bom_part(inductor)
+                          if inductor and getattr(inductor, "assembly", True) else None)
+                if (
+                    fitted is None
+                    or fitted.identity != record.support_network["reference_inductor_mpn"].casefold()
+                    or not connected(*endpoint, switch_net)
+                    or not connected(inductor.ref, "2" if endpoint[1] == "1" else "1", vdd)
+                ):
+                    return False
+            if connector_supplies(input_net, ground):
+                return True
+            transfers, defects = _qualified_recipe_pass_through_pairs(architecture, bom)
+            return not defects and any(
+                target == input_net
+                and upstream not in (vdd, ground)
+                and unambiguous(upstream)
+                and connector_supplies(upstream, ground)
+                for upstream, target in transfers
             )
 
         # A power-output electrical type alone does not establish that its
@@ -6429,12 +6529,12 @@ def check_mcu_programming_access(bom, architecture=None) -> CheckResult:
       commit): a UPDI-programmed MCU's UPDI pin must share a net with one of
       those access parts. Wired-to-a-pullup-only is the observed failure
       mode; conservative for other families (SWD heuristics stay §9.21).
-    * **Reviewed ESP32 ROM UART**: the exact S3-MINI-1U-N4R2 and
-      C3-MINI-1-H4X may instead use a UART PROGRAM 1x6 header. Once wired,
-      each of its six physical pins must directly reach the corresponding
-      module pin on a distinct net; the supply and return also require a
-      separate supply endpoint and a bypass capacitor. Before wiring, this
-      header is only a candidate and proves no connection.
+    * **Reviewed ESP32 ROM UART**: reviewed S3-MINI-1U-N4R2, S3-WROOM-1
+      and C3-MINI-1-H4X modules may instead use a UART PROGRAM 1x6 header.
+      Each header contact must reach its module contact on a distinct net;
+      TX can use the exact fitted series resistor. The supply and return must
+      reach a real power input with the required bypass and conversion path.
+      Before wiring, the header is only a candidate and proves no connection.
 
 
     **Family strap/reset requirements** (part presence, BOM commit): "has a
@@ -6569,7 +6669,7 @@ _BREAKOUT_RE = re.compile(
 _CONNECTOR_PREFIXES = frozenset({"J", "P", "CN", "CONN", "X"})
 
 
-def check_breakout_connectivity(intent, bom) -> CheckResult:
+def check_breakout_connectivity(intent, bom, architecture: Architecture | None = None) -> CheckResult:
     """§9.22 (advisory) -- on a breakout/adapter brief, at least one net must
     bridge the two connectors. See the section comment."""
     name = "9.22 breakout connectivity"
@@ -6581,10 +6681,30 @@ def check_breakout_connectivity(intent, bom) -> CheckResult:
     conns = {p.ref for p in bom.parts if _ref_prefix(p.ref) in _CONNECTOR_PREFIXES}
     if len(conns) < 2:
         return CheckResult(name=name, ok=True, message="fewer than two connectors")
-    bridging = sum(
-        1 for c in bom.connections if len({ep.ref for ep in c.endpoints if ep.ref in conns}) >= 2
-    )
+    # A net has one connection row per sheet. Only merge those rows when
+    # Architecture actually declares the crossing, never on label alone.
+    crossings = {
+        net.name: {ep.sheet for ep in net.endpoints}
+        for net in (architecture.inter_sheet_nets if architecture else ())
+    }
+    members = defaultdict(set)
+    for row in bom.connections:
+        scope = None if row.sheet in crossings.get(row.net_name, ()) else row.sheet
+        members[row.net_name, scope].update(ep.ref for ep in row.endpoints if ep.ref in conns)
+    bridging = sum(len(refs) >= 2 for refs in members.values())
     if bridging == 0:
+        # A conversion breakout must *not* short its analog output to a logic
+        # input. Require the entire ladder and feedback path instead.
+        if architecture and any(r.family == "mcp6001-follower" for r in architecture.requirements):
+            from kicraft.design.reviewed_composition import verify_crossings
+            from kicraft.design.reviewed_dac import verify
+            try:
+                verify_crossings(architecture, bom)
+                verify(bom)
+            except ValueError as exc:
+                return CheckResult(name=name, ok=False, message="broken conversion path",
+                                   offenders=[str(exc)])
+            return CheckResult(name=name, ok=True, message="verified buffered ladder path")
         return CheckResult(
             name=name,
             ok=False,
@@ -7142,8 +7262,49 @@ def check_named_part_substitutions(intent, bom) -> CheckResult:
         f"{p.value} {p.mpn or ''} {p.sourcing_note or ''}" for p in (bom.parts or [])
     ).lower()
     offenders: list[str] = []
+    servo_verified = None
+    converter_verified = None
     for np in named:
         np_lower = np.lower()
+        if np_lower in {"dc-dc converter", "screw terminals"}:
+            if converter_verified is None:
+                from kicraft.design.reviewed_dualrail import verify
+                try:
+                    verify(bom)
+                except ValueError:
+                    converter_verified = False
+                else:
+                    converter_verified = True
+            if converter_verified:
+                continue
+        # Exact order codes alone do not describe a header's application.
+        # Only accept the class claim when the actual powered channels prove it.
+        if re.fullmatch(r"3[- ]pin servo headers?|power screw terminals?", np_lower):
+            if servo_verified is None:
+                from kicraft.design.reviewed_servo import verify
+                try:
+                    verify(bom)
+                except ValueError:
+                    servo_verified = False
+                else:
+                    servo_verified = True
+            if servo_verified:
+                continue
+        if np_lower in {"usb-c", "usb-c receptacle", "usb-a", "usb-a receptacle", "db9", "de9", "qwiic"}:
+            # A connector may display only its order code. A USB controller,
+            # cable note or an incompatible footprint is not a receptacle.
+            from kicraft.design.part_identity import physical_inventory_record
+
+            feature = {"db9": "db9-connector", "de9": "db9-connector", "qwiic": "qwiic-connector"}.get(
+                np_lower, f"{np_lower.split()[0]}-receptacle"
+            )
+            if any(
+                p.mpn
+                and (part := physical_inventory_record(mpn=p.mpn, symbol=p.symbol, footprint=p.footprint))
+                and feature in part.physical_features
+                for p in bom.parts
+            ):
+                continue
         if np_lower not in parts_text:
             # Check a relaxed token-level match: every token of the named part
             # should appear somewhere in the parts corpus (e.g. "binding post"

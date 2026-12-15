@@ -460,6 +460,8 @@ def _fit_requested_shape(state: ParentCompositionState) -> dict[str, Any]:
     """
     if state.manual_outline is not None:
         return {"fitted": False, "reason": "manual outline authoritative"}
+    if state.outline_authoritative and state.fitted_polygon:
+        return {"fitted": True, "kind": "polygon", "vertices": len(state.fitted_polygon)}
     req = state.requested_shape
     if not req:
         return {"fitted": False, "reason": "no requested shape"}

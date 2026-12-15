@@ -1381,6 +1381,16 @@ def test_isolated_converter_domains_come_from_each_sides_own_return_port(reviewe
         )
         assert validation.check_reviewed_power_transfer(_isolated_converter_case(), bom).ok
 
+        bound = _isolated_converter_case()
+        converter = bound.requirements[0]
+        converter.declared_interface = None
+        converter.ports["output_return"] = converter.ports.pop("output_common")
+        assert validation.check_reviewed_power_transfer(bound, bom).ok
+        converter.ports["output_return"] = "GND"
+        assert not validation.check_reviewed_power_transfer(bound, bom).ok
+        converter.ports["output_common"] = "0V_ISO"
+        assert not validation.check_reviewed_power_transfer(bound, bom).ok
+
         # One shared return is not an isolated domain model.
         shared = validation.check_reviewed_power_transfer(
             _isolated_converter_case(output_domain="GND"), bom
@@ -1546,6 +1556,27 @@ def test_exact_reviewed_capacitor_voltage_when_catalog_parameter_is_missing(
     else:
         assert not result.ok
         assert any("E_CAPACITOR_VOLTAGE C1" in e and expected in e for e in result.offenders)
+
+
+@pytest.mark.parametrize("mpn,code,land,rating", [
+    ("UCM1E101MCL1GS", "C729678", "6.3x5.8", 25),
+    ("RVT2A100M0607", "C72482", "6.3x7.7", 100),
+])
+def test_polarized_capacitor_rating_is_order_specific(monkeypatch, mpn, code, land, rating):
+    from kicraft.parts_library import jlcparts
+
+    monkeypatch.setattr(jlcparts, "parameters", lambda cid: None)
+    part = SimpleNamespace(
+        ref="C1", value=mpn, mpn=mpn, sheet="POWER", symbol="Device:C_Polarized",
+        footprint="Capacitor_SMD:CP_Elec_" + land, sourcing_note="LCSC " + code, lcsc=code,
+    )
+    bom = _bom([part], {"V": [("C1", "1")], "GND": [("C1", "2")]})
+    rails = SimpleNamespace(rail_voltages={"V": rating, "GND": 0})
+    assert not validation.under_rated_capacitors(rails, bom)
+    rails.rail_voltages["V"] += 1
+    assert validation.under_rated_capacitors(rails, bom)[0][-1] == rating
+    part.sourcing_note = "LCSC C970659"
+    assert validation.under_rated_capacitors(rails, bom)[0][-1] is None
 
 
 def test_same_capacitor_identity_does_not_share_voltage_stress_between_rails(

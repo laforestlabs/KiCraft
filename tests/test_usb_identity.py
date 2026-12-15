@@ -98,7 +98,8 @@ def test_draft_without_a_resolvable_phy_cannot_be_committed():
         _normalize_stage_response("architecture", draft.model_dump(exclude_none=True), {})
 
 
-def test_stm32f103_keeps_existing_connector_owned_series_and_fixed_phy_contacts():
+@pytest.mark.parametrize("recipe", ["stm32f103c8t6-minimal@2", "stm32f103c8t6-minimal@3"])
+def test_stm32f103_keeps_existing_connector_owned_series_and_fixed_phy_contacts(recipe):
     from kicraft.design.recipes import apply_architecture_recipe_resolution
 
     draft = circuit("USB_D_PLUS", "USB_D_MINUS")
@@ -109,6 +110,9 @@ def test_stm32f103_keeps_existing_connector_owned_series_and_fixed_phy_contacts(
     core.parameters = {}
     socket.parameters = {"series_resistors": True}
     arch = apply_architecture_recipe_resolution(canonicalize_usb_identity(draft))
+    phy = next(selection for selection in arch.recipe_selections if selection.instance == "core")
+    phy.recipe = recipe
+    arch = canonicalize_usb_identity(arch)
     bom = expand(arch)
     [usb] = usb_routing_contracts(arch, bom)
     assert [segment.id for segment in usb.segments] == [

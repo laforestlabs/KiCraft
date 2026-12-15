@@ -1,0 +1,189 @@
+import pytest
+
+from kicraft.design.lowering import inspect_lowerer
+from kicraft.design.models import Architecture, IntentSlot, QuantitativeObligation
+from kicraft.design.reviewed_composition import verify_crossings
+from kicraft.design.reviewed_rs485 import prepare, verify
+from kicraft.design.synthesis.validation import check_fs_connections_mapped
+from kicraft.eval.electrical_baseline import inventory
+from kicraft.server.reviewed_filter import _construct
+
+
+@pytest.fixture(scope="module")
+def intent():
+    _, _, facts, _, _ = next(
+        row for row in inventory()
+        if any(o.get("component_class") == "rs485-transceiver" for o in row[2]["obligations"])
+    )
+    source = IntentSlot(
+        goal="An isolated half-duplex link with a manual direction selector",
+        **{key: facts[key] for key in ("named_parts", "constraints", "obligations")},
+    )
+    for index, row in enumerate(source.obligations):
+        row.original_obligation_id = f"fact-{index}"
+    source.obligations.reverse()
+    return source
+
+
+@pytest.fixture(scope="module")
+def constructed(intent, tmp_path_factory):
+    draft = prepare(intent)
+    raw, bom = _construct(intent, tmp_path_factory.mktemp("isolated-link"), draft)
+    return draft, Architecture.model_validate(raw), bom
+
+
+@pytest.fixture
+def bom(constructed):
+    return constructed[2].model_copy(deep=True)
+
+
+def _part(bom, role, requirement="link"):
+    return next(p for p in bom.parts if (p.lowering_requirement_id, p.lowering_role) == (requirement, role))
+
+
+def _contact_nets(bom):
+    return {(pin.ref, pin.pin): net.net_name for net in bom.connections for pin in net.endpoints}
+
+
+def test_real_construction_preserves_separate_supplies_and_obligations(intent, constructed):
+    draft, architecture, bom = constructed
+    verify_crossings(architecture, bom)
+    verify(bom)
+    mapping = check_fs_connections_mapped(draft.spec, architecture)
+    assert mapping.ok, mapping.offenders
+    req = {row.id: row for row in architecture.requirements}
+    link, host, field, bus = (req[key].ports for key in ("link", "host", "field_power", "bus"))
+    assert link["host_vdd"] == host["pin1"] and link["host_gnd"] == host["pin2"]
+    assert link["field_vdd"] == field["positive"] and link["field_gnd"] == field["negative"] == bus["pin3"]
+    assert len({link[key] for key in ("host_vdd", "host_gnd", "field_vdd", "field_gnd")}) == 4
+    assert link["field_gnd"] == "GND"
+    assert [architecture.rail_voltages[link[key]] for key in ("host_vdd", "host_gnd", "field_vdd")] == [5, 0, 5]
+    assert link["tx"] == host["pin3"] and link["rx"] == host["pin4"]
+    assert link["a"] == bus["pin1"] and link["b"] == bus["pin2"]
+    assert {row.original_obligation_id: row for row in architecture.obligations} == {
+        row.original_obligation_id: row for row in intent.obligations
+    }
+
+
+def test_installed_shunt_selects_transmit_without_strapping_an_active_output(constructed):
+    _, _, bom = constructed
+    nets = _contact_nets(bom)
+    jumper = _part(bom, "jumper")
+    transceiver = _part(bom, "transceiver")
+    pulldown = _part(bom, "direction_pulldown")
+    field = _part(bom, "connector", "field_power")
+    assert (jumper.mpn, jumper.lcsc) == ("TSW-102-07-G-S", "C7402729")
+    assert [(a.mpn, a.lcsc, a.quantity) for a in jumper.accessories] == [("SNT-100-BL-G", "C6680974", 1)]
+    assert not any(p.mpn == "SNT-100-BL-G" for p in bom.parts)
+    direction = nets[jumper.ref, "1"]
+    assert {pad for pad, net in nets.items() if net == direction} == {
+        (jumper.ref, "1"), (transceiver.ref, "2"), (transceiver.ref, "3"), (pulldown.ref, "1"),
+    }
+    assert nets[pulldown.ref, "2"] == nets[field.ref, "2"]
+    assert pulldown.mpn == "0603WAF1002T5E"
+    assert nets[jumper.ref, "2"] == nets[field.ref, "1"] != direction
+    isolator = _part(bom, "isolator")
+    ro_pullup = _part(bom, "field_ro_pullup")
+    assert nets[ro_pullup.ref, "1"] == nets[field.ref, "1"]
+    assert nets[ro_pullup.ref, "2"] == nets[transceiver.ref, "1"] == nets[isolator.ref, "12"]
+    assert {(pin.ref, pin.pin) for pin in bom.no_connect_pins} == {
+        (isolator.ref, "6"), (isolator.ref, "11"), (isolator.ref, "13"),
+    }
+
+
+@pytest.mark.parametrize(
+    ("requirement", "role", "pins", "error"),
+    [
+        ("host", "connector", ("3", "4"), "host TX"),
+        ("field_power", "connector", ("1", "2"), "field supply"),
+        ("bus", "connector", ("1", "2"), "RS-485 A"),
+        ("link", "isolator", ("12", "14"), "isolation channel to MAX485 DI"),
+        ("link", "isolator", ("7", "10"), "host supply"),
+        ("link", "jumper", ("1", "2"), "field supply and jumper"),
+        ("link", "direction_pulldown", ("1", "2"), "field return"),
+        ("link", "field_ro_pullup", ("1", "2"), "field supply"),
+    ],
+)
+def test_wrong_contacts_are_rejected(bom, requirement, role, pins, error):
+    ref = _part(bom, role, requirement).ref
+    contacts = [pin for net in bom.connections for pin in net.endpoints if pin.ref == ref and pin.pin in pins]
+    left, right = contacts
+    left.pin, right.pin = right.pin, left.pin
+    with pytest.raises(ValueError, match=error):
+        verify(bom)
+
+
+def test_bonded_returns_are_rejected(bom):
+    host, field = (_part(bom, "connector", key).ref for key in ("host", "field_power"))
+    host_return, field_return = (
+        next(net for net in bom.connections if any((p.ref, p.pin) == (ref, "2") for p in net.endpoints))
+        for ref in (host, field)
+    )
+    for segment in bom.connections:
+        if segment.net_name == host_return.net_name:
+            segment.net_name = field_return.net_name
+    with pytest.raises(ValueError, match="host return"):
+        verify(bom)
+
+
+def test_missing_field_bypass_is_rejected(bom):
+    bom.parts.remove(_part(bom, "field_bypass"))
+    with pytest.raises(ValueError, match="missing isolated RS-485 components"):
+        verify(bom)
+
+
+def test_other_max485_order_is_rejected(bom):
+    _part(bom, "transceiver").mpn = "MAX485ESA+"
+    with pytest.raises(ValueError, match=r"expected MAX485ESA\+T"):
+        verify(bom)
+
+
+def test_missing_shunt_is_rejected(bom):
+    _part(bom, "jumper").accessories = ()
+    with pytest.raises(ValueError, match="one SNT-100-BL-G shunt"):
+        verify(bom)
+
+
+def test_wrong_no_connect_contact_is_rejected(bom):
+    next(pin for pin in bom.no_connect_pins if pin.pin == "13").pin = "12"
+    with pytest.raises(ValueError, match="no-connect contacts"):
+        verify(bom)
+
+
+def test_refuses_a_working_voltage_claim_or_incompatible_jumper_control(intent):
+    source = intent.model_copy(deep=True)
+    source.obligations.append(QuantitativeObligation(
+        kind="quantitative", original_obligation_id="working-voltage", quantity="isolation working voltage",
+        relation="minimum", unit="V", value=500,
+    ))
+    with pytest.raises(ValueError, match="working-voltage: unreviewed"):
+        prepare(source)
+    source.obligations.pop()
+    direction = next(row for row in source.obligations if row.kind == "adjustability")
+    direction.mechanism = "automatic turnaround"
+    with pytest.raises(ValueError, match="unreviewed isolated RS-485 obligation"):
+        prepare(source)
+
+
+def test_constructs_with_exact_named_orders_including_nonplaceable_shunt(intent, tmp_path):
+    source = intent.model_copy(update={"named_parts": [
+        "MAX485ESA+T", "ADUM1301ARWZ-RL", "B-2100S04P-A110", "WJ126V-5.0-02P-14-00A",
+        "WJ126V-5.0-03P-14-00A", "TSW-102-07-G-S", "SNT-100-BL-G",
+    ]})
+    _, bom = _construct(source, tmp_path, prepare(source))
+    verify(bom)
+
+
+def test_refuses_exact_other_carriers_and_absence_of_profile(intent, constructed):
+    source = intent.model_copy(update={"named_parts": ["MAX485ESA+"]})
+    with pytest.raises(ValueError, match="exact named part"):
+        prepare(source)
+
+    link = next(req for req in constructed[1].requirements if req.id == "link")
+    for incompatible in (
+        link.model_copy(update={"parameters": {}}),
+        link.model_copy(update={"ports": {**link.ports, "field_vdd": link.ports["host_vdd"]}}),
+        link.model_copy(update={"ports": {**link.ports, "field_gnd": link.ports["host_gnd"].lower()}}),
+    ):
+        artifact, rejection = inspect_lowerer(incompatible)
+        assert artifact is None and rejection is not None

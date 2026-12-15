@@ -1,0 +1,22 @@
+{
+  "content_hash": "sha256:2dfd92088f387e46e1ee86595c9e943b841c7598e6aee70431ea1e39de6cdf62",
+  "datasheet_url": "https://www.ti.com/lit/ds/symlink/tps709.pdf",
+  "description": "TI DBV0005A land example: 1.1 x 0.6 mm lands, 2.6 mm row span, 0.95 mm pitch",
+  "footprint_name": "SOT-23-5_DBV0005A",
+  "kicad_version_min": "9.0.0",
+  "maturity": "reviewed",
+  "mpn": "TPS70933DBVR",
+  "name": "tps70933",
+  "provenance": {
+    "added_at": "2026-12-15T00:00:00Z",
+    "kicad_version": "9.0.0",
+    "source": "manual"
+  },
+  "schema_version": "1",
+  "sourcing": {
+    "lcsc": "C89347"
+  },
+  "symbol_name": "TPS70933DBVR",
+  "version": "1.0.0",
+  "watch_out_for": "TI DBV0005A land example: 1.1 x 0.6 mm lands, 2.6 mm row span, 0.95 mm pitch. EN has internal pull-up and may be left open."
+}

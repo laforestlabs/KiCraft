@@ -1,0 +1,22 @@
+{
+  "content_hash": "sha256:c7b4ab4e303af7a59da8c5baba22cbfc3c0dc0a2bb784e7f3b764e5ecc5be450",
+  "datasheet_url": "https://www.onsemi.com/pdf/datasheet/fusb303b-d.pdf",
+  "description": "onsemi case 722AG issue A recommended land pattern, top view Fig",
+  "footprint_name": "X2QFN-12_1.6x1.6mm_P0.4mm_722AG",
+  "kicad_version_min": "9.0.0",
+  "maturity": "reviewed",
+  "mpn": "FUSB303BTMX",
+  "name": "fusb303b",
+  "provenance": {
+    "added_at": "2026-12-15T00:00:00Z",
+    "kicad_version": "9.0.0",
+    "source": "manual"
+  },
+  "schema_version": "1",
+  "sourcing": {
+    "lcsc": "C895444"
+  },
+  "symbol_name": "FUSB303BTMX",
+  "version": "1.0.0",
+  "watch_out_for": "onsemi case 722AG issue A recommended land pattern, top view Fig. 4. No exposed ground pad; ground is pin 10."
+}

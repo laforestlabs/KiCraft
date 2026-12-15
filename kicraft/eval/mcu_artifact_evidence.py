@@ -91,6 +91,7 @@ def _one_physical_header_reaches(
 
 def _usb_data_connector_reaches(
     parts, pad_nets: dict[tuple[str, str], str], usb_dm: str, usb_dp: str,
+    *, reversible_type_c: bool = False,
 ) -> bool:
     """Prove separate data paths to the same delivered connector footprint."""
     from kicraft.eval.electrical_artifact_evidence import _reaches, _usb_data_graph
@@ -107,7 +108,13 @@ def _usb_data_connector_reaches(
     parts_by_ref = {str(part.get("ref") or ""): part for part in parts}
     for ref, contacts in connectors.items():
         record = _record(parts_by_ref.get(ref, {}))
-        if record is not None and "usb-c-receptacle" in record.physical_features:
+        type_c = record is not None and "usb-c-receptacle" in record.physical_features
+        if reversible_type_c and (
+            not type_c or not {"A6", "A7", "B6", "B7"} <= contacts.keys()
+            or contacts["A6"] != contacts["B6"] or contacts["A7"] != contacts["B7"]
+        ):
+            continue
+        if type_c:
             dm_nets = {contacts[pin] for pin in ("A7", "B7") if pin in contacts}
             dp_nets = {contacts[pin] for pin in ("A6", "B6") if pin in contacts}
             if (
@@ -233,6 +240,27 @@ def _complete_gpio_nets(
     }
 
 
+def _rp2040_12mhz_crystal(parts, pad_nets, ref, gnd) -> bool:
+    xin, driver = (_net(pad_nets, ref, pin) for pin in ("20", "21"))
+    if not xin or not driver or not gnd or len({xin, driver, gnd}) != 3:
+        return False
+    for part in parts:
+        if not _is_identity(part, "abm8-272-t3"):
+            continue
+        crystal = str(part["ref"])
+        output = _net(pad_nets, crystal, "3")
+        if (
+            output and output not in {xin, driver, gnd}
+            and _net(pad_nets, crystal, "1") == xin
+            and all(_net(pad_nets, crystal, pin) == gnd for pin in ("2", "4"))
+            and _res_between(parts, pad_nets, driver, output)
+            and _cap_between(parts, pad_nets, xin, gnd, 15e-12)
+            and _cap_between(parts, pad_nets, output, gnd, 15e-12)
+        ):
+            return True
+    return False
+
+
 def _rp2040_bootsel_path(
     parts,
     pad_nets: dict[tuple[str, str], str],
@@ -340,27 +368,34 @@ def mcu_circuit_facts(parts, names, pad_nets) -> dict[str, Any]:
                     "sd3": "51",
                 }.items()
             }
-            flash = next((row for row in parts if any(
-                _is_identity(row, identity) for identity in ("w25q16rvcsjq", "w25q16jvss")
-            )), None)
             flash_qspi = bool(
-                flash
-                and all(qspi.values())
-                and len(set(qspi.values())) == len(qspi)
-                and all(
-                    _net(pad_nets, str(flash.get("ref")), pin) == qspi[name]
-                    for name, pin in {
-                        "cs": "1",
-                        "sclk": "6",
-                        "sd0": "5",
-                        "sd1": "2",
-                        "sd2": "3",
-                        "sd3": "7",
-                    }.items()
+                vdd and gnd and vdd != gnd and all(qspi.values())
+                and len({vdd, gnd, *qspi.values()}) == 8
+                and any(
+                    _net(pad_nets, flash["ref"], "4") == gnd
+                    and _net(pad_nets, flash["ref"], "8") == vdd
+                    and any(_is_identity(flash, identity) for identity in (
+                        "w25q16rvcsjq", "w25q16jvss", "w25q32jvssiq",
+                    ))
+                    and all(
+                        _net(pad_nets, flash["ref"], pin) == qspi[name]
+                        for name, pin in (("cs", "1"), ("sclk", "6"), ("sd0", "5"),
+                                          ("sd1", "2"), ("sd2", "3"), ("sd3", "7"))
+                    )
+                    for flash in parts
                 )
-                and _net(pad_nets, str(flash.get("ref")), "4") == gnd
-                and _net(pad_nets, str(flash.get("ref")), "8") == vdd
             )
+            if flash_qspi:
+                paths["qspi_flash"] = True
+            crystal = _rp2040_12mhz_crystal(parts, pad_nets, ref, gnd)
+            if crystal:
+                paths["crystal_12mhz"] = True
+            usb_c = _usb_data_connector_reaches(
+                parts, pad_nets, _net(pad_nets, ref, "46"), _net(pad_nets, ref, "47"),
+                reversible_type_c=True,
+            )
+            if usb_c:
+                paths["usb_c"] = True
             io_decoupling = sum(
                 str(row.get("ref") or "").upper().startswith("C")
                 and {
@@ -374,27 +409,30 @@ def mcu_circuit_facts(parts, names, pad_nets) -> dict[str, Any]:
                 )
                 for row in parts
             )
-            complete = bool(
+            core_power_and_boot = bool(
                 vdd
                 and gnd
                 and testen == gnd
                 and vreg_in == vdd
                 and vreg_out not in {None, gnd, vdd}
                 and run
-                and swclk
-                and swdio
                 and io_decoupling >= 8
                 and _cap_between(parts, pad_nets, vreg_out, gnd, 1e-6)
                 and _res_between(parts, pad_nets, run, vdd, 10_000.0)
                 and _link_between(parts, pad_nets, run, gnd, "SW")
                 and _rp2040_bootsel_path(parts, pad_nets, qspi["cs"], gnd)
                 and flash_qspi
-                and _one_physical_header_reaches(
-                    pad_nets, {vdd, gnd, run, swclk, swdio}
-                )
             )
-            if complete:
-                paths["rp2040_swd_recovery_complete_core"] = True
+            swd = swclk and swdio and _one_physical_header_reaches(
+                pad_nets, {vdd, gnd, run, swclk, swdio},
+            )
+            native_usb = usb_c and crystal
+            if core_power_and_boot and (swd or native_usb):
+                if swd:
+                    paths["rp2040_swd_recovery_complete_core"] = True
+                if native_usb:
+                    paths["rp2040_native_usb_complete_core"] = True
+                    paths["programming"] = True
                 counts["rp2040_core"] = counts.get("rp2040_core", 0) + 1
                 complete_refs.add(ref)
                 complete_gpio_pins[ref] = {

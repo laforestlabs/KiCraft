@@ -199,6 +199,11 @@ def stock(cid: str) -> dict:
             entry = {**got, "schema_version": 1, "ts": time.time()}
             _save_disk(cid, entry)
         _MEM[cid] = entry
+    return _stock_record(cid, entry)
+
+
+def _stock_record(cid: str, entry: dict) -> dict:
+    """Expose only the dated supplier observation, never cache bookkeeping."""
     return {"lcsc": cid, "stock": int(entry["stock"]),
             "min_buy": int(entry.get("min_buy") or 1),
             "product_code": entry.get("product_code"),

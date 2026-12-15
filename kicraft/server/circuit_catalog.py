@@ -14,7 +14,7 @@ from kicraft.design.models import BOM, BomPart, RecipeSelection
 from kicraft.design.recipe_versions import RP2040_ACTIVE_RECIPE
 from kicraft.design.recipes import expand_recipe
 from kicraft.design.recipes.models import RecipeDefinition, RecipeExpansion
-from kicraft.design.recipes.registry import complete_unused_published_ports, registered_recipes
+from kicraft.design.recipes.registry import complete_unused_published_ports, published_recipes
 
 
 def reference_example(definition: RecipeDefinition) -> RecipeExpansion:
@@ -147,7 +147,7 @@ def _circuit(d: RecipeDefinition) -> Circuit:
 
 @cache
 def circuit_catalog() -> tuple[Circuit, ...]:
-    return tuple(sorted((_circuit(r.definition) for r in registered_recipes()
+    return tuple(sorted((_circuit(r.definition) for r in published_recipes()
                          if r.definition.maturity == 'production'), key=lambda c: (c.title.casefold(), c.recipe)))
 
 

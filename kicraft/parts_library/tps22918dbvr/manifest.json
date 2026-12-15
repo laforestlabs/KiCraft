@@ -1,0 +1,17 @@
+{
+  "schema_version": "1",
+  "name": "tps22918dbvr",
+  "version": "1.0.0",
+  "content_hash": "sha256:8a0352a7553f73d36d0ec68d459c04fed9425f6b7e52422f0bccdf5e1f849459",
+  "description": "TI TPS22918DBVR slew-controlled load switch, exact DBV0006A manufacturer land pattern.",
+  "mpn": "TPS22918DBVR",
+  "sourcing": {"lcsc": "C131941"},
+  "symbol_name": "TPS22918DBVR",
+  "footprint_name": "DBV0006A",
+  "datasheet_url": "https://www.ti.com/lit/ds/symlink/tps22918.pdf",
+  "kicad_version_min": "9.0.0",
+  "maturity": "production",
+  "provenance": {"source": "manufacturer-datasheet", "added_at": "2026-12-15T00:00:00Z", "kicad_version": "9.0.0", "source_project_stem": null},
+  "tags": ["power-switch", "inrush", "sot-23-6"],
+  "watch_out_for": "Set the ramp with CT, do not float ON, and do not treat the switch as a current limiter or reverse blocker."
+}

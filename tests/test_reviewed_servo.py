@@ -1,0 +1,132 @@
+import pytest
+
+from kicraft.design.models import Architecture, IntentSlot
+from kicraft.design.synthesis.validation import check_fs_connections_mapped
+from kicraft.eval.electrical_baseline import inventory
+from kicraft.server.reviewed_filter import _construct
+from kicraft.design.reviewed_servo import prepare, verify
+
+
+@pytest.fixture(scope="module")
+def reviewed_intent():
+    _, _, facts, _, _ = next(
+        row
+        for row in inventory()
+        if any(o.get("component_class") == "pwm-driver" for o in row[2]["obligations"])
+    )
+    source = IntentSlot(
+        goal="Reviewed external power and host interfaces for a PWM bank",
+        **{key: facts[key] for key in ("named_parts", "constraints", "obligations")},
+    )
+    for index, obligation in enumerate(source.obligations):
+        obligation.original_obligation_id = f"reviewed-fact-{index}"
+    source.obligations.reverse()
+    return source
+
+
+@pytest.fixture(scope="module")
+def constructed(reviewed_intent, tmp_path_factory):
+    draft = prepare(reviewed_intent)
+    raw, bom = _construct(reviewed_intent, tmp_path_factory.mktemp("servo"), draft)
+    return draft, Architecture.model_validate(raw), bom
+
+
+@pytest.fixture
+def candidate_bom(constructed):
+    return constructed[2].model_copy(deep=True)
+
+
+def test_named_servo_header_needs_real_pwm_and_power(reviewed_intent, candidate_bom):
+    from kicraft.design.synthesis.validation import check_named_part_substitutions
+
+    assert check_named_part_substitutions(reviewed_intent, candidate_bom).ok
+    candidate_bom.connections.clear()
+    assert not check_named_part_substitutions(reviewed_intent, candidate_bom).ok
+
+
+def test_reviewed_servo_bank_has_separate_rail_sources_and_typed_owners(
+    reviewed_intent, constructed
+):
+    draft, architecture, bom = constructed
+    verify(bom)
+    assert check_fs_connections_mapped(draft.spec, architecture).ok
+    by_owner = {req.id: req for req in architecture.requirements}
+    logic_net = by_owner["pca"].ports["vdd"]
+    assert logic_net == by_owner["host"].ports["pin2"]
+    assert architecture.rail_voltages[logic_net] == 3.3
+    servo_net = by_owner["servo_power"].ports["positive"]
+    assert architecture.rail_voltages[servo_net] == 5.0
+    assert {row.original_obligation_id: row for row in architecture.obligations} == {
+        row.original_obligation_id: row for row in reviewed_intent.obligations
+    }
+    # The compiler retains quantity at board level once 16 distinct owners
+    # prove it, rather than charging 16 copies on each 1x03 requirement.
+    local_ids = {
+        row.original_obligation_id for row in reviewed_intent.obligations if row.kind != "quantity"
+    }
+    assert {
+        row.original_obligation_id for req in by_owner.values() for row in req.obligations
+    } == local_ids
+    header_ids = {
+        row.original_obligation_id
+        for row in reviewed_intent.obligations
+        if row.kind == "quantitative"
+        or (row.kind == "physical" and row.component_class == "pin-header")
+    }
+    assert (
+        sum(
+            {row.original_obligation_id for row in req.obligations} == header_ids
+            for req in by_owner.values()
+        )
+        == 16
+    )
+
+
+@pytest.mark.parametrize(
+    ("part", "pins", "diagnostic"),
+    [
+        ("host", ("2", "3"), "host 3.3 V logic power"),
+        ("host", ("3", "4"), "host I2C SDA"),
+        ("servo15", ("2", "3"), "5 V servo power"),
+        ("servo_power", ("1", "2"), "5 V servo power"),
+    ],
+)
+def test_witness_detects_swapped_contacts(candidate_bom, part, pins, diagnostic):
+    ref = next(p.ref for p in candidate_bom.parts if p.lowering_requirement_id == part)
+    left, right = [
+        endpoint
+        for net in candidate_bom.connections
+        for endpoint in net.endpoints
+        if endpoint.ref == ref and endpoint.pin in pins
+    ]
+    left.pin, right.pin = right.pin, left.pin
+    with pytest.raises(ValueError, match=diagnostic):
+        verify(candidate_bom)
+
+
+def test_witness_detects_swapped_pwm_channels(candidate_bom):
+    refs = {p.ref for p in candidate_bom.parts if p.lowering_requirement_id in {"servo5", "servo6"}}
+    left, right = [
+        net for net in candidate_bom.connections
+        if any(ep.ref in refs and ep.pin == "3" for ep in net.endpoints)
+    ]
+    left.net_name, right.net_name = right.net_name, left.net_name
+    with pytest.raises(ValueError, match="PWM 5"):
+        verify(candidate_bom)
+
+
+def test_unreviewed_channel_count_or_mating_part_is_not_substituted(reviewed_intent):
+    intent = reviewed_intent.model_copy(deep=True)
+    width = next(row for row in intent.obligations if row.kind == "quantitative")
+    width.value = 4
+    with pytest.raises(ValueError, match="obligation or count"):
+        prepare(intent)
+    width.value = 3
+    count = next(row for row in intent.obligations if row.kind == "quantity")
+    count.minimum = 17
+    with pytest.raises(ValueError, match="obligation or count"):
+        prepare(intent)
+    count.minimum = 16
+    intent.named_parts.append("PM254V-11-03-H85")
+    with pytest.raises(ValueError, match="exact named part"):
+        prepare(intent)

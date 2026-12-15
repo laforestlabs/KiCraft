@@ -1,0 +1,366 @@
+"""Reviewed ReSine 24 V to isolated ±12 V converter and terminal composition."""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+from kicraft.design.models import BOM, CircuitRequirement, FunctionalSpec, IntentSlot
+from kicraft.design.part_identity import reviewed_part
+
+if TYPE_CHECKING:
+    from kicraft.design.lowering import LoweringArtifact, RegisteredLowerer
+    from kicraft.design.reviewed_composition import ReviewedDraft
+
+QUESTION = (
+    "What input protection, operating voltage range, and balanced load on each isolated "
+    "±12 V rail can you guarantee?"
+)
+PROFILE = (
+    "Use a regulated external 24 V DC SELV supply (22.8–25.2 V in steady operation), rated "
+    "at least 0.25 A continuously, with reverse-polarity, overvoltage, and overcurrent/short "
+    "protection coordinated with the source wiring and startup inrush. Use natural convection "
+    "at 0–40 °C ambient and connect with power off; no hot plugging. Each rail has an equal, "
+    "continuously connected static load of 100 mA relative to the isolated output common "
+    "(2.4 W nominal total); no unloaded, single-rail, asymmetric or dynamic-load operation. "
+    "The module's rated load envelope is 12.5–125 mA per rail, not the approved board operating "
+    "range. Limit external capacitance from each rail to isolated common to 47 µF including "
+    "tolerance. Do not bond the isolated output common to the input return. "
+    "The module's 1.5 kV DC isolation test is not a board working-voltage or safety rating. "
+    "PCB spacing and routing, copper capacity, thermal derating, inrush, ripple and EMC require "
+    "separate verification."
+)
+
+_FAMILY = "dual-output-dc-dc-converter"
+_LOWERER = "resine-isolated-dual-rail@1"
+_MODULE = "WRA2412S-3WR2"
+_INPUT_TERMINAL = "WJ126V-5.0-02P-14-00A"
+_OUTPUT_TERMINAL = "WJ126V-5.0-03P-14-00A"
+_LC_FILTER = "XAL7070-682MEC"
+_INPUT_BULK = "RVT2A100M0607"
+_INPUT_BYPASS = "CC0805KKX7R0BB105"
+_RAW_BYPASS = "RVT1H220M0605 22UF 50V"
+_OUTPUT_BULK = "UCM1E101MCL1GS"
+
+_ORDERS = {
+    _MODULE: "C20617261",
+    _INPUT_TERMINAL: "C8404",
+    _OUTPUT_TERMINAL: "C8401",
+    _LC_FILTER: "C3911753",
+    _INPUT_BULK: "C72482",
+    _INPUT_BYPASS: "C5370002",
+    _RAW_BYPASS: "C970664",
+    _OUTPUT_BULK: "C729678",
+}
+_PARAMETERS = {"nominal_input_v": 24, "balanced_load_per_rail_ma": 100}
+_PORT_DIRECTIONS = (
+    ("input", "input"),
+    ("input_return", "passive"),
+    ("positive_output", "output"),
+    ("output_return", "passive"),
+    ("negative_output", "output"),
+)
+_PORTS = tuple(name for name, _ in _PORT_DIRECTIONS)
+_VOLTAGES = {
+    "dc input voltage": 24,
+    "positive output rail voltage": 12,
+    "negative output rail voltage": -12,
+}
+
+
+def _internal_rails(requirement_id: str) -> dict[str, float]:
+    """Nominal values at the three filter nodes, not drop or transient guarantees."""
+    prefix = f"__KICRAFT_DUAL_RAIL_{requirement_id.upper()}__"
+    return {f"{prefix}VIN": 24, f"{prefix}POS": 12, f"{prefix}NEG": -12}
+
+
+def prepare(source: IntentSlot) -> ReviewedDraft:
+    """Compile the typed design only after the caller obtains profile approval."""
+    from kicraft.design.architecture_intent import ArchitectureIntent
+    from kicraft.design.reviewed_composition import ReviewedDraft
+
+    if source.form_factor is not None or source.assumptions:
+        raise ValueError("unreviewed mechanical or operating constraint for the dual-rail supply")
+    allowed = {
+        "dc-dc converter", "screw terminals", *(mpn.casefold() for mpn in _ORDERS),
+        *(code.casefold() for code in _ORDERS.values()),
+    }
+    if any(part.strip().casefold() not in allowed for part in source.named_parts):
+        raise ValueError("no reviewed dual-rail implementation for the exact named part")
+
+    owners = {}
+    for row in source.obligations:
+        match row.kind:
+            case "conversion" if (
+                row.input_kind.strip().casefold() in {"24 v dc", "power", "voltage"}
+                and row.output_kind.strip().casefold()
+                in {"+12 v and -12 v dc rails", "power", "voltage"}
+            ):
+                key = "conversion"
+            case "quantitative" if (
+                (key := row.quantity.strip().casefold()) in _VOLTAGES
+                and row.relation == "equal"
+                and row.unit.strip().casefold() == "v"
+                and row.value == _VOLTAGES[key]
+            ):
+                pass
+            case "physical" if row.component_class == "screw-terminal":
+                key = "screw-terminal"
+            case _:
+                raise ValueError(f"{row.original_obligation_id}: unreviewed dual-rail obligation or limit")
+        if key in owners:
+            raise ValueError(f"{row.original_obligation_id}: repeated dual-rail obligation")
+        owners[key] = row.original_obligation_id
+    if missing := {"conversion", "screw-terminal", *_VOLTAGES} - owners.keys():
+        raise ValueError(f"missing dual-rail obligations: {sorted(missing)}")
+
+    sheet = "DUAL RAIL"
+    block_ids = {
+        "DC INPUT": [],
+        "CONVERTER": [owners[key] for key in ("conversion", *_VOLTAGES)],
+        "DC OUTPUT": [owners["screw-terminal"]],
+    }
+    spec = FunctionalSpec(
+        blocks=[
+            dict(name=name, category=category, purpose=purpose, obligation_ids=block_ids[name])
+            for name, category, purpose in (
+                ("DC INPUT", "interface", "Protected external 24 V DC supply and return"),
+                ("CONVERTER", "power", "Filter and convert to isolated positive and negative rails"),
+                ("DC OUTPUT", "interface", "Positive, isolated common and negative screw contacts"),
+            )
+        ],
+        connections=[
+            dict(from_block="DC INPUT", to_block="CONVERTER", signal_type="power",
+                 description="24 V DC with input return"),
+            dict(from_block="CONVERTER", to_block="DC OUTPUT", signal_type="power",
+                 description="Filtered ±12 V with a separate isolated common"),
+        ],
+        obligations=source.obligations,
+        assumptions=[PROFILE],
+    )
+    vin, vin_ret, positive, isolated_com, negative = (
+        "+24V_IN", "GND", "+12V_OUT", "ISO_COM", "-12V_OUT",
+    )
+    requirements = [
+        dict(id="input_terminal", family="screw-terminal", exact_part=_INPUT_TERMINAL,
+             sheet="DC INPUT", role="power_input", ties={"negative": vin_ret},
+             functional_blocks=["DC INPUT"]),
+        dict(id="converter", family=_FAMILY, exact_part=_MODULE, sheet=sheet, role="regulator",
+             parameters=_PARAMETERS, ties={"input": vin, "input_return": vin_ret,
+                                         "output_return": isolated_com},
+             functional_blocks=["CONVERTER"], obligation_ids=block_ids["CONVERTER"]),
+        dict(id="output_terminal", family="screw-terminal", exact_part=_OUTPUT_TERMINAL,
+             sheet="DC OUTPUT", role="connector",
+             ties={"pin1": positive, "pin2": isolated_com, "pin3": negative},
+             functional_blocks=["DC OUTPUT"], obligation_ids=block_ids["DC OUTPUT"]),
+    ]
+    return ReviewedDraft(
+        spec,
+        ArchitectureIntent(
+            sheets=[dict(name=sheet, stem="DUAL_RAIL", role="main",
+                         function="Isolated DC/DC supply with input and output filters"),
+                    dict(name="DC INPUT", stem="DC_INPUT", role="input", function="24 V input"),
+                    dict(name="DC OUTPUT", stem="DC_OUTPUT", role="output", function="Bipolar output")],
+            requirements=requirements,
+            power={"rails": {
+                vin: {"voltage": 24, "from": "input_terminal.positive"},
+                positive: {"voltage": 12, "from": "converter.positive_output"},
+                isolated_com: {"voltage": 0},
+                negative: {"voltage": -12, "from": "converter.negative_output"},
+                **{net: {"voltage": voltage} for net, voltage in _internal_rails("converter").items()},
+            }},
+            obligations=source.obligations,
+            assumptions=[PROFILE],
+        ),
+    )
+
+
+def _build(requirement: CircuitRequirement) -> LoweringArtifact | None:
+    from kicraft.design.lowering import (
+        LoweringCalculation, LoweringGroup, LoweringNoConnect, LoweringPin,
+        _artifact, _require_ports,
+    )
+
+    ports = _require_ports(requirement, _PORTS)
+    if (
+        ports is None or (requirement.exact_part or "").casefold() != _MODULE.casefold()
+        or requirement.parameters != _PARAMETERS
+    ):
+        return None
+    rails = _internal_rails(requirement.id)
+    external_nets = set(ports.values())
+    if len(external_nets) != len(_PORTS) or rails.keys() & external_nets:
+        raise ValueError("isolated dual-rail converter needs five separate external nets")
+    vin, vin_ret, positive, isolated_com, negative = (ports[k] for k in _PORTS)
+    filtered_vin, raw_positive, raw_negative = rails
+    # ReSine WRA/BXXS-3WR2 Fig. 2: Cin1 is ahead of Lin and Cin2 is at VIN;
+    # each dual output goes through Lout to its own Cout. Add the reviewed Cs
+    # ripple bypasses at the raw rails and count them in the capacitive load.
+    components = (
+        ("device", "U", _MODULE, _MODULE, (
+            ("1", vin_ret), ("2", filtered_vin), ("6", raw_positive),
+            ("7", isolated_com), ("8", raw_negative),
+        )),
+        ("input_bulk", "C", _INPUT_BULK, "10uF", (("1", vin), ("2", vin_ret))),
+        ("input_inductor", "L", _LC_FILTER, "6.8uH", (("1", vin), ("2", filtered_vin))),
+        ("input_bypass", "C", _INPUT_BYPASS, "1uF", (("1", filtered_vin), ("2", vin_ret))),
+        ("positive_bypass", "C", _RAW_BYPASS, "22uF", (("1", raw_positive), ("2", isolated_com))),
+        ("negative_bypass", "C", _RAW_BYPASS, "22uF", (("1", isolated_com), ("2", raw_negative))),
+        ("positive_inductor", "L", _LC_FILTER, "6.8uH", (("1", raw_positive), ("2", positive))),
+        ("negative_inductor", "L", _LC_FILTER, "6.8uH", (("1", raw_negative), ("2", negative))),
+        ("positive_bulk", "C", _OUTPUT_BULK, "100uF", (("1", positive), ("2", isolated_com))),
+        ("negative_bulk", "C", _OUTPUT_BULK, "100uF", (("1", isolated_com), ("2", negative))),
+    )
+    groups, pins = [], []
+    for role, ref_prefix, mpn, value, contacts in components:
+        record = reviewed_part(mpn)
+        code = _ORDERS[mpn]
+        if record is None or record.lcsc != code:
+            raise ValueError(f"missing exact reviewed order {mpn} ({code})")
+        groups.append(LoweringGroup(
+            role=role, reference_prefix=ref_prefix, value=value, mpn=mpn,
+            symbol=record.symbol, footprint=record.footprint, datasheet=record.manufacturer_sources[0],
+            sourcing_note=f"LCSC {code}",
+        ))
+        pins.extend(LoweringPin(role=role, pin=pin, net=net) for pin, net in contacts)
+    return _artifact(
+        _LOWERER, requirement, tuple(groups), tuple(pins),
+        no_connects=(
+            LoweringNoConnect(role="device", pin="3", reason="CTRL open enables the module"),
+            LoweringNoConnect(role="device", pin="5", reason="NC: do not connect externally"),
+        ),
+        assumptions=(PROFILE,),
+        calculations=(
+            LoweringCalculation(
+                output="nominal_total_output_power", equation="2 * |VOUT| * IOUT",
+                inputs={"rail_v": 12, "load_per_rail_a": 0.1, "module_limit_w": 3},
+                chosen_value="2.4 W nominal, 80% of 3 W module rating",
+                tolerance="Static balanced load; does not establish board thermal limits",
+            ),
+            LoweringCalculation(
+                output="capacitive_load_per_rail", equation="(Cs + Cout) * (1 + tolerance) + Cexternal",
+                inputs={"cs_uf": 22, "cout_uf": 100, "tolerance": 0.2, "external_max_uf": 47,
+                        "module_limit_uf": 470},
+                chosen_value="193.4 µF maximum per rail",
+                tolerance="Includes positive tolerance of onboard capacitors and maximum external capacitance",
+            ),
+        ),
+    )
+
+
+def lowerer() -> RegisteredLowerer:
+    from kicraft.design.lowering import RegisteredLowerer
+
+    return RegisteredLowerer(
+        _LOWERER, frozenset({_FAMILY}), _build,
+        parameter_keys=tuple(_PARAMETERS), required_parameter_keys=tuple(_PARAMETERS),
+        parameter_choices=tuple((key, (value,)) for key, value in _PARAMETERS.items()),
+        port_keys=_PORTS, required_port_keys=_PORTS, port_directions=_PORT_DIRECTIONS,
+        supply_port_keys=("input",), required_exact_part=_MODULE,
+    )
+
+
+def verify(bom: BOM) -> None:
+    """Prove the physical contact sets and polarity, independently of lowerer bindings."""
+    from kicraft.design.synthesis.fab_export import extract_lcsc_pin
+
+    terminals = {"input_terminal": _INPUT_TERMINAL, "output_terminal": _OUTPUT_TERMINAL}
+    expected = {
+        **terminals,
+        "device": _MODULE,
+        "input_bulk": _INPUT_BULK,
+        "input_bypass": _INPUT_BYPASS,
+        "input_inductor": _LC_FILTER,
+        "positive_bypass": _RAW_BYPASS,
+        "negative_bypass": _RAW_BYPASS,
+        "positive_inductor": _LC_FILTER,
+        "negative_inductor": _LC_FILTER,
+        "positive_bulk": _OUTPUT_BULK,
+        "negative_bulk": _OUTPUT_BULK,
+    }
+    parts = {}
+    by_ref = {}
+    for part in bom.parts:
+        owner = part.lowering_requirement_id
+        if owner == "converter" and part.resolution_id == _LOWERER:
+            role = part.lowering_role
+        elif (
+            owner in terminals and part.lowering_role == "connector"
+            and part.resolution_id == "screw-terminal@1"
+        ):
+            role = owner
+        else:
+            raise ValueError(f"unexpected dual-rail component owner: {owner!r}")
+        if role not in expected or role in parts or part.ref in by_ref:
+            raise ValueError(f"unexpected or repeated dual-rail component role: {role!r}")
+        mpn = expected[role]
+        record = reviewed_part(mpn)
+        code = _ORDERS[mpn]
+        pinned = extract_lcsc_pin(part.sourcing_note or "")
+        if (
+            not part.assembly or not record or record.lcsc != code
+            or (part.mpn or "").casefold() != mpn.casefold()
+            or (part.symbol, part.footprint) != (record.symbol, record.footprint)
+            or part.lcsc not in {None, code} or pinned not in {None, code}
+        ):
+            raise ValueError(f"incorrect dual-rail identity for {role}: expected {mpn} ({code})")
+        parts[role] = part
+        by_ref[part.ref] = part
+    if parts.keys() != expected.keys():
+        raise ValueError("missing dual-rail components")
+
+    pad_nets = {}
+    groups = {}
+    segments = set()
+    for net in bom.connections:
+        segment = net.sheet, net.net_name
+        if segment in segments or not net.endpoints:
+            raise ValueError("repeated or empty dual-rail net segment")
+        segments.add(segment)
+        members = groups.setdefault(net.net_name, set())
+        for endpoint in net.endpoints:
+            pad = (endpoint.ref, endpoint.pin)
+            part = by_ref.get(endpoint.ref)
+            if part is None or part.sheet != net.sheet or pad in pad_nets:
+                raise ValueError(f"unknown, repeated or wrong-sheet dual-rail contact: {pad}")
+            pad_nets[pad] = net.net_name
+            members.add(pad)
+    actual = set(map(frozenset, groups.values()))
+
+    paths = (
+        ("input terminal / bulk capacitor", (("input_terminal", "1"), ("input_bulk", "1"),
+                                             ("input_inductor", "1"))),
+        ("filtered VIN", (("device", "2"), ("input_bypass", "1"), ("input_inductor", "2"))),
+        ("input return", (("device", "1"), ("input_terminal", "2"), ("input_bulk", "2"),
+                          ("input_bypass", "2"))),
+        ("raw positive rail", (("device", "6"), ("positive_bypass", "1"), ("positive_inductor", "1"))),
+        ("raw negative rail", (("device", "8"), ("negative_bypass", "2"), ("negative_inductor", "1"))),
+        ("positive output terminal", (("output_terminal", "1"), ("positive_bulk", "1"),
+                                       ("positive_inductor", "2"))),
+        ("negative output terminal", (("output_terminal", "3"), ("negative_bulk", "2"),
+                                       ("negative_inductor", "2"))),
+        ("isolated output common", (("device", "7"), ("output_terminal", "2"), ("positive_bypass", "2"),
+                                    ("negative_bypass", "1"), ("positive_bulk", "2"), ("negative_bulk", "1"))),
+    )
+    for description, contacts in paths:
+        pads = frozenset((parts[role].ref, pin) for role, pin in contacts)
+        if pads not in actual:
+            raise ValueError(f"incorrect dual-rail {description} contact path")
+    if len(groups) != len(paths):
+        raise ValueError("additional or missing dual-rail connections")
+
+    open_pads = {(parts["device"].ref, pin) for pin in ("3", "5")}
+    observed_open = [(p.ref, p.pin) for p in bom.no_connect_pins]
+    if len(observed_open) != len(open_pads) or set(observed_open) != open_pads:
+        raise ValueError("converter CTRL and NC must be the only intentional no-connects")
+    pad_nets.update(dict.fromkeys(open_pads))
+    observed_ownership = {}
+    for pin in bom.lowerer_ownership:
+        part = by_ref.get(pin.ref)
+        if (
+            part is None or pin.owner != "lowerer" or pin.owner_id != part.resolution_id
+            or pin.requirement_id != part.lowering_requirement_id
+        ):
+            raise ValueError("incorrect dual-rail contact ownership")
+        observed_ownership[pin.ref, pin.pin] = pin.net
+    if len(bom.lowerer_ownership) != len(pad_nets) or observed_ownership != pad_nets or bom.recipe_ownership:
+        raise ValueError("canonical dual-rail contact ownership differs from the connected graph")

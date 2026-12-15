@@ -1,0 +1,308 @@
+{
+  "rc-lowpass-bnc": {
+    "named_parts": ["BNC"],
+    "constraints": [
+      "Use a passive RC low-pass filter.",
+      "Fit two BNC connectors and a trim potentiometer that adjusts the cutoff frequency.",
+      "Do not fit a microcontroller."
+    ],
+    "obligations": [
+      {"kind": "physical", "original_obligation_id": "rc-lowpass-bnc-bnc-connectors", "component_class": "bnc-connector"},
+      {"kind": "quantity", "original_obligation_id": "rc-lowpass-bnc-bnc-count", "subject": "bnc-connector", "minimum": 2},
+      {"kind": "physical", "original_obligation_id": "rc-lowpass-bnc-trim-pot", "component_class": "trim-potentiometer"},
+      {"kind": "adjustability", "original_obligation_id": "rc-lowpass-bnc-adjustable-response", "parameter": "low-pass cutoff frequency", "mechanism": "trim potentiometer"},
+      {"kind": "conversion", "original_obligation_id": "rc-lowpass-bnc-filter", "input_kind": "analog signal", "output_kind": "low-pass-filtered analog signal", "behavior": "Passive RC low-pass filtering"},
+      {"kind": "negative", "original_obligation_id": "rc-lowpass-bnc-no-mcu", "absent_class": "microcontroller"}
+    ],
+    "questions": [
+      "What cutoff frequency range should the trim potentiometer cover, and under what source and load impedances?"
+    ]
+  },
+  "r2r-dac": {
+    "named_parts": [],
+    "constraints": [
+      "Bring eight distinct logic inputs in on a header.",
+      "Convert them to an analog output with an R-2R resistor ladder and buffer that output with an op-amp.",
+      "Do not fit a microcontroller."
+    ],
+    "obligations": [
+      {"kind": "physical", "original_obligation_id": "r2r-dac-input-header", "component_class": "pin-header"},
+      {"kind": "quantity", "original_obligation_id": "r2r-dac-logic-inputs", "subject": "logic inputs on the header", "minimum": 8},
+      {"kind": "physical", "original_obligation_id": "r2r-dac-r2r-network", "component_class": "resistor-network"},
+      {"kind": "physical", "original_obligation_id": "r2r-dac-op-amp", "component_class": "op-amp"},
+      {"kind": "conversion", "original_obligation_id": "r2r-dac-buffered-output", "input_kind": "eight logic input bits", "output_kind": "op-amp-buffered analog voltage", "behavior": "R-2R ladder digital-to-analog conversion with an op-amp output buffer"},
+      {"kind": "negative", "original_obligation_id": "r2r-dac-no-mcu", "absent_class": "microcontroller"}
+    ],
+    "questions": [
+      "What input logic levels, available supply rails, and analog output voltage span and load should the DAC support?"
+    ]
+  },
+  "thermocouple-amp": {
+    "named_parts": ["MAX31855"],
+    "constraints": [
+      "Support a K-type thermocouple using the MAX31855.",
+      "Connect the thermocouple at a screw-terminal input and expose the SPI output on a header."
+    ],
+    "obligations": [
+      {"kind": "physical", "original_obligation_id": "thermocouple-amp-max31855", "component_class": "thermocouple-converter"},
+      {"kind": "physical", "original_obligation_id": "thermocouple-amp-terminal", "component_class": "screw-terminal"},
+      {"kind": "physical", "original_obligation_id": "thermocouple-amp-header", "component_class": "pin-header"},
+      {"kind": "external_interface", "original_obligation_id": "thermocouple-amp-spi", "protocol": "spi"},
+      {"kind": "conversion", "original_obligation_id": "thermocouple-amp-temperature-readout", "input_kind": "K-type thermocouple signal", "output_kind": "SPI temperature reading", "behavior": "Convert the thermocouple measurement using the MAX31855"}
+    ],
+    "questions": [
+      "What supply and SPI logic levels will the host provide?"
+    ]
+  },
+  "speaker-crossover": {
+    "named_parts": [],
+    "constraints": [
+      "Use a passive two-way speaker crossover.",
+      "Fit an air-core inductor, film capacitors, and binding-post terminals.",
+      "Do not fit active parts."
+    ],
+    "obligations": [
+      {"kind": "conversion", "original_obligation_id": "speaker-crossover-two-way-passive", "input_kind": "speaker-level audio", "output_kind": "separate low- and high-frequency speaker outputs", "behavior": "Passive two-way frequency splitting"},
+      {"kind": "physical", "original_obligation_id": "speaker-crossover-air-core-inductor", "component_class": "air-core-inductor"},
+      {"kind": "physical", "original_obligation_id": "speaker-crossover-film-capacitors", "component_class": "film-capacitor"},
+      {"kind": "quantity", "original_obligation_id": "speaker-crossover-film-capacitor-count", "subject": "film-capacitor", "minimum": 2},
+      {"kind": "physical", "original_obligation_id": "speaker-crossover-binding-posts", "component_class": "binding-post"},
+      {"kind": "quantity", "original_obligation_id": "speaker-crossover-binding-post-count", "subject": "binding-post", "minimum": 2},
+      {"kind": "negative", "original_obligation_id": "speaker-crossover-no-active", "absent_class": "active-device"}
+    ],
+    "questions": [
+      "What crossover frequency, driver impedances, and maximum input power should the crossover support?"
+    ]
+  },
+  "usb-pd-trigger": {
+    "named_parts": ["USB-C"],
+    "constraints": [
+      "Use USB-C Power Delivery as the input.",
+      "A switch must select the output voltage from 9 V, 12 V, and 20 V."
+    ],
+    "obligations": [
+      {"kind": "physical", "original_obligation_id": "usb-pd-trigger-usb-c-input", "component_class": "usb-c-receptacle"},
+      {"kind": "physical", "original_obligation_id": "usb-pd-trigger-selector-switch", "component_class": "selector-switch"},
+      {"kind": "adjustability", "original_obligation_id": "usb-pd-trigger-selector-modes", "parameter": "output voltage: 9 V, 12 V, or 20 V", "mechanism": "switch"},
+      {"kind": "conversion", "original_obligation_id": "usb-pd-trigger-power-path", "input_kind": "USB-C Power Delivery source", "output_kind": "user-selected DC power output", "behavior": "Request the selected 9 V, 12 V, or 20 V mode and deliver the corresponding negotiated voltage to the output"}
+    ],
+    "questions": [
+      "How much output current is needed in each mode, and what should the output do if the source does not offer the selected voltage?"
+    ]
+  },
+  "usb-c-full-breakout": {
+    "named_parts": ["USB-C"],
+    "constraints": [
+      "Fit a USB-C receptacle and 0.1-inch headers.",
+      "Expose VBUS, GND, both CC pins, both SBU pins, and all SuperSpeed TX and RX differential pairs on the headers, with distinct connections for the separate signals."
+    ],
+    "obligations": [
+      {"kind": "physical", "original_obligation_id": "usb-c-full-breakout-receptacle", "component_class": "usb-c-receptacle"},
+      {"kind": "physical", "original_obligation_id": "usb-c-full-breakout-contact-headers", "component_class": "pin-header"},
+      {"kind": "quantitative", "original_obligation_id": "usb-c-full-breakout-header-pitch", "quantity": "header pitch", "relation": "equal", "value": 0.1, "unit": "in"}
+    ],
+    "questions": []
+  },
+  "usb-a-power-splitter": {
+    "named_parts": ["USB-C", "USB-A"],
+    "constraints": [
+      "Use one USB-C power input and two USB-A host-power outputs.",
+      "Provide independent current limiting for each USB-A output and fit status LEDs."
+    ],
+    "obligations": [
+      {"kind": "physical", "original_obligation_id": "usb-a-power-splitter-usb-c-input", "component_class": "usb-c-receptacle"},
+      {"kind": "physical", "original_obligation_id": "usb-a-power-splitter-usb-a-outputs", "component_class": "usb-a-connector"},
+      {"kind": "quantity", "original_obligation_id": "usb-a-power-splitter-ports", "subject": "usb-a-connector", "minimum": 2},
+      {"kind": "quantity", "original_obligation_id": "usb-a-power-splitter-independent-limits", "subject": "independent current-limiting channels", "minimum": 2},
+      {"kind": "physical", "original_obligation_id": "usb-a-power-splitter-status-indicators", "component_class": "status-led"},
+      {"kind": "quantity", "original_obligation_id": "usb-a-power-splitter-status-leds", "subject": "status-led", "minimum": 2}
+    ],
+    "questions": [
+      "What USB-C source current can be relied on, and what current limit is required for each USB-A output when both ports are loaded?",
+      "What should the status LEDs indicate: power availability, a current-limit event, or another status?"
+    ]
+  },
+  "rs485-terminal": {
+    "named_parts": ["MAX485"],
+    "constraints": [
+      "Use a MAX485 for an isolated RS-485 interface.",
+      "Bring the isolated-side A, B, and GND lines to screw-terminal contacts.",
+      "Provide a jumper for DE/RE control."
+    ],
+    "obligations": [
+      {"kind": "physical", "original_obligation_id": "rs485-terminal-max485", "component_class": "rs485-transceiver"},
+      {"kind": "conversion", "original_obligation_id": "rs485-terminal-isolation", "input_kind": "host-side logic", "output_kind": "RS-485 A/B signaling", "behavior": "Bidirectional transceiving with galvanic isolation between the host and RS-485 reference domains"},
+      {"kind": "physical", "original_obligation_id": "rs485-terminal-screw-connector", "component_class": "screw-terminal"},
+      {"kind": "quantity", "original_obligation_id": "rs485-terminal-terminals", "subject": "RS-485 line contacts on the screw terminal", "minimum": 3},
+      {"kind": "physical", "original_obligation_id": "rs485-terminal-jumper", "component_class": "jumper"},
+      {"kind": "adjustability", "original_obligation_id": "rs485-terminal-dere", "parameter": "driver and receiver enable control (DE/RE)", "mechanism": "jumper"}
+    ],
+    "questions": [
+      "What host-side supply and logic levels, bus-side power source, and isolation rating are required?"
+    ]
+  },
+  "stm32-min": {
+    "named_parts": ["STM32F103", "USB-C"],
+    "constraints": [
+      "Use an STM32F103 in LQFP-48.",
+      "Fit USB-C, an 8 MHz crystal, and an SWD header.",
+      "Provide separate boot and reset buttons."
+    ],
+    "obligations": [
+      {"kind": "physical", "original_obligation_id": "stm32-min-stm32-package", "component_class": "microcontroller"},
+      {"kind": "physical", "original_obligation_id": "stm32-min-usb-c", "component_class": "usb-c-receptacle"},
+      {"kind": "physical", "original_obligation_id": "stm32-min-crystal", "component_class": "crystal"},
+      {"kind": "quantitative", "original_obligation_id": "stm32-min-crystal-frequency", "quantity": "crystal frequency", "relation": "equal", "value": 8, "unit": "MHz"},
+      {"kind": "physical", "original_obligation_id": "stm32-min-usb-crystal-swd", "component_class": "pin-header"},
+      {"kind": "physical", "original_obligation_id": "stm32-min-buttons", "component_class": "push-button"},
+      {"kind": "quantity", "original_obligation_id": "stm32-min-boot-reset", "subject": "push-button", "minimum": 2}
+    ],
+    "questions": [
+      "Is the USB-C connector for power only, or should it also carry USB data?"
+    ]
+  },
+  "rp2040-min": {
+    "named_parts": ["RP2040", "USB-C"],
+    "constraints": [
+      "Use an RP2040 in QFN-56.",
+      "Fit QSPI flash, USB-C, and a 12 MHz crystal.",
+      "Expose GPIO on castellated board edges."
+    ],
+    "obligations": [
+      {"kind": "physical", "original_obligation_id": "rp2040-min-rp2040-package", "component_class": "microcontroller"},
+      {"kind": "physical", "original_obligation_id": "rp2040-min-core-support", "component_class": "qspi-flash"},
+      {"kind": "physical", "original_obligation_id": "rp2040-min-usb-c", "component_class": "usb-c-receptacle"},
+      {"kind": "physical", "original_obligation_id": "rp2040-min-crystal", "component_class": "crystal"},
+      {"kind": "quantitative", "original_obligation_id": "rp2040-min-crystal-frequency", "quantity": "crystal frequency", "relation": "equal", "value": 12, "unit": "MHz"},
+      {"kind": "fabrication", "original_obligation_id": "rp2040-min-castellations", "feature": "castellated-edge"}
+    ],
+    "questions": [
+      "Is the USB-C connector for power only, or should it also carry USB data?",
+      "Are particular GPIOs or a mating castellated pinout required?"
+    ]
+  },
+  "fpc-breakout": {
+    "named_parts": ["FPC/FFC"],
+    "constraints": [
+      "Fit a 24-contact FPC/FFC connector with 0.5 mm contact pitch.",
+      "Break out all 24 contacts individually to a 0.1-inch header row."
+    ],
+    "obligations": [
+      {"kind": "physical", "original_obligation_id": "fpc-breakout-fpc", "component_class": "fpc-ffc-connector"},
+      {"kind": "quantitative", "original_obligation_id": "fpc-breakout-fpc-pitch", "quantity": "FPC/FFC connector contact pitch", "relation": "equal", "value": 0.5, "unit": "mm"},
+      {"kind": "quantity", "original_obligation_id": "fpc-breakout-contacts", "subject": "distinct FPC/FFC contacts broken out to the header", "minimum": 24},
+      {"kind": "physical", "original_obligation_id": "fpc-breakout-header-row", "component_class": "pin-header"},
+      {"kind": "quantitative", "original_obligation_id": "fpc-breakout-header-pitch", "quantity": "header pitch", "relation": "equal", "value": 0.1, "unit": "in"}
+    ],
+    "questions": [
+      "Does the mating FPC/FFC require a particular connector contact side or insertion orientation?"
+    ]
+  },
+  "esp32-s3-sensor": {
+    "named_parts": ["ESP32-S3", "BME280", "USB-C"],
+    "constraints": [
+      "Use ESP32-S3 and BME280 to sense environmental temperature, humidity, and pressure.",
+      "Fit USB-C and a status LED."
+    ],
+    "obligations": [
+      {"kind": "physical", "original_obligation_id": "esp32-s3-sensor-controller", "component_class": "microcontroller"},
+      {"kind": "physical", "original_obligation_id": "esp32-s3-sensor-parts", "component_class": "environmental-sensor"},
+      {"kind": "physical", "original_obligation_id": "esp32-s3-sensor-usb-c", "component_class": "usb-c-receptacle"},
+      {"kind": "physical", "original_obligation_id": "esp32-s3-sensor-status-led", "component_class": "status-led"}
+    ],
+    "questions": [
+      "Is the USB-C connector for power only, or should it also carry USB data?"
+    ]
+  },
+  "nrf52-beacon": {
+    "named_parts": ["nRF52840"],
+    "constraints": [
+      "Use nRF52840 for a Bluetooth Low Energy beacon.",
+      "Fit an onboard chip antenna, a coin-cell holder, and exactly one user button."
+    ],
+    "obligations": [
+      {"kind": "physical", "original_obligation_id": "nrf52-beacon-reviewed-nrf", "component_class": "bluetooth-le-soc"},
+      {"kind": "physical", "original_obligation_id": "nrf52-beacon-rf", "component_class": "chip-antenna"},
+      {"kind": "physical", "original_obligation_id": "nrf52-beacon-user-power", "component_class": "coin-cell-holder"},
+      {"kind": "physical", "original_obligation_id": "nrf52-beacon-user-button", "component_class": "push-button"}
+    ],
+    "questions": [
+      "Which coin-cell size and chemistry should the holder accommodate, and is there a battery-life target?"
+    ]
+  },
+  "lora-node": {
+    "named_parts": ["SX1276", "SMA", "STM32L0"],
+    "constraints": [
+      "Use an SX1276 LoRa radio module and an STM32L0 MCU.",
+      "Connect the antenna path to an SMA connector and provide a screw-terminal sensor input."
+    ],
+    "obligations": [
+      {"kind": "physical", "original_obligation_id": "lora-node-radio", "component_class": "lora-radio-module"},
+      {"kind": "physical", "original_obligation_id": "lora-node-sma", "component_class": "sma-connector"},
+      {"kind": "physical", "original_obligation_id": "lora-node-mcu", "component_class": "microcontroller"},
+      {"kind": "physical", "original_obligation_id": "lora-node-mcu-terminal", "component_class": "screw-terminal"}
+    ],
+    "questions": [
+      "What operating region and LoRa frequency band should the node support?",
+      "What sensor signal type and electrical range must the screw-terminal input accept?"
+    ]
+  },
+  "buck-3a": {
+    "named_parts": ["TPS5430"],
+    "constraints": [
+      "Use the named TPS5430 for a buck converter from 5 V input to 3.3 V output, delivering 3 A.",
+      "Provide screw terminals for input and output, and a thermal-via copper pour."
+    ],
+    "obligations": [
+      {"kind": "physical", "original_obligation_id": "buck-3a-converter", "component_class": "buck-converter"},
+      {"kind": "conversion", "original_obligation_id": "buck-3a-buck-conversion", "input_kind": "DC input", "output_kind": "regulated DC output", "behavior": "Step down the input with a buck converter"},
+      {"kind": "quantitative", "original_obligation_id": "buck-3a-input-voltage", "quantity": "input voltage", "relation": "equal", "value": 5, "unit": "V"},
+      {"kind": "quantitative", "original_obligation_id": "buck-3a-output-voltage", "quantity": "output voltage", "relation": "equal", "value": 3.3, "unit": "V"},
+      {"kind": "quantitative", "original_obligation_id": "buck-3a-output-current", "quantity": "output current capability", "relation": "minimum", "value": 3, "unit": "A"},
+      {"kind": "physical", "original_obligation_id": "buck-3a-screw-connectors", "component_class": "screw-terminal"},
+      {"kind": "quantity", "original_obligation_id": "buck-3a-terminals", "subject": "screw-terminal", "minimum": 2},
+      {"kind": "fabrication", "original_obligation_id": "buck-3a-thermal", "feature": "thermal-via-copper-pour"}
+    ],
+    "questions": [
+      "The TPS5430 recommended input range starts at 5.5 V. Which requirement takes precedence: a 5 V input or the TPS5430?"
+    ]
+  },
+  "highside-switch-10a": {
+    "named_parts": [],
+    "constraints": [
+      "Use a logic-controlled P-channel MOSFET as a high-side load switch.",
+      "Drive a 10 A load connected by screw terminals.",
+      "Provide a thermal pad."
+    ],
+    "obligations": [
+      {"kind": "physical", "original_obligation_id": "highside-switch-10a-p-channel-mosfet", "component_class": "p-channel-mosfet"},
+      {"kind": "conversion", "original_obligation_id": "highside-switch-10a-mosfet-path", "input_kind": "logic control and load supply", "output_kind": "switched load power", "behavior": "Logic-controlled high-side switching through a P-channel MOSFET"},
+      {"kind": "physical", "original_obligation_id": "highside-switch-10a-load-terminal", "component_class": "screw-terminal"},
+      {"kind": "quantitative", "original_obligation_id": "highside-switch-10a-terminals-rating", "quantity": "switched load current capability", "relation": "minimum", "value": 10, "unit": "A"},
+      {"kind": "physical", "original_obligation_id": "highside-switch-10a-thermal", "component_class": "thermal-pad"}
+    ],
+    "questions": [
+      "What supply-voltage range and control logic levels should the switch handle?",
+      "Is the 10 A load continuous or intermittent, and does it have inrush or inductive turn-off transients?"
+    ]
+  },
+  "led-cc-driver": {
+    "named_parts": ["USB-C"],
+    "constraints": [
+      "Drive a single power LED at a constant 1 A.",
+      "Use USB-C power input and provide a copper heatsink area.",
+      "Do not fit a microcontroller."
+    ],
+    "obligations": [
+      {"kind": "physical", "original_obligation_id": "led-cc-driver-usb-c", "component_class": "usb-c-receptacle"},
+      {"kind": "conversion", "original_obligation_id": "led-cc-driver-topology", "input_kind": "USB-C input power", "output_kind": "constant current for one power LED", "behavior": "Regulate the current through one power LED"},
+      {"kind": "quantitative", "original_obligation_id": "led-cc-driver-current-path", "quantity": "LED constant-current setpoint", "relation": "equal", "value": 1, "unit": "A"},
+      {"kind": "fabrication", "original_obligation_id": "led-cc-driver-thermal-geometry", "feature": "heatsink-copper-area"},
+      {"kind": "negative", "original_obligation_id": "led-cc-driver-thermal-no-mcu", "absent_class": "microcontroller"}
+    ],
+    "questions": [
+      "Will the LED be mounted on this board or connected externally, and what is its forward-voltage range at 1 A?",
+      "What USB-C input power or Power Delivery profile can the source provide?"
+    ]
+  }
+}

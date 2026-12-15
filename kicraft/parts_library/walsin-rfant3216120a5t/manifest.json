@@ -1,0 +1,21 @@
+{
+  "schema_version": "1",
+  "name": "walsin-rfant3216120a5t",
+  "version": "0.1.0",
+  "kicad_version_min": "9.0.0",
+  "content_hash": "sha256:944a12ae17aae87bedfbdce72c198ea00524358f586365b2e6e32e1d9144a93b",
+  "symbol_name": "RFANT3216120A5T",
+  "footprint_name": "RFANT3216120A5T",
+  "description": "Walsin 3.2 x 1.6 x 1.2 mm ceramic chip antenna with edge feed and isolated solder land.",
+  "datasheet_url": "https://datasheet.lcsc.com/datasheet/pdf/e8dfc87438a9fb41bc0c50479206cfaf.pdf?productCode=C127629",
+  "mpn": "RFANT3216120A5T",
+  "sourcing": {"lcsc": "C127629"},
+  "maturity": "production",
+  "tags": ["chip-antenna", "2.4ghz", "ceramic"],
+  "provenance": {
+    "added_at": "2026-12-15T00:00:00Z",
+    "kicad_version": "9.0.0",
+    "source": "Walsin approval sheet ASC_RFANT3216120A5T_V05 pp. 2–4; transcribed two lands, stripe, launch and 6 x 6 mm corner for a two-layer prototype."
+  },
+  "watch_out_for": "Pad 1 is the feed at the marked end; pad 2 is an isolated solder land, never ground. This application assumes two copper layers. Keep the corner clear and tune the 6.8 nH reference population on the finished assembly; no RF performance claim."
+}
