@@ -808,6 +808,26 @@ def test_stream_records_cap_and_reasoning_policy_in_ledger_meta(monkeypatch, mod
     assert "_meta" not in captured["payload"] and "_meta_ctx" not in captured["payload"]
 
 
+@pytest.mark.parametrize("stage,expected", [("intent", None), ("architecture", {"effort": "none"})])
+def test_luna_preserves_architecture_output_allowance(monkeypatch, stage, expected):
+    captured = {}
+
+    def endpoint(url, *, json, **kwargs):
+        captured.update(json)
+        return _FakeResp([
+            {"choices": [{"delta": {"content": "{}"}, "finish_reason": "stop"}]},
+            _usage_chunk(cost=0.001),
+        ])
+
+    monkeypatch.setattr(client_mod.requests, "post", endpoint)
+    client = CappedOpenRouterClient(Settings(api_key="k", model="openai/gpt-6-luna"), guard=_RecordingGuard())
+    client.chat([{"role": "user", "content": "design"}], max_tokens=4096,
+                meta_ctx={"stage": stage}, reasoning={"enabled": False})
+    assert captured.get("reasoning") == expected
+    assert captured["max_tokens"] == 4096
+    assert client.guard.records[-1]["meta"]["reasoning_policy"] == expected
+
+
 def test_chat_returns_completion_telemetry(monkeypatch):
     def fake_post(url, headers=None, json=None, timeout=None, stream=None):
         return _FakeResp(

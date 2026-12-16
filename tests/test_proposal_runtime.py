@@ -279,6 +279,28 @@ def test_repeated_envelope_defect_retains_cause_without_exhaustion(tmp_path, hea
     assert len(provider.calls) == 2
 
 
+def test_section_repair_preserves_unaffected_fields_and_replays_full_trial(tmp_path, header_source):
+    bad = _header_fragment(5)
+    fixed = _header_fragment(4)
+    provider = _Provider(json.dumps(bad), json.dumps({"requirements": fixed["requirements"]}))
+    proposals = {}
+    result = resolve_topology(header_source, header_source.goal, proposals, _runtime(tmp_path, lambda: provider))
+    assert result.complete and proposals == {"topology": fixed}
+    assert resolve_topology(header_source, header_source.goal, proposals) == result
+    assert '"rejected_fragment":' in provider.calls[1]["messages"][1]["content"]
+    assert "pin5" in provider.calls[1]["messages"][1]["content"]
+
+
+def test_repair_cannot_clear_mandatory_sections_or_repeat_bad_graph(tmp_path, header_source):
+    bad = _header_fragment(5)
+    provider = _Provider(json.dumps(bad), '{"sheets":[]}', json.dumps({"requirements": bad["requirements"]}))
+    proposals = {}
+    with pytest.raises(ProposalFailure) as stopped:
+        resolve_topology(header_source, header_source.goal, proposals, _runtime(tmp_path, lambda: provider))
+    assert stopped.value.failure_kind == "proposal_no_progress"
+    assert len(provider.calls) == 3 and not proposals
+
+
 def test_topology_exhaustion_names_latest_contract_and_contact_limit(tmp_path, header_source):
     provider = _Provider(*(json.dumps(_header_fragment(pin)) for pin in range(5, 9)))
     runtime = _runtime(tmp_path, lambda: provider)

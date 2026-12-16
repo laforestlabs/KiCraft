@@ -232,6 +232,11 @@ def resolve_topology(source, brief, proposals, runtime=None, *, selection=None, 
                 raise ProposalFailure('proposal_no_progress', 'No progress on rejected topology.',
                                       feedback=feedback) from exc
             rejected.add(key)
+            if fragment is not None:
+                # Only a shape-valid trial can serve as a repair base. Keep
+                # arrays unexpanded; never persist a trial until _merge passes.
+                scope = {**scope, 'rejected_fragment': raw}
+                schema = {**schema, 'required': [], 'minProperties': 1}
             continue
         proposals['topology'] = raw
         return candidate
@@ -481,7 +486,8 @@ def resolve_proposals(source, selection, root, proposals, runtime, *, recovery=N
         # never replaces the previous candidate, or an unrelated accepted unit.
         trial[key] = _request(runtime, current.stage, scope=key, schema={},
             context={'input_digest': _digest(state), 'requirement_ids': unit.requirement_ids,
-                     'immutable_siblings': sorted(current.accepted.keys() - {key})},
+                     'immutable_siblings': sorted(current.accepted.keys() - {key}),
+                     **({'rejected_unit': trial[key]} if key in trial else {})},
             feedback=feedback, unit=unit, prompt_state=current.prompt_state, extras=current.extras,
             unit_count=sum(u.planned_resolution_source != 'lowerer' for u in current.units))
         feedback = None
