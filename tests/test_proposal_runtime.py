@@ -314,6 +314,36 @@ def test_topology_references_include_active_recipe_profiles_and_typed_contact_co
     assert re.fullmatch(pin_pattern, "pin4") and not re.fullmatch(pin_pattern, "pin0")
 
 
+@pytest.mark.parametrize(("protocol", "expected_recipe"), [
+    ("hub75", "hub75-sn74hct245-interface@3"),
+    ("unpublished-hub75-like-interface", None),
+])
+def test_topology_offers_only_registered_direct_protocol_implementations(
+    tmp_path, header_source, protocol, expected_recipe,
+):
+    source = IntentSlot.model_validate({
+        **header_source.model_dump(),
+        "obligations": [
+            *(fact.model_dump() for fact in header_source.obligations),
+            {"kind": "external_interface", "original_obligation_id": "load", "protocol": protocol},
+        ],
+    })
+    bad = _header_fragment(4)
+    bad["blocks"][0]["obligation_ids"].append("load")
+    bad["requirements"][0]["obligation_ids"].append("load")
+    provider = _Provider(json.dumps(bad), json.dumps(bad))
+    proposals = {}
+    with pytest.raises(ProposalFailure, match="must select a reviewed construction"):
+        resolve_topology(source, source.goal, proposals, _runtime(tmp_path, lambda: provider))
+    initial, _ = _topology_prompt(provider.calls[0])
+    options = initial["references"]["external_interface_options"]["load"]
+    if expected_recipe:
+        assert expected_recipe in options["direct_recipe_ids"]
+    else:
+        assert options["direct_recipe_ids"] == [] and options["direct_lowerer_ids"] == []
+    assert not proposals
+
+
 def test_array_repair_fixes_range_and_lowerer_contract_at_origin(tmp_path, header_source):
     bad = _header_fragment(4)
     template = {
@@ -426,6 +456,85 @@ def test_row_repair_retains_untouched_siblings_and_rejects_duplicate_edits():
         _repair_fragment(base, {"requirements": [{"id": "load"}, {"id": "load"}]})
     with pytest.raises(ValueError, match="existing"):
         _repair_fragment(base, {"remove_requirement_ids": ["protected"]})
+
+
+def _indicator_trial():
+    draft = _header_fragment(1)
+    template = {
+        "id": "lamp", "sheet": "TEST HEADER", "role": "driver", "family": "status-led",
+        "functional_blocks": ["Test access"],
+        "parameters": {"rail_voltage": 3.3, "led_vf": 2.0, "target_current_ma": 2.0},
+    }
+    draft["requirement_arrays"] = [{"template": template, "start": 1, "end": 2}]
+    draft["signals"] = [
+        {"name": "FIRST", "from": "header.pin3", "to": "lamp1.drive"},
+        {"name": "SECOND", "from": "header.pin5", "to": "lamp2.drive"},
+    ]
+    return draft
+
+
+def test_topology_stops_reordered_and_renamed_invalid_graph_after_array_expansion(tmp_path, header_source):
+    draft = _indicator_trial()
+    renamed = _header_fragment(1, name="ACCESS", stem="ACCESS")
+    renamed["blocks"][0].update(name="Bench connectors", purpose="Different commentary")
+    renamed["requirements"][0].update(id="connector", functional_blocks=["Bench connectors"])
+    template = draft["requirement_arrays"][0]["template"]
+    renamed["requirements"] = [
+        {**template, "id": key, "sheet": "ACCESS", "functional_blocks": ["Bench connectors"]}
+        for key in ("indicator_b", "indicator_a")
+    ] + renamed["requirements"]
+    renamed["requirement_arrays"] = []
+    renamed["signals"] = [
+        {"name": "ALTERNATE_B", "from": "connector.PIN5", "to": ["indicator_b.drive"]},
+        {"name": "ALTERNATE_A", "from": "connector.pin3", "to": ["indicator_a.drive"]},
+    ]
+    renamed["remove_requirement_ids"] = ["header"]
+    renamed["remove_signal_names"] = ["FIRST", "SECOND"]
+    provider = _Provider(json.dumps(draft), json.dumps(renamed))
+    proposals = {}
+    with pytest.raises(ProposalFailure) as stopped:
+        resolve_topology(header_source, header_source.goal, proposals, _runtime(tmp_path, lambda: provider))
+    assert stopped.value.failure_kind == "proposal_no_progress"
+    assert "pin5 exceeds the retained 4-contact header limit" in str(stopped.value)
+    assert len(provider.calls) == 2 and not proposals
+
+
+def test_topology_contact_repair_changes_only_the_affected_signal(tmp_path, header_source):
+    draft = _indicator_trial()
+    first, bad = draft["signals"]
+    provider = _Provider(
+        json.dumps(draft),
+        json.dumps({"signals": [{**bad, "from": "header.pin6"}]}),
+        json.dumps({"signals": [{**bad, "from": "header.pin2"}]}),
+    )
+    proposals = {}
+    result = resolve_topology(header_source, header_source.goal, proposals, _runtime(tmp_path, lambda: provider))
+    assert result.complete and len(provider.calls) == 3
+    assert proposals["topology"]["signals"] == [first, {**bad, "from": "header.pin2"}]
+    assert resolve_topology(header_source, header_source.goal, proposals) == result
+    context, feedback = _topology_prompt(provider.calls[1])
+    contact = next(row for row in context["repair_graph"]["requirements"] if row["requirement_id"] == "header")
+    assert contact["contract"] == "pin-header@1"
+    assert contact["authored_bindings"]["pin5"] == [
+        {"net": "SECOND", "field": "from", "signal_path": "signals.1", "direction": "bidirectional"},
+    ]
+    assert contact["authored_bindings"]["pin1"][0]["net"] == "GND"
+    assert "pin5 exceeds the retained 4-contact header limit" in json.dumps(feedback)
+    _, next_feedback = _topology_prompt(provider.calls[2])
+    assert "pin6 exceeds the retained 4-contact header limit" in json.dumps(next_feedback)
+
+
+def test_signal_repair_cannot_delete_a_net_outside_the_proposal():
+    from kicraft.server.proposal_runtime import _repair_fragment
+
+    base = {"signals": [{"name": "LOCAL", "from": "a.pin1", "to": "b.pin1"}]}
+    with pytest.raises(ValueError, match="existing open signals"):
+        _repair_fragment(base, {"remove_signal_names": ["SEALED"]})
+    with pytest.raises(ValueError, match="not marked for removal"):
+        _repair_fragment(base, {
+            "remove_signal_names": ["LOCAL"], "signals": [{**base["signals"][0], "from": "a.pin2"}],
+        })
+    assert base["signals"][0]["from"] == "a.pin1"
 
 
 def test_section_repair_preserves_unaffected_fields_and_replays_full_trial(tmp_path, header_source):

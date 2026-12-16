@@ -807,6 +807,34 @@ def _rating_conflicts(parts, quantities, brief):
                     part.source, quantity.source)
 
 
+def source_operands(brief: str) -> dict[str, dict]:
+    """Index only projectable hard facts, before asking for an interpretation.
+
+    An occurrence does not establish board membership. The interpreter selects
+    operands; it may not edit their dimensions, parts or comparison direction.
+    Re-scan the original brief at commit for provenance and contradiction checks.
+    """
+    parts, exclusions, _ = _parts(IntentSlot(goal=brief), brief)
+    excluded = {row.subject for row in exclusions}
+    operands = {}
+    for part in parts:
+        if (part.strength != "required" or not part.source or not part.physical_class
+                or part.identity in excluded or part.physical_class in excluded):
+            continue
+        row = dict(kind="physical", component_class=part.physical_class)
+        operands[f"p{part.source.start}"] = {"text": part.source.text, "row": row}
+    for index, q in enumerate(_brief_quantities(brief)):
+        if (q.strength != "required" or not q.source
+                or q.relation not in {"equal", "minimum", "maximum", "range"}):
+            continue
+        limits = (dict(minimum=q.values[0], maximum=q.values[1]) if q.relation == "range"
+                  else dict(value=q.values[0]))
+        row = dict(kind="quantitative", quantity=q.subject.replace("-", " "),
+                   unit=q.unit, relation=q.relation, **limits)
+        operands[f"q{index}"] = {"text": q.source.text, "row": row}
+    return operands
+
+
 def canonicalize_intent(source: IntentSlot, brief: str) -> IntentSlot:
     """Normalize provable facts; keep exact orders and persisted obligation IDs intact.
 

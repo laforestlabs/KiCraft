@@ -1995,6 +1995,8 @@ def _drive_intent(
     # Bookkeeping the model has no use for stays out of its prompt.
     prompt_state = dict(prep_json["state"])
     prompt_state.pop("stage_status", None)
+    from kicraft.design.requirements import source_operands
+    prompt_state["_source_operands"] = source_operands(brief)
 
     user = f"PROJECT BRIEF:\n{brief}\n\nCURRENT DESIGN STATE (JSON):\n{json.dumps(prompt_state)}"
     if extras:
@@ -2050,8 +2052,7 @@ def _drive_intent(
             "voltage for signed rails. Count the same class you declare. Do not turn an adjustable "
             "function into a fitted switch, a supplied battery into an assembled part, a named "
             "connector standard into a generic header, or an IC order into a component class. "
-            "Name the stated topology and mechanism in conversion.behavior. Prefer a short operation "
-            "over a narrative; keep part names in named_parts, channel counts and operating values in "
+            "Keep part names in named_parts, channel counts and operating values in "
             "quantitative rows, not repeated in the operation. An adjustable or switchable property "
             "does not imply a physical switch or even a particular actuator. When the mechanism is "
             "unspecified say 'selectable; mechanism unspecified'. A driver FOR a load does not imply "

@@ -82,6 +82,79 @@ class WiringStageResponse(BaseModel):
         return self
 
 
+class _Transfer(BaseModel):
+    """An operator applied to typed domains, never a part or a recipe selector."""
+
+    model_config = ConfigDict(extra="forbid")
+    kind: Literal["transfer"]
+    original_obligation_id: str
+    source: Literal[
+        "DC power", "USB-C input power", "battery power", "logic control", "logic inputs",
+        "logic signals", "digital code", "analog signal", "analog voltage", "analog current",
+        "sensor signal", "audio signal", "PWM", "FPC/FFC contacts", "header pins",
+    ]
+    operator: Literal[
+        "transceive", "transceive with galvanic isolation", "unity gain buffering",
+        "analog to digital conversion", "digital to analog conversion",
+        "R-2R ladder with op-amp unity gain buffer", "constant current regulation",
+        "DC-DC conversion", "isolated DC-DC conversion", "step down", "step up",
+        "high side switching", "low side switching", "logic-controlled P-channel MOSFET high-side switching",
+        "split power with independent per-port current limiting", "passive one-to-one connection",
+        "passive low-pass filtering", "high-pass filtering", "amplification",
+        "level shifting", "rectification", "pulse width modulation", "galvanic isolation",
+    ]
+    sink: Literal[
+        "DC power", "positive and negative rails", "switched load power", "LED drive current",
+        "USB-A power", "analog voltage", "analog current", "analog signal", "audio signal",
+        "logic signals", "digital code", "RS-485 differential signals", "PWM", "header pins",
+        "FPC/FFC contacts",
+    ]
+
+
+class _SourceRef(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    kind: Literal["source"]
+    original_obligation_id: str
+    ref: str
+
+
+def _intent_operands(schema, operands):
+    """Extend the provider grammar only. Durable consumers share the same typed IR."""
+    items = schema["properties"]["obligations"]["items"]
+    for variant in (_Transfer, _SourceRef):
+        definition = variant.model_json_schema()
+        if variant is _SourceRef:
+            if not operands:
+                continue
+            definition["properties"]["ref"]["enum"] = list(operands)
+        fields = definition["properties"]
+        kind = fields["kind"]["const"]
+        fields["original_obligation_id"] = schema["$defs"]["PhysicalObligation"]["properties"][
+            "original_obligation_id"
+        ].copy()
+        schema["$defs"][variant.__name__] = definition
+        ref = f"#/$defs/{variant.__name__}"
+        items["oneOf"].insert(0, {"$ref": ref})
+        items["discriminator"]["mapping"][kind] = ref
+
+
+def _project_operands(rows, operands):
+    claimed = set()
+    for row in rows:
+        if isinstance(row, dict) and row.get("kind") == "source":
+            selection = _SourceRef.model_validate(row)
+            if selection.ref not in operands or selection.ref in claimed:
+                raise ValueError(f"Unknown or repeated brief operand: {selection.ref}")
+            claimed.add(selection.ref)
+            yield {**operands[selection.ref]["row"], "original_obligation_id": selection.original_obligation_id}
+        elif isinstance(row, dict) and row.get("kind") == "transfer":
+            term = _Transfer.model_validate(row)
+            yield dict(kind="conversion", original_obligation_id=term.original_obligation_id,
+                       input_kind=term.source, output_kind=term.sink, behavior=term.operator)
+        else:
+            yield row
+
+
 class IntentStageResponse(models.IntentSlot):
     model_config = ConfigDict(extra="forbid")
 
@@ -763,6 +836,8 @@ def build_stage_response_contract(
     wiring_refs: tuple[str, ...] | None = None,
 ) -> StageResponseContract:
     schema = _response_schema(stage) if allow_questions else _slot_response_schema(stage)
+    if stage == "intent":
+        _intent_operands(schema, prompt_state.get("_source_operands", {}))
     apply_collection_bounds(schema, STAGE_COLLECTION_BOUNDS.get(stage, ()))
     if stage in {"functional_spec", "architecture"}:
         # The immutable obligation rows are written once, by the stage that owns them, and the
@@ -1920,6 +1995,10 @@ def _normalize_stage_response(
             payload = {key: value for key, value in payload.items() if key != "questions"}
         if stage == "intent" and not isinstance(payload.get("obligations", []), list):
             raise ValueError("intent obligations must be an array")
+        if stage == "intent" and payload.get("obligations"):
+            payload = {**payload, "obligations": list(_project_operands(
+                payload["obligations"], prompt_state.get("_source_operands", {})
+            ))}
         payload = normalize_non_part_obligations(payload)
         intent_shaped = False
         if stage == "architecture":

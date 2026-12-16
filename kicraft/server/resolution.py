@@ -1,7 +1,7 @@
 """Fill only unowned electrical obligations. No workspace or commit authority."""
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import replace
 from itertools import islice, zip_longest
 import hashlib
@@ -12,7 +12,8 @@ import json
 from pydantic import ValidationError
 
 from kicraft.design.architecture_intent import (
-    _APPLICATION_PREFIXES, _application_direction, _reference_port_name, _supply_port_name,
+    _APPLICATION_PREFIXES, _application_direction, _catalog, _reference_port_name,
+    _resolve_port, _supply_port_name,
 )
 from kicraft.design.lowering import lowerer_port_direction, registered_lowerers
 from kicraft.design.models import SHEET_NAME_RE, SHEET_STEM_RE
@@ -56,7 +57,11 @@ def _topology_schema(open_ids):
     sheet = defs['IntentSheet']['properties']
     sheet['name']['pattern'] = SHEET_NAME_RE.pattern
     sheet['stem']['pattern'] = SHEET_STEM_RE.pattern
-    requirements = defs['IntentRequirement']['properties']
+    requirements = defs['ProposedPart']['properties']
+    requirements['family']['description'] = (
+        'For a circuit recipe with family and exact_part, use its versioned recipe ID here '
+        'and omit exact_part. Otherwise use the published lowerer family or a novel hardware family.'
+    )
     requirements['functional_blocks'].update(
         minItems=1, description='Exact name(s) of the local blocks implemented by this requirement.',
     )
@@ -83,7 +88,7 @@ def _topology_schema(open_ids):
         'requirement and index pin{n}, not a separate terminal for every contact.'
     )
     defs['FunctionalBlock']['properties']['count']['minimum'] = 1
-    for model in ('IntentRequirement', 'FunctionalBlock'):
+    for model in ('ProposedPart', 'FunctionalBlock'):
         obligations = defs[model]['properties']['obligation_ids']
         if open_ids:
             obligations['items']['enum'] = list(open_ids)
@@ -139,26 +144,182 @@ def _request(runtime, stage, *, feedback, **kwargs):
             }
 
 
-def _topology_fingerprint(raw, fragment):
-    if fragment is None:
-        # A malformed trial must be allowed to repair any field, including
-        # names and identity references that are valid only in combination.
-        return _digest(raw)
-    value = fragment.model_dump(mode='json', by_alias=True, exclude_none=True)
-    # Reject prose-only changes and row reordering, not fixes to sheet names,
-    # links, counts, retained owners, or any other electrical contract field.
-    for field, prose in (
-        ('blocks', 'purpose'), ('connections', 'description'), ('sheets', 'function'),
-        ('requirements', None), ('signals', None),
-    ):
-        value[field] = sorted(_digest({k: v for k, v in row.items() if k != prose})
-                              for row in value[field])
-    return _digest(value)
+class _TopologyPorts:
+    """Resolve authored contacts through the compiler's actual registry selection."""
+
+    def __init__(self, fragment):
+        self.parts = {row.id: row for row in fragment.requirements}
+        self.recipes = tuple(registered_recipes())
+        self.lowerers = {family: row for row in registered_lowerers() for family in row.families}
+        self.catalogs = {}
+
+    def catalog(self, owner):
+        if owner not in self.catalogs:
+            self.catalogs[owner] = _catalog(self.parts[owner], self.recipes, self.lowerers)
+        return self.catalogs[owner]
+
+    def resolve(self, owner, port, *, normalize=False):
+        if owner in self.parts and (catalog := self.catalog(owner)) is not None:
+            return _resolve_port(self.parts[owner], catalog, port.lower().strip() if normalize else port)
+        return None
+
+
+class _RejectedGraph:
+    """Colored incidence graph of the authored trial, after range expansion.
+
+    Local labels are variables, not evidence. Port keys, claim IDs, net roles,
+    direction, voltage, and construction parameters are not interchangeable.
+    """
+
+    def __init__(self, fragment, ports, selection):
+        self.labels = []
+        self.edges = []
+        local = {
+            'block': {row.name for row in fragment.blocks},
+            'sheet': {row.name for row in fragment.sheets},
+            'stem': {row.stem for row in fragment.sheets},
+            'part': {row.id for row in fragment.requirements},
+            'net': ({row.name for row in fragment.signals} | fragment.power.rails.keys()) - {'GND', 'NC'},
+        }
+        local['part'].difference_update(selection.protected)
+        if base := selection.draft:
+            local['block'].difference_update(row.name for row in base.spec.blocks)
+            local['sheet'].difference_update(row.name for row in base.architecture.sheets)
+            local['stem'].difference_update(row.stem for row in base.architecture.sheets)
+            local['net'].difference_update(row.name for row in base.architecture.signals)
+            local['net'].difference_update(base.architecture.power.rails)
+        symbols = {}
+
+        def reference(parent, role, kind, name):
+            key = kind, name
+            if key not in symbols:
+                symbols[key] = self._node(('name', kind, None if name in local[kind] else name))
+            target = symbols[key]
+            self.edges[parent].append((role, target))
+            self.edges[target].append((('inverse', *role), parent))
+
+        def endpoint(parent, role, endpoint):
+            owner, _, port = endpoint.partition('.')
+            resolved = ports.resolve(owner, port, normalize=True)
+            reference(parent, (role, resolved[0] if resolved else port), 'part', owner)
+
+        for row in fragment.blocks:
+            node = self._node(('block', row.category, row.count, tuple(sorted(row.obligation_ids))))
+            reference(node, ('label',), 'block', row.name)
+        for row in fragment.connections:
+            node = self._node(('connection', row.signal_type))
+            reference(node, ('from',), 'block', row.from_block)
+            reference(node, ('to',), 'block', row.to_block)
+        for row in fragment.sheets:
+            node = self._node(('sheet', _digest(row.model_dump(exclude={'name', 'stem', 'function'}))))
+            reference(node, ('label',), 'sheet', row.name)
+            reference(node, ('stem',), 'stem', row.stem)
+        for row in fragment.requirements:
+            data = row.model_dump(mode='json', exclude={
+                'id', 'sheet', 'functional_blocks', 'supply', 'ties', 'supply_bindings',
+                'reference_bindings', 'declared_ports',
+            })
+            for key in ('interfaces', 'obligation_ids'):
+                data[key].sort()
+            node = self._node(('part', _digest(data)))
+            reference(node, ('label',), 'part', row.id)
+            reference(node, ('sheet',), 'sheet', row.sheet)
+            for block in row.functional_blocks:
+                reference(node, ('implements',), 'block', block)
+            if row.supply is not None:
+                reference(node, ('supply',), 'net', row.supply)
+            for field in ('ties', 'supply_bindings', 'reference_bindings'):
+                for port, net in getattr(row, field).items():
+                    resolved = ports.resolve(row.id, port, normalize=field == 'ties')
+                    reference(node, (field, resolved[0] if resolved else port), 'net', net)
+            for port in row.declared_ports:
+                claim = self._node(('declared_port', _digest(
+                    port.model_dump(exclude={'supply_rail', 'reference_domain'}),
+                )))
+                reference(claim, ('owner',), 'part', row.id)
+                for field in ('supply_rail', 'reference_domain'):
+                    if (net := getattr(port, field)) is not None:
+                        reference(claim, (field,), 'net', net)
+        for row in fragment.signals:
+            node = self._node(('signal',))
+            reference(node, ('label',), 'net', row.name)
+            endpoint(node, 'from', row.from_ref)
+            for peer in row.peers():
+                endpoint(node, 'to', peer)
+            for rail in row.rails:
+                reference(node, ('rail',), 'net', rail)
+        for name, row in fragment.power.rails.items():
+            node = self._node(('rail', _digest(row.voltage)))
+            reference(node, ('label',), 'net', name)
+            if row.from_ref is not None:
+                endpoint(node, 'from', row.from_ref)
+        self._node(('fragment', tuple(sorted(fragment.comms_protocols)),
+                    tuple(sorted(fragment.operating_conditions))))
+
+    def _node(self, label):
+        node = len(self.labels)
+        self.labels.append(label)
+        self.edges.append([])
+        return node
+
+    def equivalent(self, other):
+        if len(self.labels) != len(other.labels):
+            return False
+        # Refine both graphs together, then verify a bijection over the actual
+        # edges. Equal neighborhood signatures alone do not prove equivalence.
+        size = len(self.labels)
+        edges = self.edges + [[(role, peer + size) for role, peer in row] for row in other.edges]
+        colors = {}
+        initial = [colors.setdefault(label, len(colors)) for label in self.labels + other.labels]
+
+        def individualize(ranks, pivot, peers, color):
+            for peer in peers:
+                trial = ranks.copy()
+                trial[pivot] = trial[peer + size] = color
+                yield trial
+
+        # Bound search on highly symmetric graphs; do not stop another trial
+        # without a proof. Keep alternatives lazy instead of copying each branch.
+        pending = [iter((initial,))]
+        budget = size
+        while pending and budget:
+            if (ranks := next(pending[-1], None)) is None:
+                pending.pop()
+                continue
+            budget -= 1
+            while True:
+                palette = {}
+                refined = [
+                    palette.setdefault((rank, tuple(sorted((role, ranks[peer]) for role, peer in row))),
+                                       len(palette))
+                    for rank, row in zip(ranks, edges)
+                ]
+                if Counter(refined[:size]) != Counter(refined[size:]):
+                    break
+                if len(palette) == len(set(ranks)):
+                    left, right = defaultdict(list), defaultdict(list)
+                    for node, (a, b) in enumerate(zip(refined[:size], refined[size:])):
+                        left[a].append(node)
+                        right[b].append(node)
+                    pairs = {a: b for rank, nodes in left.items() for a, b in zip(nodes, right[rank])}
+                    if all(
+                        Counter((role, pairs[peer]) for role, peer in row) == Counter(other.edges[pairs[node]])
+                        for node, row in enumerate(self.edges)
+                    ):
+                        return True
+                    tied = [rank for rank, nodes in left.items() if len(nodes) > 1]
+                    if tied:
+                        rank = min(tied, key=lambda color: len(left[color]))
+                        pending.append(individualize(refined, left[rank][0], right[rank], len(palette)))
+                    break
+                ranks = refined
+        return False
 
 
 def _merge(source, selection, fragment, brief, *, autonomous=False):
     result = bind_fragment(source, selection, fragment)
     state = normalized_draft(source, result.draft)
+    fragment.check_selections(state["architecture"])
     _check_topology(state, brief)
     # Reject an unowned block while the topology proposer can still repair
     # it. A later sheet-local BOM proposal has no authority to add owners.
@@ -261,17 +422,18 @@ def _lowerer_topology_contract(lowerer, summary):
     return row
 
 
-def _topology_references(data):
+def _topology_references(data, open_ids):
     """Project the live registry, not versioned board publications or physical pads."""
     lowerers = {row.lowerer_id: row for row in registered_lowerers()}
+    recipes = [registration.definition for registration in registered_recipes()
+               if registration.definition.maturity == 'production']
     extras = {
         'circuit_lowerers': [
             _lowerer_topology_contract(lowerers[summary['lowerer']], summary)
             for summary in architecture_lowerer_summaries()
         ],
         'circuit_recipes': [
-            _recipe_topology_contract(registration.definition)
-            for registration in registered_recipes() if registration.definition.maturity == 'production'
+            _recipe_topology_contract(definition) for definition in recipes
         ],
         'allocatable_application_ports': {
             'patterns': {
@@ -284,6 +446,27 @@ def _topology_references(data):
             },
         },
     }
+    # A typed external interface can select a direct implementation by registry
+    # identity. This is not a whitelist of composite implementation graphs.
+    interfaces = {}
+    for fact in data['obligations']:
+        owner = fact['original_obligation_id']
+        if owner not in open_ids or fact['kind'] != 'external_interface':
+            continue
+        protocol = fact['protocol']
+        interfaces[owner] = {
+            'protocol': protocol,
+            'direct_recipe_ids': [
+                recipe.recipe for recipe in recipes
+                if protocol in recipe.external_interface_protocols
+                and (required := {port.name for port in recipe.ports if port.required})
+                and required <= {pin.net for pin in recipe.pins}
+            ],
+            'direct_lowerer_ids': [lowerer.lowerer_id for lowerer in lowerers.values()
+                                   if protocol in lowerer.external_interface_protocols],
+        }
+    if interfaces:
+        extras['external_interface_options'] = interfaces
     if standard := standard_form_factor_block(data):
         extras['standard_form_factor'] = standard
     if classes := reviewed_class_options_block(data):
@@ -291,17 +474,105 @@ def _topology_references(data):
     return extras
 
 
-def _topology_repair_feedback(feedback, raw, fragment):
-    """Focus feedback on repairable source rows, not expanded copies or wrapper prose."""
-    origins = {}
-    if fragment is not None:
-        origins.update(
-            (row['id'], f'requirements.{index}') for index, row in enumerate(raw['requirements'])
-        )
-        for index, item in enumerate(raw.get('requirement_arrays', ())):
-            for number in range(int(item['start']), int(item['end']) + 1):
-                origins[f"{item['template']['id']}{number}"] = f'requirement_arrays.{index}.template'
+def _requirement_origins(raw):
+    origins = {row['id']: f'requirements.{index}' for index, row in enumerate(raw['requirements'])}
+    for index, item in enumerate(raw.get('requirement_arrays', ())):
+        for number in range(int(item['start']), int(item['end']) + 1):
+            origins[f"{item['template']['id']}{number}"] = f'requirement_arrays.{index}.template'
+    return origins
 
+
+def _topology_repair_graph(raw, fragment, findings, origins, ports):
+    """Show rejected graph claims against the compiler's selected port catalogs.
+
+    These are authored assignments, not inferred wiring or permission to bind
+    any contact. The normal compiler still owns all rail and contact checks.
+    """
+    parts = ports.parts
+    contacts = defaultdict(lambda: defaultdict(list))
+    missing_endpoints = {}
+
+    def bind(owner, port, field, net, path=None):
+        claim = {'net': net, 'field': field}
+        if path is not None:
+            claim['signal_path'] = path
+        if owner not in parts or not port:
+            missing_endpoints.setdefault((owner, port), {
+                **claim, 'endpoint': '.'.join(filter(None, (owner, port))),
+            })
+            return
+        resolved = ports.resolve(owner, port, normalize=field in {'from', 'to', 'rail_source', 'ties'})
+        key, direction = resolved if resolved else (port, None)
+        contacts[owner][key].append({**claim, 'direction': direction})
+
+    expanded = iter(fragment.signals)
+    for index, authored in enumerate(raw.get('signals', ())):
+        start = authored.get('start')
+        count = 1 if start is None else int(authored['end']) - int(start) + 1
+        for row in islice(expanded, count):
+            for field, endpoints in (('from', [row.from_ref]), ('to', row.peers())):
+                for endpoint in endpoints:
+                    owner, _, port = endpoint.partition('.')
+                    bind(owner, port, field, row.name, f'signals.{index}')
+    for net, row in fragment.power.rails.items():
+        if row.from_ref:
+            owner, _, port = row.from_ref.partition('.')
+            bind(owner, port, 'rail_source', net)
+    for owner, row in parts.items():
+        for field in ('ties', 'supply_bindings', 'reference_bindings'):
+            for port, net in getattr(row, field).items():
+                bind(owner, port, field, net)
+        for claim in row.declared_ports:
+            for field in ('supply_rail', 'reference_domain'):
+                if (net := getattr(claim, field)) is not None:
+                    bind(owner, claim.key, field, net)
+
+    # One witness per source row avoids exploding a repeated range into the
+    # prompt. Prefer requirements named by a blocking finding.
+    owners = dict.fromkeys(
+        owner for finding in findings
+        if (owner := finding.get('requirement_id')) in parts
+    )
+    owners.update(dict.fromkeys(parts))
+    visited = set()
+    graph = []
+    for owner in owners:
+        path = origins[owner]
+        if path in visited:
+            continue
+        if len(graph) == 12:
+            break
+        visited.add(path)
+        part = parts[owner]
+        catalog = ports.catalog(owner)
+        row = {'requirement_id': owner, 'owner_path': path}
+        if catalog:
+            if catalog.recipe:
+                row['contract'] = catalog.recipe.definition.recipe
+            elif catalog.lowerer:
+                row['contract'] = catalog.lowerer.lowerer_id
+                if catalog.lowerer.port_patterns:
+                    row['port_patterns'] = dict(catalog.lowerer.port_patterns)
+            else:
+                row['contract'] = 'declared'
+            required = catalog.lowerer.required_port_keys if catalog.lowerer else catalog.required
+            row['required_port_keys'] = sorted(required)
+            row['port_directions'] = catalog.directions
+        if part.supply:
+            row['supply'] = part.supply
+        if claimed := contacts.get(owner):
+            row['authored_bindings'] = dict(islice(claimed.items(), 24))
+        graph.append(row)
+    return {
+        'requirements': graph,
+        'unknown_endpoints': list(islice(missing_endpoints.values(), 12)),
+        'rails': {net: row.model_dump(by_alias=True, exclude_none=True)
+                  for net, row in fragment.power.rails.items()},
+    }
+
+
+def _topology_repair_feedback(feedback, origins):
+    """Focus feedback on repairable source rows, not expanded copies or wrapper prose."""
     rows = list(_findings(feedback))
     # Interleave distinct defect codes before reporting more of the same code.
     # A long invalid range must not bury missing parameters or supply defects.
@@ -377,7 +648,7 @@ def resolve_topology(source, brief, proposals, runtime=None, *, selection=None, 
         ],
         'reserved_requirements': selection.protected,
         'protected': protected,
-        'references': _topology_references(data),
+        'references': _topology_references(data, open_ids),
     }
     if autonomous:
         scope["design_policy"] = (
@@ -389,7 +660,8 @@ def resolve_topology(source, brief, proposals, runtime=None, *, selection=None, 
     schema = _topology_schema(selection.remaining)
     feedback = None
     base_feedback = None
-    rejected = set()
+    malformed = set()
+    rejected = defaultdict(list)
     while True:
         raw = _request(runtime, 'architecture', scope='topology', schema=schema,
                        context=scope, feedback=feedback)
@@ -402,23 +674,43 @@ def resolve_topology(source, brief, proposals, runtime=None, *, selection=None, 
             if (feedback.get('requirement_id') in selection.protected
                     or any(row.get('requirement_id') in selection.protected for row in _findings(feedback))):
                 raise
-            key = _topology_fingerprint(raw, fragment)
-            if key in rejected:
+            if fragment is None:
+                key = _digest(raw)
+                repeated = key in malformed
+                malformed.add(key)
+            else:
+                # Judge the proposal through all ordinary gates first. A label
+                # change can be a real semantic fix, even when wiring is unchanged.
+                defects = tuple(sorted(Counter((row.get('code') or '') for row in _findings(feedback)).items()))
+                ports = _TopologyPorts(fragment)
+                graph = _RejectedGraph(fragment, ports, selection)
+                repeated = any(graph.equivalent(earlier) for earlier in rejected[defects])
+                rejected[defects].append(graph)
+            if repeated:
                 raise ProposalFailure('proposal_no_progress', 'No progress on rejected topology.',
                                       feedback=feedback) from exc
-            rejected.add(key)
-            feedback = _topology_repair_feedback(feedback, raw, fragment)
+            origins = _requirement_origins(raw) if fragment is not None else {}
+            feedback = _topology_repair_feedback(feedback, origins)
             if fragment is not None and len({
                 r.id for r in fragment.requirements if r.id not in selection.protected
             }) == len(fragment.requirements):
                 # Only a shape-valid trial can serve as a repair base. Keep
                 # arrays unexpanded; never persist a trial until _merge passes.
-                scope = {**scope, 'rejected_fragment': raw}
-                schema = {**schema, 'required': [], 'minProperties': 1, 'properties': {
-                    **schema['properties'],
-                    'remove_requirement_ids': {'type': 'array', 'uniqueItems': True,
-                        'items': {'type': 'string', 'enum': [row['id'] for row in raw['requirements']]}},
-                }}
+                scope = {
+                    **scope, 'rejected_fragment': raw,
+                    'repair_graph': _topology_repair_graph(raw, fragment, _findings(feedback), origins, ports),
+                }
+                properties = {**schema['properties'], 'signals': {**schema['properties']['signals'], 'minItems': 1}}
+                for field, values in (
+                    ('remove_requirement_ids', [row['id'] for row in raw['requirements']]),
+                    ('remove_signal_names', [row['name'] for row in raw.get('signals', ())]),
+                ):
+                    if values:
+                        properties[field] = {'type': 'array', 'uniqueItems': True,
+                                             'items': {'type': 'string', 'enum': list(dict.fromkeys(values))}}
+                    else:
+                        properties.pop(field, None)
+                schema = {**schema, 'required': [], 'minProperties': 1, 'properties': properties}
                 base_feedback = feedback
             elif base_feedback is not None:
                 # A malformed edit never becomes the repair base. Preserve the

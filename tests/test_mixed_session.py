@@ -50,7 +50,7 @@ def _intent():
 def _fragment(requirement_id="continuity_source"):
     return {
         "blocks": [
-            {"name": "PROBE SEND", "category": "interface", "obligation_ids": ["coupon"],
+            {"name": "PROBE SEND", "category": "interface",
              "purpose": "Exposed probe pad for injecting a continuity check"},
             {"name": "PROBE RETURN", "category": "interface",
              "purpose": "Exposed peer pad for observing continuity"},
@@ -72,6 +72,33 @@ def _fragment(requirement_id="continuity_source"):
         "signals": [{"name": "COUPON_LOOP", "from": f"{requirement_id}.probe",
                      "to": "continuity_return.probe"}],
     }
+
+
+def test_compiler_binds_versioned_array_without_allowing_retargeting():
+    from kicraft.server.composition import Fragment
+
+    raw = _fragment()
+    template = raw["requirements"].pop()
+    template.update(family="mcp1700-3v3@4", role="regulator", declared_ports=[])
+    raw["requirement_arrays"] = [dict(template=template, start=1, end=2)]
+    raw["signals"] = []
+    fragment = Fragment.model_validate(raw)
+    a, b = fragment.requirements[1:]
+    assert a.family == b.family and "@" not in a.family
+    assert a.exact_part == b.exact_part and a.exact_part
+    assert template["family"] == "mcp1700-3v3@4" and "exact_part" not in template
+    selected = [{"recipe": template["family"], "requirement_ids": [row.id]} for row in (a, b)]
+    fragment.check_selections({"recipe_selections": selected})
+    selected[1]["recipe"] = "mcp1700-3v3@3"
+    with pytest.raises(ValueError, match="did not resolve unchanged"):
+        fragment.check_selections({"recipe_selections": selected})
+    template["exact_part"] = "different-order"
+    with pytest.raises(ValueError, match="conflicts"):
+        Fragment.model_validate(raw)
+    template.pop("exact_part")
+    template["family"] = "mcp1700-3v3@3"
+    with pytest.raises(ValueError, match="not an active"):
+        Fragment.model_validate(raw)
 
 
 def test_matching_array_owner_expands_without_broadcast_or_inventing_members():
@@ -102,7 +129,8 @@ def test_matching_array_owner_expands_without_broadcast_or_inventing_members():
         Fragment.model_validate(raw)
 
 
-def test_signal_source_proof_follows_only_the_unique_connector_in_the_claimed_block():
+@pytest.mark.parametrize("source_port", ["pin1", "not_a_contact"])
+def test_signal_source_owner_uses_the_wired_contact_contract(source_port):
     from kicraft.design.models import IntentSlot
     from kicraft.server.composition import Fragment, bind_fragment, resolve_composition
 
@@ -112,12 +140,123 @@ def test_signal_source_proof_follows_only_the_unique_connector_in_the_claimed_bl
     raw = _fragment()
     raw["blocks"][0]["obligation_ids"] = ["field", "connector"]
     adc, terminal = raw["requirements"]
-    adc.update(role="sensor", family="adc", obligation_ids=[])
+    adc.update(role="sensor", family="adc", obligation_ids=[], declared_ports=[
+        {"key": "probe", "pin": "1", "direction": "input", "function": "ADC input"},
+    ])
     terminal.update(role="connector", family="screw-terminal", functional_blocks=["PROBE SEND"])
+    raw["signals"] = [{"name": "FIELD", "from": f"continuity_return.{source_port}",
+                       "to": "continuity_source.probe"}]
     proposal = Fragment.model_validate(raw)
-    result = bind_fragment(source, resolve_composition(source), proposal)
+    selection = resolve_composition(source)
+    if source_port != "pin1":
+        with pytest.raises(ValueError, match=r"listed_at_top_level_only=\['field'\]"):
+            bind_fragment(source, selection, proposal)
+        return
+    result = bind_fragment(source, selection, proposal)
     assert [r.obligation_ids for r in result.draft.architecture.requirements] == [[], ["field", "connector"]]
+    assert result.draft.architecture.signals == proposal.signals
     assert not proposal.requirements[1].obligation_ids
+
+
+@pytest.mark.parametrize("ambiguity", [None, "another_part", "another_block", "missing_carrier"])
+def test_open_physical_fact_projects_only_to_a_unique_compatible_implementation(ambiguity):
+    from kicraft.design.models import IntentSlot
+    from kicraft.server.composition import Fragment, bind_fragment, resolve_composition
+
+    source = IntentSlot(goal="Manual input", obligations=[
+        dict(kind="physical", original_obligation_id="button", component_class="pushbutton")])
+    raw = _fragment()
+    first, second = raw["requirements"]
+    first.update(family="switch-input", obligation_ids=[])
+    raw["signals"] = []
+    if ambiguity is None:
+        # No obligation labels at either level. Neither its ID nor its block prose
+        # names the button, but switch-input publishes its reviewed physical witness.
+        result = bind_fragment(source, resolve_composition(source), Fragment.model_validate(raw))
+        assert [b.obligation_ids for b in result.draft.spec.blocks] == [["button"], []]
+        assert [r.obligation_ids for r in result.draft.architecture.requirements] == [["button"], []]
+        assert result.draft.architecture.signals == []
+        return
+    raw["blocks"][0]["obligation_ids"] = ["button"]
+    if ambiguity == "another_part":
+        second.update(family="switch-input", functional_blocks=["PROBE SEND"])
+    elif ambiguity == "another_block":
+        raw["blocks"][1]["obligation_ids"] = ["button"]
+    else:
+        first["family"] = "test-point"
+        second["family"] = "switch-input"  # Compatible, but outside the claimed block.
+    with pytest.raises(ValueError, match=r"listed_at_top_level_only=\['button'\]"):
+        bind_fragment(source, resolve_composition(source), Fragment.model_validate(raw))
+
+
+def test_requirement_claim_does_not_choose_between_its_blocks():
+    from kicraft.design.models import IntentSlot
+    from kicraft.server.composition import Fragment, bind_fragment, resolve_composition
+
+    source = IntentSlot.model_validate(_intent())
+    raw = _fragment()
+    raw["requirements"][0]["functional_blocks"].append("PROBE RETURN")
+    selection = resolve_composition(source)
+    result = bind_fragment(source, selection, Fragment.model_validate(raw))
+    assert [b.obligation_ids for b in result.draft.spec.blocks[-2:]] == [[], []]
+    assert result.draft.architecture.requirements[-2].obligation_ids == ["coupon"]
+    assert result.draft.spec.blocks[:-2] == selection.draft.spec.blocks
+    assert result.draft.architecture.requirements[:-2] == selection.draft.architecture.requirements
+
+
+@pytest.mark.parametrize("output_net", ["distinct", "missing", "shorted"])
+def test_conversion_owner_uses_existing_reviewed_signal_ports(output_net):
+    from kicraft.design.models import IntentSlot
+    from kicraft.server.composition import Composition, Fragment, bind_fragment
+
+    source = IntentSlot(goal="Condition an input waveform", obligations=[
+        dict(kind="conversion", original_obligation_id="transfer", input_kind="analog voltage",
+             output_kind="filtered analog voltage", behavior="Suppress high-frequency noise")])
+    raw = _fragment()
+    raw["blocks"][0]["obligation_ids"] = ["transfer"]
+    raw["requirements"][0]["obligation_ids"] = []
+    raw["requirements"].append({
+        "id": "conditioning_network", "sheet": "CONTINUITY", "role": "analog_block",
+        "family": "adjustable-rc-lowpass", "functional_blocks": ["PROBE SEND"],
+    })
+    raw["signals"] = [
+        {"name": "IN", "from": "continuity_source.probe", "to": "conditioning_network.input"},
+    ]
+    if output_net == "distinct":
+        raw["signals"].append(
+            {"name": "OUT", "from": "conditioning_network.output", "to": "continuity_return.probe"})
+    elif output_net == "shorted":
+        raw["signals"][0]["to"] = ["conditioning_network.input", "conditioning_network.output"]
+    proposal = Fragment.model_validate(raw)
+    selection = Composition(None, ("transfer",))
+    if output_net != "distinct":
+        with pytest.raises(ValueError, match=r"listed_at_top_level_only=\['transfer'\]"):
+            bind_fragment(source, selection, proposal)
+        return
+    result = bind_fragment(source, selection, proposal)
+    assert [r.obligation_ids for r in result.draft.architecture.requirements] == [[], [], ["transfer"]]
+    assert result.draft.architecture.signals == proposal.signals
+
+
+@pytest.mark.parametrize("family", ["ws2812-external-strip", "test-point"])
+def test_external_interface_ownership_requires_reviewed_protocol_authority(family):
+    from kicraft.design.models import IntentSlot
+    from kicraft.server.composition import Composition, Fragment, bind_fragment
+
+    source = IntentSlot(goal="Drive an off-board light string", obligations=[
+        dict(kind="external_interface", original_obligation_id="output", protocol="ws2812")])
+    raw = _fragment()
+    raw["requirements"][0].update(family=family, interfaces=["ws2812"], obligation_ids=[])
+    raw["signals"] = []
+    proposal = Fragment.model_validate(raw)
+    selection = Composition(None, ("output",))
+    if family == "test-point":
+        with pytest.raises(ValueError, match=r"listed_at_top_level_only=\['output'\]"):
+            bind_fragment(source, selection, proposal)
+        return
+    result = bind_fragment(source, selection, proposal)
+    assert [r.obligation_ids for r in result.draft.architecture.requirements] == [["output"], []]
+    assert [b.obligation_ids for b in result.draft.spec.blocks] == [["output"], []]
 
 
 def test_scope_error_identifies_each_bad_reference_and_available_names():
@@ -130,6 +269,18 @@ def test_scope_error_identifies_each_bad_reference_and_available_names():
     with pytest.raises(ValueError) as caught:
         bind_fragment(source, resolve_composition(source), Fragment.model_validate(raw))
     assert all(name in str(caught.value) for name in ("coax", "coupon", "MISSING", "CONTINUITY", "BAD BLOCK", "PROBE SEND"))
+
+
+def test_missing_labels_do_not_authorize_a_protected_endpoint():
+    from kicraft.design.models import IntentSlot
+    from kicraft.server.composition import Fragment, bind_fragment, resolve_composition
+
+    source = IntentSlot.model_validate(_intent())
+    selection = resolve_composition(source)
+    raw = _fragment()
+    raw["signals"][0]["to"] = f"{selection.protected[0]}.signal"
+    with pytest.raises(ValueError, match="cannot bind protected internal pins"):
+        bind_fragment(source, selection, Fragment.model_validate(raw))
 
 
 def _coupon_bom():

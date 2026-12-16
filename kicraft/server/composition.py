@@ -5,13 +5,14 @@ cover a strict subset. Only a validated expansion can own parts or pins.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
-from types import ModuleType
 from collections import Counter
+from dataclasses import dataclass, replace
+from functools import cache
 from itertools import combinations, islice
 import re
+from types import ModuleType
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator, model_validator
 
 from kicraft.design import (
     reviewed_beacon, reviewed_dac, reviewed_distribution, reviewed_dualrail,
@@ -20,8 +21,18 @@ from kicraft.design import (
 )
 from kicraft.design.architecture_intent import (
     ArchitectureIntent, IntentPower, IntentRequirement, IntentSheet, IntentSignal,
+    _catalog, _reference_port_name, _resolve_port, _supply_port_name,
 )
-from kicraft.design.models import BlockConnection, FunctionalBlock, FunctionalSpec, IntentSlot
+from kicraft.design.lowering import registered_lowerers
+from kicraft.design.models import (
+    BlockConnection, FunctionalBlock, FunctionalSpec, IntentSlot, is_power_or_ground_name,
+    obligation_requires_requirement_owner,
+)
+from kicraft.design.part_identity import (
+    lowerer_witnesses_physical_class, physical_inventory_record, reviewed_part,
+    reviewed_record_realizes_class,
+)
+from kicraft.design.recipes.registry import registered_recipes
 from kicraft.design.reviewed_composition import ReviewedDraft
 from . import reviewed_can, reviewed_rp2040, reviewed_stm
 
@@ -69,21 +80,37 @@ class Composition:
         return self.draft is not None and not self.remaining
 
 
+class ProposedPart(IntentRequirement):
+    """The model may name a constructor instead of copying its selector fields."""
+
+    family: str = Field(pattern=r"^[a-z0-9][a-z0-9_-]*(@[1-9][0-9]*)?$")
+
+
 class RequirementArray(BaseModel):
     """Identical local parts with explicitly indexed identities, never inferred wiring."""
     model_config = ConfigDict(extra='forbid')
-    template: IntentRequirement
+    template: ProposedPart
     start: int = Field(ge=0, le=9999)
     end: int = Field(ge=0, le=9999)
 
 
 class Fragment(BaseModel):
-    """Provider surface: additive topology, no provenance or acceptance fields."""
+    """Additive topology; obligation labels need not repeat a uniquely derivable owner."""
     model_config = ConfigDict(extra='forbid')
-    blocks: list[FunctionalBlock] = Field(min_length=1, max_length=64)
+    blocks: list[FunctionalBlock] = Field(
+        min_length=1, max_length=64,
+        description='State the local functions. An obligation named by its implementing '
+                    'requirement need not be repeated on its unique functional block.',
+    )
     connections: list[BlockConnection] = Field(default_factory=list, max_length=256)
     sheets: list[IntentSheet] = Field(min_length=1, max_length=64)
-    requirements: list[IntentRequirement] = Field(min_length=1, max_length=256)
+    _requested_recipes: dict[str, str] = PrivateAttr(default_factory=dict)
+    requirements: list[ProposedPart] = Field(
+        min_length=1, max_length=256,
+        description='State each part, its contract and the exact local blocks it implements. '
+                    'Name obligation owners explicitly when the contract and membership '
+                    'do not identify one unique implementation.',
+    )
     requirement_arrays: list[RequirementArray] = Field(default_factory=list, max_length=64)
     signals: list[IntentSignal] = Field(default_factory=list, max_length=512)
     power: IntentPower = Field(default_factory=IntentPower)
@@ -144,13 +171,42 @@ class Fragment(BaseModel):
             fields = group.template.model_dump(exclude_none=True)
             for number in range(group.start, group.end + 1):
                 fields['id'] = f'{group.template.id}{number}'
-                requirements.append(IntentRequirement.model_validate(fields))
+                requirements.append(ProposedPart.model_validate(fields))
         if sum(1 if sig.start is None else sig.end - sig.start + 1 for sig in self.signals) > 512:
             raise ValueError('more than 512 expanded signals')
+        constructors = None
+        for i, row in enumerate(requirements):
+            if '@' not in row.family:
+                continue
+            if constructors is None:
+                constructors = {r.definition.recipe: r.definition for r in registered_recipes()
+                                if r.definition.maturity == "production" and r.definition.family
+                                and r.definition.exact_part}
+            definition = constructors.get(row.family)
+            if definition is None:
+                raise ValueError(f"{row.id}: not an active selectable recipe: {row.family}")
+            if row.exact_part is not None and row.exact_part != definition.exact_part:
+                raise ValueError(f"{row.id}: explicit exact_part conflicts with {row.family}")
+            self._requested_recipes[row.id] = row.family
+            requirements[i] = row.model_copy(update={
+                'family': definition.family, 'exact_part': definition.exact_part,
+            })
         self.requirements = requirements
         self.requirement_arrays = []
         self.signals = [row for sig in self.signals for row in sig.expanded()]
         return self
+
+
+    def check_selections(self, architecture):
+        if not self._requested_recipes:
+            return
+        actual = {}
+        for selection in architecture.get("recipe_selections", ()):
+            for owner in selection["requirement_ids"]:
+                actual.setdefault(owner, set()).add(selection["recipe"])
+        for owner, recipe in self._requested_recipes.items():
+            if actual.get(owner) != {recipe}:
+                raise ValueError(f"{owner}: requested constructor {recipe} did not resolve unchanged")
 
 
 def _closed_fragment(source, draft, contract=None, passive=None):
@@ -351,44 +407,176 @@ def reviewed_question_offer(source: IntentSlot, questions: list[dict], *, select
     return True
 
 
-def _implementation_owners(source, proposal):
-    """Propagate a block claim only along a unique local implementation edge.
+def _project_obligation_owners(
+    source: IntentSlot, proposal: Fragment, open_ids: set[str],
+) -> tuple[list[FunctionalBlock], list[IntentRequirement]]:
+    """Complete missing labels along declared implementation edges, never write those edges.
 
-    This assigns responsibility for a proof, not proof itself. The same class,
-    contact, coverage and graph checks apply as for an explicit claim.
+    Ownership nominates the circuit responsible for proving a fact. It is not
+    physical or electrical proof, and does not replace any of the later gates.
     """
-    from kicraft.design.models import obligation_requires_requirement_owner
+    from kicraft.design.part_identity import class_key
 
-    rows = proposal.requirements
-    claimed = {key for row in rows for key in row.obligation_ids}
-    missing = {fact.original_obligation_id: fact for fact in source.obligations
-               if fact.original_obligation_id not in claimed and obligation_requires_requirement_owner(fact)}
-    if not missing:
-        return rows
-    blocks = {}
+    rows = {row.id: row for row in proposal.requirements}
+    block_claims: dict[str, set[str]] = {}
+    requirement_claims: dict[str, list[IntentRequirement]] = {}
     for block in proposal.blocks:
         for key in block.obligation_ids:
-            if key in missing:
-                blocks.setdefault(key, set()).add(block.name)
-    additions = {}
-    for key, functions in blocks.items():
-        if len(functions) != 1:
+            block_claims.setdefault(key, set()).add(block.name)
+    for row in rows.values():
+        for key in row.obligation_ids:
+            requirement_claims.setdefault(key, []).append(row)
+
+    @cache
+    def authorities():
+        return registered_recipes(), {family: lowerer for lowerer in registered_lowerers()
+                                      for family in lowerer.families}
+
+    @cache
+    def catalog(owner):
+        return _catalog(rows[owner], *authorities())
+
+    @cache
+    def exact_record(owner):
+        exact_part = rows[owner].exact_part
+        return reviewed_part(exact_part) if exact_part else None
+
+    def realizes_class(row, component_class):
+        exact = exact_record(row.id)
+        if exact is not None:
+            return reviewed_record_realizes_class(exact, component_class)
+        if class_key(row.family) == class_key(component_class):
+            return True
+        authority = catalog(row.id)
+        if authority is None:
+            return False
+        if authority.lowerer is not None:
+            lowerer = authority.lowerer
+            primary = lowerer.required_exact_part or lowerer.reviewed_exact_part
+            return (lowerer_witnesses_physical_class(lowerer.lowerer_id, component_class)
+                    or (primary is not None and not row.exact_part
+                        and reviewed_record_realizes_class(reviewed_part(primary), component_class)))
+        if authority.recipe is None:
+            return False
+        definition = authority.recipe.definition
+        if definition.exact_part and (primary := reviewed_part(definition.exact_part)) is not None:
+            return reviewed_record_realizes_class(primary, component_class)
+        return any(reviewed_record_realizes_class(
+            physical_inventory_record(mpn=part.mpn, symbol=part.symbol, footprint=part.footprint),
+            component_class,
+        ) for part in definition.parts if part.assembly)
+
+    @cache
+    def signal_port(endpoint):
+        owner, sep, name = endpoint.partition('.')
+        if not sep or owner not in rows or (authority := catalog(owner)) is None:
+            return None
+        row = rows[owner]
+        resolved = _resolve_port(row, authority, name)
+        if resolved is None:
+            return None
+        key, direction = resolved
+        if (direction == 'power' or _supply_port_name(key) or _reference_port_name(key)
+                or key in row.supply_bindings or key in row.reference_bindings
+                or (authority.lowerer and key in (
+                    *authority.lowerer.supply_port_keys, *authority.lowerer.reference_port_keys,
+                )) or any(port.key == key and (port.supply_rail or port.reference_domain)
+                          for port in row.declared_ports)):
+            return None
+        return owner, key, direction
+
+    @cache
+    def signal_evidence():
+        ingress = set()
+        ports = {}
+        for signal in proposal.signals:
+            if signal.name in proposal.power.rails or is_power_or_ground_name(signal.name):
+                continue
+            ends = [port for endpoint in (signal.from_ref, *signal.peers())
+                    if (port := signal_port(endpoint)) is not None]
+            if len({owner for owner, _, _ in ends}) < 2:
+                continue
+            for owner, key, direction in ends:
+                ports.setdefault(owner, {})[key, signal.name] = direction
+            start = signal_port(signal.from_ref)
+            if start and rows[start[0]].role == 'connector' and start[2] != 'output':
+                onboard = {direction for owner, _, direction in ends if rows[owner].role != 'connector'}
+                if 'output' not in onboard and onboard & {'input', 'bidirectional'}:
+                    ingress.add(start[0])
+        return ingress, ports
+
+    def implements(row, fact, within_block):
+        match fact.kind:
+            case 'physical':
+                return realizes_class(row, fact.component_class)
+            case 'adjustability' if within_block:
+                return realizes_class(row, fact.mechanism)
+            case 'quantitative' if within_block:
+                # A stated limit belongs to the sole implementation of its
+                # claimed function. It need not already be met to be retained
+                # and checked; there is no typed association to pick among peers.
+                return True
+            case 'external_analog_source':
+                return row.role == 'connector' and row.id in signal_evidence()[0]
+            case 'external_interface':
+                authority = catalog(row.id)
+                if authority is None:
+                    return False
+                if authority.lowerer:
+                    return fact.protocol in authority.lowerer.external_interface_protocols
+                if authority.recipe:
+                    definition = authority.recipe.definition
+                    if fact.protocol in definition.external_interface_protocols:
+                        required = {port.name for port in definition.ports if port.required}
+                        return bool(required) and required <= {pin.net for pin in definition.pins}
+                return False
+            case 'conversion' if within_block and row.role != 'connector':
+                # Directions can select the transfer circuit within an explicitly
+                # claimed function, but cannot identify the requested behavior
+                # of an unlabelled block or prove that the conversion works.
+                authority = catalog(row.id)
+                if authority is None or authority.source == 'declared':
+                    return False
+                directions = signal_evidence()[1].get(row.id, {})
+                return any(direction in {'input', 'bidirectional'} and any(
+                    other != key and other_net != net and out in {'output', 'bidirectional'}
+                    for (other, other_net), out in directions.items()
+                ) for (key, net), direction in directions.items())
+            case _:
+                return False
+
+    block_additions = {}
+    requirement_additions = {}
+    for fact in source.obligations:
+        key = fact.original_obligation_id
+        if key not in open_ids or not obligation_requires_requirement_owner(fact):
             continue
-        owners = [r for r in rows if functions.intersection(r.functional_blocks)]
-        fact = missing[key]
-        if fact.kind == "external_analog_source":
-            # Only a connector can own the external source, never the ADC.
-            owners = [r for r in owners if r.role == "connector"]
-        elif len(owners) > 1 and fact.kind == "physical":
-            from kicraft.design.part_identity import class_key
-            feature = class_key(fact.component_class)
-            owners = [r for r in owners if class_key(r.family) == feature]
-        if len(owners) == 1:
-            additions.setdefault(owners[0].id, []).append(key)
-    if not additions:
-        return rows
-    return [r.model_copy(update={'obligation_ids': [*r.obligation_ids, *additions[r.id]]})
-            if r.id in additions else r for r in rows]
+        functions = block_claims.get(key)
+        owners = requirement_claims.get(key)
+        if owners is None:
+            if functions and len(functions) != 1:
+                continue
+            candidates = (row for row in rows.values()
+                          if (not functions or functions.intersection(row.functional_blocks))
+                          and implements(row, fact, bool(functions)))
+            owner = next(candidates, None)
+            if owner is None or next(candidates, None) is not None:
+                continue
+            requirement_additions.setdefault(owner.id, []).append(key)
+            owners = [owner]
+        if not functions:
+            memberships = {name for owner in owners for name in owner.functional_blocks}
+            if len(memberships) == 1:
+                block_additions.setdefault(next(iter(memberships)), []).append(key)
+
+    def with_labels(row, labels):
+        return row.model_copy(update={'obligation_ids': [*row.obligation_ids, *labels]}) if labels else row
+
+    blocks = ([with_labels(block, block_additions.get(block.name)) for block in proposal.blocks]
+              if block_additions else proposal.blocks)
+    requirements = ([with_labels(row, requirement_additions.get(row.id)) for row in rows.values()]
+                    if requirement_additions else proposal.requirements)
+    return blocks, requirements
 
 
 def bind_fragment(source: IntentSlot, selection: Composition, proposal: Fragment) -> Composition:
@@ -449,13 +637,14 @@ def bind_fragment(source: IntentSlot, selection: Composition, proposal: Fragment
         for req in proposal.requirements:
             if reserved.intersection([req.supply, *req.supply_bindings.values(), *req.reference_bindings.values(), *req.ties.values()]):
                 raise ValueError('unapproved load on a protected interface')
-    combined = FunctionalSpec(blocks=[*spec.blocks, *proposal.blocks],
+    local_blocks, local_requirements = _project_obligation_owners(source, proposal, owned)
+    combined = FunctionalSpec(blocks=[*spec.blocks, *local_blocks],
                               connections=[*spec.connections, *proposal.connections],
                               assumptions=[*spec.assumptions, *proposal.operating_conditions],
                               obligations=source.obligations)
     topology = ArchitectureIntent(
         sheets=[*arch.sheets, *proposal.sheets],
-        requirements=[*arch.requirements, *_implementation_owners(source, proposal)],
+        requirements=[*arch.requirements, *local_requirements],
         signals=[*arch.signals, *proposal.signals],
         power=IntentPower(rails={**rails, **proposal.power.rails}),
         mcu_present=arch.mcu_present or any(r.role == 'mcu_core' for r in proposal.requirements),

@@ -26,6 +26,72 @@ def _source(brief, names, *rows):
     return canonicalize_intent(IntentSlot(goal=brief, named_parts=names, obligations=rows), brief)
 
 
+def test_source_operands_bind_without_retyping_exact_part_or_supply(tmp_path):
+    from kicraft.design.requirements import source_operands
+    from kicraft.server.stage_contracts import build_stage_response_contract, _normalize_stage_response
+
+    brief = "Use an ESP32-S3, a BME280, USB-C and an LED."
+    facts = source_operands(brief)
+    refs = {fact["text"]: key for key, fact in facts.items()}
+    state = {"_source_operands": facts}
+    contract = build_stage_response_contract("intent", state)
+    assert set(contract.schema["$defs"]["_SourceRef"]["properties"]["ref"]["enum"]) == set(facts)
+    assert "USB-C" not in refs  # protocol name alone does not prove hardware
+    rows = [dict(kind="source", ref=refs[name], original_obligation_id=label)
+            for name, label in [("ESP32-S3", "controller"), ("BME280", "sense"), ("LED", "lamp")]]
+    raw = dict(project_stem="ENV", goal=brief, named_parts=["ESP32-S3", "BME280", "USB-C"],
+               obligations=[*rows, _physical("inlet", "usb-c-connector")])
+    decoded, _ = _normalize_stage_response("intent", raw, state)
+    source = canonicalize_intent(IntentSlot.model_validate(decoded), brief)
+    assert raw["obligations"][1]["kind"] == "source"
+    assert source.obligations[1].component_class == "environmental-sensor"
+    assert "BME280" in source.named_parts
+    selection = resolve_composition(source)
+    assert selection.contracts == (reviewed_esp,)
+    _, bom = _construct(source, tmp_path, selection.draft)
+    reviewed_esp.verify(bom)
+
+
+def test_operand_limits_exclude_preferences_and_cannot_be_overwritten():
+    from kicraft.design.requirements import source_operands
+    from kicraft.server.stage_contracts import _normalize_stage_response, StageSchemaError
+
+    operands = source_operands("A 12 V input. Prefer a BME280. No LEDs.")
+    assert all(f["row"]["kind"] != "physical" for f in operands.values())
+    ref, = operands
+    state = {"_source_operands": operands}
+    row = dict(kind="source", original_obligation_id="supply", ref=ref)
+    raw = dict(project_stem="DC", goal="Supply", obligations=[row])
+    decoded, _ = _normalize_stage_response("intent", raw, state)
+    bound, = decoded["obligations"]
+    assert (bound["relation"], bound["value"], bound["unit"]) == ("equal", 12, "V")
+    for invalid in ([dict(row, ref="unknown")], [dict(row, value=24)], [row, dict(row, original_obligation_id="extra")]):
+        with pytest.raises(StageSchemaError):
+            _normalize_stage_response("intent", dict(raw, obligations=invalid), state)
+
+
+def test_typed_transfer_is_not_authority_to_rewrite_ports_or_drop_a_qualifier():
+    from kicraft.design.reviewed_rs485 import matches_conversion
+    from kicraft.server.stage_contracts import _normalize_stage_response, StageSchemaError
+
+    def decode(term):
+        data, _ = _normalize_stage_response("intent", dict(
+            project_stem="LINK", goal="Isolated port", obligations=[term],
+        ), {})
+        return IntentSlot.model_validate(data).obligations[0]
+
+    term = dict(kind="transfer", original_obligation_id="bus", source="logic signals",
+                operator="transceive with galvanic isolation", sink="RS-485 differential signals")
+    link = decode(term)
+    assert matches_conversion(link) and "galvanic isolation" in link.behavior
+    assert not matches_conversion(decode(dict(term, sink="audio signal")))
+    with pytest.raises(StageSchemaError):
+        decode(dict(term, mode="full duplex"))
+    novel = dict(kind="conversion", original_obligation_id="custom", input_kind="optical pulses",
+                 output_kind="time codes", behavior="measure intervals on both edges")
+    assert decode(novel).model_dump() == novel
+
+
 def test_transceiver_module_role_requires_independent_package_evidence():
     rows = [_physical("radio", "rf-transceiver-module"), _count("quantity", "rf-transceiver-module", 1)]
     source = _source("Use one SX1276 module.", ["SX1276"], *rows)
