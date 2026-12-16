@@ -69,6 +69,19 @@ def test_open_or_miswired_pump_branch_is_rejected(star, role, pin, target):
         verify(bom)
 
 
+def test_controller_count_needs_its_physical_witness(tmp_path):
+    data = _intent("star", 5).model_dump()
+    data["obligations"][0]["component_class"] = "microcontroller"
+    data["obligations"].append(dict(kind="quantity", original_obligation_id="controllers",
+                                     subject="microcontroller", minimum=1))
+    source = IntentSlot.model_validate(data)
+    _, bom = _construct(source, tmp_path, prepare(source))
+    verify(bom)
+    source.obligations[-1].minimum = 2
+    with pytest.raises(ValueError, match="controllers"):
+        prepare(source)
+
+
 def test_layout_cannot_claim_more_emitters_or_substitute_exact_controller():
     with pytest.raises(ValueError, match="constraint"):
         prepare(_intent("star", 6))

@@ -244,7 +244,7 @@ def test_led_conversion_refuses_wrong_output(request_slot, output_kind):
         prepare(source)
 
 
-@pytest.mark.parametrize("count_name", ["LED count", "power LEDs"])
+@pytest.mark.parametrize("count_name", ["LED count", "power LEDs", "power LED load"])
 def test_constant_current_interface_and_explicit_load_prove_the_function(request_slot, tmp_path, count_name):
     data = request_slot.model_dump()
     data["obligations"] = [o for o in data["obligations"] if o["kind"] != "conversion"]

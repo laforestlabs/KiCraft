@@ -96,7 +96,7 @@ def test_named_controller_establishes_pwm_without_guessing_from_header_count(cou
                for p in source.evidence.parts)
 
 
-@pytest.mark.parametrize("protocol", ["servo-pwm", "servo-control", "hobby-servo-pwm", "servo-control-and-power"])
+@pytest.mark.parametrize("protocol", ["servo-pwm", "servo-control", "hobby-servo-pwm", "servo-control-and-power", "servo-control-pwm"])
 def test_named_driver_and_channel_count_build_the_powered_pwm_bank(counted_bank, tmp_path, protocol):
     next(row for row in counted_bank.obligations if row.kind == "external_interface").protocol = protocol
     counted_bank = _with_driver_count(counted_bank, 1)

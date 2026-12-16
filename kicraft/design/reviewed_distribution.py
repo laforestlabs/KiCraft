@@ -117,6 +117,12 @@ def _limited_split(row):
     """Prove the source, two power destinations, transfer, and limiting separately."""
     if row.kind != "conversion":
         return False
+    # Branch count is independently mandatory on the connector bank. A
+    # transfer need not repeat it, but must still specify per-output protection.
+    if (re.fullmatch(rf"{_USB_A} (?:(?:dc|host|port) )?power", _words(row.output_kind))
+            and re.fullmatch(rf"(?:split|distribute) (?:input )?power with {_INDEPENDENT_LIMIT}",
+                             _words(row.behavior))):
+        return bool(_POWER_INPUT.fullmatch(_words(row.input_kind)))
     if (re.fullmatch(rf"{_USB_A} (?:(?:dc|host) )?power", _words(row.output_kind))
             and re.fullmatch(rf"(?:split|distribute)(?: (?:input )?power)? (?:to|into) {_TWO} "
                              rf"independently current[- ]limited {_BRANCH}s", _words(row.behavior))):
@@ -124,7 +130,7 @@ def _limited_split(row):
     return bool(
         _POWER_INPUT.fullmatch(_words(row.input_kind))
         and (_POWER_OUTPUT.fullmatch(_words(row.output_kind)) or (
-            re.fullmatch(rf"(?:{_TWO} )?{_USB_A} (?:host[- ])?power", _words(row.output_kind))
+            re.fullmatch(rf"(?:{_TWO} )?{_USB_A} (?:(?:host|port|dc)[- ])?power", _words(row.output_kind))
             and re.search(rf"\b{_TWO} {_BRANCH}s\b", _words(row.behavior))
         ))
         and _POWER_TRANSFER.fullmatch(_words(row.behavior))

@@ -132,7 +132,7 @@ def prepare(source: IntentSlot):
                 and row.value == _SETPOINTS.get(row.unit.strip())
             ):
                 key = "setpoint"
-            case 'quantitative' if (re.fullmatch(r"(?:external )?(?:power )?led (?:loads|(?:load )?count|driven)|power leds(?: driven)?",
+            case 'quantitative' if (re.fullmatch(r"(?:external )?(?:power )?led (?:loads?|(?:load )?count|driven)|power leds(?: driven)?",
                                                  row.quantity.casefold())
                                     and row.relation == 'equal' and row.value == 1
                                     and row.unit.casefold() in {'led', 'leds', 'items', 'load', 'loads'}):

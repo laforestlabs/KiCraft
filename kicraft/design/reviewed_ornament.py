@@ -129,6 +129,8 @@ def prepare(source: IntentSlot):
             elif "coin-cell-holder" in canonical_physical_features(row.component_class):
                 key = "coin-cell-holder"
             valid = key in {"warm-white-led", "attiny402", "coin-cell-holder"}
+        elif row.kind == "quantity" and class_key(row.subject) == "microcontroller":
+            key, valid = "controller-count", row.minimum == 1
         elif row.kind == "quantity" and is_emitter(row.subject):
             key, valid = "emitters", row.minimum == _COUNTS[form.shape]
         elif row.kind == "quantity" and "coin-cell-holder" in canonical_physical_features(row.subject):
@@ -162,6 +164,8 @@ def prepare(source: IntentSlot):
         raise ValueError("missing the reviewed emitter count")
     if "attiny402" not in claims and not grounded_controller:
         raise ValueError("missing the reviewed ornament controller")
+    if "controller-count" in claims and "attiny402" not in claims:
+        raise ValueError("expected a physical controller obligation for the controller count")
     if "holder-count" in claims and "coin-cell-holder" not in claims:
         raise ValueError("expected a physical coin-cell-holder obligation for the holder count")
     owners = list(claims.values())

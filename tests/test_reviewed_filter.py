@@ -172,6 +172,8 @@ def test_straight_numbered_fanout_requires_matching_geometry_and_every_contact(t
     _, bom = _construct(source, tmp_path, selection.draft)
     reviewed_fanout.verify(bom)
     assert check_named_part_substitutions(source, bom).ok
+    source.obligations[0].input_kind = "FPC/FFC contacts"
+    source.obligations[0].behavior = "passive one-to-one connection"
     source.named_parts[0] = "24-pin 0.5 mm-pitch FPC/FFC connector"
     assert resolve_composition(source).complete and check_named_part_substitutions(source, bom).ok
     invalid = source.model_copy(update={"named_parts": ["24-pin 1.0 mm-pitch FPC/FFC connector"]})
