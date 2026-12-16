@@ -1291,6 +1291,7 @@ def test_matching_button_records_catalog_brand_in_passing_receipt(tmp_path, monk
             "assembly_stock": 445,
             "retail_stock": 1_000_000,
             "retail_min_buy": 1,
+            "retail_checked_at": "t",
             "retail_status": "ok",
             "picky_selection": True,
             "verdict": "pass",

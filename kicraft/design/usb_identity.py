@@ -8,6 +8,8 @@ from dataclasses import dataclass
 from .models import Architecture, PinEndpoint, StageDiagnostic, USBContext
 
 DEVICE_RECIPE = "usb-c-usb2-device@2"
+USB_C_PORT_PROTOCOL = "usb-c"
+USB2_DEVICE_PROTOCOL = "usb 2.0 device"
 DATA_PORTS = ("usb_dp", "usb_dm")
 _SAFE_NET = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.+\-]*\Z")
 _DP_STYLE = re.compile(r"(.*_)D(P|M|N|PLUS|MINUS)\Z", re.IGNORECASE)

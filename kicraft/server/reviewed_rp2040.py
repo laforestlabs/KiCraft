@@ -7,9 +7,10 @@ from typing import TYPE_CHECKING
 
 from kicraft.design.architecture_intent import ArchitectureIntent
 from kicraft.design.models import BOM, FunctionalSpec, IntentSlot
-from kicraft.design.part_identity import canonical_physical_features
+from kicraft.design.part_identity import canonical_physical_features, class_key
 from kicraft.design.recipes.rp2040_castellated import RP2040_CASTELLATED
 from kicraft.design.recipes.wave_b_power import MCP1700_3V3, USB_C_USB2_DEVICE
+from kicraft.design.usb_identity import USB2_DEVICE_PROTOCOL, USB_C_PORT_PROTOCOL
 
 if TYPE_CHECKING:
     from kicraft.design.reviewed_composition import ReviewedDraft
@@ -48,7 +49,28 @@ def prepare(source: IntentSlot) -> ReviewedDraft:
             if len(features) == 1:
                 key = next(iter(features))
         elif fact.kind == "fabrication" and fact.feature == "castellated-edge":
+            if fact.minimum is not None:
+                raise ValueError(f"{fact.original_obligation_id}: unreviewed castellation count constraint")
             key = "edge"
+        elif fact.kind == "external_interface" and fact.protocol in {
+            USB2_DEVICE_PROTOCOL, USB_C_PORT_PROTOCOL,
+        }:
+            key = "usb-interface"
+        elif fact.kind == "quantity":
+            features = canonical_physical_features(fact.subject) & physical
+            if len(features) == 1:
+                feature, = features
+                if fact.minimum > 1:
+                    raise ValueError(f"{fact.original_obligation_id}: unsupported {feature} count")
+                key = f"{feature}-count"
+        elif fact.kind == "quantitative" and fact.quantity.casefold() in {
+            "microcontroller package pins", "mcu package pins",
+        }:
+            # The 56 numbered package leads exclude the exposed center pad;
+            # verify() separately proves that pad's grounded connection.
+            if fact.relation != "equal" or fact.value != 56 or fact.unit.casefold() not in {"pin", "pins"}:
+                raise ValueError(f"{fact.original_obligation_id}: the reviewed MCU is QFN-56")
+            key = "package-pin-count"
         elif fact.kind == "quantitative" and fact.quantity.casefold() == "crystal frequency":
             if fact.relation != "equal" or (fact.value, fact.unit.casefold()) not in {
                 (12, "mhz"), (12000, "khz"), (12_000_000, "hz"),
@@ -63,11 +85,18 @@ def prepare(source: IntentSlot) -> ReviewedDraft:
 
     core, usb, ldo = RP2040_CASTELLATED, USB_C_USB2_DEVICE, MCP1700_3V3
     allowed = {"usb-c", *(p.mpn.casefold() for r in (core, usb, ldo) for p in r.parts if p.mpn)}
-    if any(name.casefold() not in allowed for name in source.named_parts):
+    # The installed Winbond order and six QSPI connections are independently
+    # proved in verify(); this is a memory class, not a different exact order.
+    if any(name.casefold() not in allowed and class_key(name) != "qspi-flash"
+           for name in source.named_parts):
         raise ValueError("no reviewed RP2040 implementation for the requested exact order")
 
-    core_ids = [owners[k] for k in ("microcontroller", "flash-memory", "crystal", "frequency", "edge")]
-    usb_ids = [owners["usb-c-receptacle"]]
+    core_ids = [owners[k] for k in (
+        "microcontroller", "flash-memory", "crystal", "frequency", "edge", "package-pin-count",
+        "microcontroller-count", "flash-memory-count", "crystal-count",
+    ) if k in owners]
+    usb_ids = [owners[k] for k in ("usb-c-receptacle", "usb-interface", "usb-c-receptacle-count")
+               if k in owners]
     spec = FunctionalSpec(
         blocks=[
             dict(name="CORE", category="process", purpose="RP2040 with QSPI, 12 MHz clock and castellated GPIO", obligation_ids=core_ids),

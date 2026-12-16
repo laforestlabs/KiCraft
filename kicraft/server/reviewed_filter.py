@@ -15,6 +15,7 @@ import re
 from kicraft.design.architecture_intent import ArchitectureIntent
 from kicraft.design.lowering import registered_lowerers
 from kicraft.design.models import FunctionalSpec, IntentSlot
+from kicraft.design.part_identity import class_key
 from kicraft.server.stage_contracts import (
     _normalize_stage_response,
     _validate_constructed_architecture,
@@ -37,18 +38,30 @@ def prepare_filter(source: IntentSlot, *, capacitor: str | None = None) -> Revie
         match fact.kind:
             case "physical" if fact.component_class in {"bnc-connector", "trim-potentiometer"}:
                 key = fact.component_class
-            case "quantity" if fact.subject == "bnc-connector":
+            case 'physical' if fact.component_class == 'capacitor':
+                key = fact.component_class
+            case 'external_analog_source' if not fact.model_dump(exclude_none=True, exclude={'kind', 'original_obligation_id'}):
+                key = 'analog_source'
+            case 'quantitative' if (class_key(fact.quantity) == 'bnc-connector'
+                    and fact.unit.casefold() in {'items', 'connectors', 'pcs'} and fact.relation == 'equal'):
+                if fact.value != 2:
+                    raise ValueError(f'{fact.original_obligation_id}: incompatible connector count')
+                key = 'exact_count'
+            case 'quantity' if class_key(fact.subject) == 'trim-potentiometer' and fact.minimum == 1:
+                key = 'trim_count'
+            case "quantity" if class_key(fact.subject) == "bnc-connector":
                 if fact.minimum != 2:
                     raise ValueError(f"{fact.original_obligation_id}: incompatible connector count")
                 key = "count"
             case "adjustability" if _words(fact.parameter) in (
                 ["cutoff", "frequency"],
+                ["cutoff", "filter", "frequency"],
                 ["cutoff", "frequency", "low", "pass"],
-            ) and _words(fact.mechanism) == ["potentiometer", "trim"]:
+            ) and _words(fact.mechanism) in (["potentiometer", "trim"], ["pot", "trim"]):
                 key = "adjustment"
             case "conversion" if (
                 _words(fact.input_kind) == ["analog", "signal"]
-                and _words(fact.output_kind) == ["analog", "filtered", "low", "pass", "signal"]
+                and _words(fact.output_kind) in (["analog", "filtered", "low", "pass", "signal"], ["analog", "filtered", "signal"])
                 and _words(fact.behavior) == ["filtering", "low", "pass", "passive", "rc"]
             ):
                 key = "conversion"
@@ -59,7 +72,9 @@ def prepare_filter(source: IntentSlot, *, capacitor: str | None = None) -> Revie
         if key in owners:
             raise ValueError(f"{fact.original_obligation_id}: repeated or ambiguous {key}")
         owners[key] = fact.original_obligation_id
-    required = {"count", "bnc-connector", "trim-potentiometer", "conversion", "adjustment"}
+    required = {"bnc-connector", "trim-potentiometer", "conversion", "adjustment"}
+    if 'exact_count' not in owners:
+        required.add('count')
     if missing := required - owners.keys():
         raise ValueError(f"missing filter obligations: {sorted(missing)}")
 
@@ -87,8 +102,9 @@ def prepare_filter(source: IntentSlot, *, capacitor: str | None = None) -> Revie
     allowed = {"bnc", *(p.casefold() for p in exact)}
     if any(name.casefold() not in allowed for name in source.named_parts):
         raise ValueError("no reviewed implementation for the exact order")
-    connectors = [owners["bnc-connector"], owners["count"]]
-    filtering = [owners[x] for x in ("conversion", "adjustment", "trim-potentiometer")]
+    connectors = [owners[key] for key in ('bnc-connector', 'count', 'exact_count', 'analog_source') if key in owners]
+    filtering = [owners[key] for key in ('conversion', 'adjustment', 'trim-potentiometer',
+                                          'trim_count', 'capacitor') if key in owners]
     spec = FunctionalSpec(
         blocks=[
             dict(
@@ -129,7 +145,8 @@ def prepare_filter(source: IntentSlot, *, capacitor: str | None = None) -> Revie
             role="connector",
             exact_part=jack.reviewed_exact_part,
             functional_blocks=["PORTS"],
-            obligation_ids=[owners["bnc-connector"]],
+            obligation_ids=[owners['bnc-connector'], *[owners[key] for key in ('exact_count', 'analog_source')
+                                                       if key in owners and name == 'inlet']],
             ties={"gnd": "GND"},
         )
         for name in ("inlet", "outlet")
@@ -163,148 +180,7 @@ def prepare_filter(source: IntentSlot, *, capacitor: str | None = None) -> Revie
     return ReviewedDraft(spec, draft)
 
 
-def is_breakout(source):
-    return any(
-        o.kind == "physical" and o.component_class == "usb-c-receptacle" for o in source.obligations
-    )
-
-
-def active_capability(source):
-    """Dispatch by claimed functions; a resolver must still cover every obligation."""
-    classes = {o.component_class for o in source.obligations if o.kind == "physical"}
-    if "usb-c-receptacle" in classes:
-        from kicraft.design import reviewed_usb_led
-
-        if any(o.kind == "conversion" and reviewed_usb_led.matches_conversion(o)
-               for o in source.obligations):
-            return reviewed_usb_led
-    if {"attiny402", "warm-white-led"} <= classes:
-        from kicraft.design import reviewed_ornament
-        return reviewed_ornament
-    if {"usb-a-connector", "usb-c-receptacle", "status-led"} <= classes:
-        from kicraft.design import reviewed_distribution
-
-        return reviewed_distribution
-    if {"bluetooth-le-soc", "chip-antenna", "coin-cell-holder", "push-button"} <= classes:
-        from kicraft.design import reviewed_beacon
-
-        return reviewed_beacon
-    if {"lora-radio-module", "microcontroller", "sma-connector"} <= classes:
-        from kicraft.design import reviewed_radio
-
-        return reviewed_radio
-    if {"microcontroller", "environmental-sensor", "usb-c-receptacle", "status-led"} <= classes:
-        from kicraft.design import reviewed_esp
-
-        return reviewed_esp
-    if {"environmental-sensor", "qwiic-connector", "indicator-led"} <= classes:
-        from kicraft.design import reviewed_environment
-
-        return reviewed_environment
-    if {"microcontroller", "can-transceiver", "db9-connector"} <= classes:
-        from . import reviewed_can
-
-        return reviewed_can
-    if "rs485-transceiver" in classes:
-        from kicraft.design import reviewed_rs485
-
-        if any(
-            o.kind == "conversion" and reviewed_rs485.matches_conversion(o)
-            for o in source.obligations
-        ):
-            return reviewed_rs485
-    if "screw-terminal" in classes and any(
-        o.kind == "quantitative"
-        and o.unit
-        and o.unit.casefold() == "v"
-        and o.value is not None
-        and o.value < 0
-        for o in source.obligations
-    ):
-        from kicraft.design import reviewed_dualrail
-
-        return reviewed_dualrail
-    if {"p-channel-mosfet", "thermal-pad", "screw-terminal"} <= classes:
-        from kicraft.design import reviewed_highside
-
-        if any(
-            o.kind == "conversion" and reviewed_highside.matches_conversion(o)
-            for o in source.obligations
-        ):
-            return reviewed_highside
-    if {"resistor-network", "op-amp"} <= classes:
-        from kicraft.design import reviewed_dac
-
-        return reviewed_dac
-    if (
-        {"microcontroller", "usb-c-receptacle"} <= classes
-        and any(name.casefold() == "rp2040" for name in source.named_parts)
-        and any(o.kind == "fabrication" and o.feature == "castellated-edge" for o in source.obligations)
-    ):
-        from . import reviewed_rp2040
-
-        return reviewed_rp2040
-    if {"microcontroller", "crystal", "push-button", "usb-c-receptacle", "pin-header"} <= classes:
-        from . import reviewed_stm
-
-        return reviewed_stm
-    if {"pwm-driver", "pin-header", "screw-terminal"} <= classes:
-        from kicraft.design import reviewed_servo
-
-        return reviewed_servo
-    return None
-
-
-def claims_reviewed(source: IntentSlot) -> bool:
-    """Recognize a typed capability claim without validating its fit or exact orders."""
-    if active_capability(source):
-        return True
-    classes = {o.component_class for o in source.obligations if o.kind == "physical"}
-    if "bnc-connector" in classes or any(
-        o.kind == "quantity" and o.subject == "bnc-connector" for o in source.obligations
-    ):
-        return True
-    conversions = [o for o in source.obligations if o.kind == "conversion"]
-    if conversions:
-        from kicraft.design import reviewed_highside, reviewed_rs485, reviewed_usb_led
-
-        # These exact typed functions can claim the circuit before the required
-        # component list is complete. The resolver must still refuse it.
-        if any(
-            capability.matches_conversion(conversion)
-            for conversion in conversions
-            for capability in (reviewed_highside, reviewed_rs485, reviewed_usb_led)
-        ):
-            return True
-    # A Type-C receptacle alone is common on powered boards. Require a typed
-    # fanout witness, not a mention of USB-C in a goal, constraint, or order.
-    return (
-        "usb-c-receptacle" in classes
-        and classes <= {"usb-c-receptacle", "pin-header"}
-        and not conversions
-        and (
-            "pin-header" in classes
-            or any(
-                o.kind == "quantitative" and _words(o.quantity) == ["header", "pitch"]
-                for o in source.obligations
-            )
-        )
-    )
-
-
-def prepare_reviewed(source: IntentSlot) -> ReviewedDraft:
-    capability = active_capability(source)
-    return capability.prepare(source) if capability else prepare_passive(source)
-
-
 def prepare_passive(source: IntentSlot) -> ReviewedDraft:
-    if not is_breakout(source):
-        if not any(
-            o.kind == "physical" and o.component_class == "bnc-connector"
-            for o in source.obligations
-        ):
-            raise ValueError("No reviewed passive composition covers the requested interfaces")
-        return prepare_filter(source)
     if source.form_factor or source.assumptions:
         raise ValueError("unreviewed breakout operating or outline constraint")
     owners = {}
@@ -315,7 +191,7 @@ def prepare_passive(source: IntentSlot) -> ReviewedDraft:
             fact.kind == "quantitative"
             and _words(fact.quantity) == ["header", "pitch"]
             and fact.relation == "equal"
-            and (fact.unit, fact.value) in {("in", 0.1), ("mm", 2.54)}
+            and (fact.unit.casefold(), fact.value) in {("in", 0.1), ("inch", 0.1), ("inches", 0.1), ("mm", 2.54)}
         ):
             key = "pitch"
         else:
@@ -327,8 +203,10 @@ def prepare_passive(source: IntentSlot) -> ReviewedDraft:
         raise ValueError("missing reviewed header carrier and pitch")
     usb = next(item for item in registered_lowerers() if "usb-c-breakout" in item.families)
     header = "B-2100S04P-A110"
-    allowed = {"usb-c", usb.reviewed_exact_part.casefold(), header.casefold()}
-    if any(name.casefold() not in allowed for name in source.named_parts):
+    allowed = {"usb-c", "usb-c receptacle", usb.reviewed_exact_part.casefold(), header.casefold()}
+    if any(name.casefold() not in allowed and not re.fullmatch(
+        r'(?:0?\.10*[- ]?(?:in|inch)|2\.540*[- ]?mm)[- ](?:pin[- ])?headers?', name, re.I,
+    ) for name in source.named_parts):
         raise ValueError("no reviewed implementation for the exact connector order")
     # Contiguous 4-position carriers keep each differential pair together.
     banks = (
@@ -418,7 +296,7 @@ def prepare_passive(source: IntentSlot) -> ReviewedDraft:
     )
 
 
-def _construct(source: IntentSlot, root: Path, draft: ReviewedDraft):
+def normalized_draft(source: IntentSlot, draft: ReviewedDraft):
     state = {"intent": source.model_dump(exclude_none=True)}
     state["functional_spec"], _ = _normalize_stage_response(
         "functional_spec", draft.spec.model_dump(exclude_none=True), state
@@ -426,12 +304,26 @@ def _construct(source: IntentSlot, root: Path, draft: ReviewedDraft):
     architecture, _ = _normalize_stage_response(
         "architecture", draft.architecture.model_dump(by_alias=True, exclude_none=True), state
     )
-    constructed = _validate_constructed_architecture(architecture, state, project_root=str(root))
+    return {**state, "architecture": architecture}
+
+
+def _construct(source: IntentSlot, root: Path, draft: ReviewedDraft, *, proposals=None):
+    from .stage_work_units import resolve_units
+    state = normalized_draft(source, draft)
+    architecture = state["architecture"]
+    resolution = resolve_units(state, project_root=root, proposals=proposals,
+                               validate_bom_identity=bool(proposals))
+    if resolution.graph is None:
+        raise ValueError('unresolved or rejected electrical units: ' +
+                         ', '.join(unit.unit_id for unit in resolution.remaining))
+    constructed = _validate_constructed_architecture(
+        architecture, state, project_root=str(root), constructed=resolution.graph,
+    )
     if constructed is None:
         raise ValueError("unresolved model-owned construction")
     from kicraft.design import reviewed_beacon
 
-    if active_capability(source) is reviewed_beacon:
+    if any(r.family == 'nrf52840-walsin-ble' for r in draft.architecture.requirements):
         reviewed_beacon.bind_placement(constructed)
     return architecture, constructed
 
@@ -452,20 +344,7 @@ class FilterAssessment:
     warnings: tuple[str, ...]
     receipts: str
     stock: str
-
-
-def _order_mpn(part):
-    # The published USB recipe owns the value and land but deliberately has
-    # no MPN. Its order belongs to the sourcing projection, not the recipe.
-    if (
-        part.recipe_id == "usb-c-usb2-device@2"
-        and part.recipe_role == "usb_series"
-        and part.value == "22R"
-        and part.mpn is None
-        and part.lcsc == "C107701"
-    ):
-        return "RC0603FR-0722RL"
-    return part.mpn
+    inventory: dict | None = None
 
 
 def is_fabricated_edge_contact(part, edge_refs):
@@ -480,21 +359,23 @@ def is_fabricated_edge_contact(part, edge_refs):
     )
 
 
-def assess_reviewed(source: IntentSlot, root: Path) -> FilterAssessment:
+def assess_reviewed(source: IntentSlot, root: Path, *, selection=None, proposals=None,
+                    inventory=None) -> FilterAssessment:
     """Run the BOM's orderability and accessory gates before any stage writes."""
     import json
-    from kicraft.design.cli_app import _resolve_bom_mpn_sourcing
-    from kicraft.design.sourcing_policy import validate_bom_accessories
-
-    from kicraft.design.cli_app import _bom_stock_floor, _DUMP_AGE_WARN_DAYS
-    from kicraft.design.part_identity import physical_inventory_record
-    from kicraft.parts_library import jlcparts, lcsc_retail
+    from kicraft.design.sourcing_policy import verify_bom_sourcing
     from . import reviewed_can
     from kicraft.design import reviewed_ornament
 
-    first = prepare_reviewed(source)
-    capability = active_capability(source)
-    if capability or is_breakout(source):
+    from .composition import resolve_composition
+    from kicraft.design.reviewed_composition import verify_channel, verify_breakout
+
+    selection = selection or resolve_composition(source)
+    first = selection.draft
+    if not selection.complete:
+        raise ValueError('unresolved electrical obligations')
+    strict = bool(selection.contracts or selection.passive)
+    if selection.passive != 'filter' or len(first.architecture.requirements) != len(selection.protected):
         options = ("fixed composition",)
     else:
         network = next(
@@ -507,311 +388,61 @@ def assess_reviewed(source: IntentSlot, root: Path) -> FilterAssessment:
     eliminated = []
     for index, order in enumerate(options):
         draft = first if index == 0 else prepare_filter(source, capacitor=order)
-        architecture, bom = _construct(source, root, draft)
+        architecture, bom = _construct(source, root, draft, proposals=proposals)
         from kicraft.design.models import Architecture
 
         resolved = Architecture.model_validate(architecture)
-        if capability:
-            verify_crossings(resolved, bom)
-            capability.verify(bom)
-        # The USB2 recipe specifies a value and land, not a manufacturer.
-        # Bind an order only for its unassigned, compiler-owned series pair.
-        for part in bom.parts:
-            if (
-                part.recipe_id == "usb-c-usb2-device@2"
-                and part.recipe_role == "usb_series"
-                and part.value == "22R"
-                and not part.mpn
-                and not part.lcsc
-            ):
-                part.lcsc = "C107701"
-        identity = [(_order_mpn(p), p.symbol, p.footprint, p.lcsc) for p in bom.parts]
-        receipts = []
-        errors, warnings = _resolve_bom_mpn_sourcing(
-            bom, root, receipts, named_parts=source.named_parts, brief=source.goal
-        )
-        accessory_errors, accessories = validate_bom_accessories(bom, resolved)
-        errors.extend(accessory_errors)
-        age = jlcparts.dump_age_days()
-        if age is None or age > _DUMP_AGE_WARN_DAYS:
-            errors.append("missing or stale assembly inventory")
-        readings = {r["ref"]: r for r in receipts}
+        verify_crossings(resolved, bom)
+        if selection.protected:
+            protected = set(selection.protected)
+            refs = {p.ref for p in bom.parts if p.lowering_requirement_id in protected}
+            for manifest in bom.recipe_ownership:
+                if protected.intersection(manifest.requirement_ids):
+                    refs.update(manifest.refs)
+            region = bom
+            if len(protected) != len(draft.architecture.requirements):
+                strict = refs
+                sheets = {r.sheet for r in resolved.requirements if r.id in protected}
+                region = bom.model_copy(update={
+                    'parts': [p for p in bom.parts if p.ref in refs],
+                    'connections': [n for n in bom.connections if n.sheet in sheets],
+                    'no_connect_pins': [p for p in bom.no_connect_pins if p.ref in refs],
+                    'lowerer_ownership': [p for p in bom.lowerer_ownership if p.ref in refs],
+                    'recipe_ownership': [m for m in bom.recipe_ownership if protected.intersection(m.requirement_ids)],
+                })
+            for contract in selection.contracts:
+                contract.verify(region)
+            if selection.passive == 'filter':
+                verify_channel(region)
+            elif selection.passive == 'breakout':
+                verify_breakout(region)
         edge_refs = {ref for row in bom.edge_interfaces for ref in row.refs}
-        stock = {}
-        for item in accessories:
-            code = item["exact_lcsc"]
-            assembly = jlcparts.lookup(code)
-            try:
-                retail = lcsc_retail.stock(code)
-            except lcsc_retail.RetailUnavailable:
-                retail = None
-            stock[code] = (assembly, retail)
-            if (
-                not assembly
-                or not retail
-                or code != "C6680974"
-                or assembly["brand"] != "Samtec"
-                or retail.get("manufacturer") != "Samtec"
-                or retail.get("product_code") != code
-                or assembly["model"] != retail.get("product_model")
-                or assembly["model"] != "SNT-100-BL-G"
-            ):
-                errors.append(f"{code}: unverified accessory supplier identity or stale evidence")
-            elif assembly["stock"] < max(_bom_stock_floor(), item["quantity"]) or retail[
-                "stock"
-            ] < max(lcsc_retail.retail_floor(), retail["min_buy"], item["quantity"]):
-                errors.append(f"{code}: insufficient stock for required accessory")
-        receipts.extend(accessories)
-        for part, (mpn, symbol, footprint, pin) in zip(bom.parts, identity, strict=True):
-            record = physical_inventory_record(mpn=mpn, symbol=symbol, footprint=footprint)
-            receipt = readings.get(part.ref, {})
-            if receipt.get("verdict") == "excluded_not_assembled" and (
+
+        def approved_non_purchase(part):
+            return (
                 is_fabricated_edge_contact(part, edge_refs)
-                or (capability is reviewed_can and reviewed_can.is_termination_link(part))
-                or (capability is reviewed_ornament and reviewed_ornament.is_hanger(part))
-            ):
-                continue
-            if (
-                (_order_mpn(part), part.symbol, part.footprint) != (mpn, symbol, footprint)
-                or (pin is not None and pin != part.lcsc)
-                or not record
-                or not record.lcsc
-                or (symbol, footprint) != (record.symbol, record.footprint)
-                or part.lcsc != record.lcsc
-            ):
-                errors.append(f"{part.ref}: sourcing changed or lost {mpn} identity")
-                continue
-            code = record.lcsc
-            if code not in stock:
-                try:
-                    retail = lcsc_retail.stock(code)
-                except lcsc_retail.RetailUnavailable:
-                    retail = None
-                stock[code] = (jlcparts.lookup(code), retail)
-            assembly, retail = stock[code]
-            brand = {
-                "C127629": "Walsin",
-                "C190794": "NORDIC",
-                "C2886894": "E-Switch",
-                "C2979167": "MYOUNG",
-                "C2636238": "ECS",
-                "C519280": "NDK",
-                "C107368": "Samsung Electro-Mechanics",
-                "C1525": "Samsung Electro-Mechanics",
-                "C29936": "Samsung Electro-Mechanics",
-                "C161304": "muRata",
-                "C77177": "muRata",
-                "C76915": "muRata",
-                "C2912277": "muRata",
-                "C2903683": "Chilisin",
-                "C77110": "muRata",
-                "C694499": "TDK",
-                "C2837587": "Kinghelm",
-                "C34846": "BOURNS",
-                "C2167597": "KEMET",
-                "C76626": "TDK",
-                "C5119948": "Amphenol",
-                "C124378": "Ckmtw",
-                "C124376": "Ckmtw",
-                "C46595973": "XFCN",
-                "C116490": "MICROCHIP",
-                "C66501": "Samsung Electro-Mechanics",
-                "C23630": "Samsung Electro-Mechanics",
-                "C95204": "YAGEO",
-                "C723637": "YAGEO",
-                "C8404": "KANGNEX",
-                "C2678753": "NXP",
-                "C431196": "AOS",
-                "C173431": "MDD(Microdiode Semiconductor)",
-                "C81464": "onsemi",
-                "C116692": "YAGEO",
-                "C25804": "UNI-ROYAL",
-                "C8401": "KANGNEX",
-                "C20617261": "ReSine PS",
-                "C3911753": "Coilcraft",
-                "C729678": "Nichicon",
-                "C5370002": "YAGEO",
-                "C970664": "DMBJ",
-                "C72482": "ROQANG",
-                "C7402729": "Samtec",
-                "C19738": "MAXIM",
-                "C22261": "ADI",
-                "C55266": "TI",
-                "C530629": "Korean Hroparts Elec",
-                "C165948": "Korean Hroparts Elec",
-                "C125094": "LITEON",
-                "C105580": "YAGEO",
-                "C126359": "YAGEO",
-                "C77093": "muRata",
-                "C178289": "Amphenol",
-                "C3172723": "Amphenol",
-                "C2844472": "DreamLNK",
-                "C94085": "ST",
-                "C8734": "ST",
-                "C12084": "TI",
-                "C92489": "Bosch",
-                "C160404": "JST",
-                "C77831": "CONNFLY Elec",
-                "C114928": "YAGEO",
-                "C98220": "YAGEO",
-                "C2682774": "YXC Crystal Oscillators",
-                "C21390358": "KEMET",
-                "C86038": "muRata",
-                "C7519": "ST",
-                "C1591": "Samsung Electro-Mechanics",
-                "C107701": "YAGEO",
-                "C39051": "MICROCHIP",
-                "C77096": "muRata",
-                "C221681": "C&K",
-                "C114668": "YAGEO",
-                "C2931152": "KANGNEX",
-                "C2040": "Raspberry Pi",
-                "C20625731": "ABRACON",
-                "C179173": "Winbond",
-                "C60490": "YAGEO",
-                "C106235": "YAGEO",
-                "C854236": "YAGEO",
-                "C71629": "muRata",
-                "C161530": "muRata",
-                "C408142": "muRata",
-                "C2913201": "ESPRESSIF",
-                "C40256": "TI",
-                "C131941": "TI",
-                "C167218": "cjiang",
-                "C15850": "Samsung Electro-Mechanics",
-                "C52923": "Samsung Electro-Mechanics",
-                "C5673": "Samsung Electro-Mechanics",
-                "C77026": "muRata",
-                "C77042": "muRata",
-                "C385906": "Taiyo Yuden",
-                "C137714": "YAGEO",
-                "C10425": "TI",
-                "C137752": "YAGEO",
-                "C15127": "AOS",
-                "C163425": "YAGEO",
-                "C185343": "YAGEO",
-                "C246015": "YAGEO",
-                "C2864845": "TI",
-                "C500782": "DIODES",
-                "C694521": "TDK",
-                "C77055": "muRata",
-                "C77095": "muRata",
-                "C840530": "BOURNS",
-                "C844904": "VISHAY",
-                "C85098": "DIODES",
-                "C85980": "muRata",
-                "C89347": "TI",
-                "C895444": "onsemi",
-                "C616056": "MICROCHIP",
-                "C54741550": "CHONGTIAN",
-                "C20917": "AOS",
-                "C23848": "onsemi",
-                "C49066": "Samsung Electro-Mechanics",
-                "C114610": "YAGEO",
-                "C105579": "YAGEO",
-                "C14675": "YAGEO",
-            }.get(code)
-            maker = {
-                "C127629": "Walsin Tech Corp",
-                "C190794": "Nordic Semicon",
-                "C161304": "Murata Electronics",
-                "C77177": "Murata Electronics",
-                "C76915": "Murata Electronics",
-                "C2912277": "Murata Electronics",
-                "C2903683": "Chilisin Elec",
-                "C77110": "Murata Electronics",
-                "C2837587": "Shenzhen Kinghelm Elec",
-                "C5119948": "Amphenol ICC",
-                "C124378": "Ckmtw(Shenzhen Cankemeng)",
-                "C124376": "Ckmtw(Shenzhen Cankemeng)",
-                "C116490": "Microchip Tech",
-                "C8404": "Ningbo Kangnex Elec",
-                "C2678753": "NXP Semicon",
-                "C431196": "Alpha & Omega Semicon",
-                "C25804": "UNI-ROYAL(Uniroyal Elec)",
-                "C8401": "Ningbo Kangnex Elec",
-                "C19738": "Analog Devices Inc./Maxim Integrated",
-                "C22261": "Analog Devices",
-                "C55266": "Texas Instruments",
-                "C125094": "Lite-On",
-                "C77093": "Murata Electronics",
-                "C178289": "Amphenol ICC",
-                "C3172723": "Amphenol ICC",
-                "C94085": "STMicroelectronics",
-                "C8734": "STMicroelectronics",
-                "C12084": "Texas Instruments",
-                "C92489": "Bosch Sensortec",
-                "C7519": "STMicroelectronics",
-                "C86038": "Murata Electronics",
-                "C77096": "Murata Electronics",
-                "C39051": "Microchip Tech",
-                "C2931152": "Ningbo Kangnex Elec",
-                "C20625731": "Abracon LLC",
-                "C179173": "Winbond Elec",
-                "C71629": "Murata Electronics",
-                "C161530": "Murata Electronics",
-                "C408142": "Murata Electronics",
-                "C2913201": "Espressif Systems",
-                "C40256": "Texas Instruments",
-                "C131941": "Texas Instruments",
-                "C167218": "cjiang (Changjiang Microelectronics Tech)",
-                "C77026": "Murata Electronics",
-                "C77042": "Murata Electronics",
-                "C10425": "Texas Instruments",
-                "C15127": "Alpha & Omega Semicon",
-                "C2864845": "Texas Instruments",
-                "C500782": "Diodes Incorporated",
-                "C77055": "Murata Electronics",
-                "C77095": "Murata Electronics",
-                "C844904": "Vishay Intertech",
-                "C85098": "Diodes Incorporated",
-                "C85980": "Murata Electronics",
-                "C89347": "Texas Instruments",
-                "C616056": "Microchip Tech",
-                "C20917": "Alpha & Omega Semicon",
-            }.get(code, brand)
-            if (
-                not brand
-                or not assembly
-                or not retail
-                or (
-                    assembly["model"].casefold() != mpn.casefold()
-                    or assembly["brand"] != maker
-                    or retail.get("product_code") != code
-                    or retail.get("product_model") != assembly["model"]
-                    or (retail.get("manufacturer") or "").casefold() != brand.casefold()
-                )
-            ):
-                errors.append(
-                    f"{part.ref}: unverified supplier identity or stale evidence for {code}"
-                )
-                continue
-            if assembly["stock"] < _bom_stock_floor() or retail["stock"] < max(
-                lcsc_retail.retail_floor(), retail["min_buy"]
-            ):
-                errors.append(
-                    f"{mpn} ({code}): insufficient stock (assembly {assembly['stock']}, retail {retail['stock']})"
-                )
-                continue
-            if receipt.get("verdict") != "pass" or receipt.get("catalog_mpn") != assembly["model"]:
-                errors.append(f"{part.ref}: missing exact sourcing evidence for {part.lcsc}")
-                continue
-            if receipt["assembly_stock"] < _bom_stock_floor() or receipt["retail_stock"] < max(
-                lcsc_retail.retail_floor(), receipt["retail_min_buy"]
-            ):
-                errors.append(f"{part.ref}: insufficient stock for {part.lcsc}")
+                or (reviewed_can in selection.contracts and reviewed_can.is_termination_link(part))
+                or (reviewed_ornament in selection.contracts and reviewed_ornament.is_hanger(part))
+            )
+
+        sourcing = verify_bom_sourcing(
+            bom, resolved, root, strict=strict, inventory=inventory,
+            named_parts=source.named_parts, brief=source.goal,
+            approved_non_purchase=approved_non_purchase,
+        )
         result = FilterAssessment(
             json.dumps(architecture, sort_keys=True),
-            bom.model_dump_json(),
+            sourcing.bom.model_dump_json(),
             tuple(eliminated),
-            tuple(errors),
-            tuple(warnings),
-            json.dumps(receipts),
-            json.dumps(stock, sort_keys=True),
+            sourcing.errors,
+            sourcing.warnings,
+            json.dumps(sourcing.receipts),
+            json.dumps(sourcing.stock, sort_keys=True),
+            sourcing.inventory,
         )
-        if not errors:
+        if not result.errors:
             return result
-        eliminated.append(f"{order}: {'; '.join(errors)}")
+        eliminated.append(f"{order}: {'; '.join(result.errors)}")
     return result
 
 
@@ -825,6 +456,8 @@ def projections(result: FilterAssessment):
     # BOM owns the lowerer pins immediately. Wiring revalidates their complete
     # assignment and marks completion; dropping them breaks canonical provenance.
     wiring = {name: bom[name] for name in ("connections", "no_connect_pins")}
+    from kicraft.design.stage_state import invalidate_downstream
+    invalidate_downstream({"bom": bom}, "bom")
     yield "architecture", json.loads(result.architecture)
     yield "bom", bom
     yield "wiring", wiring

@@ -592,7 +592,7 @@ def replay_reference_row(row: Mapping[str, Any], *, fixture: str = "") -> dict[s
     own inputs cannot reach is therefore refused here (`--reference-replay`).
     """
     from kicraft.loadtest import mockllm
-    from kicraft.server.stage_driver import DESIGN_STAGES, drive_chain
+    from kicraft.server.session import DESIGN_STAGES, run_session
 
     acceptance = row.get("acceptance") or {}
     slug = str(acceptance.get("slug"))
@@ -619,9 +619,11 @@ def replay_reference_row(row: Mapping[str, Any], *, fixture: str = "") -> dict[s
             slot.write_text(json.dumps(transcript), encoding="utf-8")
             os.environ["KICRAFT_LLM_MODE"] = "replay"
             os.environ["KICRAFT_MOCK_TRANSCRIPT"] = str(slot)
-            results, _guard, _state = drive_chain(
-                list(DESIGN_STAGES), brief, Path(tmp) / "workspace"
-            )
+            outcome = run_session(Path(tmp) / "workspace", brief, DESIGN_STAGES)
+            results = list(outcome["results"])
+            if outcome["status"] != "ok" and not any(not r.get("commit_ok") for r in results):
+                results.append({"stage": outcome["last_stage"], "commit_ok": False,
+                                "error": outcome.get("message") or outcome["status"]})
     finally:
         for name, value in (
             ("KICRAFT_LLM_MODE", previous_mode),

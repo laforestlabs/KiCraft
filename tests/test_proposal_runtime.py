@@ -1,0 +1,199 @@
+import json
+
+import pytest
+import requests
+
+from kicraft.server.proposal_runtime import ProposalFailure, ProposalRuntime
+from kicraft.server.spend_guard import BudgetExceeded
+from kicraft.server.stage_meter import chat_dispatched, draft_completed, settle_post
+from kicraft.server.stage_work_units import StageWorkUnit
+
+
+_SCHEMA = {
+    "type": "object",
+    "properties": {"topology_id": {"type": "string", "enum": ["filtered"]}},
+}
+
+
+class _Provider:
+    def __init__(self, *replies):
+        self.replies = iter(replies)
+        self.calls = []
+        self.guard = self
+        self.attempts = []
+        self.stages = []
+
+    def record_stage(self, **row):
+        self.stages.append(row)
+
+    def record_stage_attempt(self, **row):
+        self.attempts.append(row)
+
+    def settle_reservation(self, *args, **kwargs):
+        pass
+
+    def chat(self, messages, **kwargs):
+        self.calls.append({"messages": messages, **kwargs})
+        reply = next(self.replies)
+        if isinstance(reply, BudgetExceeded):
+            raise reply
+        chat_dispatched()
+        if isinstance(reply, Exception):
+            raise reply
+        settle_post(self.guard, "fixture", "fixture", 10, 7, 0.004, meta=kwargs["meta_ctx"])
+        draft_completed()
+        return {
+            "finish_reason": "stop", "cost_usd": 0.004,
+            "last_call_settled_cost_usd": 0.004, "usage": {"prompt_tokens": 10},
+            **(reply if isinstance(reply, dict) else {"text": reply}),
+        }
+
+    def chat_with_tools(self, messages, tools, executor, **kwargs):
+        return {**self.chat(messages, tools=tools, executor=executor, **kwargs),
+                "rounds": 2, "tool_calls": 1}
+
+
+def _runtime(tmp_path, client_factory, *, events=None, traces=None):
+    return ProposalRuntime(
+        client_factory, tmp_path, "Design a sensor carrier", run_id="compile-1",
+        progress=events.append if events is not None else None, max_tokens=4096, max_retries=2,
+        attempt_observer=traces.append if traces is not None else None, core_defaults=None,
+    )
+
+
+def _topology(runtime, *, scope="sensor input", feedback=None):
+    return runtime.request("architecture", scope=scope, schema=_SCHEMA,
+                           context={"requirement_id": "sense"}, feedback=feedback)
+
+
+def test_topology_uses_fragment_contract_and_leaves_validation_to_compiler(tmp_path):
+    provider = _Provider('{"topology_id":"not-allowed","private":"unvalidated draft"}')
+    events, traces = [], []
+
+    def factory():
+        return provider
+
+    runtime = _runtime(tmp_path, factory, events=events, traces=traces)
+    assert _topology(runtime) == {"topology_id": "not-allowed", "private": "unvalidated draft"}
+    runtime.finish("architecture", False, "contract_rejected")
+    call, = provider.calls
+    contract = call["response_format"]["json_schema"]
+    assert contract["schema"]["properties"] == _SCHEMA["properties"]
+    assert contract["schema"]["required"] == ["topology_id"]
+    assert "requirement_id" in call["messages"][1]["content"]
+    assert "Draft the 'architecture' slot" not in call["messages"][0]["content"]
+    assert call["meta_ctx"]["stage"] == "architecture"
+    assert runtime.stages == ("architecture",)
+    measurement = runtime.measurements("architecture")
+    attempt, = provider.attempts
+    ledger, = provider.stages
+    dispatch, = events
+    trace, = traces
+    assert ledger["failure_kind"] == "contract_rejected" and ledger["ok"] is False
+    assert measurement["cost_usd"] == attempt["cost_usd"] == ledger["cost_usd"] == 0.004
+    assert measurement["drafts"] == 1 and measurement["provider_ok"] is True
+    assert len({row["stage_drive_id"] for row in (measurement, attempt, ledger, dispatch)}) == 1
+    assert trace["candidate"] is None
+    assert not any(tmp_path.iterdir())
+
+
+def test_scoped_bom_and_wiring_use_unit_schema_limits_and_tools(tmp_path):
+    provider = _Provider('{"groups":[],"questions":[]}', '{"pins":[]}')
+    runtime = _runtime(tmp_path, lambda: provider)
+    prompt_state = {
+        "architecture": {"sheets": [
+            {"name": "SENSOR", "function": "signal conditioning"},
+            {"name": "SUPPLY", "function": "unrelated regulator context"},
+        ]},
+        "bom": {"parts": [
+            {"ref": "R1", "value": "10k"}, {"ref": "R2", "value": "unrelated resistor"},
+        ]},
+    }
+    bom = StageWorkUnit("bom-s000", "bom", "SENSOR")
+    wiring = StageWorkUnit("wiring-s000", "wiring", "SENSOR", refs=("R1",),
+                          expected_pins=(("R1", "1"), ("R1", "2")))
+    assert runtime.request(
+        "bom", scope=bom.unit_id, schema={}, context={}, unit=bom,
+        prompt_state=prompt_state, unit_count=3,
+    ) == {"groups": [], "questions": []}
+    assert runtime.request(
+        "wiring", scope=wiring.unit_id, schema={}, context={}, unit=wiring,
+        prompt_state=prompt_state, extras={"symbol_pinouts": {"R1": {"1": "PASSIVE"}}},
+    ) == {"pins": []}
+    bom_call, wiring_call = provider.calls
+    bom_schema = bom_call["response_format"]["json_schema"]["schema"]
+    groups = bom_schema["properties"]["groups"]
+    assert groups["minItems"] == 1
+    group_bound = next(bound for bound in bom_call["collection_bounds"] if bound.field == "groups")
+    assert groups["maxItems"] == group_bound.total
+    assert bom_schema["$defs"]["BomComponentGroup"]["properties"]["sheet"]["enum"] == ["SENSOR"]
+    assert bom_call["max_tokens"] == 2048 and bom_call["max_rounds"] == 2
+    assert {tool["function"]["name"] for tool in bom_call["tools"]} >= {"lookup_symbol"}
+    assert "unrelated regulator context" not in bom_call["messages"][1]["content"]
+    assert runtime.measurements("bom")["tool_calls"] == 1
+    assert "tools" not in wiring_call
+    wiring_schema = wiring_call["response_format"]["json_schema"]["schema"]
+    assert wiring_schema["properties"]["pins"]["maxItems"] == 2
+    assert wiring_schema["$defs"]["ConnectedPinAssignment"]["properties"]["ref"]["enum"] == ["R1"]
+    assert "unrelated resistor" not in wiring_call["messages"][1]["content"]
+
+
+def test_equivalent_correction_terminates_without_extra_dispatch(tmp_path):
+    provider = _Provider('{"b":2,"a":1}', '{"a":1, "b":2}', '{"a":1,"b":2}')
+    runtime = _runtime(tmp_path, lambda: provider)
+    _topology(runtime)
+    with pytest.raises(ProposalFailure) as exc:
+        _topology(runtime, feedback={"code": "unknown_topology"})
+    assert exc.value.failure_kind == "proposal_no_progress"
+    assert len(provider.calls) == 2
+    assert "unknown_topology" in provider.calls[1]["messages"][1]["content"]
+    assert runtime.measurements("architecture")["repair_attempts"] == 1
+    assert provider.attempts[-1]["outcome"] == "proposal_no_progress"
+    assert _topology(runtime, scope="sensor output") == {"a": 1, "b": 2}
+
+
+def test_topology_does_not_expand_existing_architecture_budget(tmp_path):
+    provider = _Provider(*(json.dumps({"topology_id": n}) for n in range(4)))
+    runtime = _runtime(tmp_path, lambda: provider)
+    for index in range(4):
+        _topology(runtime, scope=f"requirement-{index}")
+    with pytest.raises(ProposalFailure) as exc:
+        _topology(runtime, scope="fifth-requirement")
+    assert exc.value.failure_kind == "provider_call_budget_exhausted"
+    assert len(provider.calls) == 4
+
+
+@pytest.mark.parametrize(("reply", "kind"), [
+    ("not JSON", "invalid_json"),
+    (requests.exceptions.Timeout("private upstream detail"), "transport_timeout"),
+    ({"text": '{"topology_id":"filtered"}', "finish_reason": "collection_limit",
+      "collection_limit": {"limit_scope": "property", "property": "forbidden"}}, "invalid_schema"),
+    ({"reasoning": '{"topology_id":"filtered"}', "finish_reason": "length"}, "reasoning_loop"),
+])
+def test_terminal_provider_failure_is_typed_and_not_retried(tmp_path, reply, kind):
+    provider = _Provider(reply)
+    runtime = _runtime(tmp_path, lambda: provider)
+    with pytest.raises(ProposalFailure) as exc:
+        _topology(runtime)
+    assert exc.value.failure_kind == kind
+    assert "private upstream detail" not in str(exc.value)
+    assert len(provider.calls) == 1
+    assert provider.attempts[0]["outcome"] == kind
+
+
+def test_budget_refusal_propagates_and_does_not_count_as_dispatch(tmp_path):
+    refusal = BudgetExceeded("cannot admit call", run_id="compile-1")
+    provider = _Provider(refusal)
+    events = []
+    runtime = _runtime(tmp_path, lambda: provider, events=events)
+    with pytest.raises(BudgetExceeded) as exc:
+        _topology(runtime)
+    assert exc.value is refusal
+    runtime.finish("architecture", False, "budget_refused")
+    stage, = provider.stages
+    event, = events
+    assert stage["ok"] is None and stage["failure_kind"] == "budget_refused"
+    assert stage["drafts"] == event["drafts"] == 0
+    assert stage["cost_usd"] == event["cost_usd"] == 0
+    assert event["kind"] == "stage_usage"
+    assert not provider.attempts

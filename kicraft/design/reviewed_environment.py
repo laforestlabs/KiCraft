@@ -3,7 +3,8 @@
 from collections import Counter
 
 from .models import BOM, FunctionalSpec, IntentSlot
-from .part_identity import reviewed_part
+from .part_identity import class_key, reviewed_part
+from .qwiic import I2C_HEADER_PROTOCOL
 
 QUESTION = (
     "Can the Qwiic host supply regulated 3.3 V and both pull-ups, with address 0x76 available?"
@@ -36,29 +37,39 @@ def prepare(source: IntentSlot):
         n.casefold() not in {"qwiic", "bme280", _JST.casefold()} for n in source.named_parts
     ):
         raise ValueError("unreviewed sensor order or operating assumption")
+    form = source.form_factor
+    if form and (form.shape != "hexagon" or form.standard or form.size_mm is not None
+                 or form.corner_radius_mm is not None or form.chamfer_mm is not None):
+        raise ValueError("unreviewed sensor mechanics")
+    roles = {"environmental-sensor", "qwiic-connector", "indicator-led"}
+    aliases = {"led": "indicator-led", "power-led": "indicator-led", "qwiic-header": "qwiic-connector"}
+    physical = set()
     claims = {}
     for row in source.obligations:
-        if row.kind == "physical":
-            key = row.component_class
-        elif (
-            row.kind == "fabrication"
-            and row.feature == "hexagonal-board-outline"
-            and source.form_factor
-            and source.form_factor.shape == "hexagon"
-            and row.minimum is None
-        ):
+        if row.kind in {"physical", "quantity"}:
+            key = class_key(row.component_class if row.kind == "physical" else row.subject)
+            key = aliases.get(key, key)
+            valid = key in roles and (row.kind == "physical" or row.minimum == 1)
+            if row.kind == "physical":
+                physical.add(key)
+        elif row.kind == "external_interface":
+            key, valid = "qwiic-connector", row.protocol == I2C_HEADER_PROTOCOL
+        elif row.kind == "fabrication":
             key = "outline"
+            valid = form is not None and row.feature == "hexagonal-board-outline" and row.minimum is None
         else:
-            raise ValueError(f"{row.original_obligation_id}: unreviewed sensor obligation")
-        if key in claims:
-            raise ValueError("duplicate target or interface")
-        claims[key] = row.original_obligation_id
-    if source.form_factor and (source.form_factor.standard or "outline" not in claims):
-        raise ValueError("unreviewed sensor mechanics")
-    if claims.keys() - {"outline"} != {"environmental-sensor", "qwiic-connector", "indicator-led"}:
+            key, valid = "", False
+        claim = (row.kind, key)
+        if not valid or claim in claims:
+            raise ValueError(f"{row.original_obligation_id}: unreviewed or repeated sensor obligation")
+        claims[claim] = row.original_obligation_id
+    if physical != roles:
         raise ValueError("expected one Qwiic port, sensor and indicator")
-    port = [claims["qwiic-connector"]]
-    sensor = [claims["environmental-sensor"], claims["indicator-led"]]
+    port = [claims["physical", "qwiic-connector"]]
+    sensor = [claims["physical", key] for key in ("environmental-sensor", "indicator-led")]
+    for (kind, key), identifier in claims.items():
+        if kind not in {"physical", "fabrication"}:
+            (port if key == "qwiic-connector" else sensor).append(identifier)
     spec = FunctionalSpec(
         blocks=[
             dict(

@@ -6,6 +6,8 @@ from collections import defaultdict
 from .models import BOM, FunctionalSpec, IntentSlot
 from .part_identity import reviewed_part
 
+# Pending decisions answered only by explicit acceptance of this entire profile.
+PROFILE_DECISIONS = frozenset(["radio-region","sensor-input-signal"])
 QUESTION = "Can you use the 868 MHz module with two tracking 3.3 V regulators and a short 3.3 V I2C sensor cable?"
 PROFILE = (
     "Conducted bench evaluation only, 868 MHz DL-RFM95, no regional or radiated operation approval. "
@@ -109,7 +111,7 @@ def prepare(source: IntentSlot):
                     for name, role, function in (
                         ("LOGIC POWER", "logic", "Regulated logic input"),
                         ("RF POWER", "rf", "Regulated radio input"),
-                        ("SENSOR PORT", "sensor", "I2C sensor terminal"),
+                        ("SENSOR PORT", "sensor", "External I2C cable terminal"),
                     )
                 ),
             ],

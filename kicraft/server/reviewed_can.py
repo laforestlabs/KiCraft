@@ -4,6 +4,7 @@ from collections import Counter, defaultdict
 
 from kicraft.design.architecture_intent import ArchitectureIntent
 from kicraft.design.models import BOM, FunctionalSpec, IntentSlot
+from kicraft.design.part_identity import canonical_physical_features, class_key, reviewed_part
 from kicraft.design.reviewed_composition import ReviewedDraft
 
 QUESTION = "Can the node use a female CiA 303-1 DE-9, removable solder termination and separate regulated 3.3 V bench power?"
@@ -28,6 +29,7 @@ def prepare(source: IntentSlot) -> ReviewedDraft:
         "db9",
         "de9",
         "ds1034-09funsi44",
+        "rc1206fr-07120rl",
     }
     if (
         source.form_factor
@@ -35,10 +37,27 @@ def prepare(source: IntentSlot) -> ReviewedDraft:
         or any(p.casefold() not in allowed for p in source.named_parts)
     ):
         raise ValueError("unreviewed CAN configuration or exact order")
+    socket = reviewed_part("DS1034-09FUNSi44")
+    resistor = reviewed_part("RC1206FR-07120RL")
+    classes = {
+        "microcontroller": {"microcontroller"},
+        "can-transceiver": {"can-transceiver"},
+        "db9-connector": socket.physical_features,
+        "termination-resistor": resistor.physical_features,
+    }
     claims = {}
     for fact in source.obligations:
         if fact.kind == "physical":
-            key = fact.component_class
+            features = canonical_physical_features(fact.component_class)
+            matches = [key for key, classes_for_role in classes.items() if features & classes_for_role]
+            if len(matches) != 1:
+                reason = (
+                    "a solder link does not provide a fitted switch"
+                    if class_key(fact.component_class) == "switch"
+                    else f"no reviewed CAN physical {fact.component_class}"
+                )
+                raise ValueError(f"{fact.original_obligation_id}: {reason}")
+            key = matches[0]
         elif (
             fact.kind == "adjustability"
             and fact.mechanism == "switch"
@@ -51,11 +70,12 @@ def prepare(source: IntentSlot) -> ReviewedDraft:
         if key in claims:
             raise ValueError("repeated CAN requirement")
         claims[key] = fact.original_obligation_id
-    if claims.keys() != {"microcontroller", "can-transceiver", "db9-connector", "termination"}:
+    if {"microcontroller", "can-transceiver", "db9-connector", "termination"} - claims.keys():
         raise ValueError("expected one controller, transceiver, switchable terminator and DE-9")
     ids = {
         "CORE": [claims["microcontroller"]],
-        "PHY": [claims["can-transceiver"], claims["termination"]],
+        "PHY": [claims[key] for key in ("can-transceiver", "termination", "termination-resistor")
+                if key in claims],
         "BUS": [claims["db9-connector"]],
     }
     spec = FunctionalSpec(

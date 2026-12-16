@@ -1,0 +1,319 @@
+"""Fill only unowned electrical obligations. No workspace or commit authority."""
+from __future__ import annotations
+
+from collections import defaultdict
+from dataclasses import replace
+import hashlib
+import json
+
+from kicraft.design.stage_reference import architecture_reference_extras
+from kicraft.design.stage_semantics import diagnose_stage
+from .composition import Fragment, bind_fragment, resolve_composition
+from .reviewed_filter import normalized_draft
+from .stage_contracts import StageSchemaError, _validate_constructed_architecture
+from .stage_work_units import (
+    StageWorkUnit, UnitResolution, plan_stage_work_units, resolve_units, unit_candidate_fingerprint,
+)
+
+
+def _digest(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+
+
+def _check(stage, state, brief):
+    findings = diagnose_stage(stage, brief=brief, upstream_state=state, candidate=state[stage])
+    for row in findings:
+        if row.severity in {'repair_required', 'fab_gate'}:
+            raise StageSchemaError(row.message, diagnostic=row.model_dump(exclude_none=True))
+
+
+def _merge(source, selection, raw, brief):
+    fragment = Fragment.model_validate(raw)
+    result = bind_fragment(source, selection, fragment)
+    state = normalized_draft(source, result.draft)
+    _check('functional_spec', state, brief)
+    _check('architecture', state, brief)
+    # Caller approval applies to the actual proposal, including otherwise implicit
+    # rail and operating choices. Recompute from the fragment, never trust a flag.
+    conditions = [*fragment.operating_conditions]
+    for name, rail in sorted(fragment.power.rails.items()):
+        conditions.append(f'{name}: {rail.voltage:g} V from {rail.from_ref or "external source"}')
+    if conditions:
+        result = replace(result, question=selection.question or 'Confirm the proposed operating conditions?',
+                         profile='\n'.join(filter(None, (selection.profile, *conditions))))
+    return result
+
+
+def resolve_topology(source, brief, proposals, runtime=None, *, selection=None):
+    """Restore accepted proposals without a model; never regenerate a failed proof."""
+    selection = selection or resolve_composition(source)
+    if selection.complete:
+        if 'topology' in proposals:
+            raise ValueError('stale proposal overlaps compiler ownership')
+        return selection
+    if 'topology' in proposals:
+        return _merge(source, selection, proposals['topology'], brief)
+    if runtime is None:
+        raise ValueError('unresolved proposal boundary')
+    data = source.model_dump(exclude_none=True)
+    scope = {
+        'unresolved_ids': selection.remaining, 'intent': data,
+        'reserved_requirements': selection.protected,
+        'protected': selection.draft.architecture.model_dump(by_alias=True) if selection.draft else None,
+        'references': architecture_reference_extras(data),
+    }
+    feedback = None
+    rejected = set()
+    while True:
+        raw = runtime.request('architecture', scope='topology', schema=Fragment.model_json_schema(),
+                              context=scope, feedback=feedback)
+        try:
+            candidate = _merge(source, selection, raw, brief)
+        except ValueError as exc:
+            diagnostic = getattr(exc, 'diagnostic', {}) or {}
+            if diagnostic.get('requirement_id') in selection.protected:
+                raise
+            feedback = {'code': diagnostic.get('code', 'invalid_fragment'),
+                        'requirement_id': diagnostic.get('requirement_id'),
+                        'message': str(exc)[:800]}
+            # Rewording and order changes are not an engineering correction.
+            key = _digest([feedback['code'], sorted(_digest({k: v for k, v in row.items()
+                           if k not in {'id', 'sheet', 'functional_blocks'}})
+                           for row in raw.get('requirements') or [] if isinstance(row, dict)),
+                           raw.get('power'), raw.get('signals')])
+            if key in rejected:
+                raise ValueError('no progress on rejected topology') from exc
+            rejected.add(key)
+            continue
+        proposals['topology'] = raw
+        return candidate
+
+
+def _committed_model_parts(frontier: UnitResolution) -> dict[str, dict]:
+    return {
+        part['ref']: part for part in frontier.prompt_state['bom']['parts']
+        if part.get('resolution_source') == 'llm' and part.get('resolution_id')
+    }
+
+
+def _wiring_bom_owner(unit: StageWorkUnit, parts: dict[str, dict]) -> str | None:
+    owners = {parts.get(ref, {}).get('resolution_id') for ref in unit.refs}
+    if len(owners) == 1:
+        return owners.pop()
+    return None
+
+
+def _recovery_unit(state, baseline, recovery, protected) -> StageWorkUnit:
+    owners = set(recovery.requirement_ids)
+    refs = set(recovery.refs)
+    if (
+        baseline.stage != 'wiring'
+        or baseline.diagnostics
+        or recovery.owner_stage not in {'bom', 'wiring'}
+        or owners.intersection(protected)
+    ):
+        raise ValueError('cannot assign build defect to a mutable requirement')
+    candidates = (
+        plan_stage_work_units('bom', state, {}) if recovery.owner_stage == 'bom' else baseline.units
+    )
+    mutable = [unit for unit in candidates if baseline.unit_sources.get(unit.unit_id) == 'llm']
+    if owners:
+        affected = [unit for unit in mutable if owners.intersection(unit.requirement_ids)]
+        if len(affected) != 1 or not owners.issubset(affected[0].requirement_ids):
+            raise ValueError('ambiguous build-repair scope')
+    else:
+        parts = _committed_model_parts(baseline)
+        if not refs or not refs.issubset(parts):
+            raise ValueError('cannot assign build defect to a mutable requirement')
+        part_owners = {parts[ref]['resolution_id'] for ref in refs}
+        if recovery.owner_stage == 'bom':
+            affected = [unit for unit in mutable if part_owners == {unit.unit_id}]
+        else:
+            affected = [
+                unit for unit in mutable
+                if refs.issubset(unit.refs) and part_owners == {_wiring_bom_owner(unit, parts)}
+            ]
+        if len(affected) != 1:
+            raise ValueError('ambiguous build-repair scope')
+    unit = affected[0]
+    if set(unit.requirement_ids).intersection(protected):
+        raise ValueError('cannot assign build defect to a mutable requirement')
+    return unit
+
+
+def _recovery_refusal(unit: StageWorkUnit, code: str, detail: str) -> StageSchemaError:
+    message = f'{unit.unit_id}: {detail}'
+    return StageSchemaError(message, diagnostic={
+        'code': code,
+        'severity': 'repair_required',
+        'message': message,
+        'unit_id': unit.unit_id,
+        'sheet': unit.sheet,
+        **({'requirement_id': unit.requirement_ids[0]} if len(unit.requirement_ids) == 1 else {}),
+    })
+
+
+def _restore_sibling_wiring(
+    replaced: StageWorkUnit, baseline: UnitResolution, current: UnitResolution,
+) -> dict[str, dict]:
+    """Rebind accepted sibling wiring across global reference renumbering."""
+    previous_parts = _committed_model_parts(baseline)
+    current_parts = _committed_model_parts(current)
+    old_by_owner = defaultdict(list)
+    new_by_owner = defaultdict(list)
+    for part in previous_parts.values():
+        old_by_owner[part['resolution_id']].append(part)
+    for part in current_parts.values():
+        new_by_owner[part['resolution_id']].append(part)
+    new_by_pins = {
+        frozenset(unit.expected_pins): unit
+        for unit in current.units if unit.planned_resolution_source == 'llm'
+    }
+    remaps: dict[str, dict[str, str]] = {}
+    restored: dict[str, dict] = {}
+    for unit in baseline.units:
+        if baseline.unit_sources.get(unit.unit_id) != 'llm':
+            continue
+        owner = _wiring_bom_owner(unit, previous_parts)
+        if owner == replaced.unit_id:
+            continue
+        if owner not in baseline.accepted or baseline.accepted[owner] != current.accepted.get(owner):
+            raise _remap_refusal(unit, 'BOM ownership or the accepted sibling proposal changed')
+        if owner not in remaps:
+            old = old_by_owner[owner]
+            new = new_by_owner[owner]
+            # The unchanged validated owner candidate proves the occurrence
+            # order within its expansion. Each corresponding occurrence must
+            # also have the same material identity and proven owner.
+            if len(old) != len(new) or any(
+                {key: value for key, value in before.items() if key != 'ref'}
+                != {key: value for key, value in after.items() if key != 'ref'}
+                for before, after in zip(old, new, strict=True)
+            ):
+                raise _remap_refusal(unit, 'expanded sibling part identity changed')
+            remaps[owner] = {before['ref']: after['ref'] for before, after in zip(old, new, strict=True)}
+        remap = remaps[owner]
+        target = new_by_pins.get(frozenset((remap[ref], pin) for ref, pin in unit.expected_pins))
+        if target is None or _wiring_bom_owner(target, current_parts) != owner:
+            raise _remap_refusal(unit, 'new BOM does not prove the same exact pin scope')
+        restored[target.unit_id] = {
+            'pins': [{**pin, 'ref': remap[pin['ref']]} for pin in baseline.accepted[unit.unit_id]['pins']],
+        }
+    return restored
+
+
+def _remap_refusal(unit: StageWorkUnit, detail: str) -> StageSchemaError:
+    return _recovery_refusal(
+        unit, 'bom_repair_remap_unproven', f'cannot preserve previously accepted wiring: {detail}',
+    )
+
+
+def _within_recovery(owner: StageWorkUnit, target: StageWorkUnit, current: UnitResolution) -> bool:
+    if target.stage == owner.stage:
+        return target == owner
+    return (
+        owner.stage == 'bom' and target.stage == 'wiring'
+        and _wiring_bom_owner(target, _committed_model_parts(current)) == owner.unit_id
+    )
+
+
+def resolve_proposals(source, selection, root, proposals, runtime, *, recovery=None, through='wiring'):
+    """Validate trials against the same accepted siblings and immutable endpoints."""
+    state = normalized_draft(source, selection.draft)
+    units = proposals.setdefault('units', {})
+    rejected = set()
+    trial = dict(units)
+    feedback = None
+    owner = None
+    rebind_from = None
+    preserved_wiring: set[str] = set()
+    if recovery:
+        if not (recovery.requirement_ids or recovery.refs):
+            raise ValueError('cannot assign build defect to a mutable requirement')
+        baseline = resolve_units(state, project_root=root, proposals=trial)
+        owner = _recovery_unit(state, baseline, recovery, selection.protected)
+        key = owner.unit_id
+        rejected.add((key, unit_candidate_fingerprint(owner, trial.pop(key))))
+        if owner.stage == 'bom':
+            # No old reference is valid until the replacement BOM has been
+            # validated. Hold untouched wiring off-trial until then.
+            trial = {key: value for key, value in trial.items() if not key.startswith('wiring-')}
+            rebind_from = baseline
+        feedback = {'code': 'build_failure', 'evidence': recovery.evidence, 'owner': owner.unit_id}
+    while True:
+        current = resolve_units(state, project_root=root, proposals=trial,
+                                validate_bom_identity=bool(trial))
+        if owner is not None and owner.unit_id in current.accepted:
+            key = owner.unit_id
+            if (key, unit_candidate_fingerprint(owner, trial[key])) in rejected:
+                raise ValueError(f'{key}: repeated equivalent rejected proposal')
+            if rebind_from is not None and current.stage == 'wiring':
+                restored = _restore_sibling_wiring(owner, rebind_from, current)
+                rebind_from = None
+                if restored:
+                    trial.update(restored)
+                    preserved_wiring.update(restored)
+                    continue
+        if preserved_wiring:
+            for diagnostic in current.diagnostics:
+                if diagnostic.unit_id in preserved_wiring:
+                    raise StageSchemaError(diagnostic.message, diagnostic=diagnostic.model_dump(exclude_none=True))
+        if through == 'bom' and current.stage == 'wiring':
+            proposals['units'] = trial
+            return current.prompt_state['bom']
+        if current.graph is not None:
+            try:
+                _validate_constructed_architecture(state['architecture'], state,
+                    project_root=str(root), constructed=current.graph)
+            except StageSchemaError as exc:
+                # Repair only a uniquely attributed model-owned endpoint. Never
+                # turn an unscoped combined failure into a whole-graph redraft.
+                if not exc.diagnostic:
+                    raise
+                findings = exc.diagnostic.get('findings', [exc.diagnostic])
+                owners = {r.get('requirement_id') for r in findings}
+                if None in owners or owners.intersection(selection.protected):
+                    raise
+                refs = {p['ref'] for p in current.graph['parts']
+                        if p.get('lowering_requirement_id') in owners}
+                targets = [u for u in current.units if current.unit_sources.get(u.unit_id) == 'llm'
+                           and (owners.intersection(u.requirement_ids) or refs.intersection(u.refs))]
+                if len(targets) != 1:
+                    raise
+                unit = targets[0]
+                if owner is not None and not _within_recovery(owner, unit, current):
+                    raise
+                feedback = exc.diagnostic
+            else:
+                proposals["units"] = trial
+                return
+        else:
+            if not current.remaining or any(d.code in {'immutable_work_unit', 'unknown_work_unit'}
+                                            for d in current.diagnostics):
+                raise ValueError('invalid work-unit ownership')
+            unit = current.remaining[0]
+            if owner is not None and not _within_recovery(owner, unit, current):
+                diagnostic = next((d for d in current.diagnostics if d.unit_id == unit.unit_id), None)
+                if diagnostic is not None:
+                    raise StageSchemaError(diagnostic.message, diagnostic=diagnostic.model_dump(exclude_none=True))
+                raise _recovery_refusal(
+                    unit, 'outside_build_repair_scope', 'unit is outside the responsible repair scope',
+                )
+            feedback = next((d.model_dump(exclude_none=True) for d in current.diagnostics
+                             if d.unit_id == unit.unit_id), feedback)
+        key = unit.unit_id
+        if key in trial:
+            fingerprint = (key, unit_candidate_fingerprint(unit, trial[key]))
+            if fingerprint in rejected:
+                raise ValueError(f'{key}: repeated equivalent rejected proposal')
+            rejected.add(fingerprint)
+        if runtime is None:
+            raise ValueError(f'{key}: missing or invalid proposal')
+        # Stage units are local to a dependency-bound topology. A rejected trial
+        # never replaces the previous candidate, or an unrelated accepted unit.
+        trial[key] = runtime.request(current.stage, scope=key, schema={},
+            context={'input_digest': _digest(state), 'requirement_ids': unit.requirement_ids,
+                     'immutable_siblings': sorted(current.accepted.keys() - {key})},
+            feedback=feedback, unit=unit, prompt_state=current.prompt_state, extras=current.extras,
+            unit_count=sum(u.planned_resolution_source != 'lowerer' for u in current.units))
+        feedback = None

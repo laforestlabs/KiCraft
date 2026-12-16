@@ -1,9 +1,8 @@
 """Core-components registry consumption in the web pipeline.
 
 The registry rows (curated default part per functional block, synced into
-the DB from the repo catalog) are threaded web -> run_session -> drive_chain
--> drive_stage and rendered into the architecture/bom prompts as
-extras.core_defaults_block; the stage specs and the BOM tool-docs tell the
+the DB from the repo catalog) are threaded through run_session into the
+architecture and BOM proposal prompts. The stage specs and BOM tool-docs tell the
 model how to adopt a matching default: bundle-backed rows come straight from
 the parts library (no fetch), LCSC-only rows via one add_part_from_lcsc
 call. Offline: real stage-prep subprocesses, fake LLM client, no network.
@@ -14,19 +13,13 @@ import json
 
 import pytest
 
+from kicraft.design.models import ConversationState, IntentSlot
 from kicraft.parts_library.core_blocks import load_core_catalog, resolve_block
+from kicraft.server.proposal_runtime import ProposalFailure, ProposalRuntime
 from kicraft.server.session import run_session
-from kicraft.server.stage_contracts import build_stage_response_contract
-from kicraft.server.stage_prompts import (
-    _format_core_defaults_block,
-    build_system as _build_system,
-)
+from kicraft.server.stage_prompts import _format_core_defaults_block
 from kicraft.server.stage_runtime import drive_stage
-
-
-def build_system(stage: str) -> str:
-    state = {"architecture": {"sheets": [{"name": "POWER"}]}} if stage == "bom" else {}
-    return _build_system(build_stage_response_contract(stage, state))
+from kicraft.server.stage_work_units import StageWorkUnit
 
 
 @pytest.fixture(autouse=True)
@@ -232,32 +225,21 @@ def _user_prompt(client: _RecordingClient) -> str:
     return client.calls[0][1]["content"]
 
 
-def _drive(tmp_path, stage, core_defaults):
-    (tmp_path / ".kicraft").mkdir(parents=True, exist_ok=True)
+def _drive_topology(tmp_path, core_defaults):
+    brief = "An unusual custom probe circuit"
     state_path = tmp_path / ".kicraft" / "state.json"
-    state = {}
-    if stage == "bom":
-        state["architecture"] = {
-            "sheets": [{"name": "POWER", "stem": "POWER", "function": "Power"}],
-            "power_nets": [],
-            "inter_sheet_nets": [],
-        }
-    state_path.write_text(json.dumps(state), encoding="utf-8")
+    state_path.parent.mkdir(parents=True, exist_ok=True)
+    intent = IntentSlot(goal=brief, obligations=[{
+        "kind": "physical", "component_class": "custom-probe", "original_obligation_id": "probe",
+    }])
+    state_path.write_text(ConversationState(intent=intent).model_dump_json())
     client = _RecordingClient()
-    r = drive_stage(
-        client,
-        stage,
-        "a USB-powered LED",
-        state_path,
-        tmp_path,
-        max_retries=0,
-        core_defaults=core_defaults,
-    )
-    assert r["commit_ok"] is False  # garbage reply; prompt is what we test
+    outcome = run_session(tmp_path, brief, ["architecture"], client=client, core_defaults=core_defaults)
+    assert outcome["failure_kind"] == "invalid_json"
     return client
 
 
-def test_drive_stage_injects_db_rows_overriding_nothing_else(tmp_path):
+def test_run_session_injects_edited_core_defaults_into_topology_proposal(tmp_path):
     edited = [
         {
             "function_key": "usb-uart-bridge",
@@ -269,29 +251,47 @@ def test_drive_stage_injects_db_rows_overriding_nothing_else(tmp_path):
             "enabled": True,
         }
     ]
-    client = _drive(tmp_path, "architecture", edited)
-    prompt = _user_prompt(client)
-    block = _format_core_defaults_block(edited)
-    assert "core_defaults_block" in prompt
-    assert "FT232RL-EDITED" in prompt
-    assert block is not None and "ME6211C33M5G-N" not in block
+    prompt = _user_prompt(_drive_topology(tmp_path, edited))
+    reference = prompt.split("TOPOLOGY REFERENCE DATA (JSON):\n", 1)[1].split("\n\nPROPOSAL SCOPE:", 1)[0]
+    defaults = json.loads(reference)["core_defaults_block"]
+    assert "FT232RL-EDITED" in defaults
+    assert "ME6211C33M5G-N" not in defaults
 
 
-def test_drive_stage_bom_gets_the_block_too(tmp_path):
-    client = _drive(tmp_path, "bom", _catalog_rows())
-    prompt = _user_prompt(client)
-    assert "core_defaults_block" in prompt and "ldo-3v3-500ma" in prompt
+def test_bom_proposal_gets_core_defaults(tmp_path):
+    client = _RecordingClient()
+    runtime = ProposalRuntime(
+        lambda: client, tmp_path, "Add a voltage regulator",
+        progress=None, run_id=None, max_tokens=4096, max_retries=2,
+        attempt_observer=None, core_defaults=_catalog_rows(),
+    )
+    state = {"architecture": {"sheets": [{"name": "POWER", "stem": "POWER", "function": "Power"}]}}
+    with pytest.raises(ProposalFailure) as rejection:
+        runtime.request(
+            "bom", scope="regulator", schema={}, context={},
+            unit=StageWorkUnit("regulator", "bom", "POWER"),
+            prompt_state=state,
+        )
+    assert rejection.value.failure_kind == "invalid_json"
+    assert "ldo-3v3-500ma" in _user_prompt(client)
 
 
-def test_drive_stage_without_rows_has_no_block(tmp_path):
+def test_topology_proposal_without_rows_has_no_default_parts(tmp_path):
     for empty in (None, []):
-        client = _drive(tmp_path, "architecture", empty)
-        assert "core_defaults_block" not in _user_prompt(client)
+        prompt = _user_prompt(_drive_topology(tmp_path, empty))
+        assert "TOPOLOGY REFERENCE DATA" not in prompt
 
 
 def test_drive_stage_intent_never_gets_the_block(tmp_path):
-    client = _drive(tmp_path, "intent", _catalog_rows())
-    assert "core_defaults_block" not in _user_prompt(client)
+    client = _RecordingClient()
+    path = tmp_path / ".kicraft" / "state.json"
+    path.parent.mkdir()
+    result = drive_stage(
+        client, "intent", "Add a voltage regulator", path, tmp_path,
+        max_retries=0, core_defaults=_catalog_rows(),
+    )
+    assert not result["commit_ok"]
+    assert "ldo-3v3-500ma" not in _user_prompt(client)
 
 
 # ---- the Settings kill switch ----------------------------------------------------
@@ -307,23 +307,6 @@ def test_settings_flag_defaults_on_and_env_disables(monkeypatch):
     assert "enable_core_defaults" in s.redacted()
     monkeypatch.setenv("KICRAFT_CORE_DEFAULTS", "0")
     assert Settings.from_env(dotenv=False).enable_core_defaults is False
-
-
-# ---- run_session forwards the rows ----------------------------------------------
-
-
-def test_run_session_threads_core_defaults(tmp_path):
-    client = _RecordingClient()
-    client.guard = type("G", (), {"status": lambda self: {}})()
-    res = run_session(
-        tmp_path,
-        "a USB-powered LED",
-        ["architecture"],
-        client=client,
-        core_defaults=_catalog_rows(),
-    )
-    assert res["status"] == "failed"  # garbage replies; threading is what we test
-    assert "ldo-3v3-500ma" in _user_prompt(client)
 
 
 def test_bundle_row_dropped_when_cached_retail_dry(monkeypatch):
@@ -410,7 +393,7 @@ def test_operational_failure_progress_carries_the_reason(tmp_path, monkeypatch):
     events: list[dict] = []
     result = drive_stage(
         _RecordingClient(),
-        "bom",
+        "intent",
         "a USB-powered LED",
         state_path,
         tmp_path,

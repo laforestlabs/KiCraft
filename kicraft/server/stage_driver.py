@@ -1,4 +1,4 @@
-"""Stable stage-driving facade and command-line interface."""
+"""Command-line interface for design sessions and isolated diagnostics."""
 
 from __future__ import annotations
 
@@ -7,29 +7,15 @@ import hashlib
 import json
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
-
+from kicraft.design.stage_state import DESIGN_STAGES, stage_done
 from kicraft.fsutil import atomic_write_text
-from .stage_pipeline import (
-    DESIGN_STAGES,
-    SUPPORTED_STAGES,
-    drive_chain,
-    drive_replay,
-    make_budget_client,
-    run_pipeline,
-)
-from .stage_runtime import drive_stage
-from .stage_meter import StageMeterSnapshot
-from .stage_state_io import commit_stage, stamp_stage_status
 
-__all__ = [
-    "DESIGN_STAGES",
-    "drive_stage",
-    "drive_chain",
-    "run_pipeline",
-    "drive_replay",
-    "make_budget_client",
-]
+from .session import read_state, run_session
+from .stage_meter import StageMeterSnapshot
+from .stage_pipeline import drive_replay, make_budget_client, run_pipeline
+from .storage import _state_path
 
 
 def main(argv=None) -> int:
@@ -70,7 +56,7 @@ def main(argv=None) -> int:
     )
     p_replay.add_argument("--state", required=True, help="path to a committed state.json")
     p_replay.add_argument(
-        "--stage", required=True, help=f"stage to re-drive; one of {list(SUPPORTED_STAGES)}"
+        "--stage", required=True, choices=DESIGN_STAGES, help="milestone to replay"
     )
     p_replay.add_argument("--max-retries", type=int, default=2)
     p_replay.add_argument("--budget", type=float, default=0.25)
@@ -81,10 +67,10 @@ def main(argv=None) -> int:
     p_replay.set_defaults(func=_cmd_replay)
 
     p_draft = sub.add_parser(
-        "debug-draft", help="draft one provider-backed stage without committing it"
+        "debug-draft", help="inspect one design milestone against a private workspace copy"
     )
     p_draft.add_argument("--workspace", required=True)
-    p_draft.add_argument("--stage", required=True, choices=SUPPORTED_STAGES)
+    p_draft.add_argument("--stage", required=True, choices=DESIGN_STAGES)
     p_draft.add_argument("--brief-file", required=True)
     p_draft.add_argument("--instruction-file")
     p_draft.add_argument("--answers-file")
@@ -93,23 +79,16 @@ def main(argv=None) -> int:
     p_draft.add_argument("--max-retries", type=int, default=2)
     p_draft.set_defaults(func=_cmd_debug_draft)
 
-    p_commit = sub.add_parser(
-        "debug-commit", help="commit an explicitly accepted pending stage candidate"
-    )
-    p_commit.add_argument("--workspace", required=True)
-    p_commit.add_argument("--stage", required=True, choices=SUPPORTED_STAGES)
-    p_commit.add_argument("--history-message-file", required=True)
-    p_commit.set_defaults(func=_cmd_debug_commit)
-
     args = ap.parse_args(argv)
     return args.func(args)
 
 
 def _cmd_run(args) -> int:
     stages = [s.strip() for s in args.stages.split(",") if s.strip()]
-    bad = [s for s in stages if s not in SUPPORTED_STAGES]
-    if bad:
-        print(f"unsupported stage(s): {bad}; supported: {list(SUPPORTED_STAGES)}", file=sys.stderr)
+    bad = [s for s in stages if s not in DESIGN_STAGES]
+    if not stages or bad:
+        print(f"expected one or more supported stages: {list(DESIGN_STAGES)}; got {stages}",
+              file=sys.stderr)
         return 2
     print(f"driving {stages} (LLM budget ${args.budget:.2f}) for: {args.brief!r}\n")
     out = run_pipeline(
@@ -121,13 +100,10 @@ def _cmd_run(args) -> int:
         max_retries=args.max_retries,
         build=not args.no_build,
         quality=args.quality,
+        on_stage=_print_stage,
     )
     if out.get("status") == "awaiting_input":
-        print("\nparked on a question for the user:")
-        for question in out["questions"] or []:
-            print(f"  Q: {question['text']}")
-            for option in question.get("options") or []:
-                print(f"     - {option}")
+        _print_questions(out.get("questions"))
     elif out.get("status") == "failed" and out.get("message"):
         print(f"\n{out['message']}")
     print(f"\ncommitted stages: {'all' if out['all_committed'] else 'partial/failed'}")
@@ -142,6 +118,38 @@ def _cmd_run(args) -> int:
         print("total spent: unavailable")
     print(f"state: {out['state_path']}")
     return 0 if out["all_committed"] else 1
+
+
+def _print_stage(result: dict) -> None:
+    cost = result.get("cost_usd")
+    cstr = f"${cost:.6f}" if isinstance(cost, (int, float)) else "n/a"
+    tag = "ok  " if result.get("commit_ok") else "park" if result.get("needs_input") else "FAIL"
+    if result.get("drafts") is not None:
+        usage = (
+            f"{result.get('execution_source')} drafts={result['drafts']} "
+            f"repairs={result.get('repair_attempts')} audits={result.get('audit_calls')} "
+            f"reconciliations={result.get('reconciliation_calls')}"
+        )
+    else:
+        usage = f"legacy attempts={result['attempts']}" if result.get("attempts") is not None else ""
+    extra = "".join(
+        f" {label}={result[key]}" for key, label in (("rounds", "rounds"), ("tool_calls", "tools"))
+        if result.get(key) is not None
+    )
+    line = f"  [{tag}] {result['stage']:<16} cost={cstr}{'  ' + usage if usage else ''}{extra}"
+    if not result.get("commit_ok") and (error := result.get("error") or result.get("commit")):
+        line += f"\n         -> {error}"
+    if not result.get("commit_ok") and result.get("reply_head"):
+        line += f"\n         reply_head: {result['reply_head']!r}"
+    print(line)
+
+
+def _print_questions(questions) -> None:
+    print("\nparked on a question for the user:")
+    for question in questions or ():
+        print(f"  Q: {question.get('text')}")
+        for option in question.get("options") or ():
+            print(f"     - {option}")
 
 
 class _JsonlAttemptTrace:
@@ -171,6 +179,7 @@ def _cmd_replay(args) -> int:
             budget_usd=args.budget,
             max_retries=args.max_retries,
             attempt_observer=trace,
+            on_stage=_print_stage,
         )
     except OSError as exc:
         print(f"could not write replay trace: {exc}", file=sys.stderr)
@@ -183,17 +192,12 @@ def _cmd_replay(args) -> int:
         if trace is not None:
             print(f"trace: {trace.path}")
         return 2
-    # drive_chain already printed the per-stage [ok/FAIL] line; only add the
-    # replay-specific footer here.
-    stage_result = out.get("stage") or {}
-    if stage_result.get("needs_input"):
-        # The rehearsal's job is to show what the stage would ask: a park with no
-        # visible question reads like a failure (next-steps plan §4 B2).
-        print("\nparked on a question for the user:")
-        for question in stage_result.get("questions") or []:
-            print(f"  Q: {question.get('text')}")
-            for option in question.get("options") or []:
-                print(f"     - {option}")
+    if out.get("status") == "awaiting_input":
+        _print_questions(out.get("questions"))
+    elif out.get("status") == "failed" and out.get("message"):
+        print(f"\n{out['message']}")
+    if out.get("brief_source") == "intent.goal":
+        print("Original brief unavailable; replay used the recorded intent goal.")
     print(f"\nworkspace: {out['workspace']}  (source state untouched)")
     print(f"state: {out['state_path']}")
     if trace is not None:
@@ -201,10 +205,11 @@ def _cmd_replay(args) -> int:
     return 0 if out["all_committed"] else 1
 
 
-def _state_sha256(state_path: Path) -> str:
-    if not state_path.exists():
-        return "absent"
-    return hashlib.sha256(state_path.read_bytes()).hexdigest()
+def _read_optional_bytes(path: Path) -> bytes | None:
+    try:
+        return path.read_bytes()
+    except FileNotFoundError:
+        return None
 
 
 def _debug_artifact_path(workspace: Path, stage: str) -> Path:
@@ -218,7 +223,7 @@ def _write_debug_artifact(path: Path, artifact: dict) -> None:
 
 def _read_text_file(path: str, label: str) -> str:
     try:
-        return Path(path).read_text(encoding="utf-8")
+        return Path(path).read_bytes().decode("utf-8")
     except OSError as exc:
         raise ValueError(f"could not read {label} {path}: {exc}") from exc
 
@@ -250,9 +255,10 @@ def _cmd_debug_draft(args) -> int:
             raise ValueError("--max-tokens must be greater than zero")
         if args.max_retries < 0:
             raise ValueError("--max-retries must be nonnegative")
-        workspace = Path(args.workspace)
-        state_path = workspace / ".kicraft" / "state.json"
-        basis_sha256 = _state_sha256(state_path)
+        workspace = Path(args.workspace).resolve()
+        basis = _read_optional_bytes(_state_path(workspace))
+        bound = _read_optional_bytes(workspace / "brief.txt")
+        basis_sha256 = hashlib.sha256(basis).hexdigest() if basis is not None else "absent"
         brief = _read_text_file(args.brief_file, "brief-file")
         instruction = (
             _read_text_file(args.instruction_file, "instruction-file")
@@ -264,30 +270,47 @@ def _cmd_debug_draft(args) -> int:
         print(str(exc), file=sys.stderr)
         return 2
     except OSError as exc:
-        print(f"could not hash state.json: {exc}", file=sys.stderr)
+        print(f"could not read workspace snapshot: {exc}", file=sys.stderr)
         return 2
 
     events: list[dict] = []
     try:
-        client = make_budget_client(args.budget)
-        result = drive_stage(
-            client,
-            args.stage,
-            brief,
-            state_path,
-            workspace,
-            max_tokens=args.max_tokens,
-            max_retries=args.max_retries,
-            progress=events.append,
-            answers=answers or None,
-            instruction=instruction,
-            review_before_commit=True,
-            # Pause before commit, but keep production's question behaviour: a live
-            # run auto-defaults blocking questions at intent/functional_spec/
-            # architecture/bom instead of parking, and the debug harness must show
-            # the same stage outcome. Wiring (and reconcile escalations) still park.
-            auto_default_questions=True,
-        )
+        with TemporaryDirectory(prefix="kc-debug-") as tmp:
+            shadow = Path(tmp)
+            if basis is not None:
+                state_path = _state_path(shadow)
+                state_path.parent.mkdir()
+                state_path.write_bytes(basis)
+            if bound is not None:
+                (shadow / "brief.txt").write_bytes(bound)
+            outcome = run_session(
+                shadow,
+                brief,
+                [args.stage],
+                client_factory=lambda: make_budget_client(args.budget),
+                max_tokens=args.max_tokens,
+                max_retries=args.max_retries,
+                progress=events.append,
+                answers=answers or None,
+                instruction=instruction,
+                review_before_commit=True,
+            )
+            result = next(
+                (row for row in reversed(outcome["results"]) if row["stage"] == args.stage),
+                {"stage": args.stage, "commit_ok": False},
+            )
+            if outcome["status"] == "ok":
+                state = read_state(shadow)
+                slot = state.get(args.stage)
+                if args.stage == "wiring" and (bom := state.get("bom")):
+                    slot = {key: bom.get(key, []) for key in ("connections", "no_connect_pins")}
+                if slot is not None and stage_done(args.stage, state):
+                    status = (state.get("stage_status") or {}).get(args.stage, {})
+                    result = {**status, **result, "commit_ok": True, "slot": slot}
+        if outcome["status"] == "awaiting_input":
+            result = {**result, "needs_input": True, "questions": outcome["questions"]}
+        elif outcome["status"] == "failed" and outcome.get("message"):
+            result = {**result, "error": outcome["message"]}
     except Exception as exc:  # provider/config/runtime failures become durable evidence
         usage = next((event for event in reversed(events) if event.get("kind") == "stage_usage"), {})
         result = {
@@ -297,10 +320,12 @@ def _cmd_debug_draft(args) -> int:
             "error": f"{type(exc).__name__}: {exc}",
         }
 
-    if result.get("needs_review"):
-        status = "needs_review"
-    elif result.get("needs_input"):
+    if result.get("needs_input"):
         status = "needs_input"
+    elif result.get("needs_review"):
+        status = "needs_review"
+    elif result.get("commit_ok") and not result.get("error"):
+        status = "validated_snapshot"
     else:
         status = "failed"
     artifact_path = _debug_artifact_path(workspace, args.stage)
@@ -335,109 +360,7 @@ def _cmd_debug_draft(args) -> int:
             separators=(",", ":"),
         )
     )
-    return 0 if status in {"needs_review", "needs_input"} else 1
-
-
-def _cmd_debug_commit(args) -> int:
-    workspace = Path(args.workspace)
-    state_path = workspace / ".kicraft" / "state.json"
-    artifact_path = _debug_artifact_path(workspace, args.stage)
-    try:
-        artifact = json.loads(artifact_path.read_text(encoding="utf-8"))
-        history_message = _read_text_file(args.history_message_file, "history-message-file").strip()
-        if not history_message:
-            raise ValueError("history-message-file must not be empty")
-        if artifact.get("version") != 1:
-            raise ValueError("debug artifact version must be 1")
-        if artifact.get("stage") != args.stage:
-            raise ValueError("debug artifact stage does not match --stage")
-        if artifact.get("status") != "needs_review":
-            raise ValueError("debug artifact status must be needs_review")
-        result = artifact.get("result")
-        if not isinstance(result, dict) or not isinstance(result.get("slot"), dict):
-            raise ValueError("debug artifact has no review candidate slot")
-        current_sha256 = _state_sha256(state_path)
-    except (OSError, json.JSONDecodeError, ValueError) as exc:
-        print(str(exc), file=sys.stderr)
-        return 2
-
-    if current_sha256 != artifact.get("basis_sha256"):
-        print("state changed since draft; re-run debug-draft", file=sys.stderr)
-        return 2
-
-    slot = dict(result["slot"])
-    project_stem = slot.pop("project_stem", None) if args.stage == "intent" else None
-    ok, commit_result = commit_stage(
-        args.stage,
-        slot,
-        state_path,
-        artifact.get("brief") or "",
-        project_stem,
-        workspace,
-        invalidate_downstream=True,
-        history_message=history_message,
-    )
-    if not ok:
-        print(
-            json.dumps(
-                {
-                    "ok": False,
-                    "stage": args.stage,
-                    "errors": commit_result.get("errors") or [],
-                    "offenders": commit_result.get("offenders") or [],
-                },
-                separators=(",", ":"),
-            )
-        )
-        return 1
-
-    measurement = {key: result[key] for key in StageMeterSnapshot.__annotations__
-                   if key in result and key not in {"cost_usd", "provider_ok"}}
-    stamp_stage_status(
-        state_path,
-        args.stage,
-        True,
-        cost_usd=result.get("cost_usd"),
-        attempts=result.get("attempts"),
-        rounds=result.get("rounds"),
-        tool_calls=result.get("tool_calls"),
-        wall_s=result.get("wall_s"),
-        cpu_s=result.get("cpu_s"),
-        provider_ok=result.get("provider_ok"),
-        schema_ok=result.get("schema_ok"),
-        semantic_clean=result.get("semantic_clean"),
-        repair_required=result.get("repair_required", False),
-        # Explicit debug acceptance retains the measured drafting activity; it is
-        # not an automatic first-draft acceptance.
-        repair_attempted=result.get("repair_attempted", False),
-        repair_adopted=result.get("repair_adopted", False),
-        fab_safe=result.get("fab_safe"),
-        diagnostics=result.get("diagnostics") or [],
-        **measurement,
-    )
-    accepted_sha256 = _state_sha256(state_path)
-    artifact["status"] = "accepted"
-    artifact["accepted_state_sha256"] = accepted_sha256
-    artifact["commit"] = commit_result
-    try:
-        _write_debug_artifact(artifact_path, artifact)
-    except OSError as exc:
-        print(f"candidate committed but debug artifact update failed: {exc}", file=sys.stderr)
-        return 1
-
-    print(
-        json.dumps(
-            {
-                "artifact": str(artifact_path),
-                "status": "accepted",
-                "stage": args.stage,
-                "accepted_state_sha256": accepted_sha256,
-                "invalidated_stages": commit_result.get("invalidated_stages") or [],
-            },
-            separators=(",", ":"),
-        )
-    )
-    return 0
+    return 1 if status == "failed" else 0
 
 
 if __name__ == "__main__":

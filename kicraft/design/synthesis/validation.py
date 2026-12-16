@@ -1233,9 +1233,9 @@ def check_external_adc_driver_ownership(architecture, bom) -> CheckResult:
 #
 # A bare "net X wires only REF.PIN" sentence did not let the wiring stage fix
 # its dangling far sides: on KC-VKUT5H attempts 1-2 left the USB series
-# resistors' far ends single even with the generic series-path NOTE in
-# stage_runtime._retry_feedback, because a NOTE can name the shape but not the
-# candidate destination pins. The context appended per offender is derived
+# resistors' far ends single even with generic series-path guidance, which
+# described the shape but not the candidate destination pins. The context
+# appended per offender is derived
 # ONLY from the frozen BOM/architecture (deterministic, never a guess) and is
 # topology-safe by construction: name similarity locates related context, it
 # NEVER authorizes a merge. `HUB75_C` / `HUB75_C_5V` are the two intentional
@@ -2547,9 +2547,13 @@ def under_rated_capacitors(architecture, bom, nets=None) -> list[tuple[object, s
             )
         except (KeyError, TypeError, ValueError):
             continue  # AC/signal stress is not proved by a DC rail declaration.
-        cid = extract_lcsc_pin(getattr(part, "sourcing_note", None) or "")
+        note_cid = extract_lcsc_pin(getattr(part, "sourcing_note", None) or "")
+        cid = getattr(part, "lcsc", None) or note_cid
         if not cid or stress == 0:
             continue  # No selected catalog identity to compare.
+        if note_cid is not None and note_cid != cid:
+            under.append((part, cid, stress, None))
+            continue
         if cid not in ratings:
             attributes = (jlcparts.parameters(cid) or {}).get("attributes")
             ratings[cid] = catalog_ratings(attributes)[0].get("voltage_v")
@@ -5203,6 +5207,7 @@ def _external_interface_has_construction_witness(architecture, requirement, bom,
     from kicraft.design.qwiic import I2C_HEADER_PROTOCOL
     from kicraft.design.recipes.actuator_interfaces import A4988_COIL_PORTS, STEPPER_MOTOR_OUTPUT_PROTOCOL
     from kicraft.design.recipes.registry import get_recipe
+    from kicraft.design.usb_identity import DEVICE_RECIPE
 
     if protocol == POWER_OUTPUT_HEADER_PROTOCOL:
         return verified_power_output_header(architecture, bom, requirement)
@@ -5279,8 +5284,18 @@ def _external_interface_has_construction_witness(architecture, requirement, bom,
             for port in required
         ):
             continue
-        if _has_trusted_recipe_topology_witness(requirement, bom, None, manifest=manifest):
-            return True
+        if not _has_trusted_recipe_topology_witness(requirement, bom, None, manifest=manifest):
+            continue
+        if definition.recipe == DEVICE_RECIPE:
+            from .interface_facts import verified_usb_data
+
+            selection = next((
+                row for row in architecture.recipe_selections
+                if row.recipe == manifest.recipe and row.instance == manifest.instance
+            ), None)
+            if selection is None or not verified_usb_data(architecture, bom, selection):
+                continue
+        return True
     return False
 
 

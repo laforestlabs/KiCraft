@@ -918,7 +918,8 @@ def test_stage_commit_wiring_preserves_bom_other_fields(tmp_path, capsys, monkey
 
     for part in written["bom"]["parts"]:
         if part["ref"] == "C1":
-            part["sourcing_note"] = "LCSC C19702"  # spans +3V3, rated far below it
+            part["lcsc"] = "C19702"  # spans +3V3, rated far below it
+            part["sourcing_note"] = "LCSC C19702"
             part["mpn"] = None
     # The stress is only provable across two typed rails; the fixture architecture declares +3V3
     # and VBUS but no return, so C1's terminal pair would be skipped as "not proved by a DC rail".
@@ -959,6 +960,10 @@ def test_stage_commit_wiring_preserves_bom_other_fields(tmp_path, capsys, monkey
     )
     assert rc == 0, payload
     assert any("re-pinned C19702 -> C96446" in note for note in payload["bom_normalizations"])
+    repaired = next(
+        part for part in json.loads(state_path.read_text())["bom"]["parts"] if part["ref"] == "C1"
+    )
+    assert (repaired["lcsc"], repaired["sourcing_note"]) == ("C96446", "LCSC C96446")
 
     # A BOM reapproval invalidates completion even without --invalidate-downstream.
     bom_data = _valid_bom()

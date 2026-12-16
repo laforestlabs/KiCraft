@@ -234,7 +234,6 @@ def test_legacy_recipe_bom_requires_regeneration(recipe, ownership):
 
 @pytest.mark.parametrize("ambiguous", [False, True])
 def test_resume_discards_legacy_derived_state_before_driver(tmp_path, monkeypatch, ambiguous):
-    from kicraft.server import session
 
     selection = {
         "recipe": "rp2040-minimal@2", "instance": "core", "sheets": {},
@@ -250,22 +249,17 @@ def test_resume_discards_legacy_derived_state_before_driver(tmp_path, monkeypatc
     _write_state(tmp_path, original)
     expected = ["architecture", "bom", "wiring"]
     assert remaining_stages(original) == expected
-    seen = []
+    def stop_at_compiler(root, brief, state, *args, **kwargs):
+        assert state['architecture'] is None and state['bom'] is None
+        assert state['wiring_complete'] is False
+        assert state['functional_spec'] == original['functional_spec']
+        return dict(status='failed', results=[], last_stage='architecture', failure_kind='refused')
 
-    def stop_at_driver(stages, brief, workspace, **kwargs):
-        seen.extend(stages)
-        return [], None, workspace / ".kicraft" / "state.json"
-
-    monkeypatch.setattr(session, "drive_chain", stop_at_driver)
-    run_session(tmp_path, "", ["wiring"])
-    saved = read_state(tmp_path)
-    assert seen == expected
-    assert saved["intent"] == original["intent"]
-    assert saved["functional_spec"] == original["functional_spec"]
-    assert saved["bom"] is None
-    assert saved["wiring_complete"] is False
-    assert saved["architecture"] is None
-
+    from kicraft.server import electrical_session
+    monkeypatch.setattr(electrical_session, 'compile_plan', stop_at_compiler)
+    result = run_session(tmp_path, '', ['wiring'])
+    assert result['failure_kind'] == 'refused'
+    assert read_state(tmp_path) == original
 
 
 @pytest.mark.parametrize("contents", ["{broken", "[]"])

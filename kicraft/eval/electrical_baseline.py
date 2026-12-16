@@ -35,6 +35,16 @@ def digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
 
 
+def checkout_revision():
+    """Identify the checkout containing this runner, never the caller's cwd."""
+    return subprocess.check_output(
+        ["git", "rev-parse", "HEAD"],
+        cwd=Path(__file__).resolve().parents[2],
+        text=True,
+        timeout=10,
+    ).strip()
+
+
 def inventory():
     from kicraft.eval.acceptance_contracts import contracts
     from kicraft.tuning.benchmark import BENCHMARK_PROMPTS, ORIGINAL_BENCHMARK_CORPUS_VERSION
@@ -277,7 +287,7 @@ def main():
     parser.add_argument("--compare", type=Path)
     args = parser.parse_args()
     isolate()
-    revision = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+    revision = checkout_revision()
     from kicraft.parts_library import jlcparts, lcsc_retail
 
     if jlcparts.available() or lcsc_retail.cache_path().exists() or Path(".env").exists():

@@ -123,6 +123,30 @@ def _bench_power_operating_notes(
     ]
 
 
+def verified_usb_data(architecture, bom, selection) -> bool:
+    """Prove a selected USB interface against the same exact pins used for routing."""
+    from .autoplacer import usb_routing_contracts
+
+    # Keep the whole BOM so unrelated contacts on the pair are still rejected.
+    members = [selection]
+    requirements = []
+    if selection.recipe == DEVICE_RECIPE:
+        data_nets = {selection.port_bindings[k] for k in DATA_PORTS if k in selection.port_bindings}
+        phys = native_usb_pins()
+        members.extend(s for s in architecture.recipe_selections if s.recipe in phys
+                       and data_nets.intersection(s.port_bindings.get(k) for k in DATA_PORTS))
+        requirement_ids = {req_id for s in members for req_id in s.requirement_ids}
+        requirements = [r for r in architecture.requirements if r.id in requirement_ids
+                        or data_nets.intersection(r.ports.values())]
+        if architecture.requirements and not requirements:
+            return False
+    scoped = architecture.model_copy(update={"recipe_selections": members, "requirements": requirements})
+    try:
+        return bool(usb_routing_contracts(scoped, bom))
+    except ValueError:
+        return False
+
+
 def reviewed_interface_facts(state, project_root=None) -> list[dict]:
     bom = getattr(state, "bom", None)
     arch = getattr(state, "architecture", None)
@@ -265,31 +289,6 @@ def reviewed_interface_facts(state, project_root=None) -> list[dict]:
         }
         return termination == cc
 
-    def verified_usb_data(selection):
-        from .autoplacer import usb_routing_contracts
-
-        # A silk fact is local to one interface. Use the schematic contract
-        # compiler on its selections, but keep the whole BOM so shared nets
-        # and unrelated contacts on this pair are still rejected.
-        members = [selection]
-        requirements = []
-        if selection.recipe == DEVICE_RECIPE:
-            data_nets = {selection.port_bindings[k] for k in DATA_PORTS if k in selection.port_bindings}
-            phys = native_usb_pins()
-            members.extend(s for s in arch.recipe_selections if s.recipe in phys
-                           and data_nets.intersection(s.port_bindings.get(k) for k in DATA_PORTS))
-            requirement_ids = {req_id for s in members for req_id in s.requirement_ids}
-            requirements = [r for r in arch.requirements if r.id in requirement_ids
-                            or data_nets.intersection(r.ports.values())]
-            if arch.requirements and not requirements:
-                return False
-        scoped = arch.model_copy(update={"recipe_selections": members, "requirements": requirements})
-        try:
-            return bool(usb_routing_contracts(scoped, bom))
-        except ValueError:
-            return False
-
-
     def verified_ch340c_supply(owner, selection, definition):
         supply = selection.parameters.get("supply_voltage", definition.parameter_defaults["supply_voltage"])
         return (
@@ -351,7 +350,7 @@ def reviewed_interface_facts(state, project_root=None) -> list[dict]:
             if (not verified_usb_5v_sink(owner, selection, part, definition)
                     or not verified_roles(owner, selection, definition, ("esd",))
                     or not verified_ch340c_supply(owner, selection, definition)
-                    or not verified_usb_data(selection)):
+                    or not verified_usb_data(arch, bom, selection)):
                 continue
             kind, lines = "usb_serial", ["USB SERIAL"]
         elif uart_header:
@@ -374,7 +373,7 @@ def reviewed_interface_facts(state, project_root=None) -> list[dict]:
                     names.append((header_pin, text))
             notes = ["TXD and RXD are named from the USB-to-serial bridge's perspective."]
         elif recipe == DEVICE_RECIPE and role == "connector":
-            if not verified_usb_data(selection):
+            if not verified_usb_data(arch, bom, selection):
                 continue
             vbus = selection.port_bindings.get("vbus")
             power_ports = {o.port_bindings.get(port) for o in bom.recipe_ownership

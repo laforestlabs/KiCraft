@@ -21,7 +21,8 @@ import json
 
 import pytest
 
-from kicraft.autoplacer.brain.connector_edge_gap import EdgeGap
+from kicraft.autoplacer import courtyard_overlap, routing_board
+from kicraft.autoplacer.brain import connector_edge_gap
 from kicraft.cli.compose_subcircuits import _promotable_strand_only
 from kicraft.design import cli_app
 
@@ -81,9 +82,7 @@ def _patch_validate(monkeypatch, *, accepted, drc=None, reasons=None):
             "track_summary": {},
         }
 
-    monkeypatch.setattr(
-        "kicraft.autoplacer.routing_board.validate_routed_board", _fake
-    )
+    monkeypatch.setattr(routing_board, "validate_routed_board", _fake)
     monkeypatch.setattr(
         cli_app, "_verify_dangling_copper",
         lambda _pcb, evidence=None: {"ok": True, "complete": True, "accepted": True},
@@ -127,6 +126,22 @@ def test_verify_gate_illegal_routed_geometry_is_not_fab_acceptable(monkeypatch, 
 
 
 
+@pytest.mark.parametrize("reason", [
+    "board_missing", "empty_board", "track_count_failed", "malformed_board_geometry",
+    "drc_failed", "drc_unavailable", "drc_timeout",
+])
+def test_native_hard_rejection_blocks_physical_review_and_fab(monkeypatch, tmp_path, reason):
+    _patch_validate(monkeypatch, accepted=False, reasons=[reason])
+    monkeypatch.setattr(cli_app, "_connector_stranded_refs", lambda _pcb: list(STRAND))
+
+    gate = cli_app._verify_routed_board(tmp_path / "board.kicad_pcb")
+
+    assert gate["ok"] is False
+    assert gate["physical_ok"] is False
+    assert gate["fab_acceptable"] is False
+    assert reason in gate["reasons"]
+
+
 def test_verify_gate_passes_clean_board(monkeypatch, tmp_path):
     # Accepted, clean DRC, no stranding -> fab-ready (no regression).
     _patch_validate(monkeypatch, accepted=True)
@@ -167,7 +182,7 @@ def test_verify_gate_rejects_unmeasured_or_empty_courtyard(monkeypatch, tmp_path
     monkeypatch.setattr(cli_app, "_connector_stranded_refs", lambda _pcb: [])
     for measured in (None, []):
         monkeypatch.setattr(
-            "kicraft.autoplacer.courtyard_overlap.measure_courtyard_overlaps",
+            courtyard_overlap, "measure_courtyard_overlaps",
             lambda _p, result=measured: result,
         )
         gate = cli_app._verify_routed_board(tmp_path / "board.kicad_pcb")
@@ -179,16 +194,14 @@ def test_verify_gate_rejects_unmeasured_or_empty_courtyard(monkeypatch, tmp_path
 def test_verify_gate_minor_courtyard_is_warning_not_fail(monkeypatch, tmp_path):
     # A fraction-of-a-mm courtyard clip on an electrically-perfect board is a
     # WARNING (board still fab-acceptable + 3D-rendered), not a hard failure.
-    from kicraft.autoplacer.courtyard_overlap import CourtyardOverlap
-
     _patch_validate(
         monkeypatch, accepted=True,
         drc={"shorts": 0, "unconnected": 0, "courtyard": 1},
     )
     monkeypatch.setattr(cli_app, "_connector_stranded_refs", lambda _pcb: [])
     monkeypatch.setattr(
-        "kicraft.autoplacer.courtyard_overlap.measure_courtyard_overlaps",
-        lambda _p: [CourtyardOverlap("R7", "SW2", "F", area_mm2=0.23, penetration_mm=0.31)],
+        courtyard_overlap, "measure_courtyard_overlaps",
+        lambda _p: [courtyard_overlap.CourtyardOverlap("R7", "SW2", "F", area_mm2=0.23, penetration_mm=0.31)],
     )
     gate = cli_app._verify_routed_board(tmp_path / "board.kicad_pcb")
     assert gate["ok"] is False             # not a pristine board
@@ -200,16 +213,14 @@ def test_verify_gate_minor_courtyard_is_warning_not_fail(monkeypatch, tmp_path):
 
 def test_verify_gate_gross_courtyard_still_fails(monkeypatch, tmp_path):
     # A deep overlap (parts physically colliding) still hard-fails.
-    from kicraft.autoplacer.courtyard_overlap import CourtyardOverlap
-
     _patch_validate(
         monkeypatch, accepted=True,
         drc={"shorts": 0, "unconnected": 0, "courtyard": 1},
     )
     monkeypatch.setattr(cli_app, "_connector_stranded_refs", lambda _pcb: [])
     monkeypatch.setattr(
-        "kicraft.autoplacer.courtyard_overlap.measure_courtyard_overlaps",
-        lambda _p: [CourtyardOverlap("U1", "U2", "F", area_mm2=4.0, penetration_mm=1.5)],
+        courtyard_overlap, "measure_courtyard_overlaps",
+        lambda _p: [courtyard_overlap.CourtyardOverlap("U1", "U2", "F", area_mm2=4.0, penetration_mm=1.5)],
     )
     gate = cli_app._verify_routed_board(tmp_path / "board.kicad_pcb")
     assert gate["ok"] is False
@@ -262,13 +273,11 @@ def test_stranded_refs_discovers_zones_and_filters_by_tol(monkeypatch, tmp_path)
     def _fake_gaps(path, zones, *, inboard_tol_mm):
         captured["zones"] = zones
         return [
-            EdgeGap("J2", "right", -5.0, False),  # stranded
-            EdgeGap("J1", "left", 0.0, True),  # flush -> not stranded
+            connector_edge_gap.EdgeGap("J2", "right", -5.0, False),  # stranded
+            connector_edge_gap.EdgeGap("J1", "left", 0.0, True),  # flush -> not stranded
         ]
 
-    monkeypatch.setattr(
-        "kicraft.autoplacer.brain.connector_edge_gap.connector_edge_gaps", _fake_gaps
-    )
+    monkeypatch.setattr(connector_edge_gap, "connector_edge_gaps", _fake_gaps)
     refs = cli_app._connector_stranded_refs(tmp_path / "board.kicad_pcb")
     assert refs == ["connector_stranded:J2@-5.00mm(right)"]
     # zones were discovered from the sibling *_autoplacer.json
@@ -284,9 +293,7 @@ def test_stranded_refs_swallows_errors(monkeypatch, tmp_path):
     def _boom(*_a, **_k):
         raise RuntimeError("pcbnew load hiccup")
 
-    monkeypatch.setattr(
-        "kicraft.autoplacer.brain.connector_edge_gap.connector_edge_gaps", _boom
-    )
+    monkeypatch.setattr(connector_edge_gap, "connector_edge_gaps", _boom)
     # A pcbnew hiccup must not invent a fab-readiness failure.
     assert cli_app._connector_stranded_refs(tmp_path / "board.kicad_pcb") == []
 

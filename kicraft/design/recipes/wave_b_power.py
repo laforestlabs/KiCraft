@@ -10,6 +10,7 @@ import math
 from kicraft.design.models import BOMAccessory
 from kicraft.design.part_identity import TPS54331_DDA_NATIVE_LAND, TPS54331_DDA_NATIVE_SYMBOL
 from kicraft.design.recipe_versions import K7803M_PRODUCTION_RECIPE, K7803M_REVERSE_BLOCKED_RECIPE
+from kicraft.design.usb_identity import USB2_DEVICE_PROTOCOL, USB_C_PORT_PROTOCOL
 
 from .models import (
     RecipeComponentGroup as Group,
@@ -278,6 +279,7 @@ def _power_recipe(
     protected: tuple[str, ...] = (),
     rated_output_current_a: float | None = None,
     source_documents: tuple[Source, ...] = (),
+    external_interface_protocols: tuple[str, ...] = (),
 ) -> RecipeDefinition:
     return RecipeDefinition(
         recipe=recipe,
@@ -289,6 +291,7 @@ def _power_recipe(
         ),
         identity_aliases=(exact_part,) if exact_part else (),
         rated_output_current_a=rated_output_current_a,
+        external_interface_protocols=external_interface_protocols,
         required_sheet_roles=("power",),
         parameter_defaults=parameters or {},
         allowed_parameters=allowed or {},
@@ -317,6 +320,7 @@ def _power_recipe(
 
 USB_C_5V_SINK = _power_recipe(
     recipe="usb-c-5v-sink@2",
+    external_interface_protocols=(USB_C_PORT_PROTOCOL,),
     family="usb-c-power-sink",
     exact_part="USB-C-5V-SINK",
     protected=("TYPE-C-31-M-12",),
@@ -411,6 +415,7 @@ USB_C_PD_RECEPTACLE = _power_recipe(
 
 USB_C_USB2_DEVICE = _power_recipe(
     recipe="usb-c-usb2-device@2",
+    external_interface_protocols=(USB_C_PORT_PROTOCOL, USB2_DEVICE_PROTOCOL),
     family="usb-c-usb2-device",
     exact_part="USB-C-USB2-DEVICE",
     protected=("TYPE-C-31-M-12", "USBLC6-2SC6"),

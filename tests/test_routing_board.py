@@ -300,7 +300,10 @@ def test_validate_routed_board_waives_ignorable_copper_edge(
 
 def _clean_drc(_path, timeout_s=30):
     return {
-        "report_text": "",
+        "ran": True,
+        "returncode": 0,
+        "report_complete": True,
+        "report_text": "** End of Report **\n",
         "violations": [],
         "clearance": 0,
         "copper_edge_clearance": 0,
@@ -520,76 +523,34 @@ def test_ground_preparation_timeout_uses_remaining_route_budget_and_restores_rul
     assert not output.exists()
 
 
-def test_validate_routed_board_rejects_on_drc_tool_failure(
-    tmp_path,
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(("returncode", "report", "courtyard"), [
+    (3, "", 0),
+    (0, "** Found 0 DRC violations **\n", 0),
+    (5, "[courtyards_overlap]: overlap\n** End of Report **\n", 1),
+])
+def test_validate_routed_board_rejects_failed_or_incomplete_drc(
+    tmp_path, monkeypatch, returncode, report, courtyard,
 ):
-    # kicad-cli exited nonzero WITHOUT reporting violations: every zero count
-    # is vacuous, so the board must not read as clean (2026-07-19 review §2.3).
     monkeypatch.setattr(
-        routing_board,
-        "count_board_tracks",
-        lambda _path: {"traces": 10, "vias": 2, "total_length_mm": 100.0},
+        routing_board, "count_board_tracks", lambda _path: {"footprints": 1},
     )
-    monkeypatch.setattr(
-        routing_board,
-        "run_kicad_cli_drc",
-        lambda _path, timeout_s=30: {
-            "report_text": "",
-            "violations": [],
-            "shorts": 0,
-            "unconnected": 0,
-            "clearance": 0,
-            "copper_edge_clearance": 0,
-            "ran": True,
-            "returncode": 3,
-            "timed_out": False,
-            "missing_cli": False,
-        },
-    )
+
+    def run(argv, **_kwargs):
+        from pathlib import Path
+        Path(argv[argv.index("-o") + 1]).write_text(report)
+        return type("Result", (), {"returncode": returncode, "stdout": "", "stderr": ""})()
+
+    monkeypatch.setattr(routing_board.subprocess, "run", run)
     board_path = tmp_path / "fake_board.kicad_pcb"
     board_path.write_text("stub", encoding="utf-8")
 
-    validation = routing_board.validate_routed_board(str(board_path))
+    validation = routing_board.validate_routed_board(
+        str(board_path), cfg={"outline_containment_check": False},
+    )
 
     assert validation["accepted"] is False
-    assert "drc_failed" in validation["rejection_reasons"]
-
-
-def test_validate_routed_board_keeps_verdict_on_nonzero_exit_with_violations(
-    tmp_path,
-    monkeypatch: pytest.MonkeyPatch,
-):
-    # Nonzero exit WITH parsed violations keeps the parsed verdict -- the
-    # per-category gates act on it; no vacuous-clean hole to close.
-    monkeypatch.setattr(
-        routing_board,
-        "count_board_tracks",
-        lambda _path: {"traces": 10, "vias": 2, "total_length_mm": 100.0},
-    )
-    monkeypatch.setattr(
-        routing_board,
-        "run_kicad_cli_drc",
-        lambda _path, timeout_s=30: {
-            "report_text": "[courtyards_overlap]: x",
-            "violations": [{"type": "courtyards_overlap"}],
-            "shorts": 0,
-            "unconnected": 0,
-            "clearance": 0,
-            "copper_edge_clearance": 0,
-            "courtyard": 1,
-            "ran": True,
-            "returncode": 5,
-            "timed_out": False,
-            "missing_cli": False,
-        },
-    )
-    board_path = tmp_path / "fake_board.kicad_pcb"
-    board_path.write_text("stub", encoding="utf-8")
-
-    validation = routing_board.validate_routed_board(str(board_path))
-
-    assert "drc_failed" not in validation["rejection_reasons"]
+    assert validation["rejection_reasons"] == ["drc_failed"]
+    assert validation["drc"]["courtyard"] == courtyard
 
 
 def test_validate_routed_board_flags_copper_outside_outline(
@@ -713,8 +674,7 @@ def test_validate_routed_board_gates_items_not_allowed(
         routing_board,
         "run_kicad_cli_drc",
         lambda _path, timeout_s=30: {
-            "report_text": "",
-            "violations": [],
+            **_clean_drc(_path, timeout_s),
             "items_not_allowed": items_not_allowed,
             "clearance": 0,
             "copper_edge_clearance": 0,

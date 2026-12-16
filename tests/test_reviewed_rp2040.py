@@ -7,7 +7,8 @@ from kicraft.design.synthesis.autoplacer import usb_routing_contracts, write_aut
 from kicraft.design.synthesis.sheet_partition import isolate_owned_blocks
 from kicraft.design.synthesis.silk_plan import required_labels, required_silk_defects
 from kicraft.eval.mcu_artifact_evidence import mcu_circuit_facts
-from kicraft.server.electrical_session import graph_digest, operating_point
+from kicraft.server.electrical_session import graph_digest
+from kicraft.server.composition import resolve_composition
 from kicraft.server.reviewed_filter import _construct
 from kicraft.server.reviewed_rp2040 import prepare, verify
 
@@ -36,7 +37,7 @@ def assembled(tmp_path_factory):
 
 def test_rp2040_spells_out_usb_and_mating_choice():
     source = rp_source()
-    question, _ = operating_point(source)
+    question = resolve_composition(source).question
     assert "mating footprint" in question and "native USB data" in question
     with pytest.raises(ValueError, match="requested exact order"):
         prepare(source.model_copy(update={"named_parts": ["RP2040", "W25Q16JVSSIQ"]}))

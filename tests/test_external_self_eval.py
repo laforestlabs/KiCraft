@@ -181,7 +181,6 @@ def test_external_interrupted_attempt_is_preserved_not_retried(tmp_path, monkeyp
 
 def test_general_brief_does_not_auto_answer_a_blocking_question(tmp_path, monkeypatch):
     monkeypatch.setattr(se, "read_state", lambda _: {})
-    monkeypatch.setattr(se, "remaining_stages", lambda _: ["intent"])
     calls = []
 
     def park(*args, **kwargs):
@@ -189,12 +188,11 @@ def test_general_brief_does_not_auto_answer_a_blocking_question(tmp_path, monkey
         return {
             "status": "awaiting_input",
             "questions": [{"text": "May I omit the sensor?", "options": ["Yes"]}],
+            "results": [],
         }
 
     monkeypatch.setattr(se, "run_session", park)
-    result = se.run_design(
-        object(), "Include a sensor", tmp_path, lambda _: None, auto_answer_questions=False
-    )
+    result = se.run_design(object(), "Include a sensor", tmp_path, lambda _: None)
     assert result["failure_kind"] == "clarification_required"
     assert calls == [None]
 

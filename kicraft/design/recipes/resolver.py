@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 import re
 from collections import defaultdict
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -45,7 +45,12 @@ from kicraft.design.recipe_versions import (
 from kicraft.design.synthesis.validation import _net_voltage, named_part_tokens
 
 from .models import RecipeDefinition, RegisteredRecipe
-from .pin_allocator import PinAllocationError, allocate_requirement_pins, canonical_fixed_i2c_port
+from .pin_allocator import (
+    PinAllocationError,
+    allocate_requirement_pins,
+    canonical_fixed_i2c_port,
+    reviewed_fixed_spi_pads,
+)
 from .registry import get_recipe, migrate_recipe_selections, protected_identities, registered_recipes
 from .rp2040_minimal_v2 import effective_rp2040_definition
 
@@ -575,6 +580,68 @@ def _family_recipes(
     # this rule with the intent compiler; never broaden an unreviewed prefix.
     exact = _recipe_for_exact(family, recipes)
     return [exact] if exact is not None else []
+
+
+_PIN_RECIPE_SEARCH_LIMIT = 8
+
+
+def _pin_recipe_alternatives(
+    family: str, preferred: RecipeDefinition, recipes: tuple[RegisteredRecipe, ...],
+) -> Iterator[RegisteredRecipe]:
+    """Same-family MCU recipes interchangeable at the architecture catalog boundary."""
+    if (
+        not preferred.allocatable_pins
+        or not preferred.family
+        or _identity(preferred.family) != _identity(family)
+    ):
+        return
+    ports = {port.name: port for port in preferred.ports}
+    fixed_keys = (preferred.fixed_port_pins or {}).keys()
+    fixed_spi = reviewed_fixed_spi_pads(preferred) is not None
+    for entry in sorted(_family_recipes(family, recipes), key=lambda row: row.definition.recipe):
+        candidate = entry.definition
+        if (
+            candidate.recipe != preferred.recipe
+            and candidate.exact_part
+            and candidate.maturity == "production"
+            and candidate.allocatable_pins
+            and candidate.required_sheet_roles == preferred.required_sheet_roles
+            and {port.name: port for port in candidate.ports} == ports
+            and (candidate.fixed_port_pins is None) == (preferred.fixed_port_pins is None)
+            and (candidate.fixed_port_pins or {}).keys() == fixed_keys
+            and (reviewed_fixed_spi_pads(candidate) is not None) == fixed_spi
+            and candidate.edges == preferred.edges
+            and candidate.parameter_defaults == preferred.parameter_defaults
+            and candidate.allowed_parameters == preferred.allowed_parameters
+            and candidate.local_reset_aliases == preferred.local_reset_aliases
+            and candidate.external_interface_protocols == preferred.external_interface_protocols
+            and candidate.supply_current_reservations_a == preferred.supply_current_reservations_a
+        ):
+            yield entry
+
+
+def _pin_candidate_preserves_obligations(
+    requirement: CircuitRequirement, definition: RecipeDefinition,
+) -> bool:
+    for obligation in requirement.obligations:
+        if obligation.kind == "external_interface":
+            if obligation.protocol not in definition.external_interface_protocols:
+                return False
+        elif obligation.kind == "physical":
+            features = set(canonical_physical_features(obligation.component_class))
+            if not any(
+                (record := physical_inventory_record(
+                    mpn=part.mpn, symbol=part.symbol, footprint=part.footprint,
+                )) is not None
+                and features.intersection(record.physical_features)
+                for part in definition.parts
+            ):
+                return False
+        else:
+            # A shared pin catalog is not evidence for other quantitative or
+            # physical restrictions on the choice of silicon/package.
+            return False
+    return True
 
 
 def _looks_protected(value: str, recipes: tuple[RegisteredRecipe, ...]) -> bool:
@@ -2602,9 +2669,80 @@ def resolve_architecture_recipes(
     )
     result.blocking.extend(motor_diagnostics)
     definitions = {recipe.definition.recipe: recipe.definition for recipe in recipes}
-    for requirement in sorted(
-        requirements, key=lambda item: (_identity(item.family) == "halleffect", item.id)
-    ):
+
+    def recipe_attempts() -> Iterator[tuple[CircuitRequirement, RegisteredRecipe | None]]:
+        ordered = sorted(requirements, key=lambda item: (_identity(item.family) == "halleffect", item.id))
+        for row in ordered:
+            before = len(result.blocking)
+            yield row, None
+            if len(result.blocking) != before + 1 or row.role != "mcu_core":
+                continue
+            conflict = result.blocking[before]
+            if (
+                conflict.code not in {"unsatisfied_pin_capability", "unsupported_reset_control"}
+                or conflict.recipe not in definitions
+                or row.exact_part is not None
+                or row.declared_interface is not None
+                or row.id in existing_by_requirement
+                or row.id in lowered
+                # Pin evidence does not certify opaque restrictions.
+                or intent_payload.get("constraints")
+                or any(re.fullmatch(r"gpio[_-]?\d+", port, re.I) for port in row.ports)
+                or any(
+                    re.fullmatch(r"gpio[_-]?\d+", net.name, re.I)
+                    and any(endpoint.sheet == row.sheet for endpoint in net.endpoints)
+                    for net in architecture_model.inter_sheet_nets
+                )
+            ):
+                continue
+            preferred = definitions[conflict.recipe]
+            preferred_parts = {_identity(part.mpn) for part in preferred.parts if part.mpn}
+            if any(
+                (
+                    (exact := _recipe_for_exact(name, recipes)) is not None
+                    and _identity(exact.definition.family) == _identity(row.family)
+                )
+                or _identity(name) in preferred_parts
+                for name in user_named
+            ):
+                continue
+            if "production" not in allowed_maturities:
+                continue
+            qualified = (
+                candidate for candidate in _pin_recipe_alternatives(row.family, preferred, recipes)
+                if _pin_candidate_preserves_obligations(row, candidate.definition)
+            )
+            inconclusive = None
+            for index, candidate in enumerate(qualified):
+                if index == _PIN_RECIPE_SEARCH_LIMIT:
+                    inconclusive = ResolutionDiagnostic(
+                        code="pin_allocation_inconclusive",
+                        requirement_id=row.id,
+                        recipe=preferred.recipe,
+                        sheet=row.sheet,
+                        message="Pin resource search reached its reviewed recipe candidate limit.",
+                        evidence=[f"candidate_limit={_PIN_RECIPE_SEARCH_LIMIT}"],
+                    )
+                    break
+                # Run the same qualification path. An alternate's diagnostics
+                # are speculative until one passes or its search is inconclusive.
+                attempt = len(result.blocking)
+                yield row, candidate
+                if len(result.blocking) == attempt:
+                    del result.blocking[before]
+                    inconclusive = None
+                    break
+                if inconclusive is None:
+                    inconclusive = next(
+                        (diagnostic for diagnostic in result.blocking[attempt:]
+                         if diagnostic.code == "pin_allocation_inconclusive"),
+                        None,
+                    )
+                del result.blocking[attempt:]
+            if inconclusive is not None:
+                result.blocking[before] = inconclusive
+
+    for requirement, replacement in recipe_attempts():
         requirement = motor_sources.get(requirement.id, requirement)
         requirement, required_reset_controls = _complete_reset_control_peers(
             requirement, architecture_model, recipes
@@ -2730,13 +2868,18 @@ def resolve_architecture_recipes(
                 if part.mpn
             ):
                 user_exact = contained
-        selected = user_exact or architecture_exact
+        selected = replacement or user_exact or architecture_exact
         artifact = lowered.get(requirement.id)
         lowerer_owns_exact = artifact is not None and any(
             group.mpn and _identity(group.mpn) == _identity(requirement.exact_part)
             for group in artifact.groups
         )
         assumption_rows: list[str] = []
+        if replacement is not None:
+            assumption_rows.append(
+                f"{requirement.id}: selected {replacement.definition.exact_part} after the "
+                "registered family default could not satisfy the required pin resources"
+            )
         if (
             requirement.exact_part
             and selected is None
@@ -2794,6 +2937,30 @@ def resolve_architecture_recipes(
         if selected is None:
             result.unresolved_requirements.append(requirement.id)
             continue
+        existing_selection = existing_by_requirement.get(requirement.id)
+        if (
+            requirement.role == "mcu_core"
+            and existing_selection is not None
+            and existing_selection.recipe != selected.definition.recipe
+            and existing_selection.recipe not in RP2040_RECIPE_IDS
+            and (
+                saved := next(
+                    (row for row in _pin_recipe_alternatives(requirement.family, selected.definition, recipes)
+                     if row.definition.recipe == existing_selection.recipe),
+                    None,
+                )
+            ) is not None
+        ):
+            if user_exact is not None or requirement.exact_part is not None:
+                result.blocking.append(ResolutionDiagnostic(
+                    code="conflicting_saved_recipe_selection",
+                    requirement_id=requirement.id,
+                    recipe=existing_selection.recipe,
+                    message="Saved MCU recipe conflicts with the required exact part.",
+                ))
+                continue
+            selected = saved
+            assumption_rows.clear()
         definition = selected.definition
         selected_exact_part = definition.exact_part
         if definition.recipe in {
@@ -2828,7 +2995,6 @@ def resolve_architecture_recipes(
         # unconstrained module. Explicit recipe selections and USB contracts
         # retain their programming method and exact selected silicon.
         uart_variants = _ROM_UART_VARIANTS
-        existing_selection = existing_by_requirement.get(requirement.id)
         if existing_selection is not None and existing_selection.recipe in RP2040_RECIPE_IDS:
             if (existing_selection.recipe == RP2040_PINNED_RECIPE
                     and definition.recipe == RP2040_ACTIVE_RECIPE):
@@ -2918,7 +3084,8 @@ def resolve_architecture_recipes(
                 ))
                 continue
         default_uart = (
-            existing_selection is None
+            replacement is None
+            and existing_selection is None
             and variant is not None
             and variant.definition.maturity == "production"
         )
@@ -3272,6 +3439,8 @@ def resolve_architecture_recipes(
                 ResolutionDiagnostic(
                     code=exc.code,
                     requirement_id=requirement.id,
+                    recipe=definition.recipe,
+                    sheet=requirement.sheet,
                     message=str(exc),
                     evidence=exc.evidence
                     + [

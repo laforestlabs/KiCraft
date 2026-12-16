@@ -6,7 +6,7 @@ import pytest
 from kicraft.design.models import IntentSlot
 from kicraft.eval.electrical_baseline import inventory
 from kicraft.server.reviewed_filter import prepare_filter, preflight_filter
-from kicraft.eval.electrical_pilot import verify_channel
+from kicraft.design.reviewed_composition import verify_channel
 
 
 @pytest.fixture
@@ -38,7 +38,7 @@ def test_neighbor_and_envelope(pilot):
 
 def test_direct_contact_map_and_substitution(tmp_path):
     from kicraft.server.reviewed_filter import prepare_passive, _construct
-    from kicraft.eval.electrical_pilot import verify_breakout
+    from kicraft.design.reviewed_composition import verify_breakout
     from kicraft.design.synthesis.validation import check_named_part_substitutions
 
     _, brief, facts, _, _ = next(c for c in inventory() if c[0]["slug"] == "usb-c-full-breakout")
@@ -120,8 +120,8 @@ def test_named_capacitor_cannot_be_replaced(pilot):
         prepare_filter(pilot, capacitor="C2012C0G1H103JT000N")
 
 
-def test_unrelated_intent_does_not_enter_reviewed_lane(tmp_path):
-    from kicraft.server.electrical_session import offer_reviewed
+def test_unrelated_intent_has_open_frontier(tmp_path):
+    from kicraft.server.composition import resolve_composition
 
     unrelated = IntentSlot(
         goal="Power another board from USB-C",
@@ -129,8 +129,9 @@ def test_unrelated_intent_does_not_enter_reviewed_lane(tmp_path):
         obligations=[dict(kind="physical", original_obligation_id="usb",
                           component_class="usb-c-receptacle")],
     )
-    assert offer_reviewed(tmp_path, unrelated.goal, {"intent": unrelated.model_dump()}, None) is None
-    assert offer_reviewed(tmp_path, "Legacy", {"intent": {"requirements": "Legacy"}}, None) is None
+    frontier = resolve_composition(unrelated)
+    assert frontier.remaining == ('usb',) and not frontier.complete
+    assert not frontier.protected
 
 
 @pytest.mark.parametrize(
@@ -143,7 +144,7 @@ def test_unrelated_intent_does_not_enter_reviewed_lane(tmp_path):
 )
 def test_claimed_rejections_never_become_model_work(pilot, tmp_path, refusal, message):
     from kicraft.design.models import ConversationState
-    from kicraft.server.electrical_session import offer_reviewed
+    from kicraft.server.electrical_session import compile_plan
 
     count = next(o for o in pilot.obligations if o.kind == "quantity")
     if refusal == "orders":
@@ -156,7 +157,7 @@ def test_claimed_rejections_never_become_model_work(pilot, tmp_path, refusal, me
     path.parent.mkdir()
     path.write_text(ConversationState(intent=pilot).model_dump_json())
     original = path.read_bytes()
-    result = offer_reviewed(tmp_path, pilot.goal, json.loads(original), None)
+    result = compile_plan(tmp_path, pilot.goal, json.loads(original), None)
     assert result["reviewed"] and result["failure_kind"] == "electrical_unsupported"
     assert message in result["message"]
     assert path.read_bytes() == original
@@ -172,7 +173,8 @@ def test_claimed_rejections_never_become_model_work(pilot, tmp_path, refusal, me
 )
 def test_decision_displays_typed_facts(slug, facts_to_display, tmp_path):
     from kicraft.design.models import ConversationState
-    from kicraft.server.electrical_session import CONFIRM, offer_reviewed, operating_point
+    from kicraft.server.electrical_session import CONFIRM, compile_plan
+    from kicraft.server.composition import resolve_composition
 
     _, brief, facts, _, shape = next(c for c in inventory() if c[0]["slug"] == slug)
     # Keep quantities, units, and outline exclusively in their typed fields.
@@ -182,18 +184,18 @@ def test_decision_displays_typed_facts(slug, facts_to_display, tmp_path):
     path = tmp_path / ".kicraft/state.json"
     path.parent.mkdir()
     path.write_text(json.dumps(state))
-    result = offer_reviewed(tmp_path, brief, state, None)
+    result = compile_plan(tmp_path, brief, state, None)
     assert result["reviewed"] and result["status"] == "awaiting_input"
     (question,) = result["questions"]
     assert question["answer"] is None and CONFIRM in question["options"]
-    assert operating_point(intent)[1] in question["text"]
+    assert resolve_composition(intent).profile in question["text"]
     for fact in facts_to_display:
         assert fact in question["text"]
 
 
 def test_reviewed_brief_matches_exact_utf8_and_does_not_replace_bound_input(pilot, tmp_path):
     from kicraft.design.models import ConversationState
-    from kicraft.server.electrical_session import CONFIRM, compile_reviewed, digest
+    from kicraft.server.electrical_session import CONFIRM, compile_plan, digest
 
     path = tmp_path / ".kicraft/state.json"
     path.parent.mkdir()
@@ -201,7 +203,7 @@ def test_reviewed_brief_matches_exact_utf8_and_does_not_replace_bound_input(pilo
     bound = "Circuit à vérifier\r\nNo active load."
     input_path = tmp_path / "brief.txt"
     input_path.write_bytes(bound.encode())
-    parked = compile_reviewed(tmp_path, bound, json.loads(path.read_bytes()))
+    parked = compile_plan(tmp_path, bound, json.loads(path.read_bytes()))
     (question,) = parked["questions"]
     original = path.read_bytes()
     assert json.loads(original)["electrical_plan"]["brief"] == digest(bound)
@@ -210,7 +212,7 @@ def test_reviewed_brief_matches_exact_utf8_and_does_not_replace_bound_input(pilo
     for caller_brief in (modified, bound):
         if caller_brief == bound:
             input_path.write_bytes(modified.encode())
-        result = compile_reviewed(
+        result = compile_plan(
             tmp_path, caller_brief, json.loads(original),
             answers=[{"text": question["text"], "answer": CONFIRM}],
         )
@@ -288,11 +290,11 @@ def in_process_commits(monkeypatch):
 
 
 def _approve(root, path, goal):
-    from kicraft.server.electrical_session import CONFIRM, compile_reviewed
+    from kicraft.server.electrical_session import CONFIRM, compile_plan
 
-    parked = compile_reviewed(root, goal, json.loads(path.read_bytes()))
+    parked = compile_plan(root, goal, json.loads(path.read_bytes()))
     (question,) = parked["questions"]
-    result = compile_reviewed(
+    result = compile_plan(
         root, goal, json.loads(path.read_bytes()),
         answers=[{"text": question["text"], "answer": CONFIRM}],
     )
@@ -321,7 +323,7 @@ def test_layout_receipt_refresh_reuses_consent_and_does_not_recommit_unchanged_s
 ):
     from kicraft.design.models import ConversationState
     from kicraft.server.electrical_session import (
-        ElectricalAuthorityError, compile_reviewed, digest, verify_saved,
+        ElectricalAuthorityError, compile_plan, digest, verify_saved,
     )
 
     root, path = reviewed_workspace
@@ -334,12 +336,12 @@ def test_layout_receipt_refresh_reuses_consent_and_does_not_recommit_unchanged_s
         verify_saved(root, durable)
     assert refusal.value.stage == "bom"
 
-    refreshed = compile_reviewed(root, pilot.goal, json.loads(path.read_bytes()))
+    refreshed = compile_plan(root, pilot.goal, json.loads(path.read_bytes()))
     assert refreshed["status"] == "ok", refreshed.get("message")
     assert refreshed["receipt"] == fresh["receipt"]
     assert [row["stage"] for row in refreshed["results"]] == ["bom", "wiring"]
     original = path.read_bytes()
-    resumed = compile_reviewed(root, pilot.goal, json.loads(original))
+    resumed = compile_plan(root, pilot.goal, json.loads(original))
     assert resumed["status"] == "ok" and resumed["results"] == []
     assert path.read_bytes() == original
 
@@ -357,7 +359,7 @@ def test_renewed_consent_preserves_old_approval_until_atomic_success(
     state.open_questions.append(independent)
     path.write_text(state.model_dump_json())
     original = path.read_bytes()
-    parked = electrical.compile_reviewed(root, pilot.goal, json.loads(original))
+    parked = electrical.compile_plan(root, pilot.goal, json.loads(original))
     assert parked["questions"] == [independent.model_dump()] and parked["reviewed"]
     assert path.read_bytes() == original
 
@@ -366,7 +368,7 @@ def test_renewed_consent_preserves_old_approval_until_atomic_success(
     state.open_questions[0].answer = "Yes"
     state.intent.named_parts.append("3296W-1-103LF")
     updated = state.model_dump(mode="json")
-    parked = electrical.compile_reviewed(
+    parked = electrical.compile_plan(
         root, pilot.goal, updated, original_state=json.loads(original),
     )
     (superseded,) = parked["questions"]
@@ -382,20 +384,20 @@ def test_renewed_consent_preserves_old_approval_until_atomic_success(
 
     state = deepcopy(old_pending)
     state["intent"]["constraints"].append("Use the bench fixture.")
-    renewed = electrical.compile_reviewed(root, pilot.goal, state, original_state=old_pending)
+    renewed = electrical.compile_plan(root, pilot.goal, state, original_state=old_pending)
     (question,) = renewed["questions"]
     assert question["text"] != superseded["text"]
     original = path.read_bytes()
     state = json.loads(original)
     assert state["open_questions"] == [updated["open_questions"][0], question]
-    assert electrical.compile_reviewed(root, pilot.goal, state)["questions"] == [question]
+    assert electrical.compile_plan(root, pilot.goal, state)["questions"] == [question]
     assert path.read_bytes() == original
 
-    stale = electrical.compile_reviewed(
+    stale = electrical.compile_plan(
         root, pilot.goal, state, answers=[{"text": superseded["text"], "answer": electrical.CONFIRM}],
     )
     assert stale["failure_kind"] == "electrical_conflict" and stale["retry_action"] is None
-    alternate = electrical.compile_reviewed(
+    alternate = electrical.compile_plan(
         root, pilot.goal, state, answers=[{"text": question["text"], "answer": "50 Ω load"}],
     )
     assert alternate["retry_action"] == "new_from_brief" and not alternate["retryable"]
@@ -408,12 +410,12 @@ def test_renewed_consent_preserves_old_approval_until_atomic_success(
 
         failure.setattr(
             electrical, "assess_reviewed",
-            lambda *a: replace(stock, errors=("fixture: insufficient stock",)),
+            lambda *a, **kw: replace(stock, errors=("fixture: insufficient stock",)),
         )
-        refused = electrical.compile_reviewed(root, pilot.goal, state, answers=answers)
+        refused = electrical.compile_plan(root, pilot.goal, state, answers=answers)
         assert refused["failure_kind"] == "electrical_unavailable"
         assert path.read_bytes() == original
-    approved = electrical.compile_reviewed(root, pilot.goal, state, answers=answers)
+    approved = electrical.compile_plan(root, pilot.goal, state, answers=answers)
     assert approved["status"] == "ok", approved.get("message")
     published = json.loads(path.read_bytes())
     assert published["electrical_plan"] == approved["receipt"]
@@ -467,9 +469,9 @@ def test_final_wiring_projection_cannot_move_a_net_to_another_sheet(
         return ok, result
 
     monkeypatch.setattr(electrical, "commit_stage", change_sheet)
-    parked = electrical.compile_reviewed(root, pilot.goal, json.loads(path.read_bytes()))
+    parked = electrical.compile_plan(root, pilot.goal, json.loads(path.read_bytes()))
     original = path.read_bytes()
-    result = electrical.compile_reviewed(
+    result = electrical.compile_plan(
         root, pilot.goal, json.loads(original),
         answers=[{"text": parked["questions"][0]["text"], "answer": electrical.CONFIRM}],
     )
@@ -498,7 +500,7 @@ def test_reviewed_decisions_are_not_auto_defaulted_or_retried(pilot, tmp_path, m
             tmp_path, pilot.goal, ["architecture"], answers=answers, auto_default_questions=True
         )
 
-    monkeypatch.setattr(session, "drive_chain", lambda *a, **kw: pytest.fail("provider fallback"))
+    monkeypatch.setattr(session, "drive_stage", lambda *a, **kw: pytest.fail("provider fallback"))
     assert run()["status"] == "awaiting_input"
     saved = path.read_bytes()
     assert json.loads(saved)["open_questions"][0]["answer"] is None
@@ -546,7 +548,7 @@ def test_material_user_question_precedes_operating_point_even_with_defaults(pilo
 @pytest.mark.parametrize("plan", [None, {"profile": "Previously reviewed"}])
 def test_non_interpretation_questions_on_reviewed_claims_need_support(pilot, tmp_path, plan):
     from kicraft.design.models import ConversationState, Question
-    from kicraft.server.electrical_session import compile_reviewed, offer_reviewed
+    from kicraft.server.electrical_session import compile_plan
 
     question = Question(
         text="A material question for engineering support.", stage="architecture", blocking=True,
@@ -558,8 +560,7 @@ def test_non_interpretation_questions_on_reviewed_claims_need_support(pilot, tmp
     original = path.read_bytes()
     state = json.loads(original)
     result = (
-        offer_reviewed(tmp_path, pilot.goal, state, None) if plan is None
-        else compile_reviewed(tmp_path, pilot.goal, state)
+        compile_plan(tmp_path, pilot.goal, state)
     )
     assert result["reviewed"] and result["failure_kind"] == "electrical_projection"
     assert result["last_stage"] == "architecture" and not result["retryable"]

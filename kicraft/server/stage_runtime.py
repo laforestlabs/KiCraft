@@ -1,4 +1,4 @@
-"""Single-stage preparation, provider calls, retries, commits, and finalization."""
+"""Intent interpretation and shared stage provider transport and diagnostics."""
 
 from __future__ import annotations
 
@@ -8,34 +8,28 @@ import json
 import re
 import resource
 import time
-from collections.abc import Mapping
 from contextlib import nullcontext
-from dataclasses import asdict, dataclass, replace
-from pathlib import Path
+from dataclasses import asdict, dataclass
 from typing import Callable, Literal
 
 import requests
 
 from kicraft.design import models
+from kicraft.design.requirements import canonicalize_intent
 from kicraft.design.stage_semantics import (
     DETECTOR_VERSION,
-    EXTERNAL_LOAD_CURRENT_CODE,
-    EXTERNAL_OUTPUT_ALLOCATION_CODE,
     complete_class_spellings,
     complete_intent_classification,
     complete_over_rated_supply,
     complete_unavailable_part_classes,
     complete_unstated_power_input,
-    complete_unsourced_external_rails,
     diagnose_stage,
-    external_load_budget_stated,
     normalize_project_stem,
     remove_board_feature_blocks,
     remove_mislabeled_architecture_defaults,
     remove_mislabeled_functional_defaults,
 )
 from kicraft.local_work import local_work
-from kicraft.parts_library.loader import PartManifestLookup
 
 from .config import (
     CONTRACT_LADDER_MODES,
@@ -47,44 +41,24 @@ from .config import (
 )
 from .client import classify_provider_exception
 from .question_policy import normalize_question_options
-from .stage_bom_tools import BOM_TOOLS, build_bom_executor
 from .stage_contracts import (
     StageResponseContract,
     StageSchemaError,
     _extract_json,
     _normalize_stage_response,
-    apply_collection_bounds,
     build_stage_response_contract,
 )
 from .stage_prompts import (
     _bom_part_hints,
     _collection_bounds_sentence,
-    _format_core_defaults_block,
     build_system,
-    stage_spec_sha256,
 )
-from .stage_work_units import (
-    StageDraftStore,
-    StageWorkUnit,
-    WorkUnitValidationError,
-    aggregate_stage_work_units,
-    deterministic_bom_candidate,
-    deterministic_wiring_candidate,
-    plan_stage_work_units,
-    route_work_unit_ids,
-    stage_draft_fingerprint,
-    unit_defect_diagnostic,
-    validate_unit_candidate,
-)
-from .reconciliation import resolve_demanded_classes, resolve_quantity_subjects
+from .stage_work_units import StageWorkUnit
 from .stage_meter import StageMeter, current_drive_id, current_stage_meter
 from .stage_state_io import (
-    KICRAFT,
     attach_questions,
     commit_stage,
-    committed_bom_refs,
     prepare_stage,
-    run_design_cli,
     stamp_stage_status,
 )
 
@@ -100,12 +74,11 @@ _TRANSPORT_FAILURE_EXC = (
 )
 _PROVIDER_FAILURE_EXC = (requests.exceptions.HTTPError,)
 NONINTERACTIVE_DEFAULTS_INSTRUCTION = (
-    "This is a non-interactive evaluation. Apply sensible electrical defaults "
-    "only to details the brief leaves unspecified. Preserve every explicit "
-    "requirement, including requested voltages, features, quantities and named parts; "
-    "an automatic answer never authorizes weakening the brief. "
-    "Record each default in assumptions ending '(defaulted)'. Return a complete "
-    "draft unless a material decision needs user input; mark that question material."
+    "This is a non-interactive evaluation. Preserve every explicit requirement, "
+    "including requested voltages, features, quantities and named parts. Keep "
+    "unspecified electrical and physical facts unknown, not defaulted. Return "
+    "a complete interpretation unless a material decision needs user input; "
+    "mark that question material."
 )
 
 
@@ -327,7 +300,7 @@ def _stage_max_tokens(stage: str, default: int) -> int:
 
 
 def _retry_feedback(
-    out: dict, *, stage: str | None = None, valid_refs: list[str] | None = None
+    out: dict
 ) -> str:
     """Build correction feedback for a complete same-schema replacement.
 
@@ -350,95 +323,9 @@ def _retry_feedback(
             )
     msg += (
         ". Return the COMPLETE corrected slot JSON, preserving every entry that was "
-        "already valid and changing only the rejected items. When an offender lists "
-        "'real options: ...', use one exact option verbatim; otherwise use the BOM "
-        "lookup tools. Use compact JSON and output only the slot object."
+        "already valid and changing only the rejected items. Use compact JSON and output only "
+        "the slot object."
     )
-    if stage == "architecture":
-        rejection_text = json.dumps([*(out.get("errors") or []), *(out.get("offenders") or [])])
-        if "fs-connection mapping" in rejection_text:
-            msg += (
-                " ARCHITECTURE FIX: add every missing cross-sheet signal to "
-                "`inter_sheet_nets`. Each entry needs a concise net name and at least "
-                "two endpoints using the exact canonical `sheets[].name` values. Bind "
-                "that exact net name as a `requirements[].ports` value on each owning "
-                "sheet; direction words are not net bindings. Do not remove required "
-                "signals or endpoints to bypass the binding check."
-            )
-        if "block-sheet mapping" in rejection_text:
-            msg += (
-                " ARCHITECTURE FIX: preserve the physical sheet hierarchy and emit "
-                "nonempty implementation requirements whose `functional_blocks` use "
-                "the exact committed Functional Spec block names. Every block needs "
-                "an explicit requirement owner, including blocks sharing one sheet."
-            )
-    if stage == "bom":
-        rejection_text = json.dumps([*(out.get("errors") or []), *(out.get("offenders") or [])])
-        if "spec-named part accountability" in rejection_text:
-            msg += (
-                " BOM FIX: for every named-part offender, either use that exact part or add "
-                "one `substitutions` entry whose `wanted` is the exact offender token and "
-                "whose `got` names the shipped replacement. Do not leave any offender "
-                "implicit in assumptions."
-            )
-        if (
-            "do not resolve to a real .kicad_mod" in rejection_text
-            or "do not resolve to a pin inventory" in rejection_text
-        ):
-            msg += (
-                " BOM FIX: replace every unresolved symbol/footprint pair with an exact pair "
-                "from the available-parts table or BOM lookup tools. Never invent a library "
-                "prefix or package name."
-            )
-    # Unknown-ref in wiring means the model tried to wire a part the BOM lacks --
-    # it cannot add parts, so retrying with an invented ref just re-fails. Point
-    # it at the real refs and the reconcile escape hatch so it stops thrashing and
-    # escalates the deficit instead of burning the retry budget (WS6).
-    if stage == "wiring" and "unknown ref" in json.dumps(out.get("errors") or ""):
-        msg += (
-            " NOTE: the wiring stage can ONLY connect refs the BOM already contains -- it "
-            "CANNOT add parts. Do not invent a ref. If a part you need is genuinely missing "
-            "from the BOM, do NOT wire a made-up ref: instead PARK with a single blocking "
-            'question whose "reconcile_target" is "bom", naming the missing part and the '
-            "IC pins it serves; the pipeline will add it and re-run wiring."
-        )
-        if valid_refs:
-            msg += f" The only refs you may reference are: {valid_refs}."
-    # A power/ground name used as a component ref fails the endpoint shape. The
-    # final-pin contract puts the rail in ``net`` and the component in ``ref``.
-    if stage == "wiring":
-        errs = json.dumps(out.get("errors") or "")
-        rails = {
-            m.group(1)
-            for m in re.finditer(r"PinEndpoint\.ref '([^']+)' must match", errs)
-            if models.is_power_or_ground_name(m.group(1))
-        }
-        if rails:
-            msg += (
-                " NOTE: "
-                + ", ".join(sorted(rails))
-                + ' is a net name. Use {"ref": "R1", "pin": "2", "net": "+3V3"}; '
-                "never put a rail name in ref."
-            )
-        rejection_text = json.dumps([*(out.get("errors") or []), *(out.get("offenders") or [])])
-        if "9.15 no dangling signal nets" in rejection_text:
-            msg += (
-                " NOTE: if the sole pin is one terminal of a two-terminal series part, "
-                "do not rename that terminal or put both part pins on one net. Keep the "
-                "two terminals on different nets and make both sides complete: each side "
-                "has the resistor terminal plus a non-resistor endpoint. Use architecture "
-                "direction and resolved pin function to keep endpoints on the correct side. "
-                "Do not assume the populated side is the source or blindly move its endpoint."
-            )
-        if "9.17 two-terminal self-short" in rejection_text:
-            msg += (
-                " NOTE: fix a self-shorted series part as one complete three-item change: "
-                "(1) keep one terminal on the source net, (2) put the other terminal on a new "
-                "local net, and (3) MOVE the intended destination IC/connector pin from the "
-                "source net onto that new local net. Do not merely rename one part terminal; "
-                "that creates a 9.15 dangling net. Required pattern: source + Rn.1 = SIG_IN; "
-                "Rn.2 + destination = SIG_OUT."
-            )
     return msg
 
 
@@ -776,23 +663,6 @@ def _reasoning_failure_kind(facts) -> str | None:
 
 _AUTO_DEFAULT_QUESTION_STAGES = frozenset({"intent", "functional_spec", "architecture", "bom"})
 
-# The external 5 V load current is a physical fact only the brief or the user can
-# supply. The first option is deliberately an action, not an invented rating.
-EXTERNAL_LOAD_CURRENT_QUESTION = {
-    "text": (
-        "How much current must the board supply to the external 5 V loads "
-        "(the display and the LED string, for example)?"
-    ),
-    "blocking": True,
-    "options": [
-        "Determine the load current from the load datasheets first",
-        "Up to 1 A",
-        "Up to 2 A",
-        "Another current requirement (enter amperes)",
-    ],
-}
-
-
 def _normalize_questions(raw_list, stage: str) -> list[dict]:
     """Return bounded, actionable questions safe to expose to a user.
 
@@ -851,29 +721,6 @@ def _auto_default_questions_enabled(
     return auto_default_questions
 
 
-def _bom_stock_questions(candidate, semantic_state, brief) -> list[dict]:
-    """The questions a BOM draft owes about a part the brief names that is out of stock.
-
-    Empty whenever nothing a person must decide is in play: no parts, no named part among them, or
-    a storefront that cannot be reached (a question is never worth failing a draft over).
-    """
-    from kicraft.design.sourcing_policy import stock_questions
-
-    parts = candidate.get("parts") if isinstance(candidate, Mapping) else None
-    if not parts:
-        return []
-    intent = (semantic_state or {}).get("intent") or {}
-    try:
-        rows = stock_questions(
-            parts,
-            named_parts=tuple(intent.get("named_parts") or ()),
-            brief=str(brief or ""),
-        )
-    except Exception:  # noqa: BLE001 - fail-soft: an audit never blocks a draft
-        return []
-    return _normalize_questions(rows, "bom")
-
-
 def _questions_need_input(
     questions: list[dict],
     stage: str,
@@ -902,41 +749,6 @@ def _questions_need_input(
 def _client_model(client) -> str | None:
     """Best-effort display name of the model a client will call (shown in the UI)."""
     return getattr(getattr(client, "s", None), "model", None)
-
-
-def _requirement_identity(requirement: dict) -> str:
-    """Requirement id plus the identity a group must carry to satisfy it.
-
-    The bare id ("relay_driver") does not tell a repair turn what part to emit;
-    role / family / exact_part do.
-    """
-    from kicraft.design.part_identity import accepted_part_identities, reviewed_parts_for_feature
-
-    parts = [str(requirement.get("id"))]
-    for field in ("role", "family", "exact_part"):
-        value = requirement.get(field)
-        if value:
-            parts.append(f"{field}={value}")
-    identity = str(requirement.get("exact_part") or requirement.get("family") or "")
-    accepted = accepted_part_identities(identity)
-    if accepted:
-        parts.append(f"accepted_concrete_parts={list(accepted)!r}")
-    physical_candidates = reviewed_parts_for_feature(identity)
-    if physical_candidates:
-        parts.append(
-            "reviewed_physical_candidates="
-            + json.dumps(
-                [
-                    {"mpn": part.identity, "symbol": part.symbol, "footprint": part.footprint}
-                    for part in physical_candidates
-                ],
-                separators=(",", ":"),
-            )
-        )
-    for field in ("obligations", "declared_interface", "ports"):
-        if requirement.get(field):
-            parts.append(f"{field}={json.dumps(requirement[field], separators=(',', ':'))}")
-    return " ".join(parts)
 
 
 def _trace_candidate(stage: str, candidate: dict | None) -> dict | None:
@@ -1119,9 +931,7 @@ _FAILURE_KIND_ERROR = {
     "transport_stream_interrupted": "provider response stream was interrupted",
 }
 
-# The decoder distinguishes structural schema failures from construction refusals.
-# Other stages retain their legacy recovery ladder; architecture routes them to
-# preserving corrections rather than treating either as malformed JSON.
+# A well-formed intent invalidated by a contract is not malformed provider JSON.
 _SCHEMA_REJECTION_KINDS = frozenset({"invalid_schema", "contract_rejected"})
 
 
@@ -1138,10 +948,10 @@ _SERIALIZATION_RETRY_MSG = (
 )
 
 _CONTRACT_RETRY_MSG = (
-    "Your previous architecture was valid JSON but failed circuit construction. "
+    "Your previous intent was valid JSON but failed a requirement check. "
     "Nothing was committed. Correct every diagnostic below and return a complete "
-    "replacement matching the same schema. Preserve all committed obligations and "
-    "unrelated requirements, parts, nets, and bindings. {bounds_sentence}"
+    "replacement matching the same schema. Preserve every explicit requirement "
+    "and keep unspecified facts unresolved. {bounds_sentence}"
 )
 
 _SCHEMA_RETRY_MSG = (
@@ -1156,7 +966,7 @@ _COLLECTION_LIMIT_RETRY_MSG = (
     "Your previous reply was stopped at observed item {observed_count} of the "
     "top-level `{field}` collection because its configured {limit_scope} limit is "
     "{configured_total}; {emitted_content_chars} content characters were emitted "
-    "and nothing was committed. {bounds_sentence}{collection_hint}Do NOT call any "
+    "and nothing was committed. {bounds_sentence}Do NOT call any "
     "tools. Start again from the project state and emit ONE compact slot JSON "
     "within those canonical limits. Do not continue or salvage the stopped draft."
 )
@@ -1166,7 +976,7 @@ _DUPLICATE_IDENTITY_RETRY_MSG = (
     "{duplicate_values} for unique keys {unique_keys}; "
     "{emitted_content_chars} content characters were emitted and nothing was "
     "committed. This is a duplicate-identity error, not a collection-size error. "
-    "{bounds_sentence}{collection_hint}Emit exactly one entry per logical identity. "
+    "{bounds_sentence}Emit exactly one entry per logical identity. "
     "Do NOT call tools. Start again from the binding project state and emit ONE "
     "complete compact slot JSON. Do not continue or salvage the stopped draft."
 )
@@ -1191,13 +1001,6 @@ _SYNTAX_LIMIT_RETRY_MSG = (
 )
 
 
-def _audit_notes_sentence(audit_notes) -> str:
-    rows = [note for note in (audit_notes or []) if isinstance(note, dict)]
-    if not rows:
-        return ""
-    return "\nAudit findings for this draft (fix all): " + json.dumps(rows)
-
-
 def _stage_recovery_message(
     kind: str | None,
     raw: str,
@@ -1206,7 +1009,6 @@ def _stage_recovery_message(
     schema_error: str | None = None,
     diagnostic: dict | None = None,
     collection_limit: dict | None = None,
-    audit_notes=None,
 ) -> str:
     limit = collection_limit or {}
     if limit.get("limit_scope") == "syntax":
@@ -1223,25 +1025,6 @@ def _stage_recovery_message(
         template = _SCHEMA_RETRY_MSG
     else:
         template = _SERIALIZATION_RETRY_MSG
-    collection_hint = ""
-    if limit.get("field") == "inter_sheet_nets" and limit.get("limit_scope") == "duplicate":
-        collection_hint = (
-            "A net shared by several sheets is ONE net record containing all of "
-            "those sheet endpoints, not a separate record for each pair of sheets. "
-            "Combine its participants without dropping endpoints or renaming the net. "
-        )
-    elif (
-        limit.get("field") == "connections"
-        and limit.get("limit_scope") == "duplicate"
-        and limit.get("unique_keys") == ["from_block", "to_block", "signal_type"]
-    ):
-        collection_hint = (
-            "These values identify ONE functional graph edge, not one physical signal. "
-            "Combine all same-type signals between this directed block pair in that "
-            "edge's description. Keep other signal types, other consumers and real "
-            "reverse flows as separate edges. Individual pin/net connections belong "
-            "in architecture and wiring, not repeated functional graph edges. "
-        )
     message = template.format(
         prior_chars=len(raw),
         bounds_sentence=(bounds_sentence + " ") if bounds_sentence else "",
@@ -1251,7 +1034,6 @@ def _stage_recovery_message(
         configured_total=limit.get("configured_total", "unknown"),
         limit_scope=limit.get("limit_scope", "total"),
         emitted_content_chars=limit.get("emitted_content_chars", len(raw)),
-        collection_hint=collection_hint,
         duplicate_values=(
             json.dumps(limit.get("duplicate_values") or [])
             if template is _DUPLICATE_IDENTITY_RETRY_MSG
@@ -1270,7 +1052,7 @@ def _stage_recovery_message(
     )
     if diagnostic:
         message += "\nConcrete diagnostic:\n" + json.dumps(diagnostic, separators=(",", ":"))
-    return message + _audit_notes_sentence(audit_notes)
+    return message
 
 
 _SEMANTIC_REPAIR_MSG = (
@@ -1281,80 +1063,23 @@ _SEMANTIC_REPAIR_MSG = (
 )
 _MAX_SEMANTIC_REPAIR_ROUNDS = 1
 
-# Legacy non-architecture ladder allowance; architecture has a fixed call budget.
+# A bounded follow-up may correct a changed intent contract defect.
 _MAX_DESIGN_CONTRACT_REPAIR_ROUNDS = 2
 
 
-
-def _audit_architecture_draft(client, candidate: dict, *, run_id=None, reserve_call=None) -> list[models.StageDiagnostic]:
-    """Jev's typed findings about one architecture draft, billed and never blocking.
-
-    The audit is one decision call over the draft (input-only pricing, a fraction of a cent at
-    this size). It is optional by setting, absent by default on a client without settings, and
-    silent on every failure: a stage must not depend on an auditor being reachable.
-    """
-    settings = getattr(client, "s", None)
-    if not getattr(settings, "enable_draft_audit", False):
-        return []
-    from . import draft_audit
-
-    try:
-        return draft_audit.audit_architecture(
-            candidate,
-            model=str(getattr(settings, "draft_audit_model", draft_audit.DEFAULT_MODEL)),
-            confidence=float(getattr(settings, "draft_audit_confidence", 0.7)),
-            guard=getattr(client, "guard", None),
-            run_id=run_id,
-            stage="architecture",
-            reserve_call=(lambda: reserve_call("draft_audit")) if reserve_call else None,
-        )
-    except Exception:
-        return []
-
-
-def _name_reconciliation_decider(client, *, stage: str, run_id=None, reserve_call=None):
-    """The typed-decision decider that reconciles naming differences, or None.
-
-    One decider per drive: each batch of naming questions is a single typed decision
-    (input-only pricing, a fraction of a cent at this size), billed through the same
-    guard as every other provider call. Off by setting, and silent on every failure:
-    a candidate must never depend on a decider being reachable, because every
-    question it asks has a deterministic fallback (the stage's own refusal).
-    """
-    settings = getattr(client, "s", None)
-    if not getattr(settings, "enable_name_reconciliation", False):
-        return None
-    from . import draft_audit
-    from .reconciliation import jev_decider
-
-    model = str(getattr(settings, "draft_audit_model", draft_audit.DEFAULT_MODEL))
-
-
-    return jev_decider(
-        model=model, guard=getattr(client, "guard", None), run_id=run_id, stage=stage,
-        reserve_call=(lambda: reserve_call("name_reconciliation")) if reserve_call else None,
-    )
-
-
-def _semantic_repair_message(
-    stage: str, diagnostics: list[models.StageDiagnostic], *, auto_default_questions: bool | None = None
-) -> str:
+def _semantic_repair_message(diagnostics: list[models.StageDiagnostic]) -> str:
     message = _SEMANTIC_REPAIR_MSG.format(
         diagnostics=json.dumps(
-            [d.model_dump(exclude_none=True) if stage == "architecture"
-             else {"code": d.code, "message": d.message, "evidence": d.evidence}
-             for d in diagnostics],
+            [{"code": d.code, "message": d.message, "evidence": d.evidence} for d in diagnostics],
             separators=(",", ":"),
         )
     )
-    if stage == "intent":
-        message += (
-            " For the intent stage, re-read the original brief: constraints must "
-            "classify every explicit voltage, interface, inclusion or exclusion, "
-            "and mechanical requirement; named_parts must contain every exact "
-            "part or family named by the user. Do not leave either list empty "
-            "when the brief contains those facts."
-        )
+    message += (
+        " Re-read the original brief: constraints must classify every explicit voltage, "
+        "interface, inclusion or exclusion, and mechanical requirement; named_parts "
+        "must contain every exact part or family named by the user. Keep facts that "
+        "the brief does not establish unresolved."
+    )
     if any(d.code == "intent_obligation_class_unrealizable" for d in diagnostics):
         message += (
             " Fix each flagged physical obligation by its evidence: when the evidence "
@@ -1381,112 +1106,6 @@ def _semantic_repair_message(
             "property of the board itself, so it owns no requirement. Keep the brief's "
             "own wording in constraints too."
         )
-    if any(d.code == "functional_spec_external_load_power_assumed" for d in diagnostics):
-        message += (
-            " Do not guess whether the board powers the external display or LED "
-            "load. Return one blocking question with exactly these options: "
-            '["Board supplies the external loads", '
-            '"External loads use a separate power supply"].'
-            " If clarifying questions are disabled for this call, do not invent a second "
-            "reading: state the chosen default in `assumptions`, ending '(defaulted)', and "
-            "name the load whose power the board supplies."
-        )
-    if any(
-        d.code == "architecture_supply_exceeds_part_rating"
-        and "bound conversion" not in d.message
-        for d in diagnostics
-    ):
-        # Catching the fault is not enough: the correction must have a concrete move, or the
-        # stage spends its rounds restating the same electrical impossibility and parks. Live
-        # walkthrough (2026-09-25): an 18 V rail on a DRV8833 (`vm` rated 10.8 V) survived the
-        # repair round and parked the stage, because the only guidance was the evidence line.
-        message += (
-            " Do not restructure the power tree to satisfy this: keep the part's supply binding "
-            "and every other binding as the draft states them. The pipeline adds the regulated "
-            "rail the part needs when the stated input is above the part's reviewed limit and no "
-            "reviewed part for that class is rated for it -- the rail, its converter on the input "
-            "and the '(defaulted)' assumption are written for you, and the input voltage stays "
-            "the board input. Name a reviewed part rated for the stated rail only when one "
-            "exists. Never move the part's supply onto the logic rail, and never delete the "
-            "rail, the requirement or the binding to clear this."
-        )
-    if any(d.code == "architecture_obligation_family_mismatch" for d in diagnostics):
-        message += (
-            " For each flagged requirement, use a family that realizes the class its obligation "
-            "names: the reviewed carrier's family, or the carrier's exact part. When that carrier "
-            "is not a curated recipe, state its interface with `declared_ports` (one entry per pin "
-            "function, with the contact the part's own data names). Never keep a generic connector "
-            "family for a specifically demanded class: the parts stage may not reopen a "
-            "requirement family, so the design would dead-end there."
-        )
-    if any(d.code == "architecture_drive_shares_logic_rail" for d in diagnostics):
-        message += (
-            " Do not restructure the power tree to satisfy this: keep the part's supply binding "
-            "as the draft states it. The pipeline adds the regulated rail a load part needs when "
-            "the logic rail cannot carry it -- the rail, its converter and the '(defaulted)' "
-            "assumption are written for you. If sharing the logic rail is deliberate, state the "
-            "load's maximum current on that rail in `assumptions` ending '(defaulted)' instead."
-        )
-    if any(
-        d.code in {EXTERNAL_LOAD_CURRENT_CODE, EXTERNAL_OUTPUT_ALLOCATION_CODE}
-        for d in diagnostics
-    ):
-        if auto_default_questions is True:
-            message += (
-                " Choose and disclose a conservative maximum supported output allocation, "
-                "not a measured external load consumption. For an unspecified addressable LED "
-                "output use 0.25 A maximum (defaulted), unless the user explicitly specified "
-                "a current; preserve explicit current demands. Sum all onboard and downstream "
-                "loads on each rail and select an adequately rated source with headroom. "
-                "Do not invent a measured panel draw."
-            )
-        else:
-            message += (
-                " Do not guess the external-load current. Return one blocking question "
-                "asking for the maximum total 5V output current, with concrete choices "
-                'such as ["1 A", "2 A", "3 A", "5 A"].'
-            )
-    if any(
-        d.code
-        in {
-            "architecture_external_load_source_capacity_unspecified",
-            "architecture_external_load_source_has_no_headroom",
-            "architecture_usb_pd_current_exceeds_standard",
-            "architecture_5v_converter_capacity_unspecified",
-            "architecture_5v_converter_has_no_headroom",
-        }
-        for d in diagnostics
-    ):
-        message += (
-            " Size the input contract above the 5V external-load power budget, "
-            "including board and conversion overhead. USB-PD is limited to 5A: "
-            "for a 5V/5A load, negotiate a higher voltage at no more than 5A and "
-            "use a dedicated buck converter rated above 5A to generate the "
-            "regulated 5V rail. If the user's 5V wording could refer either to "
-            "the PD contract or the load rail, return one blocking question with "
-            'exactly these options: ["5 V is the external load rail", '
-            '"5 V is only the USB-PD input contract"].'
-        )
-
-    if any(
-        d.code
-        in {
-            "architecture_rail_source_unspecified",
-            "architecture_mcu_regulator_incomplete",
-        }
-        for d in diagnostics
-    ):
-        message += (
-            " Add a REGULATOR_3V3 topology naming a 5V-to-3.3V regulator rated "
-            "for at least 1A. Add a separate 3V3 REGULATOR sheet for that IC and "
-            "connect +5V into it and +3V3 from it in inter_sheet_nets. Keep the "
-            "+3V3 rail and do not cite a core default unless one was supplied."
-        )
-    if any(d.code == "architecture_unsupported_esp32s3_dac" for d in diagnostics):
-        message += (
-            " ESP32-S3 has no internal DAC. Replace direct analog audio with an "
-            "I2S digital amplifier topology or an explicitly filtered PWM path."
-        )
     return message
 
 
@@ -1495,36 +1114,31 @@ def _semantic_defect_score(diagnostics: list[models.StageDiagnostic]) -> int:
     return sum(max(1, len(diagnostic.evidence)) for diagnostic in diagnostics)
 
 
-def _normalize_candidate_for_diagnostics(
-    stage: str, candidate: dict, brief: str, semantic_state: dict, *, decider=None
-) -> dict:
-    """Apply the stage's deterministic pre-diagnosis normalization to one candidate.
+def _bind_intent_evidence(candidate: dict, brief: str) -> dict:
+    # The session supplies the original bound brief, not the model's goal summary.
+    intent = canonicalize_intent(models.IntentSlot.model_validate(candidate), brief)
+    return {
+        **intent.model_dump(mode="json", exclude_none=True),
+        "project_stem": normalize_project_stem(candidate["project_stem"]),
+    }
 
-    The first candidate and a semantic-repair candidate MUST pass through exactly
-    these helpers before ``diagnose_stage``. While only the first candidate was
-    normalized, a repair was scored against diagnostics the original never faced:
-    an intent repair kept its raw ``named_parts`` while
-    ``complete_intent_classification`` had already added the exact brief token to
-    the original, so the adoption guard saw equal defect scores and discarded a
-    repair that really did remove the flagged defect (a physical obligation whose
-    class the reviewed library spells differently). Architecture still runs
-    ``complete_unsourced_external_rails`` separately, after its first diagnose.
+
+def _normalize_candidate_for_diagnostics(
+    stage: str, candidate: dict, brief: str, semantic_state: dict,
+) -> dict:
+    """Reproduce the pre-diagnosis normalization of historical stage artifacts.
+
+    Live intent interpretation does not default an input or rewrite obligation
+    classes: the compiler resolves material questions against the bound brief.
     """
     if stage == "intent":
         candidate = complete_intent_classification(brief, candidate)
         candidate = complete_unstated_power_input(brief, candidate)
         # A class the writer spelled longer than the reviewed name is renamed here, before the
-        # decider and the checks: the reviewed spelling is what the parts stage can resolve, and
+        # historical checks: the reviewed spelling is what the parts stage could resolve, and
         # the rename is recorded as a defaulted assumption.
         candidate = complete_class_spellings(candidate)
         candidate["project_stem"] = normalize_project_stem(candidate.get("project_stem", ""))
-        if decider is not None:
-            # An intent class the reviewed library cannot read and a count whose subject names
-            # no class are naming questions with a closed answer set (the reviewed classes; the
-            # classes this candidate already demands), so one typed decision resolves them before
-            # diagnosis: the refusal round stays for the residue the decider declines.
-            candidate, _ = resolve_demanded_classes(candidate, decider=decider)
-            candidate, _ = resolve_quantity_subjects(candidate, decider=decider)
     elif stage == "functional_spec":
         # A board-feature block cannot be wired (it owns no net), so it is removed
         # deterministically here: the pad field survives as the intent's fabrication
@@ -1741,25 +1355,6 @@ def run_serialization_recovery(
     )
 
 
-def _unknown_sheet_references(prepared: PreparedStage, candidate: dict) -> list[dict[str, str]]:
-    if prepared.stage != "bom":
-        return []
-    architecture = prepared.prompt_state.get("architecture") or {}
-    known = {
-        str(sheet.get("name"))
-        for sheet in architecture.get("sheets") or []
-        if isinstance(sheet, dict) and sheet.get("name")
-    }
-    violations = []
-    for part in candidate.get("parts") or []:
-        if not isinstance(part, dict):
-            continue
-        sheet = str(part.get("sheet") or "")
-        if sheet not in known:
-            violations.append({"ref": str(part.get("ref") or ""), "sheet": sheet})
-    return violations
-
-
 def decode_stage_response(
     prepared: PreparedStage,
     facts: ProviderFacts,
@@ -1850,16 +1445,6 @@ def _diagnose_stage_locally(progress, stage: str, **kwargs):
         ):
             mark_failed()
         return diagnostics
-
-
-def next_attempt(
-    rejection: dict,
-    prior_signature: tuple | None,
-    **_legacy_state,
-) -> tuple[tuple, bool, bool]:
-    """Stop immediately when deterministic gates and offenders do not change."""
-    signature = _commit_rejection_signature(rejection)
-    return signature, False, signature == prior_signature
 
 
 def finalize_stage(
@@ -2018,49 +1603,6 @@ def finalize_stage(
 
 WORK_UNIT_MIN_REPAIR_ROUNDS = 1
 WORK_UNIT_MAX_REPAIR_ROUNDS = 3
-
-
-def _work_unit_summary(units: tuple[StageWorkUnit, ...], candidates: dict[str, dict]) -> list[dict]:
-    summaries: list[dict] = []
-    for unit in units:
-        candidate = candidates.get(unit.unit_id)
-        if candidate is None:
-            continue
-        if unit.stage == "bom":
-            content = {
-                "groups": [
-                    {
-                        key: group[key]
-                        for key in ("id", "reference_prefix", "quantity", "value", "sheet")
-                        if key in group
-                    }
-                    for group in candidate.get("groups") or []
-                ]
-            }
-        else:
-            nets: dict[str, list[str]] = {}
-            no_connects: list[str] = []
-            for row in candidate.get("pins") or []:
-                endpoint = f"{row['ref']}.{row['pin']}"
-                if row.get("no_connect") is True:
-                    no_connects.append(endpoint)
-                else:
-                    nets.setdefault(str(row.get("net")), []).append(endpoint)
-            content = {"nets": nets, "no_connects": no_connects}
-        summaries.append({"unit_id": unit.unit_id, "sheet": unit.sheet, **content})
-    return summaries
-
-
-def _work_unit_provenance(unit: StageWorkUnit) -> dict:
-    return {
-        "requirement_ids": list(unit.requirement_ids),
-        "owned_roles": list(unit.owned_roles),
-        "excluded_refs": list(unit.excluded_refs),
-        "excluded_pins": [{"ref": ref, "pin": pin} for ref, pin in unit.excluded_pins],
-        "planned_resolution_source": unit.planned_resolution_source,
-        "recipe_ids": list(unit.recipe_ids),
-        "lowerer_ids": list(unit.lowerer_ids),
-    }
 
 
 def _work_unit_instructions(
@@ -2347,1477 +1889,6 @@ def _work_unit_user_prompt(
     return user + f"\n\nProduce the {stage} work-unit JSON now."
 
 
-def _drive_work_unit_stage(
-    client,
-    stage: str,
-    brief: str,
-    state_path,
-    workspace,
-    *,
-    decider=None,
-    prompt_state: dict,
-    extras: dict,
-    max_tokens: int,
-    max_retries: int,
-    progress,
-    answers,
-    instruction,
-    meta_ctx: dict | None,
-    review_before_commit: bool,
-    attempt_observer: Callable[[dict], None] | None,
-    auto_default: bool,
-    auto_default_questions: bool | None = None,
-    t0: float,
-    cpu0: float,
-) -> dict:
-    """Drive bounded BOM/wiring replacements, then normalize and commit once."""
-    run_id = (meta_ctx or {}).get("run_id")
-    with local_work(progress, stage, "unit_planning"):
-        units = plan_stage_work_units(stage, prompt_state, extras)
-    unit_by_id = {unit.unit_id: unit for unit in units}
-    repair_rounds = min(
-        WORK_UNIT_MAX_REPAIR_ROUNDS,
-        max(WORK_UNIT_MIN_REPAIR_ROUNDS, int(max_retries)),
-    )
-    policy = _response_policy(client, stage, max_tokens)
-    executor = build_bom_executor(workspace, run_design_cli, KICRAFT) if stage == "bom" else None
-    candidates: dict[str, dict] = {}
-    unit_sources: dict[str, str] = {}
-    validation_root = extras.get("_validation_project_root") if stage == "bom" else None
-    project_root = Path(validation_root) if validation_root else None
-    manifest_lookup = PartManifestLookup(project_root) if project_root else None
-
-    def work_source():
-        meter = current_stage_meter()
-        measurement = meter.snapshot() if meter else {}
-        local = {source for source in unit_sources.values() if source in {"reuse", "lowerer"}}
-        if measurement.get("drafts") or measurement.get("audit_calls") or measurement.get("reconciliation_calls"):
-            return "mixed" if local else "provider"
-        if local == {"reuse"} and len(unit_sources) == len(units):
-            return "reused"
-        return "deterministic" if local else "not_started"
-
-    def construct_unit(unit):
-        with local_work(progress, stage, "unit_construction", unit_id=unit.unit_id):
-            if stage == "bom":
-                return deterministic_bom_candidate(unit, prompt_state)
-            return deterministic_wiring_candidate(unit, prompt_state, extras)
-
-    def check_unit(unit, payload):
-        with local_work(progress, stage, "unit_validation", unit_id=unit.unit_id):
-            return validate_unit_candidate(
-                unit, payload, prompt_state, extras, decider=decider,
-                manifest_lookup=manifest_lookup,
-            )
-
-    def aggregate_units(unit_candidates):
-        sources = unit_sources
-        if unit_candidates is not candidates:
-            sources = {
-                key: unit_sources[key] if payload is candidates[key] else "llm"
-                for key, payload in unit_candidates.items()
-            }
-        with local_work(progress, stage, "unit_aggregation"):
-            projection = aggregate_stage_work_units(
-                stage, units, unit_candidates, prompt_state, unit_sources=sources,
-                project_root=project_root,
-            )
-        return (*projection, sources)
-
-    contracts_by_unit = {
-        unit.unit_id: build_stage_response_contract(
-            stage,
-            prompt_state,
-            bom_sheet=unit.sheet if stage == "bom" else None,
-            wiring_refs=unit.refs if stage == "wiring" else None,
-            # Explicit interactive runs may park on ordinary BOM questions. Wiring
-            # always retains this affordance so it can request internal BOM
-            # reconciliation even while ordinary questions auto-default.
-            allow_questions=stage == "wiring" or auto_default_questions is False,
-        )
-        for unit in units
-    }
-    response_contract_names = tuple(
-        contracts_by_unit[unit.unit_id].response_format["json_schema"]["name"] for unit in units
-    )
-    if not response_contract_names:
-        response_contract_names = (
-            build_stage_response_contract(stage, prompt_state).response_format["json_schema"][
-                "name"
-            ],
-        )
-    draft_store = StageDraftStore(state_path, stage)
-    draft_fingerprint = stage_draft_fingerprint(
-        stage=stage,
-        brief=brief,
-        prompt_state=prompt_state,
-        answers=answers,
-        instruction=instruction,
-        stage_spec_sha256=stage_spec_sha256(stage),
-        response_contract_names=response_contract_names,
-        units=units,
-        extras=extras,
-    )
-    loaded_candidates = draft_store.load(draft_fingerprint, units)
-    for unit in units:
-        loaded = loaded_candidates.get(unit.unit_id)
-        if loaded is None:
-            continue
-        deterministic = construct_unit(unit)
-        if deterministic is not None:
-            continue
-        try:
-            candidates[unit.unit_id] = check_unit(unit, loaded)
-            unit_sources[unit.unit_id] = "reuse"
-        except (WorkUnitValidationError, TypeError, ValueError):
-            candidates.clear()
-            unit_sources.clear()
-            break
-    reused_work_units = len(candidates)
-    architecture = prompt_state.get("architecture") or {}
-    selections = [
-        selection
-        for selection in architecture.get("recipe_selections") or []
-        if isinstance(selection, dict)
-    ]
-    recipe_sheets = {
-        str(sheet) for selection in selections for sheet in (selection.get("sheets") or {}).values()
-    }
-    if progress:
-        for selection in selections:
-            progress(
-                {
-                    "kind": "recipe_selected",
-                    "version": 1,
-                    "stage": stage,
-                    "source": "recipe",
-                    "recipe": selection.get("recipe"),
-                    "instance": selection.get("instance"),
-                    "sheets": selection.get("sheets") or {},
-                    "parameters": selection.get("parameters") or {},
-                    "requirement_ids": selection.get("requirement_ids") or [],
-                    "port_bindings": selection.get("port_bindings") or {},
-                    "pin_allocations": selection.get("pin_allocations") or [],
-                    "owned_call_count": 0,
-                    "resolution": [
-                        record
-                        for record in architecture.get("recipe_resolution") or []
-                        if isinstance(record, dict)
-                        and record.get("requirement_id") in (selection.get("requirement_ids") or [])
-                    ],
-                }
-            )
-    def deterministic_construction_failure(unit: StageWorkUnit, exc: Exception) -> dict:
-        exception_row = _exception_diagnostic(exc)
-        failure = (
-            exc
-            if isinstance(exc, WorkUnitValidationError)
-            else WorkUnitValidationError(
-                unit.unit_id,
-                {
-                    "deterministic-construction": [
-                        *(
-                            f"requirement {requirement_id}"
-                            for requirement_id in unit.requirement_ids
-                        ),
-                        str(exc),
-                    ]
-                },
-            )
-        )
-        diagnostic = unit_defect_diagnostic(failure, str(failure))
-        if unit.requirement_ids:
-            diagnostic["evidence"].append("requirement_ids: " + ", ".join(unit.requirement_ids))
-        return finalize_stage(
-            client,
-            run_id=run_id,
-            stage=stage,
-            state_path=state_path,
-            progress=progress,
-            ok=False,
-            t0=t0,
-            cpu0=cpu0,
-            cost_usd=0.0,
-            attempts=0,
-            rounds=(0 if stage == "bom" else None),
-            tool_calls=(0 if stage == "bom" else None),
-            emitted_collection_count=0,
-            expanded_component_count=0,
-            outcome={
-                "failure_kind": "deterministic_construction_invalid",
-                "execution_source": "deterministic",
-                "error": str(failure),
-                "schema_error": _redacted_schema_error(failure),
-                "diagnostic": diagnostic,
-                **(_terminal_usb_failure(stage, exception_row) or {}),
-                "provider_ok": False,
-                "schema_ok": False,
-                "work_units": len(units),
-                "reused_work_units": reused_work_units,
-                "aggregate_repair_rounds": 0,
-            },
-        )
-
-    # A deterministic construction error is compiler-owned. It must never be
-    # reframed as model-owned repair work or spend a provider call.
-    for unit in units:
-        if unit.unit_id in candidates:
-            if progress:
-                progress(
-                    {
-                        "kind": "work_unit_plan",
-                        "version": 1,
-                        "stage": stage,
-                        "unit_id": unit.unit_id,
-                        "unit_sheet": unit.sheet,
-                        "source": "reused_validated_draft",
-                        "refs": list(unit.refs),
-                        "expected_pin_count": len(unit.expected_pins),
-                        **_work_unit_provenance(unit),
-                    }
-                )
-                progress(
-                    {
-                        "kind": "work_unit_done",
-                        "version": 1,
-                        "stage": stage,
-                        "unit_id": unit.unit_id,
-                        "unit_sheet": unit.sheet,
-                        "source": "reused_validated_draft",
-                        **_work_unit_provenance(unit),
-                    }
-                )
-            continue
-        try:
-            deterministic = construct_unit(unit)
-        except (WorkUnitValidationError, TypeError, ValueError) as exc:
-            return deterministic_construction_failure(unit, exc)
-        if deterministic is None:
-            if progress:
-                progress(
-                    {
-                        "kind": "work_unit_plan",
-                        "version": 1,
-                        "stage": stage,
-                        "unit_id": unit.unit_id,
-                        "unit_sheet": unit.sheet,
-                        "source": ("recipe_plus_llm" if unit.sheet in recipe_sheets else "llm"),
-                        "refs": list(unit.refs),
-                        "expected_pin_count": len(unit.expected_pins),
-                        **_work_unit_provenance(unit),
-                    }
-                )
-            continue
-        if progress:
-            progress(
-                {
-                    "kind": "work_unit_plan",
-                    "version": 1,
-                    "stage": stage,
-                    "unit_id": unit.unit_id,
-                    "unit_sheet": unit.sheet,
-                    "source": "deterministic_architecture_lowering",
-                    "refs": list(unit.refs),
-                    "expected_pin_count": len(unit.expected_pins),
-                    **_work_unit_provenance(unit),
-                }
-            )
-        deterministic["_trusted_deterministic_candidate"] = True
-        try:
-            candidates[unit.unit_id] = check_unit(unit, deterministic)
-        except (WorkUnitValidationError, TypeError, ValueError) as exc:
-            return deterministic_construction_failure(unit, exc)
-        unit_sources[unit.unit_id] = "lowerer"
-        if progress:
-            progress(
-                {
-                    "kind": "work_unit_done",
-                    "version": 1,
-                    "stage": stage,
-                    "unit_id": unit.unit_id,
-                    "unit_sheet": unit.sheet,
-                    "source": "deterministic_architecture_lowering",
-                    **_work_unit_provenance(unit),
-                }
-            )
-    # Reused units can still need a commit correction, even on a fully
-    # checkpointed resume. Count the same model-owned units as a fresh drive.
-    model_unit_count = sum(unit_sources.get(unit.unit_id) != "lowerer" for unit in units)
-    call_budget = min(64, (repair_rounds + 3) * model_unit_count + 6) if model_unit_count else 0
-    total_cost = 0.0
-    attempts = 0
-    rounds_total = 0 if stage == "bom" else None
-    tool_calls_total = 0 if stage == "bom" else None
-    stage_client = client
-    provider_ok = False
-    schema_ok = False
-    expanded_component_count = 0
-    aggregate_repair_rounds = 0
-    repair_attempted = repair_adopted = False
-    last: dict = {}
-    validated_invocation_cache: dict[str, dict] = {}
-
-    def record(
-        active_client,
-        *,
-        unit: StageWorkUnit,
-        unit_attempt: int,
-        call_mode: str,
-        outcome: str,
-        facts: ProviderFacts | None = None,
-        error_facts: dict | None = None,
-        aggregate_round: int | None = None,
-        aggregate_signature: tuple | None = None,
-        schema_error: str | None = None,
-        commit_result: dict | None = None,
-        candidate_retained: bool | None = None,
-        fallback_reason: str | None = None,
-    ) -> None:
-        _record_attempt_facts(
-            active_client,
-            run_id=run_id,
-            stage=stage,
-            attempt=attempts,
-            call_mode=call_mode,
-            outcome=outcome,
-            facts=facts,
-            error_facts=error_facts,
-            unit_id=unit.unit_id,
-            unit_attempt=unit_attempt,
-            aggregate_round=aggregate_round,
-            schema_error=schema_error,
-            commit_result=commit_result,
-            candidate_retained=candidate_retained,
-            fallback_reason=fallback_reason,
-        )
-        if progress:
-            progress(
-                _work_unit_attempt_event(
-                    active_client,
-                    stage=stage,
-                    unit=unit,
-                    provider_attempt=attempts,
-                    unit_attempt=unit_attempt,
-                    call_mode=call_mode,
-                    outcome=outcome,
-                    facts=facts,
-                    error_facts=error_facts,
-                    aggregate_round=aggregate_round,
-                    schema_error=schema_error,
-                    commit_result=commit_result,
-                    candidate_retained=candidate_retained,
-                    fallback_reason=fallback_reason,
-                )
-            )
-        if attempt_observer is not None:
-            settings = getattr(active_client, "s", None)
-            attempt_observer(
-                {
-                    "version": 2,
-                    "stage": stage,
-                    "provider_attempt": attempts,
-                    "call_mode": call_mode,
-                    "outcome": outcome,
-                    "model": _client_model(active_client),
-                    "design_profile": getattr(settings, "design_profile", None),
-                    "provider": facts.provider if facts is not None else None,
-                    "provider_order": list(getattr(settings, "provider_order", ()) or ()),
-                    "unit_id": unit.unit_id,
-                    "unit_attempt": unit_attempt,
-                    "unit_index": units.index(unit) + 1,
-                    "unit_total": len(units),
-                    "aggregate_round": aggregate_round,
-                    "aggregate_signature": (
-                        [list(aggregate_signature[0]), list(aggregate_signature[1])]
-                        if aggregate_signature is not None
-                        else None
-                    ),
-                    "error_facts": dict(error_facts or {}) or None,
-                }
-            )
-
-    def response_policy_for_unit(unit: StageWorkUnit) -> StageResponsePolicy:
-        if stage == "wiring":
-            return replace(
-                policy,
-                collection_bounds=(
-                    CollectionBound(
-                        field="pins",
-                        total=max(1, len(unit.expected_pins)),
-                    ),
-                ),
-            )
-        if stage == "bom":
-            unit_count = max(1, len(units))
-            unit_bounds = []
-            for bound in policy.collection_bounds:
-                total = max(1, bound.total // unit_count)
-                unit_bounds.append(
-                    replace(
-                        bound,
-                        total=total,
-                        per_group=(
-                            min(total, bound.per_group) if bound.per_group is not None else None
-                        ),
-                    )
-                )
-            # Work-unit BOM responses are bounded fragments, not the full slot.
-            # Cap output at 2K: the pro route's 24K-input call ceiling then fits
-            # twice inside the default $0.10 project budget, so one invalid
-            # fragment can still be repaired instead of exhausting the run.
-            return replace(
-                policy,
-                normal_max_tokens=min(policy.normal_max_tokens, 2048),
-                serialization_max_tokens=min(policy.serialization_max_tokens, 2048),
-                collection_bounds=tuple(unit_bounds),
-            )
-        return policy
-
-    # The provider schema and streaming collector must advertise the same cap.
-    # In particular a sheet-local schema must not invite 64 groups when the
-    # collector stops that unit at 21. Contracts are private to this invocation.
-    for unit in units:
-        apply_collection_bounds(
-            contracts_by_unit[unit.unit_id].schema,
-            response_policy_for_unit(unit).collection_bounds,
-        )
-
-    def invoke(
-        unit: StageWorkUnit,
-        *,
-        unit_attempt: int,
-        feedback: dict | str | None,
-        pristine: bool,
-        serialization: bool,
-        aggregate_round: int | None,
-    ) -> tuple[str, dict | None, ProviderFacts | None, str | Exception | None]:
-        nonlocal attempts, total_cost, rounds_total, tool_calls_total, provider_ok, stage_client
-        aggregate_signature = (
-            _commit_rejection_signature(feedback["aggregate_commit_rejection"])
-            if isinstance(feedback, dict)
-            and isinstance(feedback.get("aggregate_commit_rejection"), dict)
-            else None
-        )
-        unit_policy = response_policy_for_unit(unit)
-        contract = contracts_by_unit[unit.unit_id]
-        instructions = _work_unit_instructions(
-            unit,
-            units.index(unit) + 1,
-            len(units),
-            prompt_state,
-        )
-        user = _work_unit_user_prompt(
-            stage=stage,
-            brief=brief,
-            prompt_state=prompt_state,
-            extras=extras,
-            unit=unit,
-            accepted_summary=_work_unit_summary(units, candidates),
-            answers=answers,
-            instruction=instruction,
-            feedback=feedback,
-        )
-        messages = [
-            {
-                "role": "system",
-                "content": build_system(
-                    contract,
-                    unit_policy.collection_bounds,
-                    work_unit_instructions=instructions,
-                ),
-            },
-            {"role": "user", "content": user},
-        ]
-        active_client = stage_client
-        if stage == "bom" or unit_attempt > 1:
-            profile_name = getattr(getattr(stage_client, "s", None), "escalation_profile", "")
-            switch_profile = getattr(stage_client, "with_design_profile", None)
-            if profile_name and callable(switch_profile):
-                active_client = switch_profile(profile_name)
-        prepared = PreparedStage(
-            stage=stage,
-            prompt_state=prompt_state,
-            extras=extras,
-            base_messages=tuple(messages),
-            contract=contract,
-            policy=unit_policy,
-            tools=BOM_TOOLS if stage == "bom" else None,
-            executor=executor,
-        )
-        response_format: dict | None = contract.response_format
-        fallback_spent = False
-        call_mode = "serialization" if serialization else "clean_slate" if pristine else "normal"
-        cache_payload = {
-            "stage": stage,
-            "unit_id": unit.unit_id,
-            "messages": messages,
-            "response_format": response_format,
-            "call_mode": call_mode,
-            "model": _client_model(active_client),
-            "profile": getattr(getattr(active_client, "s", None), "design_profile", None),
-        }
-        cache_key = hashlib.sha256(
-            json.dumps(
-                cache_payload,
-                sort_keys=True,
-                ensure_ascii=False,
-                separators=(",", ":"),
-            ).encode("utf-8")
-        ).hexdigest()
-        if cache_key in validated_invocation_cache:
-            return (
-                "candidate",
-                json.loads(json.dumps(validated_invocation_cache[cache_key])),
-                None,
-                None,
-            )
-        while attempts < call_budget:
-            attempts += 1
-            ctx = {
-                **(meta_ctx or {}),
-                "stage": stage,
-                "attempt": attempts,
-                "unit_id": unit.unit_id,
-                "unit_sheet": unit.sheet,
-                "unit_refs": list(unit.refs),
-                "expected_pins": [list(pin) for pin in unit.expected_pins],
-                "unit_attempt": unit_attempt,
-                "aggregate_round": aggregate_round,
-                "serialization": serialization,
-                "call_mode": call_mode,
-                "draft_purpose": ("serialization" if serialization else
-                                  "corrective" if feedback or pristine or unit_attempt > 1 else
-                                  "fallback" if fallback_spent else "normal"),
-            }
-            try:
-                if serialization:
-                    facts = run_serialization_recovery(
-                        active_client,
-                        prepared,
-                        messages=list(messages),
-                        response_format=response_format,
-                        temperature=max(
-                            float(
-                                getattr(
-                                    getattr(active_client, "s", None),
-                                    "serialization_escape_temperature",
-                                    0.4,
-                                )
-                            ),
-                            0.0,
-                        ),
-                        reasoning_guard=unit_policy.reasoning_guard,
-                        progress=progress,
-                        meta_ctx=ctx,
-                    )
-                else:
-                    facts = call_stage_provider(
-                        active_client,
-                        prepared,
-                        messages=list(messages),
-                        response_format=response_format,
-                        max_tokens=int(
-                            unit_policy.serialization_max_tokens
-                            if pristine
-                            else unit_policy.normal_max_tokens
-                        ),
-                        temperature=(
-                            max(
-                                float(
-                                    getattr(
-                                        getattr(active_client, "s", None),
-                                        "serialization_escape_temperature",
-                                        0.4,
-                                    )
-                                ),
-                                0.0,
-                            )
-                            if pristine
-                            else _design_temperature(active_client)
-                        ),
-                        reasoning={"enabled": False} if pristine else unit_policy.normal_reasoning,
-                        reasoning_guard=unit_policy.reasoning_guard,
-                        progress=progress,
-                        meta_ctx=ctx,
-                    )
-            except (*_TRANSPORT_FAILURE_EXC, *_PROVIDER_FAILURE_EXC) as exc:
-                failure = classify_provider_exception(exc)
-                kind = failure["failure_kind"]
-                record(
-                    active_client,
-                    unit=unit,
-                    unit_attempt=unit_attempt,
-                    call_mode=call_mode,
-                    outcome=kind,
-                    error_facts={
-                        **{key: value for key, value in failure.items() if key != "failure_kind"},
-                        "response_format_mode": (
-                            "json_schema" if response_format is not None else "none"
-                        ),
-                    },
-                    aggregate_round=aggregate_round,
-                    aggregate_signature=aggregate_signature,
-                )
-                transient = kind == "provider_rate_limited"
-                fallback_profile = getattr(
-                    getattr(active_client, "s", None),
-                    "provider_fallback_profile",
-                    "",
-                )
-                switch = getattr(active_client, "with_design_profile", None)
-                if transient and not fallback_spent:
-                    active_profile = getattr(
-                        getattr(active_client, "s", None), "design_profile", None
-                    )
-                    if fallback_profile and fallback_profile != active_profile and callable(switch):
-                        active_client = switch(fallback_profile)
-                        fallback_spent = True
-                        continue
-                    if active_client is not stage_client:
-                        active_client = stage_client
-                        fallback_spent = True
-                        continue
-                return "terminal", failure, None, kind
-            total_cost += facts.cost_usd
-            provider_ok = True
-            if stage == "bom":
-                rounds_total += int(facts.rounds or 0)
-                tool_calls_total += int(facts.tool_calls or 0)
-            if facts.finish == "collection_limit":
-                guard_kind = _guard_failure_kind(facts.collection_limit)
-                record(
-                    active_client,
-                    unit=unit,
-                    unit_attempt=unit_attempt,
-                    call_mode=call_mode,
-                    outcome=guard_kind,
-                    schema_error=_guard_diagnostic(facts.collection_limit)["message"],
-                    facts=facts,
-                    aggregate_round=aggregate_round,
-                    aggregate_signature=aggregate_signature,
-                    commit_result=(
-                        feedback.get("aggregate_commit_rejection")
-                        if isinstance(feedback, dict)
-                        else None
-                    ),
-                    candidate_retained=False,
-                    fallback_reason=("provider_rate_limited" if fallback_spent else None),
-                )
-                return "recoverable", None, facts, guard_kind
-            try:
-                parsed = _extract_json(facts.raw)
-            except (json.JSONDecodeError, ValueError):
-                parse_kind = _classify_parse_failure(facts.finish, facts.had_content)
-                record(
-                    active_client,
-                    unit=unit,
-                    unit_attempt=unit_attempt,
-                    call_mode=call_mode,
-                    outcome=parse_kind,
-                    facts=facts,
-                    aggregate_round=aggregate_round,
-                    aggregate_signature=aggregate_signature,
-                    candidate_retained=False,
-                    fallback_reason=("provider_rate_limited" if fallback_spent else None),
-                )
-                return "recoverable", None, facts, parse_kind
-            if isinstance(parsed.get("questions"), list) and parsed["questions"]:
-                try:
-                    parsed, _ = _normalize_stage_response(stage, parsed, prompt_state)
-                except StageSchemaError as exc:
-                    record(
-                        active_client,
-                        unit=unit,
-                        unit_attempt=unit_attempt,
-                        call_mode=call_mode,
-                        outcome="invalid_schema",
-                        facts=facts,
-                        schema_error=_redacted_schema_error(exc),
-                        aggregate_round=aggregate_round,
-                        aggregate_signature=aggregate_signature,
-                        candidate_retained=False,
-                    )
-                    return "recoverable", parsed, facts, exc
-                record(
-                    active_client,
-                    unit=unit,
-                    unit_attempt=unit_attempt,
-                    call_mode=call_mode,
-                    outcome="question",
-                    facts=facts,
-                    aggregate_round=aggregate_round,
-                    aggregate_signature=aggregate_signature,
-                    candidate_retained=False,
-                    fallback_reason=("provider_rate_limited" if fallback_spent else None),
-                )
-                return "questions", parsed, facts, None
-            if "questions" in parsed:
-                # The strict envelope always carries `questions`; an empty list is
-                # not part of the unit payload.
-                parsed = {key: value for key, value in parsed.items() if key != "questions"}
-            try:
-                validated = check_unit(unit, parsed)
-            except (WorkUnitValidationError, TypeError, ValueError) as exc:
-                record(
-                    active_client,
-                    unit=unit,
-                    unit_attempt=unit_attempt,
-                    call_mode=call_mode,
-                    outcome="invalid_work_unit",
-                    facts=facts,
-                    error_facts={"message": str(exc)},
-                    schema_error=_redacted_schema_error(exc),
-                    aggregate_round=aggregate_round,
-                    aggregate_signature=aggregate_signature,
-                    candidate_retained=False,
-                    fallback_reason=("provider_rate_limited" if fallback_spent else None),
-                )
-                return "recoverable", parsed, facts, exc
-            record(
-                active_client,
-                unit=unit,
-                unit_attempt=unit_attempt,
-                call_mode=call_mode,
-                outcome="candidate",
-                facts=facts,
-                aggregate_round=aggregate_round,
-                aggregate_signature=aggregate_signature,
-                commit_result=(
-                    feedback.get("aggregate_commit_rejection")
-                    if isinstance(feedback, dict)
-                    else None
-                ),
-                candidate_retained=True,
-                fallback_reason=("provider_rate_limited" if fallback_spent else None),
-            )
-            validated_invocation_cache[cache_key] = json.loads(json.dumps(validated))
-            return "candidate", validated, facts, None
-        return "terminal", None, None, "provider_call_budget_exhausted"
-
-    def failure_signature(error: str | Exception | None, facts: ProviderFacts | None) -> str:
-        if isinstance(error, WorkUnitValidationError):
-            defects = {}
-            for name, rows in error.defects.items():
-                if name in {"expected-pin-set", "rejected-assignment-set"}:
-                    continue
-                identities = []
-                for row in rows:
-                    try:
-                        detail = json.loads(row)
-                    except (TypeError, ValueError):
-                        detail = None
-                    if isinstance(detail, dict) and detail.get("rejected_identifier"):
-                        # Group names, diagnostic prose and suggested alternatives
-                        # can change while the same invalid library ID recurs.
-                        identity = [detail.get("field"), detail["rejected_identifier"]]
-                    else:
-                        identity = re.sub(r"\s+", " ", str(row)).strip()
-                    identities.append(json.dumps(identity, sort_keys=True))
-                if identities:
-                    defects[name] = sorted(set(identities))
-            return json.dumps(defects, sort_keys=True)
-        if facts is not None and facts.finish == "collection_limit":
-            limit = facts.collection_limit or {}
-            return json.dumps(
-                [
-                    "collection_limit",
-                    {
-                        key: limit[key]
-                        for key in (
-                            "field",
-                            "limit_scope",
-                            "configured_total",
-                            "group_value",
-                            "property",
-                            "syntax_error",
-                        )
-                        if key in limit
-                    },
-                ],
-                sort_keys=True,
-            )
-        return re.sub(r"\s+", " ", str(error)).strip()
-
-    seen_unit_failures: dict[str, dict[str, int]] = {}
-
-    def draft(
-        unit: StageWorkUnit,
-        *,
-        feedback: dict | str | None = None,
-        force_pristine: bool = False,
-        aggregate_round: int | None = None,
-    ) -> tuple[str, dict | None]:
-        seen_signatures = seen_unit_failures.setdefault(unit.unit_id, {})
-        local_feedback = feedback
-        failure_detail: dict = {}
-        serialization_next = False
-        serialization_spent = False
-        pristine_next = force_pristine
-        unit_attempt_stop = repair_rounds + (5 if stage == "bom" else 3)
-        for unit_attempt in range(1, unit_attempt_stop):
-            used_serialization = serialization_next
-            used_pristine = pristine_next
-            kind, payload, facts, error = invoke(
-                unit,
-                unit_attempt=unit_attempt,
-                feedback=local_feedback,
-                pristine=used_pristine,
-                serialization=used_serialization,
-                aggregate_round=aggregate_round,
-            )
-            serialization_next = False
-            pristine_next = False
-            if kind == "candidate":
-                if progress:
-                    progress(
-                        {
-                            "kind": "work_unit_done",
-                            "version": 1,
-                            "stage": stage,
-                            "unit_id": unit.unit_id,
-                            "unit_sheet": unit.sheet,
-                            "source": "llm",
-                            "unit_attempt": unit_attempt,
-                            "provider_attempt": attempts,
-                            "aggregate_round": aggregate_round,
-                        }
-                    )
-                return kind, payload
-            if kind == "questions":
-                questions = _normalize_questions(payload.get("questions") or [], stage)
-                if _questions_need_input(
-                    questions,
-                    stage,
-                    auto_default=auto_default,
-                    answers=answers,
-                    instruction=instruction,
-                    auto_default_questions=auto_default_questions,
-                ):
-                    return kind, {"questions": questions}
-                if stage == "bom":
-                    local_feedback = (
-                        "Do not ask more questions. The committed architecture is binding: "
-                        "do not change its MCU presence, control architecture, topology, "
-                        "requirements, or sheet partition. This work unit owns only "
-                        f"requirement_ids={list(unit.requirement_ids)!r} and "
-                        f"roles={list(unit.owned_roles)!r}; do not emit components owned by "
-                        "another requirement. Select one concrete suitable part, apply sensible "
-                        "defaults, record each assumption ending '(defaulted)', and return only "
-                        "this complete unit."
-                    )
-                else:
-                    local_feedback = (
-                        "Do not ask more questions. Apply sensible defaults, record each "
-                        "assumption ending '(defaulted)', and return this unit."
-                    )
-                continue
-            if kind == "terminal":
-                return kind, {"failure_kind": error or "provider_failure"}
-            signature = failure_signature(error, facts)
-            error_text = str(error)
-            failure_detail = {
-                "error": error_text,
-                "unit_id": unit.unit_id,
-                "schema_error": (
-                    _guard_diagnostic(facts.collection_limit)["message"]
-                    if facts is not None and facts.finish == "collection_limit"
-                    else _redacted_schema_error(error) if isinstance(error, Exception) else None
-                ),
-                "diagnostic": (
-                    _guard_diagnostic(facts.collection_limit)
-                    if facts is not None and facts.finish == "collection_limit"
-                    else unit_defect_diagnostic(error, error_text)
-                    if isinstance(error, WorkUnitValidationError)
-                    else _exception_diagnostic(error)
-                ),
-                "collection_limit": facts.collection_limit if facts is not None else None,
-            }
-            if terminal_usb := _terminal_usb_failure(stage, failure_detail["diagnostic"]):
-                return "terminal", {**failure_detail, **terminal_usb}
-            serialization_errors = {
-                "collection_limit",
-                "truncated_json",
-                "invalid_json",
-                "invalid_schema",
-                "reasoning_loop",
-            }
-            if used_pristine and error in serialization_errors:
-                return "rejected", {
-                    "failure_kind": error,
-                    "error": "clean-slate serialization retry failed",
-                    **failure_detail,
-                }
-            # One identical defect may repeat: the model often fixes it on the
-            # next nudge, and the loop is already bounded by the unit attempt stop
-            # and the call budget. A third identical signature is terminal, and a
-            # protected-identity conflict still stops after one repair attempt so
-            # the model can never override deterministic ownership.
-            ownership_conflict = stage == "bom" and any(
-                marker in error_text
-                for marker in ("recipe-duplicate", "model_authored_protected_identity")
-            )
-            seen_signatures[signature] = seen_signatures.get(signature, 0) + 1
-            repeats = seen_signatures[signature]
-            if repeats > 2 or (ownership_conflict and repeats > 1):
-                return "rejected", {
-                    "failure_kind": (
-                        "unit_ownership_conflict" if ownership_conflict else "unit_repair_exhausted"
-                    ),
-                    **failure_detail,
-                }
-            if used_serialization and error in serialization_errors:
-                bounds_sentence = _collection_bounds_sentence(
-                    response_policy_for_unit(unit).collection_bounds
-                )
-                pristine_next = True
-                local_feedback = _stage_recovery_message(
-                    str(error),
-                    facts.raw if facts is not None else "",
-                    bounds_sentence,
-                    collection_limit=facts.collection_limit if facts is not None else None,
-                )
-                continue
-            if not serialization_spent and not used_serialization and error in serialization_errors:
-                serialization_spent = True
-                serialization_next = True
-                bounds_sentence = _collection_bounds_sentence(
-                    response_policy_for_unit(unit).collection_bounds
-                )
-                local_feedback = _stage_recovery_message(
-                    str(error),
-                    facts.raw if facts is not None else "",
-                    bounds_sentence,
-                    collection_limit=facts.collection_limit if facts is not None else None,
-                )
-                continue
-            if stage == "bom":
-                if unit.requirement_ids:
-                    owned_scope = (
-                        f"This unit owns requirement_ids={list(unit.requirement_ids)!r} and "
-                        f"roles={list(unit.owned_roles)!r}. Emit the complete real component "
-                        "groups needed to implement every owned requirement unless verified "
-                        "recipe parts already satisfy one. Do not emit requirements outside "
-                        "this list or invent a part capability."
-                    )
-                else:
-                    owned_scope = (
-                        f"This unit owns the complete target sheet {unit.sheet!r}. Emit the "
-                        "complete real component groups needed to implement its committed "
-                        "target_function and target_topology. Do not return an empty groups "
-                        "list unless a verified recipe already populates this sheet, and do "
-                        "not emit another sheet's components."
-                    )
-                repair_instruction = (
-                    "The committed architecture is binding. Correct every listed defect "
-                    "without changing MCU presence, control architecture, topology, "
-                    f"requirements, or sheet partition. {owned_scope}"
-                )
-                if "empty-sheet" in error_text:
-                    owned_target = "owned requirements" if unit.requirement_ids else "target sheet"
-                    repair_instruction += (
-                        " The empty groups list is the defect: emit the smallest complete set "
-                        f"of groups needed for this {owned_target}."
-                    )
-                if any(
-                    marker in error_text
-                    for marker in (
-                        "unresolved-footprint",
-                        "unresolved-symbol",
-                        "symbol-footprint-pad-mismatch",
-                    )
-                ):
-                    repair_instruction += (
-                        " For each unresolved-footprint / unresolved-symbol / "
-                        "symbol-footprint-pad-mismatch defect, replace the rejected identifier "
-                        "with one of that defect's `candidates` entries VERBATIM (call "
-                        "search_symbols / search_footprints when none of the candidates fit); "
-                        "never invent a library id, and keep the symbol and footprint drawn for "
-                        "the same real part."
-                    )
-                if any(
-                    marker in error_text
-                    for marker in (
-                        "missing-requirement-implementation",
-                        "physical-obligation-unfulfilled",
-                        "declared-interface-unrealized",
-                    )
-                ):
-                    architecture = prompt_state.get("architecture") or {}
-                    owned_ids = set(unit.requirement_ids)
-                    identities = [
-                        _requirement_identity(row)
-                        for row in architecture.get("requirements") or []
-                        if isinstance(row, dict)
-                        and (not owned_ids or str(row.get("id")) in owned_ids)
-                    ]
-                    if identities:
-                        repair_instruction += (
-                            " The missing-requirement-implementation defect means no group "
-                            "carries that requirement's identity; emit the real part for: "
-                            + "; ".join(identities)
-                            + "."
-                        )
-                if any(
-                    marker in error_text
-                    for marker in ("model_authored_protected_identity", "recipe-duplicate")
-                ):
-                    repair_instruction += (
-                        " The groups named in model_authored_protected_identity / "
-                        "recipe-duplicate are already supplied by the deterministic pipeline "
-                        "or a sibling unit: DROP those groups entirely and emit only the "
-                        "groups that implement this unit's own requirement_ids. Do not "
-                        "re-emit or rename a dropped group."
-                    )
-            else:
-                repair_instruction = (
-                    "Correct every listed defect in this complete unit replacement."
-                )
-            local_feedback = {
-                "defect": error_text,
-                "rejected_unit": payload,
-                "instruction": repair_instruction,
-            }
-        return "rejected", {
-            "failure_kind": "unit_repair_exhausted",
-            "error": str(local_feedback),
-            **failure_detail,
-        }
-
-    def stop_for_question(payload: dict) -> dict:
-        questions = payload["questions"]
-        draft_store.delete()
-        if not review_before_commit:
-            attach_questions(state_path, stage, questions)
-        if progress:
-            progress({"kind": "question", "stage": stage, "questions": questions})
-        return {
-            "stage": stage,
-            "commit_ok": False,
-            "needs_input": True,
-            "questions": questions,
-            "cost_usd": total_cost,
-            "attempts": attempts,
-            "rounds": rounds_total,
-            "tool_calls": tool_calls_total,
-            "work_units": len(units),
-            "execution_source": work_source(),
-            "reused_work_units": reused_work_units,
-            "aggregate_repair_rounds": aggregate_repair_rounds,
-            "repair_attempted": repair_attempted,
-            "repair_adopted": repair_adopted,
-        }
-
-    for unit in units:
-        if unit.unit_id in candidates:
-            continue
-        kind, payload = draft(unit)
-        if kind == "questions":
-            return stop_for_question(payload)
-        if kind != "candidate":
-            last = payload or {"failure_kind": "unit_generation_failed"}
-            break
-        candidates[unit.unit_id] = payload
-        unit_sources[unit.unit_id] = "llm"
-        draft_store.save(draft_fingerprint, units, candidates)
-    else:
-        last = {}
-
-    if not last:
-        try:
-            (
-                candidate,
-                ref_to_unit,
-                pin_to_unit,
-                ref_to_unit_ids,
-                expanded_component_count,
-                unit_sources,
-            ) = aggregate_units(candidates)
-            schema_ok = True
-        except (StageSchemaError, TypeError, ValueError) as exc:
-            diagnostic = _exception_diagnostic(exc)
-            last = {
-                "failure_kind": "contract_rejected" if diagnostic else "invalid_schema",
-                "error": str(exc),
-                "schema_error": _redacted_schema_error(exc),
-                "diagnostic": diagnostic,
-                **(_terminal_usb_failure(stage, diagnostic) or {}),
-            }
-
-    def failed(outcome: dict) -> dict:
-        return finalize_stage(
-            client,
-            run_id=run_id,
-            stage=stage,
-            state_path=state_path,
-            progress=progress,
-            ok=False,
-            t0=t0,
-            cpu0=cpu0,
-            cost_usd=total_cost,
-            attempts=attempts,
-            rounds=rounds_total,
-            tool_calls=tool_calls_total,
-            emitted_collection_count=0,
-            expanded_component_count=expanded_component_count,
-            outcome={
-                **outcome,
-                "provider_ok": provider_ok,
-                "schema_ok": schema_ok,
-                "work_units": len(units),
-                "execution_source": work_source(),
-                "reused_work_units": reused_work_units,
-                "aggregate_repair_rounds": aggregate_repair_rounds,
-                "repair_attempted": repair_attempted,
-                "repair_adopted": repair_adopted,
-            },
-        )
-
-    if last:
-        return failed(last)
-
-    semantic_state = {
-        **prompt_state,
-        "_stage_answers": list(answers or []),
-        "_stage_extras": extras,
-    }
-
-    def diagnose(slot):
-        findings = _diagnose_stage_locally(
-            progress, stage, brief=brief, upstream_state=semantic_state, candidate=slot
-        )
-        rows = [d.model_dump(exclude_none=True) for d in findings]
-        severe = [d for d in findings if d.severity in {"repair_required", "fab_gate"}]
-        return findings, rows, severe
-
-    def rejected_aggregate(exc, round_no):
-        # Exception messages may contain the entire provider payload.
-        _record_attempt_facts(
-            stage_client, run_id=run_id, stage=stage, attempt=attempts,
-            call_mode="unit_aggregation", outcome="invalid_schema",
-            aggregate_round=round_no, candidate_retained=True,
-            schema_error=type(exc).__name__,
-        )
-
-    diagnostics, diagnostic_rows, severe = diagnose(candidate)
-    if terminal_usb := _terminal_usb_failure(stage, *diagnostic_rows):
-        return failed(terminal_usb)
-    original = (candidates, unit_sources, candidate, ref_to_unit, pin_to_unit, ref_to_unit_ids,
-                expanded_component_count, diagnostics, diagnostic_rows, severe)
-    semantic_mode = getattr(getattr(client, "s", None), "stage_semantics", "observe")
-    for semantic_round in range(1, _MAX_SEMANTIC_REPAIR_ROUNDS + 1):
-        if not severe or semantic_mode not in {"repair", "enforce"}:
-            break
-        targeted = route_work_unit_ids(
-            [diagnostic.model_dump(exclude_none=True) for diagnostic in severe],
-            units,
-            ref_to_unit=ref_to_unit,
-            pin_to_unit=pin_to_unit,
-            ref_to_unit_ids=ref_to_unit_ids,
-        )
-        targeted = tuple(unit_id for unit_id in targeted if unit_sources.get(unit_id) != "lowerer")
-        if not targeted:
-            break
-        repair_attempted = True
-        trial = candidates.copy()
-        for unit_id in targeted:
-            unit = unit_by_id[unit_id]
-            kind, payload = draft(
-                unit,
-                feedback={
-                    "aggregate_diagnostics": [
-                        diagnostic.model_dump(exclude_none=True) for diagnostic in severe
-                    ],
-                    "aggregate_summary": _work_unit_summary(units, trial),
-                },
-                aggregate_round=semantic_round,
-            )
-            if kind == "questions":
-                return stop_for_question(payload)
-            if kind == "terminal":
-                return failed(payload)
-            if kind != "candidate":
-                break
-            trial[unit_id] = payload
-        else:
-            try:
-                projection = aggregate_units(trial)
-            except (TypeError, ValueError) as exc:
-                if terminal_usb := _terminal_usb_failure(stage, _exception_diagnostic(exc)):
-                    return failed(terminal_usb)
-                rejected_aggregate(exc, semantic_round)
-                break
-            findings, rows, defects = diagnose(projection[0])
-            if terminal_usb := _terminal_usb_failure(stage, *rows):
-                return failed(terminal_usb)
-            if _semantic_defect_score(defects) < _semantic_defect_score(severe):
-                (candidate, ref_to_unit, pin_to_unit, ref_to_unit_ids,
-                 expanded_component_count, unit_sources) = projection
-                candidates = trial
-                diagnostics, diagnostic_rows, severe = findings, rows, defects
-                repair_adopted = True
-                continue
-        break
-
-    if review_before_commit:
-        return {
-            "stage": stage,
-            "needs_review": True,
-            "commit_ok": False,
-            "slot": candidate,
-            "diagnostics": diagnostic_rows,
-            "cost_usd": total_cost,
-            "attempts": attempts,
-            "rounds": rounds_total,
-            "tool_calls": tool_calls_total,
-            "wall_s": round(time.monotonic() - t0, 3),
-            "cpu_s": round(_child_cpu_s() - cpu0, 3),
-            "provider_ok": provider_ok,
-            "schema_ok": schema_ok,
-            "semantic_clean": not diagnostics,
-            "repair_required": bool(severe),
-            "fab_safe": not any(diagnostic.severity == "fab_gate" for diagnostic in diagnostics),
-            "work_units": len(units),
-            "execution_source": work_source(),
-            "reused_work_units": reused_work_units,
-            "aggregate_repair_rounds": aggregate_repair_rounds,
-            "repair_attempted": repair_attempted,
-            "repair_adopted": repair_adopted,
-            "debug_context": {
-                "prompt_state": prompt_state,
-                "extras": extras,
-                "work_units": [asdict(unit) for unit in units],
-                "accepted_units": _work_unit_summary(units, candidates),
-            },
-        }
-
-    seen_commit_failures: set[tuple] = set()
-
-    def submit(slot):
-        return commit_stage(
-            stage, dict(slot), state_path, brief, None, workspace,
-            **({"progress": progress} if stage == "bom" and progress is not None else {}),
-        )
-
-    for aggregate_round in range(repair_rounds + 1):
-        ok, commit_result = submit(candidate)
-        if (not ok and aggregate_round == 0 and repair_adopted
-                and commit_result.get("failure_kind") != "commit_process_failed"
-                and not _terminal_usb_failure(stage, *_commit_rejection_diagnostics(commit_result))):
-            _record_attempt_facts(
-                stage_client, run_id=run_id, stage=stage, attempt=attempts,
-                call_mode="deterministic_commit", outcome="commit_rejected",
-                commit_result=commit_result, candidate_retained=False,
-            )
-            (candidates, unit_sources, candidate, ref_to_unit, pin_to_unit, ref_to_unit_ids,
-             expanded_component_count, diagnostics, diagnostic_rows, severe) = original
-            repair_adopted = False
-            ok, commit_result = submit(candidate)
-        if ok:
-            draft_store.delete()
-            return finalize_stage(
-                client,
-                run_id=run_id,
-                stage=stage,
-                state_path=state_path,
-                progress=progress,
-                ok=True,
-                t0=t0,
-                cpu0=cpu0,
-                cost_usd=total_cost,
-                attempts=attempts,
-                rounds=rounds_total,
-                tool_calls=tool_calls_total,
-                emitted_collection_count=0,
-                expanded_component_count=expanded_component_count,
-                outcome={
-                    "commit": commit_result,
-                    "slot": candidate,
-                    "provider_ok": provider_ok,
-                    "schema_ok": schema_ok,
-                    "semantic_clean": not diagnostics,
-                    "repair_required": bool(severe),
-                    "fab_safe": not any(
-                        diagnostic.severity == "fab_gate" for diagnostic in diagnostics
-                    ),
-                    "diagnostics": diagnostic_rows,
-                    "work_units": len(units),
-                    "execution_source": work_source(),
-                    "reused_work_units": reused_work_units,
-                    "aggregate_repair_rounds": aggregate_repair_rounds,
-                    "repair_attempted": repair_attempted,
-                    "repair_adopted": repair_adopted,
-                },
-            )
-        commit_rows = _commit_rejection_diagnostics(commit_result)
-        terminal_usb = _terminal_usb_failure(stage, *commit_rows)
-        _record_attempt_facts(
-            stage_client,
-            run_id=run_id,
-            stage=stage,
-            attempt=max(1, attempts),
-            call_mode="deterministic_commit",
-            outcome=(
-                "commit_process_failed"
-                if commit_result.get("failure_kind") == "commit_process_failed"
-                else "commit_rejected"
-            ),
-            commit_result=commit_result,
-            diagnostic_codes=_diagnostic_codes(terminal_usb["diagnostic"]) if terminal_usb else (),
-            candidate_retained=True,
-        )
-        if commit_result.get("failure_kind") == "commit_process_failed":
-            last = {
-                "failure_kind": "commit_process_failed",
-                "error": (commit_result.get("errors") or ["stage-commit process failed"])[0],
-                "commit": commit_result,
-            }
-            break
-        if terminal_usb:
-            return failed({
-                "commit": commit_result,
-                **terminal_usb,
-                "diagnostics": diagnostic_rows + commit_rows,
-            })
-        gate_codes = list(
-            _redacted_rejection_facts(
-                commit_result,
-                candidate_retained=True,
-            ).get("commit_gate_codes")
-            or []
-        )
-        targeted = route_work_unit_ids(
-            commit_result,
-            units,
-            ref_to_unit=ref_to_unit,
-            pin_to_unit=pin_to_unit,
-            ref_to_unit_ids=ref_to_unit_ids,
-        )
-        undeclared_singletons = [
-            offender
-            for offender in commit_result.get("offenders") or []
-            if "neither a power net nor a declared inter-sheet net" in str(offender)
-        ]
-        immutable_singleton_units = {
-            unit_id
-            for offender in undeclared_singletons
-            for identity in _offender_identity(offender).split("|")
-            if (unit_id := pin_to_unit.get(tuple(identity.split(".", 1))))
-            and unit_sources.get(unit_id) == "lowerer"
-        }
-        if stage == "wiring" and "9.15" in gate_codes and immutable_singleton_units:
-            last = {
-                "failure_kind": "architecture_reconciliation_required",
-                "reconcile_target": "architecture",
-                "commit": commit_result,
-                "work_unit_ids": sorted(immutable_singleton_units),
-                "error": (
-                    "deterministic wiring binds a singleton signal without a declared "
-                    "architecture endpoint; sibling model units cannot repair its contract"
-                ),
-            }
-            break
-        targeted = tuple(unit_id for unit_id in targeted if unit_sources.get(unit_id) != "lowerer")
-        if progress:
-            progress(
-                {
-                    "kind": "retry",
-                    "stage": stage,
-                    "failure_kind": "commit_rejected",
-                    "errors": commit_result.get("errors"),
-                    "offenders": commit_result.get("offenders"),
-                    "commit_gate_codes": gate_codes,
-                    "work_unit_ids": list(targeted),
-                    "accepted_siblings_retained": max(0, len(candidates) - len(targeted)),
-                    "model": _client_model(stage_client),
-                }
-            )
-        signature = _commit_rejection_signature(commit_result)
-        candidate_fingerprint = hashlib.sha256(
-            json.dumps(candidate, sort_keys=True, separators=(",", ":")).encode("utf-8")
-        ).hexdigest()
-        rejection_key = (signature, candidate_fingerprint)
-        repeated = rejection_key in seen_commit_failures
-        if repeated:
-            last = {
-                "failure_kind": "commit_rejected",
-                "commit": commit_result,
-            }
-            break
-        seen_commit_failures.add(rejection_key)
-        pristine = False
-        if not targeted or aggregate_round >= repair_rounds:
-            last = {
-                "failure_kind": "commit_rejected",
-                "commit": commit_result,
-            }
-            break
-        if aggregate_round == 0:
-            escalation_profile = getattr(getattr(stage_client, "s", None), "escalation_profile", "")
-            switch_profile = getattr(stage_client, "with_design_profile", None)
-            if escalation_profile and callable(switch_profile):
-                stage_client = switch_profile(escalation_profile)
-        aggregate_repair_rounds += 1
-        repair_attempted = True
-        trial = candidates.copy()
-        for unit_id in targeted:
-            kind, payload = draft(
-                unit_by_id[unit_id],
-                feedback={
-                    "aggregate_commit_rejection": commit_result,
-                    "aggregate_summary": _work_unit_summary(units, trial),
-                    "repair_instruction": _retry_feedback(
-                        commit_result,
-                        stage=stage,
-                        valid_refs=(committed_bom_refs(state_path) if stage == "wiring" else None),
-                    ),
-                },
-                force_pristine=pristine,
-                aggregate_round=aggregate_repair_rounds,
-            )
-            if kind == "questions":
-                return stop_for_question(payload)
-            if kind != "candidate":
-                last = payload or {"failure_kind": "unit_generation_failed"}
-                break
-            trial[unit_id] = payload
-        else:
-            try:
-                projection = aggregate_units(trial)
-            except (StageSchemaError, TypeError, ValueError) as exc:
-                diagnostic = _exception_diagnostic(exc)
-                if terminal_usb := _terminal_usb_failure(stage, diagnostic):
-                    return failed(terminal_usb)
-                rejected_aggregate(exc, aggregate_repair_rounds)
-                last = {
-                    "failure_kind": "contract_rejected" if diagnostic else "invalid_schema",
-                    "error": "Replacement work units failed aggregate validation.",
-                    "schema_error": type(exc).__name__,
-                    "diagnostic": diagnostic,
-                }
-                break
-            diagnostics, diagnostic_rows, severe = diagnose(projection[0])
-            if terminal_usb := _terminal_usb_failure(stage, *diagnostic_rows):
-                return failed(terminal_usb)
-            (candidate, ref_to_unit, pin_to_unit, ref_to_unit_ids,
-             expanded_component_count, unit_sources) = projection
-            candidates = trial
-            repair_adopted = True
-            draft_store.save(draft_fingerprint, units, candidates)
-            continue
-        break
-    else:
-        last = {"failure_kind": "commit_rejected"}
-    return failed({
-        **last,
-        "diagnostics": (
-            diagnostic_rows + (last.get("diagnostics") or [])
-            + _commit_rejection_diagnostics(last.get("commit"))
-        ),
-    })
-
-
-
-
 def drive_stage(
     client,
     stage,
@@ -3836,7 +1907,9 @@ def drive_stage(
     auto_default_questions: bool | None = None,
     attempt_observer: Callable[[dict], None] | None = None,
 ) -> dict:
-    """Separate budget admission from this drive's actual dispatch and spend."""
+    """Interpret intent; downstream slots belong to the design compiler."""
+    if stage != "intent":
+        raise ValueError(f"Standalone stage generation is only available for intent, not {stage!r}.")
     from .spend_guard import BudgetExceeded, KillSwitchEngaged
 
     meter = StageMeter(
@@ -3867,9 +1940,9 @@ def drive_stage(
 
     with meter.bind():
         try:
-            result = _drive_stage(
-                client, stage, brief, state_path, workspace, max_tokens, max_retries, notify,
-                answers, instruction, meta_ctx, core_defaults, review_before_commit=review_before_commit,
+            result = _drive_intent(
+                client, brief, state_path, workspace, max_tokens, max_retries, notify,
+                answers, instruction, meta_ctx, review_before_commit=review_before_commit,
                 auto_default_questions=auto_default_questions, attempt_observer=attempt_observer,
             )
         except (BudgetExceeded, KillSwitchEngaged):
@@ -3882,34 +1955,21 @@ def drive_stage(
         return result
 
 
-def _drive_stage(
-    client, stage, brief, state_path, workspace, max_tokens, max_retries, progress, answers,
-    instruction, meta_ctx, core_defaults, *, review_before_commit, auto_default_questions,
+def _drive_intent(
+    client, brief, state_path, workspace, max_tokens, max_retries, progress, answers,
+    instruction, meta_ctx, *, review_before_commit, auto_default_questions,
     attempt_observer,
 ) -> dict:
+    stage = "intent"
     run_id = (meta_ctx or {}).get("run_id")
     active_client = client
     t0 = time.monotonic()
     cpu0 = _child_cpu_s()
-    # Explicit policy applies uniformly across all five stages. Legacy callers
-    # retain their historical early-stage-only automatic behavior.
+    # In unattended intent interpretation, only ordinary questions may default.
     auto_default = _auto_default_questions_enabled(
         stage,
         review_before_commit=review_before_commit,
         auto_default_questions=auto_default_questions,
-    )
-    # One typed-decision decider per drive: it reconciles naming differences the deterministic
-    # path cannot settle (a class spelling, an unbound count subject, a part class no group
-    # claims, a declared contact no symbol publishes). None when the setting is off.
-    decision_attempts = 0
-
-    def reserve_decision(_call_mode: str) -> int:
-        nonlocal decision_attempts
-        decision_attempts += 1
-        return decision_attempts
-
-    decider = _name_reconciliation_decider(
-        client, stage=stage, run_id=run_id, reserve_call=reserve_decision
     )
     if progress:
         progress({"kind": "stage_start", "stage": stage, "model": _client_model(client)})
@@ -3942,82 +2002,9 @@ def _drive_stage(
         )
     extras = prep_json.get("extras") or {}
 
-    # Core-components registry (admin-curated default parts): rendered fresh from
-    # the rows the caller fetched on this run, never persisted into state.json,
-    # so admin edits land on every resume/re-drive.
-    if stage in ("architecture", "bom") and core_defaults:
-        block = _format_core_defaults_block(core_defaults)
-        if block:
-            extras["core_defaults_block"] = block
-    if stage == "architecture":
-        from kicraft.design.stage_reference import architecture_reference_extras
-
-        extras.update(architecture_reference_extras(prep_json["state"].get("intent") or {}))
-
     # Bookkeeping the model has no use for stays out of its prompt.
     prompt_state = dict(prep_json["state"])
     prompt_state.pop("stage_status", None)
-    # Wiring sees only the canonical component digest. Recipe provenance stays
-    # so normalization can recreate immutable assignments.
-    if stage == "wiring" and isinstance(prompt_state.get("bom"), dict):
-        full_bom = prompt_state["bom"]
-        from kicraft.design.recipes import locked_pin_assignments
-
-        locked = locked_pin_assignments(full_bom)
-        if locked:
-            extras["recipe_locked_pins"] = [
-                {"ref": ref, "pin": pin, "net": net} for (ref, pin), net in sorted(locked.items())
-            ]
-        prompt_state["bom"] = {
-            "parts": [
-                {
-                    "ref": p.get("ref"),
-                    "sheet": p.get("sheet"),
-                    "symbol": p.get("symbol"),
-                    "value": p.get("value"),
-                    "recipe_id": p.get("recipe_id"),
-                    "recipe_instance": p.get("recipe_instance"),
-                    "recipe_role": p.get("recipe_role"),
-                    "resolution_source": p.get("resolution_source"),
-                    "resolution_id": p.get("resolution_id"),
-                    "lowering_requirement_id": p.get("lowering_requirement_id"),
-                    "lowering_role": p.get("lowering_role"),
-                    "lowering_index": p.get("lowering_index"),
-                }
-                for p in full_bom.get("parts", [])
-            ],
-            "recipe_ownership": full_bom.get("recipe_ownership") or [],
-            "lowerer_ownership": full_bom.get("lowerer_ownership") or [],
-        }
-    if stage in {"bom", "wiring"}:
-        try:
-            return _drive_work_unit_stage(
-                client,
-                stage,
-                brief,
-                state_path,
-                workspace,
-                decider=decider,
-                prompt_state=prompt_state,
-                extras=extras,
-                max_tokens=max_tokens,
-                max_retries=max_retries,
-                progress=progress,
-                answers=answers,
-                instruction=instruction,
-                meta_ctx=meta_ctx,
-                review_before_commit=review_before_commit,
-                attempt_observer=attempt_observer,
-                auto_default=auto_default,
-                auto_default_questions=auto_default_questions,
-                t0=t0,
-                cpu0=cpu0,
-            )
-        except ValueError as exc:
-            return operational_failure(
-                "stage_contract_failed",
-                f"stage contract failed: {exc}",
-            )
 
     user = f"PROJECT BRIEF:\n{brief}\n\nCURRENT DESIGN STATE (JSON):\n{json.dumps(prompt_state)}"
     if extras:
@@ -4039,10 +2026,6 @@ def _drive_stage(
             f"\n\nThe user requests this change to the {stage}: {instruction}\n"
             "Re-draft the slot to honor it, keeping everything else consistent."
         )
-    if stage == "bom":
-        user += _bom_part_hints(
-            brief, instruction or "", *(str(a.get("answer", "")) for a in (answers or []))
-        )
     user += f"\n\nProduce the {stage} slot JSON now."
 
     # Automatic defaults must not prevent reporting a material decision.
@@ -4058,37 +2041,17 @@ def _drive_stage(
     messages = [
         {
             "role": "system",
-            "content": build_system(contract, policy.collection_bounds),
+            "content": build_system(contract, policy.collection_bounds)
+            + "\nInterpret the stated requirements only. Leave unspecified electrical and "
+            "physical facts unknown. Do not choose a supply, connection, class or part "
+            "that the user did not specify.",
         },
         {"role": "user", "content": user},
     ]
-    tools = BOM_TOOLS if stage == "bom" else None
-    executor = build_bom_executor(workspace, run_design_cli, KICRAFT) if stage == "bom" else None
     response_format = contract.response_format
 
-    # Retries rebuild the conversation from this pristine base instead of
-    # appending to it. chat_with_tools mutates the list it's handed (it appends
-    # every tool-call turn + tool result), so a naive append-feedback-and-loop
-    # re-sends the WHOLE accumulated transcript on every later attempt — BOM
-    # snowballed to ~830K input tokens for ~28K output (30:1) this way. A retry
-    # only needs the task, the model's last slot, and the correction: resolved
-    # parts persist in the mpn cache + parts library and the executor memo
-    # dedupes any re-issued lookup, so the dropped transcript is free to rebuild.
-    if progress and stage == "architecture":
-        progress({
-            "kind": "prompt_sections", "stage": stage,
-            "section_bytes": {
-                "system": len(messages[0]["content"].encode("utf-8")),
-                "brief": len(brief.encode("utf-8")),
-                "state": len(json.dumps(prompt_state).encode("utf-8")),
-                **{
-                    f"extras.{key}": len(json.dumps(value, separators=(",", ":")).encode("utf-8"))
-                    for key, value in extras.items()
-                },
-            },
-            "total_bytes": sum(len(message["content"].encode("utf-8")) for message in messages),
-        })
-    base_messages = list(messages)
+    # Rebuild corrections from the original prompt, not an accumulated transcript.
+    base_messages = messages
     ladder_modes = _contract_ladder_modes(active_client)
     prepared = PreparedStage(
         stage=stage,
@@ -4097,39 +2060,9 @@ def _drive_stage(
         base_messages=tuple(base_messages),
         contract=contract,
         policy=policy,
-        tools=tools,
-        executor=executor,
+        tools=None,
+        executor=None,
     )
-    native_candidate = None
-    # Native drafts enter the ordinary decoder, diagnostics, review and commit
-    # path. Do not replace a committed slot or ignore an explicit revision.
-    if (
-        stage in {"functional_spec", "architecture"}
-        and not prompt_state.get(stage)
-        and not answers
-        and instruction in (None, "", NONINTERACTIVE_DEFAULTS_INSTRUCTION)
-        and isinstance(prompt_state.get("intent"), dict)
-    ):
-        try:
-            from kicraft.design.supported_architecture import (
-                supported_architecture_intent,
-                supported_functional_spec,
-            )
-
-            if stage == "functional_spec":
-                native_candidate = supported_functional_spec(prompt_state["intent"], brief=brief)
-            elif isinstance(prompt_state.get("functional_spec"), dict):
-                native_candidate = supported_architecture_intent(
-                    prompt_state["intent"], prompt_state["functional_spec"], brief=brief,
-                )
-            if native_candidate is not None:
-                native_raw = json.dumps(native_candidate)
-        except Exception as exc:
-            return operational_failure(
-                "stage_contract_failed",
-                f"native {stage} construction failed: {exc}",
-            )
-
 
     def _debug_context(raw_response: str) -> dict:
         return {
@@ -4165,7 +2098,6 @@ def _drive_stage(
 
     total_cost = 0.0
     last: dict = {}
-    last_design_failure: dict = {}
     # Policy was resolved before prompt construction so the first attempt and
     # serialization retry consume the same immutable collection bounds.
     normal_cap = int(policy.normal_max_tokens)
@@ -4245,8 +2177,6 @@ def _drive_stage(
     escape_temperature = float(
         getattr(getattr(active_client, "s", None), "serialization_escape_temperature", 0.4)
     )
-    # Architecture shares one four-call ceiling across all recovery lanes.
-    # Other stages retain their existing independent ladder policies.
     loop_retries = 0
     prior_rejection_signature = None
     clean_slate_next = False
@@ -4269,9 +2199,7 @@ def _drive_stage(
     tool_calls_ct = None
     expanded_component_count = 0
     emitted_collection_count = 0
-    provider_call_budget = 4 if stage == "architecture" else max_retries + 1
-    if native_candidate is not None and stage != "architecture":
-        provider_call_budget = 0
+    provider_call_budget = max_retries + 1
     provider_ok = False
     schema_ok = False
     semantic_repair_attempted = False
@@ -4282,24 +2210,8 @@ def _drive_stage(
     current_facts = None
     current_call_mode = "normal"
     current_attempt_number = 0
-    escalation_pending = False
-    escalation_done = False
     fallback_reason = None
-    auxiliary_budget_exhausted = False
 
-    def reserve_architecture_decision(call_mode: str) -> int | bool:
-        nonlocal attempts, auxiliary_budget_exhausted
-        if attempts >= provider_call_budget:
-            auxiliary_budget_exhausted = True
-            return False
-        attempts += 1
-        return attempts
-
-    if stage == "architecture":
-        decider = _name_reconciliation_decider(
-            active_client, stage=stage, run_id=run_id,
-            reserve_call=reserve_architecture_decision,
-        )
 
     def emit_candidate_decoded(
         decoded: AttemptOutcome,
@@ -4310,7 +2222,6 @@ def _drive_stage(
     ) -> None:
         if not progress or decoded.kind not in {"candidate", "questions"}:
             return
-        candidate = decoded.payload["candidate"]
         progress(
             {
                 "kind": "candidate_decoded",
@@ -4319,7 +2230,7 @@ def _drive_stage(
                 "serialization_recovery": serialization_recovery,
                 "clean_slate": clean_slate,
                 "expanded_component_count": int(decoded.payload["expanded_component_count"]),
-                "unknown_sheet_references": _unknown_sheet_references(prepared, candidate),
+                "unknown_sheet_references": [],
             }
         )
 
@@ -4336,33 +2247,9 @@ def _drive_stage(
             )
         return failure
 
-    for attempt in range(max(4 if stage == "architecture" else 0, max_retries + 1 + _MAX_DESIGN_CONTRACT_REPAIR_ROUNDS)):
-        if attempts >= provider_call_budget and native_candidate is None:
+    for attempt in range(max_retries + 1 + _MAX_DESIGN_CONTRACT_REPAIR_ROUNDS):
+        if attempts >= provider_call_budget:
             break
-        if escalation_pending:
-            profile_name = getattr(getattr(active_client, "s", None), "escalation_profile", "")
-            switch_profile = getattr(active_client, "with_design_profile", None)
-            if (
-                profile_name
-                and profile_name
-                != getattr(getattr(active_client, "s", None), "design_profile", None)
-                and callable(switch_profile)
-            ):
-                prior_model = _client_model(active_client)
-                active_client = switch_profile(profile_name)
-                escalation_done = True
-                if progress:
-                    progress(
-                        {
-                            "kind": "escalation",
-                            "stage": "wiring",
-                            "from": prior_model,
-                            "to": _client_model(active_client),
-                            "attempt": attempts + 1,
-                            "reason": "repeated_commit_signature",
-                        }
-                    )
-            escalation_pending = False
         ctx = {
             **(meta_ctx or {}),
             "stage": stage,
@@ -4382,26 +2269,7 @@ def _drive_stage(
         call_response_format = response_format
         transport_terminal = False
         corrective = bool(attempt > 0 and messages is not base_messages)
-        native_attempt = native_candidate is not None
-        if native_candidate is not None:
-            from .client import _StreamingCollectionGuard
-
-            guard = _StreamingCollectionGuard(policy.collection_bounds)
-            _, collection_limit = guard.consume(native_raw)
-            facts = ProviderFacts(
-                raw=native_raw, finish="collection_limit" if collection_limit else "stop",
-                rounds=None, tool_calls=None, cost_usd=0.0, had_content=True,
-                loop_detected=False, collection_limit=collection_limit,
-                loop_abort_reason=None, collection_counts=guard.counts(),
-            )
-            emitted_collection_count = max(facts.collection_counts.values(), default=0)
-            raw = native_raw
-            finish = facts.finish
-            had_content = True
-            current_facts = facts
-            current_call_mode = "native"
-            native_candidate = None
-        while not native_attempt:
+        while True:
             if attempts >= provider_call_budget:
                 transport_terminal = True
                 break
@@ -4453,7 +2321,7 @@ def _drive_stage(
                     "tool_calls": tool_calls_ct,
                     "provider_ok": provider_ok,
                     "schema_ok": schema_ok,
-                    **(last_design_failure if stage == "architecture" else {}),
+                    **({}),
                 }
                 _observe_attempt(
                     attempt_observer,
@@ -4463,7 +2331,6 @@ def _drive_stage(
                     call_mode="clean_slate" if was_clean_slate else "normal",
                     outcome=kind,
                     clean_slate_used=was_clean_slate,
-                    escalated=escalation_done,
                     provider_fallback=bool(fallback_reason),
                 )
                 _record_attempt_facts(
@@ -4474,14 +2341,11 @@ def _drive_stage(
                     call_mode="clean_slate" if was_clean_slate else "normal",
                     outcome=kind,
                     error_facts={k: v for k, v in failure.items() if k != "failure_kind"},
-                    diagnostic_codes=_diagnostic_codes(last_design_failure.get("diagnostic")),
-                    commit_result=last_design_failure.get("commit"),
                     fallback_reason=fallback_reason,
                 )
                 fallback_trigger = kind if kind == "provider_rate_limited" else None
                 if (
-                    stage == "intent"
-                    and _client_model(active_client) == DESIGN_PROFILES["luna"]["model"]
+                    _client_model(active_client) == DESIGN_PROFILES["luna"]["model"]
                     and failure.get("stream_error_code") == 400
                     and failure.get("error_code") == "unsupported_reasoning"
                 ):
@@ -4568,7 +2432,6 @@ def _drive_stage(
                 outcome="reasoning_loop",
                 facts=facts,
                 clean_slate_used=was_clean_slate,
-                escalated=escalation_done,
                 provider_fallback=bool(fallback_reason),
             )
             _record_attempt_facts(
@@ -4623,16 +2486,6 @@ def _drive_stage(
         schema_error_detail = outcome.payload.get("schema_error")
         kind = outcome.payload.get("failure_kind")
         terminal_usb = _terminal_usb_failure(stage, outcome.payload.get("diagnostic"))
-        if native_attempt and not terminal_usb and outcome.kind not in {"candidate", "questions"}:
-            last = {
-                "failure_kind": kind or "invalid_schema",
-                "error": _FAILURE_KIND_ERROR.get(kind, kind or "invalid_schema"),
-                "schema_error": schema_error_detail,
-                "diagnostic": outcome.payload.get("diagnostic"),
-                "audit_findings": outcome.payload.get("audit_findings") or [],
-                "collection_limit": collection_limit,
-            }
-            break
         if outcome.kind in {"candidate", "questions"}:
             obj = outcome.payload["candidate"]
             expanded_component_count = outcome.payload["expanded_component_count"]
@@ -4657,7 +2510,6 @@ def _drive_stage(
                 outcome=kind or "invalid_schema",
                 facts=facts,
                 clean_slate_used=was_clean_slate,
-                escalated=escalation_done,
                 provider_fallback=bool(fallback_reason),
             )
         if schema_error or kind in {"collection_limit", "truncated_json", "invalid_json"}:
@@ -4670,10 +2522,7 @@ def _drive_stage(
                 "schema_error": schema_error_detail,
                 "diagnostic": outcome.payload.get("diagnostic"),
                 "collection_limit": collection_limit,
-                "audit_findings": outcome.payload.get("audit_findings") or [],
             }
-            if stage == "architecture" and kind == "contract_rejected":
-                last_design_failure = {"diagnostic": last.get("diagnostic")}
             rejection_codes = _diagnostic_codes(last.get("diagnostic"))
             defect_codes.extend(rejection_codes)
             if rejection_codes and kind == "contract_rejected":
@@ -4712,20 +2561,6 @@ def _drive_stage(
                         "model": _client_model(active_client),
                     }
                 )
-            if stage == "architecture" and kind not in {"invalid_json", "truncated_json"} and not (
-                kind == "collection_limit" and (collection_limit or {}).get("limit_scope") == "syntax"
-            ):
-                if attempts >= provider_call_budget:
-                    break
-                messages = _lean_retry(
-                    raw,
-                    _stage_recovery_message(
-                        kind, raw or "", _collection_bounds_sentence(policy.collection_bounds),
-                        schema_error=schema_error_detail, diagnostic=last.get("diagnostic"),
-                        collection_limit=collection_limit, audit_notes=last.get("audit_findings"),
-                    ),
-                )
-                continue
             if was_clean_slate:
                 # O3: like the commit path, a rejected clean-slate is terminal
                 # only when the rejection identity is unchanged. A different
@@ -4789,7 +2624,6 @@ def _drive_stage(
                         schema_error=schema_error_detail,
                         diagnostic=last.get("diagnostic"),
                         collection_limit=collection_limit,
-                        audit_notes=last.get("audit_findings"),
                     )
                     + ladder_suffix(
                         raw,
@@ -4815,7 +2649,6 @@ def _drive_stage(
                 schema_error=schema_error_detail,
                 diagnostic=last.get("diagnostic"),
                 collection_limit=collection_limit,
-                audit_notes=last.get("audit_findings"),
             ) + ladder_suffix(
                 raw,
                 _rejection_text(last.get("schema_error"), last.get("diagnostic")),
@@ -4824,15 +2657,7 @@ def _drive_stage(
             if schema_error and raw:
                 smessages.append({"role": "assistant", "content": raw})
             smessages.append({"role": "user", "content": retry_message})
-            resolution_ledger = getattr(executor, "resolution_ledger", {}) if executor else {}
-            if resolution_ledger:
-                smessages.append(
-                    {
-                        "role": "user",
-                        "content": "BOUNDED RESOLUTION LEDGER (reuse these exact accepted values):\n"
-                        + json.dumps(list(resolution_ledger.values())[:16], separators=(",", ":")),
-                    }
-                )
+
             if progress:
                 progress(
                     {
@@ -4841,7 +2666,6 @@ def _drive_stage(
                         "failure_kind": kind,
                         **({"collection_limit": collection_limit}
                            if isinstance(collection_limit, dict) else {}),
-                        "resolution_ledger_entries": int(len(resolution_ledger)),
                     }
                 )
             try:
@@ -4866,7 +2690,7 @@ def _drive_stage(
                     "rounds": rounds,
                     "tool_calls": tool_calls_ct,
                     "provider_ok": provider_ok,
-                    **(last_design_failure if stage == "architecture" else {}),
+                    **({}),
                     "schema_ok": schema_ok,
                 }
                 _observe_attempt(
@@ -4877,7 +2701,6 @@ def _drive_stage(
                     call_mode="serialization",
                     outcome=skind,
                     clean_slate_used=was_clean_slate,
-                    escalated=escalation_done,
                     provider_fallback=bool(fallback_reason),
                 )
                 _record_attempt_facts(
@@ -4888,8 +2711,6 @@ def _drive_stage(
                     call_mode="serialization",
                     outcome=skind,
                     error_facts={k: v for k, v in failure.items() if k != "failure_kind"},
-                    diagnostic_codes=_diagnostic_codes(last_design_failure.get("diagnostic")),
-                    commit_result=last_design_failure.get("commit"),
                 )
                 break
             sraw = sfacts.raw
@@ -4944,7 +2765,6 @@ def _drive_stage(
                         else None
                     ),
                     clean_slate_used=was_clean_slate,
-                    escalated=escalation_done,
                     provider_fallback=bool(fallback_reason),
                 )
             if schema_error or skind in {
@@ -4966,20 +2786,6 @@ def _drive_stage(
                 if terminal_usb := _terminal_usb_failure(stage, last["diagnostic"]):
                     last.update(terminal_usb)
                     break
-                if stage == "architecture":
-                    if skind == "contract_rejected":
-                        last_design_failure = {"diagnostic": last.get("diagnostic")}
-                    if attempts >= provider_call_budget:
-                        break
-                    messages = _lean_retry(
-                        sraw,
-                        _stage_recovery_message(
-                            skind, sraw or "", _collection_bounds_sentence(policy.collection_bounds),
-                            schema_error=schema_error_detail, diagnostic=last.get("diagnostic"),
-                            collection_limit=scollection_limit,
-                        ),
-                    )
-                    continue
                 if attempts >= provider_call_budget or clean_slate_spent:
                     break
                 clean_slate_spent = True
@@ -5000,11 +2806,10 @@ def _drive_stage(
                         schema_error=schema_error_detail,
                         diagnostic=last.get("diagnostic"),
                         collection_limit=scollection_limit,
-                        audit_notes=last.get("audit_findings"),
                     )
                     + (
-                        " Preserve every already-valid net, port binding and "
-                        "endpoint; change only the reported defect and emit one "
+                        " Preserve every already-valid requirement and source fact; "
+                        "change only the reported defect and emit one "
                         "complete compact JSON object."
                         if preserve
                         else " Start from the binding state; emit one fresh compact JSON object."
@@ -5043,7 +2848,6 @@ def _drive_stage(
                     facts=current_facts,
                     candidate=obj,
                     clean_slate_used=was_clean_slate,
-                    escalated=escalation_done,
                     provider_fallback=bool(fallback_reason),
                 )
             if _questions_need_input(
@@ -5081,15 +2885,13 @@ def _drive_stage(
                 return result
             messages = _lean_retry(
                 None,
-                "Do not ask more questions. Apply sensible defaults (record each "
-                "in assumptions, ending '(defaulted)') and output ONLY the slot "
-                "JSON now.",
+                "Do not ask more ordinary questions. Keep unspecified electrical and "
+                "physical facts unknown rather than inferring values or parts. "
+                "Output only the intent JSON now.",
             )
             continue
 
-        obj = _normalize_candidate_for_diagnostics(
-            stage, obj, brief, semantic_state, decider=decider
-        )
+        obj = _bind_intent_evidence(obj, brief)
         original_obj = obj
         diagnostics = _diagnose_stage_locally(
             progress, stage, brief=brief, upstream_state=semantic_state, candidate=obj
@@ -5098,18 +2900,6 @@ def _drive_stage(
             diagnostics, number=current_attempt_number, mode=current_call_mode, facts=current_facts,
         ):
             last = terminal_usb
-            break
-        if auxiliary_budget_exhausted:
-            _record_attempt_facts(
-                active_client, run_id=run_id, stage=stage, attempt=current_attempt_number,
-                call_mode=current_call_mode, outcome="candidate", facts=current_facts,
-                diagnostic_codes=[d.code for d in diagnostics],
-            )
-            last = {
-                "failure_kind": "provider_call_budget_exhausted",
-                "error": _FAILURE_KIND_ERROR["provider_call_budget_exhausted"],
-                "diagnostics": [d.model_dump(exclude_none=True) for d in diagnostics],
-            }
             break
         provider_diagnostic_codes = [diagnostic.code for diagnostic in diagnostics]
         defect_codes.extend(provider_diagnostic_codes)
@@ -5123,155 +2913,13 @@ def _drive_stage(
                         **diagnostic.model_dump(exclude_none=True),
                     }
                 )
-        defer_draft_audit = False
-        if stage == "architecture":
-            completed_obj = complete_unsourced_external_rails(obj, diagnostics)
-            if completed_obj is not obj:
-                obj = completed_obj
-                diagnostics = _diagnose_stage_locally(
-                    progress, stage,
-                    brief=brief,
-                    upstream_state=semantic_state,
-                    candidate=obj,
-                )
-                if terminal_usb := record_terminal_semantic_diagnostic(
-                    diagnostics, number=current_attempt_number, mode=current_call_mode,
-                    facts=current_facts,
-                ):
-                    last = terminal_usb
-                    break
-            # When only a repair and its audit fit, don't audit the locally
-            # defective draft first. Audit that original only if we keep it.
-            defer_draft_audit = (
-                attempts + 2 == provider_call_budget
-                and semantic_mode in {"repair", "enforce"}
-                and semantic_repair_rounds < _MAX_SEMANTIC_REPAIR_ROUNDS
-                and any(d.severity in {"repair_required", "fab_gate"} for d in diagnostics)
-            )
-            audit_findings = [] if defer_draft_audit else _audit_architecture_draft(
-                active_client, outcome.payload["parsed"], run_id=run_id,
-                reserve_call=reserve_architecture_decision,
-            )
-            if auxiliary_budget_exhausted:
-                _record_attempt_facts(
-                    active_client, run_id=run_id, stage=stage, attempt=current_attempt_number,
-                    call_mode=current_call_mode, outcome="candidate", facts=current_facts,
-                    diagnostic_codes=[d.code for d in diagnostics],
-                )
-                last = {
-                    "failure_kind": "provider_call_budget_exhausted",
-                    "error": _FAILURE_KIND_ERROR["provider_call_budget_exhausted"],
-                }
-                last["diagnostics"] = [d.model_dump(exclude_none=True) for d in diagnostics]
-                break
-            if audit_findings:
-                diagnostics = [*diagnostics, *audit_findings]
-                provider_diagnostic_codes = [
-                    *provider_diagnostic_codes,
-                    *(finding.code for finding in audit_findings),
-                ]
-                defect_codes.extend(finding.code for finding in audit_findings)
-                if progress:
-                    for finding in audit_findings:
-                        progress(
-                            {
-                                "kind": "stage_diagnostic",
-                                "stage": stage,
-                                "attempt": current_attempt_number,
-                                **finding.model_dump(exclude_none=True),
-                            }
-                        )
         severe = [d for d in diagnostics if d.severity in {"repair_required", "fab_gate"}]
         # A part the brief names by its own order code that cannot be bought today is the owner's
         # decision, not the pipeline's (owner's rule, 2026-09-26): a person watching is asked
         # whether to build with it anyway or change it; an unattended run keeps it and records the
         # shortfall. Either way the part is never an offender -- §9.26 keeps the board buildable.
-        if stage == "bom" and contract.allow_questions:
-            stock_questions = _bom_stock_questions(obj, semantic_state, brief)
-            if stock_questions and _questions_need_input(
-                stock_questions,
-                stage,
-                auto_default=auto_default,
-                answers=answers,
-                instruction=instruction,
-                auto_default_questions=auto_default_questions,
-            ):
-                if not review_before_commit:
-                    attach_questions(state_path, stage, stock_questions)
-                if progress:
-                    progress({"kind": "question", "stage": stage, "questions": stock_questions})
-                parked = {
-                    "stage": stage,
-                    "commit_ok": False,
-                    "needs_input": True,
-                    "questions": stock_questions,
-                    "cost_usd": total_cost,
-                    "attempts": attempts,
-                }
-                if review_before_commit:
-                    parked.update(
-                        {
-                            "rounds": rounds,
-                            "tool_calls": tool_calls_ct,
-                            "wall_s": round(time.monotonic() - t0, 3),
-                            "cpu_s": round(_child_cpu_s() - cpu0, 3),
-                            "provider_ok": provider_ok,
-                            "schema_ok": schema_ok,
-                            "debug_context": _debug_context(raw),
-                        }
-                    )
-                return parked
         # Interactive and legacy callers may clarify missing external current;
         # explicit automatic policy instead proceeds to bounded semantic repair.
-        if (
-            severe
-            and stage == "architecture"
-            and semantic_mode in {"repair", "enforce"}
-            and any(
-                d.code == EXTERNAL_OUTPUT_ALLOCATION_CODE
-                or (d.code == EXTERNAL_LOAD_CURRENT_CODE and not external_load_budget_stated(brief))
-                for d in severe
-            )
-        ):
-            questions = _normalize_questions([EXTERNAL_LOAD_CURRENT_QUESTION], stage)
-            if contract.allow_questions and (
-                _questions_need_input(
-                    questions,
-                    stage,
-                    auto_default=auto_default,
-                    answers=answers,
-                    instruction=instruction,
-                    auto_default_questions=auto_default_questions,
-                )
-                # The special missing-current path historically parked legacy
-                # callers before semantic repair, even in production.
-                or (auto_default_questions is None and not answers)
-            ):
-                if not review_before_commit:
-                    attach_questions(state_path, stage, questions)
-                if progress:
-                    progress({"kind": "question", "stage": stage, "questions": questions})
-                parked = {
-                    "stage": stage,
-                    "commit_ok": False,
-                    "needs_input": True,
-                    "questions": questions,
-                    "cost_usd": total_cost,
-                    "attempts": attempts,
-                }
-                if review_before_commit:
-                    parked.update(
-                        {
-                            "rounds": rounds,
-                            "tool_calls": tool_calls_ct,
-                            "wall_s": round(time.monotonic() - t0, 3),
-                            "cpu_s": round(_child_cpu_s() - cpu0, 3),
-                            "provider_ok": provider_ok,
-                            "schema_ok": schema_ok,
-                            "debug_context": _debug_context(raw),
-                        }
-                    )
-                return parked
         repair_source_raw = raw
         original_attempt_number = current_attempt_number
         original_attempt_recorded = False
@@ -5285,7 +2933,6 @@ def _drive_stage(
                 diagnostic_codes=[d.code for d in diagnostics],
             )
             original_attempt_recorded = True
-        repair_rejected = False
         while (
             severe
             and semantic_mode in {"repair", "enforce"}
@@ -5296,10 +2943,7 @@ def _drive_stage(
             semantic_repair_rounds += 1
             attempts += 1
             repair_attempt_number = attempts
-            repair_message = _semantic_repair_message(
-                stage, diagnostics if stage == "architecture" else severe,
-                auto_default_questions=auto_default_questions
-            )
+            repair_message = _semantic_repair_message(severe)
             repair_messages = _lean_retry(repair_source_raw, repair_message)
             try:
                 repair_facts = run_serialization_recovery(
@@ -5321,24 +2965,7 @@ def _drive_stage(
                 total_cost += repair_facts.cost_usd
                 repair_outcome = decode_stage_response(prepared, repair_facts)
                 if repair_outcome.kind == "candidate":
-                    repaired = _normalize_candidate_for_diagnostics(
-                        stage,
-                        repair_outcome.payload["candidate"],
-                        brief,
-                        semantic_state,
-                        decider=decider,
-                    )
-                    if stage == "architecture":
-                        initial_repaired_diagnostics = _diagnose_stage_locally(
-                            progress, stage,
-                            brief=brief,
-                            upstream_state=semantic_state,
-                            candidate=repaired,
-                        )
-                        repaired = complete_unsourced_external_rails(
-                            repaired,
-                            initial_repaired_diagnostics,
-                        )
+                    repaired = _bind_intent_evidence(repair_outcome.payload["candidate"], brief)
                     repaired_diagnostics = _diagnose_stage_locally(
                         progress, stage, brief=brief, upstream_state=semantic_state, candidate=repaired
                     )
@@ -5347,39 +2974,12 @@ def _drive_stage(
                         facts=repair_facts,
                     ):
                         break
-                    if auxiliary_budget_exhausted:
-                        _record_attempt_facts(
-                            active_client, run_id=run_id, stage=stage, attempt=repair_attempt_number,
-                            call_mode="semantic_repair", outcome="candidate", facts=repair_facts,
-                            diagnostic_codes=[d.code for d in repaired_diagnostics],
-                        )
-                        diagnostics = repaired_diagnostics
-                        break
-                    if stage == "architecture":
-                        # The audit judges the draft that would be adopted, not only the first
-                        # one: a correction is exactly where a rule can be broken again.
-                        repaired_diagnostics = [
-                            *repaired_diagnostics,
-                            *_audit_architecture_draft(
-                                active_client, repair_outcome.payload["parsed"], run_id=run_id,
-                                reserve_call=reserve_architecture_decision,
-                            ),
-                        ]
-                    if auxiliary_budget_exhausted:
-                        _record_attempt_facts(
-                            active_client, run_id=run_id, stage=stage, attempt=repair_attempt_number,
-                            call_mode="semantic_repair", outcome="candidate", facts=repair_facts,
-                            diagnostic_codes=[d.code for d in repaired_diagnostics],
-                        )
-                        diagnostics = repaired_diagnostics
-                        break
                     repaired_severe = [
                         d
                         for d in repaired_diagnostics
                         if d.severity in {"repair_required", "fab_gate"}
                     ]
-                    if (stage != "architecture"
-                            and _semantic_defect_score(repaired_severe) >= _semantic_defect_score(severe)):
+                    if (_semantic_defect_score(repaired_severe) >= _semantic_defect_score(severe)):
                         _record_attempt_facts(
                             active_client, run_id=run_id, stage=stage,
                             attempt=repair_attempt_number, call_mode="semantic_repair",
@@ -5393,10 +2993,6 @@ def _drive_stage(
                     semantic_repair_adopted = True
                     adopted_repair_facts = repair_facts
                     repair_source_raw = repair_facts.raw
-                    if stage == "architecture":
-                        raw = repair_facts.raw
-                        provider_diagnostic_codes = [d.code for d in repaired_diagnostics]
-                        defect_codes.extend(provider_diagnostic_codes)
                     # The adopted candidate is THIS call's, not the first attempt's. The
                     # review row and the candidate_review event below read the current_*
                     # context, and leaving it stale attributed the reviewed candidate to the
@@ -5460,26 +3056,6 @@ def _drive_stage(
                 ):
                     terminal_usb["schema_error"] = repair_outcome.payload.get("schema_error")
                     break
-                if stage == "architecture" and repair_outcome.kind == "recoverable_failure":
-                    last = {
-                        "failure_kind": repair_kind,
-                        "error": _FAILURE_KIND_ERROR.get(repair_kind, repair_kind),
-                        "schema_error": repair_outcome.payload.get("schema_error"),
-                        "diagnostic": repair_outcome.payload.get("diagnostic"),
-                        "collection_limit": repair_outcome.payload.get("collection_limit"),
-                    }
-                    last_design_failure = {"diagnostic": last["diagnostic"]}
-                    if attempts < provider_call_budget:
-                        messages = _lean_retry(
-                            repair_facts.raw,
-                            _stage_recovery_message(
-                                repair_kind, repair_facts.raw or "",
-                                _collection_bounds_sentence(policy.collection_bounds),
-                                schema_error=last["schema_error"], diagnostic=last["diagnostic"],
-                                collection_limit=last["collection_limit"],
-                            ),
-                        )
-                    repair_rejected = True
                 break
             except (*_TRANSPORT_FAILURE_EXC, *_PROVIDER_FAILURE_EXC) as exc:
                 failure = classify_provider_exception(exc)
@@ -5493,45 +3069,12 @@ def _drive_stage(
                     diagnostic_codes=[d.code for d in diagnostics],
                     error_facts={k: v for k, v in failure.items() if k != "failure_kind"},
                 )
-                if stage == "architecture":
-                    last = {
-                        **failure,
-                        "error": _FAILURE_KIND_ERROR[failure["failure_kind"]],
-                        "diagnostics": [d.model_dump(exclude_none=True) for d in diagnostics],
-                        "provider_ok": provider_ok,
-                        "schema_ok": schema_ok,
-                    }
-                    transport_terminal = True
                 break
 
         if terminal_usb:
             last = terminal_usb
             break
-        if defer_draft_audit and not (
-            semantic_repair_adopted or transport_terminal or repair_rejected or auxiliary_budget_exhausted
-        ):
-            audit_findings = _audit_architecture_draft(
-                active_client, outcome.payload["parsed"], run_id=run_id,
-                reserve_call=reserve_architecture_decision,
-            )
-            diagnostics = [*diagnostics, *audit_findings]
-            audit_codes = [finding.code for finding in audit_findings]
-            provider_diagnostic_codes.extend(audit_codes)
-            defect_codes.extend(audit_codes)
-            severe.extend(finding for finding in audit_findings
-                          if finding.severity in {"repair_required", "fab_gate"})
-        if auxiliary_budget_exhausted:
-            last = {
-                "failure_kind": "provider_call_budget_exhausted",
-                "error": _FAILURE_KIND_ERROR["provider_call_budget_exhausted"],
-            }
-            last["diagnostics"] = [d.model_dump(exclude_none=True) for d in diagnostics]
-            break
         if transport_terminal:
-            break
-        if repair_rejected:
-            if attempts < provider_call_budget:
-                continue
             break
 
         diagnostic_rows = [d.model_dump(exclude_none=True) for d in diagnostics]
@@ -5570,7 +3113,7 @@ def _drive_stage(
                 "cpu_s": cpu_s,
                 "provider_ok": provider_ok,
                 "reader_contract_clean": reader_contract_clean,
-                **({"execution_source": "deterministic"} if native_attempt else {}),
+                **({}),
                 "schema_ok": schema_ok,
                 "semantic_clean": not diagnostics,
                 "repair_required": bool(severe),
@@ -5585,11 +3128,7 @@ def _drive_stage(
         commit_rows = [] if ok else _commit_rejection_diagnostics(out)
         terminal_usb = _terminal_usb_failure(stage, *commit_rows)
         if (
-            stage != "architecture"
-            and not ok
-            and out.get("failure_kind") != "commit_process_failed"
-            and semantic_repair_adopted
-            and terminal_usb is None
+            not ok and out.get('failure_kind') != 'commit_process_failed' and semantic_repair_adopted and (terminal_usb is None)
         ):
             semantic_repair_adopted = False
             obj = original_obj
@@ -5644,7 +3183,6 @@ def _drive_stage(
                 candidate=obj,
                 commit_result=out,
                 clean_slate_used=was_clean_slate,
-                escalated=escalation_done,
                 provider_fallback=bool(fallback_reason),
             )
             fab_safe = not any(d.severity == "fab_gate" for d in diagnostics)
@@ -5690,10 +3228,6 @@ def _drive_stage(
             **(terminal_usb or {}),
             "diagnostics": diagnostic_rows + commit_rows,
         }
-        if stage == "architecture":
-            last_design_failure = {"commit": out, "diagnostics": last["diagnostics"]}
-        if native_attempt:
-            break
         if progress and not terminal_usb:
             progress(
                 {
@@ -5706,16 +3240,7 @@ def _drive_stage(
                     "model": _client_model(active_client),
                 }
             )
-        if terminal_usb:
-            signature, clean_slate_next, terminal = _commit_rejection_signature(out), False, True
-        else:
-            signature, clean_slate_next, terminal = next_attempt(
-                out,
-                prior_rejection_signature,
-                was_clean_slate=was_clean_slate,
-                clean_slate_spent=clean_slate_spent,
-                clean_slate_armed_signature=clean_slate_armed_signature,
-            )
+        signature = _commit_rejection_signature(out)
         _observe_attempt(
             attempt_observer,
             client=active_client,
@@ -5727,49 +3252,18 @@ def _drive_stage(
             candidate=obj,
             commit_result=out,
             rejection_signature=signature,
-            clean_slate_armed=clean_slate_next,
             clean_slate_used=was_clean_slate,
-            escalated=escalation_done,
             provider_fallback=bool(fallback_reason),
         )
-        if terminal_usb:
-            break
-        if stage == "architecture":
-            clean_slate_next = False
-            if attempts >= provider_call_budget:
-                break
-            messages = _lean_retry(
-                raw,
-                _retry_feedback(out, stage=stage, valid_refs=None)
-                + _audit_notes_sentence(diagnostic_rows),
-            )
-            continue
-        if terminal:
+        if terminal_usb or signature == prior_rejection_signature:
             break
         prior_rejection_signature = signature
-        if clean_slate_next:
-            clean_slate_spent = True
-            clean_slate_armed_signature = signature
-            escalation_pending = stage == "wiring" and attempts + 1 >= 3 and not escalation_done
-            reasoning = {"enabled": False}
-            temperature = max(escape_temperature, 0.0)
-            messages = _lean_retry(
-                None,
-                _retry_feedback(out, stage=stage, valid_refs=None)
-                + ladder_suffix(
-                    raw,
-                    _rejection_text(out.get("errors"), out.get("offenders")),
-                    commit_out=out,
-                ),
-            )
-            continue
         # Bounded continuation: a post-escape response with a NEW signature
         # (or a first-seen signature) gets the ordinary preserving correction
         # feedback; it cannot re-arm the escape (clean_slate_spent stays True).
-        _valid_refs = committed_bom_refs(state_path) if stage == "wiring" else None
         messages = _lean_retry(
             raw,
-            _retry_feedback(out, stage=stage, valid_refs=_valid_refs)
+            _retry_feedback(out)
             + ladder_suffix(
                 raw,
                 _rejection_text(out.get("errors"), out.get("offenders")),

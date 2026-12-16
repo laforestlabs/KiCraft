@@ -3765,7 +3765,7 @@ def extract_electrical_facts(rundir: Path, state: dict, board: object, contract:
             profile = plan.get("profile")
             if functional["net_paths"].get("adjustable_rc_lowpass"):
                 from kicraft.server.electrical_session import PROFILE, graph_digest
-                from .electrical_pilot import verify_channel
+                from kicraft.design.reviewed_composition import verify_channel
 
                 if profile == PROFILE and plan.get("graph") == graph_digest(bom.model_dump()):
                     verify_channel(bom)

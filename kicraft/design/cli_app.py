@@ -42,6 +42,12 @@ from kicraft.build_outcome import REVIEW_REQUIRED_RC, USB_REVIEW_WARNING, review
 from kicraft.cli import artifact_paths
 from kicraft.fsutil import atomic_write_text
 from kicraft.parts_library import jlcparts, lcsc_retail
+from kicraft.parts_library.inventory import (
+    CATALOG_MAX_AGE_DAYS as _DUMP_AGE_WARN_DAYS,
+    ExactObservation,
+    InventoryContext,
+    assembly_floor as _bom_stock_floor,
+)
 
 # Pure candidate predicates, imported directly (not via the swappable
 # `jlcparts` module attribute): no I/O, so tests never need to fake them.
@@ -474,7 +480,9 @@ def _symbol_footprint_pin_mismatches(bom, project_root: Path) -> list[str]:
     return bad
 
 
-def _retail_manifest_identity_verified(manifest, part_mpn: str | None = None) -> bool:
+def _retail_manifest_identity_verified(
+    manifest, part_mpn: str | None = None, *, inventory: InventoryContext | None = None
+) -> bool:
     """Prove a catalog-missing bundle's exact identity, not assembly availability.
 
     The pruned JLC dump is assembly inventory, not an exhaustive list of real
@@ -485,20 +493,15 @@ def _retail_manifest_identity_verified(manifest, part_mpn: str | None = None) ->
     mpn = str(manifest.mpn or "").strip()
     if part_mpn and part_mpn.strip().casefold() != mpn.casefold():
         return False
-    if not cid or not mpn or not lcsc_retail.enabled():
+    if not cid or not mpn:
         return False
-    try:
-        info = lcsc_retail.stock(cid)
-    except lcsc_retail.RetailUnavailable:
-        return False
-    return (
-        str(info.get("product_code") or "").strip().upper() == cid
-        and str(info.get("product_model") or "").strip().casefold() == mpn.casefold()
-    )
+    inventory = inventory or InventoryContext(catalog=jlcparts, storefront=lcsc_retail)
+    return ExactObservation(None, inventory.retail(cid)).proves_retail_order(cid, mpn)
 
 
 def _unresolved_lcsc(
-    bom, project_root: Path, *, manifest_lookup: PartManifestLookup | None = None
+    bom, project_root: Path, *, manifest_lookup: PartManifestLookup | None = None,
+    inventory: InventoryContext | None = None,
 ) -> list[str]:
     """Return library claims with no catalog or matching distributor identity.
 
@@ -506,7 +509,8 @@ def _unresolved_lcsc(
     assembly snapshot may be verified at its distributor, without inventing
     JLC assembly inventory; subsequent sourcing checks retain that distinction.
     """
-    if not jlcparts.available():
+    inventory = inventory or InventoryContext(catalog=jlcparts, storefront=lcsc_retail)
+    if not inventory.available():
         return []  # can't verify — don't block
     manifest_lookup = manifest_lookup or PartManifestLookup(project_root)
     bad: list[str] = []
@@ -521,7 +525,9 @@ def _unresolved_lcsc(
         lcsc = (man.sourcing or {}).get("lcsc")
         if not lcsc:
             continue
-        if not jlcparts.lcsc_exists(lcsc) and not _retail_manifest_identity_verified(man, part.mpn):
+        if inventory.lookup(lcsc) is None and not _retail_manifest_identity_verified(
+            man, part.mpn, inventory=inventory
+        ):
             bad.append(
                 f"{part.ref}: library '{lib}' claims LCSC {lcsc} "
                 f"which has neither an offline catalog entry nor verified distributor identity"
@@ -532,12 +538,6 @@ def _unresolved_lcsc(
 # A C-number smuggled in prose ("LCSC C8678", "use C9864") is an explicit pin;
 # fab_export.extract_lcsc_pin is the ONE definition (also the fab BOM readback),
 # and it excludes package-size tokens like C0603 that are not part numbers.
-# Reject parts the offline snapshot already shows nearly dry: a listing with
-# only a handful of units in the (weeks-old) dump is routinely delisted by the
-# time anyone orders. 100 matches the retail floor (lcsc_retail._RETAIL_FLOOR)
-# so JLC-assembly and storefront thresholds agree. Overridable per-host via
-# KICRAFT_BOM_STOCK_FLOOR (0 disables the floor; realness is still enforced).
-_BOM_STOCK_FLOOR = 100
 # How many candidates per MPN/keyword get a live lcsc.com retail check before
 # the walk gives up (each miss is one storefront hit; TTL-cached after that).
 # The kw cap is deeper: generic-passive searches carry more near-miss rows
@@ -545,20 +545,6 @@ _BOM_STOCK_FLOOR = 100
 # "10k 0603" had its first retail-stocked single at position 5).
 _RETAIL_WALK_CAP_MPN = 4
 _RETAIL_WALK_CAP_KW = 8
-# The daily refresh timer plus one day of slack; an older dump means the
-# JLC-side stock verdicts below are guesses, so say so.
-_DUMP_AGE_WARN_DAYS = 8
-
-
-def _bom_stock_floor() -> int:
-    """JLC-assembly stock floor for BOM picks, env-overridable (0 disables the
-    floor). The §9.26 commit gate AND the part-selection tools (lookup_lcsc_id)
-    read this same value, so a part the model is allowed to pick is a part the
-    gate will accept — no adopt-then-reject retry."""
-    try:
-        return int(os.environ.get("KICRAFT_BOM_STOCK_FLOOR", "") or _BOM_STOCK_FLOOR)
-    except ValueError:
-        return _BOM_STOCK_FLOOR
 
 
 def _is_single_passive_footprint(fp: str) -> bool:
@@ -620,11 +606,8 @@ def _generic_chip_compatible(part, candidate: dict) -> bool:
 
 
 def _resolve_part_lcsc(part, manifest_lookup: PartManifestLookup) -> str | None:
-    """The C# a BOM part resolves to: an explicit pin in ``sourcing_note``
-    (via ``fab_export.extract_lcsc_pin``) wins; else the library-bundle
-    manifest's ``sourcing.lcsc`` (via the library prefix),
-    the same pattern ``_resolve_bom_mpn_sourcing`` follows."""
-    pin = extract_lcsc_pin(part.sourcing_note or "")
+    """Use the typed C# first, then a legacy sourcing note or bundle manifest."""
+    pin = getattr(part, "lcsc", None) or extract_lcsc_pin(part.sourcing_note or "")
     if pin:
         return pin
     lib = _lib_prefix(part.symbol) or _lib_prefix(part.footprint or "")
@@ -635,7 +618,8 @@ def _resolve_part_lcsc(part, manifest_lookup: PartManifestLookup) -> str | None:
 
 
 def _check_passive_array_mismatch(
-    bom, project_root: Path, *, manifest_lookup: PartManifestLookup | None = None
+    bom, project_root: Path, *, manifest_lookup: PartManifestLookup | None = None,
+    inventory: InventoryContext | None = None,
 ) -> list[str]:
     """§9.28 — reject a multi-element array LCSC on a single-passive footprint.
 
@@ -647,7 +631,8 @@ def _check_passive_array_mismatch(
     auto-pin a part this gate would reject; a hit here is an explicit
     model/bundle pin.
     """
-    if not jlcparts.available():
+    inventory = inventory or InventoryContext(catalog=jlcparts, storefront=lcsc_retail)
+    if not inventory.available():
         return []
     manifest_lookup = manifest_lookup or PartManifestLookup(project_root)
     bad: list[str] = []
@@ -657,7 +642,7 @@ def _check_passive_array_mismatch(
         cid = _resolve_part_lcsc(part, manifest_lookup)
         if cid is None:
             continue
-        hit = jlcparts.lookup(cid)
+        hit = inventory.lookup(cid)
         if hit is None:
             continue
         if is_multi_element_array(hit):
@@ -672,7 +657,8 @@ def _check_passive_array_mismatch(
 
 
 def bom_position_mismatches(
-    bom_parts, project_root: Path, *, manifest_lookup: PartManifestLookup | None = None
+    bom_parts, project_root: Path, *, manifest_lookup: PartManifestLookup | None = None,
+    inventory: InventoryContext | None = None,
 ) -> list[dict]:
     """Warn when a catalog contact count exceeds the numbered physical pad primitives.
 
@@ -687,7 +673,8 @@ def bom_position_mismatches(
 
     Returns ``[{"ref", "message"}]`` — never blocks the build.
     """
-    if not jlcparts.available():
+    inventory = inventory or InventoryContext(catalog=jlcparts, storefront=lcsc_retail)
+    if not inventory.available():
         return []
     manifest_lookup = manifest_lookup or PartManifestLookup(project_root)
     out: list[dict] = []
@@ -699,7 +686,7 @@ def bom_position_mismatches(
         cid = _resolve_part_lcsc(part, manifest_lookup)
         if cid is None:
             continue
-        hit = jlcparts.lookup(cid)
+        hit = inventory.lookup(cid)
         if hit is None:
             continue
         joints = hit.get("joints") or 0
@@ -789,7 +776,8 @@ def _lcsc_identity_conflict(part, hit: dict) -> str | None:
 
 
 def _repin_under_rated_capacitors(
-    architecture, bom, *, automatic_pins: set[tuple[str, str]] | frozenset[tuple[str, str]] = frozenset()
+    architecture, bom, *, automatic_pins: set[tuple[str, str]] | frozenset[tuple[str, str]] = frozenset(),
+    inventory: InventoryContext | None = None,
 ) -> list[str]:
     """Re-select a catalog capacitor that is rated for the rail it actually spans.
 
@@ -811,8 +799,15 @@ def _repin_under_rated_capacitors(
     from kicraft.design.part_research import catalog_ratings
     from kicraft.design.synthesis.validation import under_rated_capacitors
 
+    if not automatic_pins:
+        return []
+    if inventory is None:
+        with InventoryContext(catalog=jlcparts, storefront=lcsc_retail).session() as inventory:
+            return _repin_under_rated_capacitors(
+                architecture, bom, automatic_pins=automatic_pins, inventory=inventory,
+            )
     notes: list[str] = []
-    floor = _bom_stock_floor()
+    floor = inventory.assembly_floor
     for part, old_cid, stress, rating in under_rated_capacitors(architecture, bom):
         # An LCSC number is an exact identity unless a matching, current BOM
         # receipt proves that this was a generic value/package selection.
@@ -828,7 +823,7 @@ def _repin_under_rated_capacitors(
             continue
         single = _is_single_passive_footprint(part.footprint or "")
         picked: tuple[str, float] | None = None
-        for candidate in jlcparts.search(keyword, limit=20):
+        for candidate in inventory.search(keyword, limit=20):
             cid = str(candidate.get("lcsc") or "")
             if not cid or (candidate.get("stock") or 0) < floor:
                 continue
@@ -837,22 +832,13 @@ def _repin_under_rated_capacitors(
                     keyword.split()[0], candidate
                 ):
                     continue
-            attributes = (jlcparts.parameters(cid) or {}).get("attributes")
+            attributes = (inventory.parameters(cid) or {}).get("attributes")
             candidate_rating = catalog_ratings(attributes)[0].get("voltage_v")
             if candidate_rating is None or candidate_rating < stress:
                 continue
-            # The same rule the BOM pin follows: never select a part that is dry at retail. The
-            # pin's own helper is local to `_resolve_bom_mpn_sourcing`, so the reading is taken
-            # here from the same storefront client and floor.
-            if lcsc_retail.enabled():
-                try:
-                    info = lcsc_retail.stock(cid)
-                except lcsc_retail.RetailUnavailable:
-                    info = None
-                if info is not None and info["stock"] < max(
-                    info["min_buy"], lcsc_retail.retail_floor()
-                ):
-                    continue
+            verdict, info = inventory.retail_verdict(cid, picky=True)
+            if verdict == "dry" or ExactObservation(candidate, info).identity_conflict(cid, None):
+                continue
             picked = (cid, candidate_rating)
             break
         if picked is None:
@@ -864,7 +850,11 @@ def _repin_under_rated_capacitors(
             continue
         cid, candidate_rating = picked
         previous_note = str(part.sourcing_note or "")
-        part.sourcing_note = previous_note.replace(old_cid, cid, 1)
+        part.lcsc = cid
+        part.sourcing_note = (
+            previous_note.replace(old_cid, cid, 1) if old_cid in previous_note
+            else " ".join(filter(None, (previous_note, f"LCSC {cid}")))
+        )
         bom.substitutions.append(
             Substitution(
                 wanted=f"{part.ref} {old_cid}"
@@ -919,6 +909,7 @@ def _resolve_bom_mpn_sourcing(
     named_parts: Iterable[str] = (), brief: str = "",
     manifest_lookup: PartManifestLookup | None = None,
     alternate_ids: dict[str, list[str]] | None = None,
+    inventory: InventoryContext | None = None, verify_identity: bool = False,
 ) -> tuple[list[str], list[str]]:
     """§9.26 — every BOM part must be a real part, and the board must still get made.
 
@@ -963,41 +954,34 @@ def _resolve_bom_mpn_sourcing(
     Returns ``(offenders, warnings)``. An unavailable catalog prevents
     verification of assembled chip resistors and capacitors.
     """
-    if not jlcparts.available():
-        return ([f"{p.ref}: offline catalog unavailable; cannot select or verify "
-                 "the assembled chip passive" for p in bom.parts or []
-                 if _assembled_chip_rc(p)], [])
-    floor = _bom_stock_floor()
+    from kicraft.design.part_identity import order_mpn, recipe_order
+
+    inventory = inventory or InventoryContext(catalog=jlcparts, storefront=lcsc_retail)
+    if not inventory.available():
+        return ([
+            f"{p.ref}: offline catalog unavailable; cannot select or verify the assembled chip passive"
+            for p in bom.parts or [] if _assembled_chip_rc(p)
+        ], ["assembly inventory unavailable; exact orders unverified"] if verify_identity else [])
+    floor = inventory.assembly_floor
     warnings: list[str] = []
-    age = jlcparts.dump_age_days()
+    age = inventory.catalog_age_days
     if age is not None and age > _DUMP_AGE_WARN_DAYS:
         warnings.append(
             f"offline JLC catalog is {age:.0f} days old; JLC-side stock "
             f"verdicts may be stale — run 'kicraft jlcparts-update'"
         )
-    retail_on = lcsc_retail.enabled()
-    retail_info: dict[str, dict | None] = {}  # C# -> reading; None = outage
     unverified: list[str] = []
+    logged_retail: set[str] = set()
 
     def _retail_verdict(cid: str, *, picky: bool) -> tuple[str, dict | None]:
-        """ "ok"/"dry"/"unverified"/"off" for one C#. One live hit per C# per
-        gate pass (memoized here; TTL disk cache spans the commit retries)."""
-        if not retail_on:
-            return "off", None
-        if cid not in retail_info:
-            try:
-                retail_info[cid] = lcsc_retail.stock(cid)
-                _log_query(
-                    "retail_stock", outcome="hit", query=cid, stock=retail_info[cid]["stock"]
-                )
-            except lcsc_retail.RetailUnavailable:
-                retail_info[cid] = None
+        verdict, info = inventory.retail_verdict(cid, picky=picky)
+        if verdict != "off" and cid not in logged_retail:
+            logged_retail.add(cid)
+            if info is None:
                 _log_query("retail_stock", outcome="error", query=cid)
-        info = retail_info[cid]
-        if info is None:
-            return "unverified", None
-        need = max(info["min_buy"], lcsc_retail.retail_floor() if picky else 1)
-        return ("ok" if info["stock"] >= need else "dry"), info
+            else:
+                _log_query("retail_stock", outcome="hit", query=cid, stock=info["stock"])
+        return verdict, info
 
     def _receipt(
         part, cid: str, hit: dict | None, verdict: str, info: dict | None, picky: bool
@@ -1028,7 +1012,8 @@ def _resolve_bom_mpn_sourcing(
                 "description": (hit or {}).get("description"),
                 "assembly_stock": (hit or {}).get("stock"),
                 "retail_stock": (info or {}).get("stock"),
-                "retail_min_buy": (info or {}).get("min_buy"),
+                "retail_min_buy": retail.get("min_buy"),
+                "retail_checked_at": retail.get("checked_at"),
                 "retail_status": verdict,
                 "picky_selection": picky,
                 "verdict": "pass" if verdict == "ok" and hit is not None else "unverified",
@@ -1037,7 +1022,7 @@ def _resolve_bom_mpn_sourcing(
 
     def _alternates_note(part, cid: str) -> str:
         """Suggest compatible parts verified independently in both inventories."""
-        if not retail_on:
+        if not inventory.retail_enabled:
             return ""
         footprint = part.footprint or ""
         value = part.value or ""
@@ -1066,13 +1051,13 @@ def _resolve_bom_mpn_sourcing(
         try:
             if not kw:
                 return ""
-            rows = jlcparts.search(kw, limit=10, strict=True) if single else jlcparts.search(kw, limit=10)
+            rows = inventory.search(kw, limit=10, strict=single)
             cands = [c for c in rows if _usable(c)]
             if not cands and not single and cid:
-                hit = jlcparts.lookup(cid) or {}
+                hit = inventory.lookup(cid) or {}
                 probe = " ".join((hit.get("description") or "").split()[:4])
                 if probe:
-                    cands = [c for c in jlcparts.search(probe, limit=10) if _usable(c)]
+                    cands = [c for c in inventory.search(probe, limit=10) if _usable(c)]
         except (OSError, sqlite3.Error):
             return ""
         good = []
@@ -1103,9 +1088,7 @@ def _resolve_bom_mpn_sourcing(
         cid = str(getattr(record, "lcsc", "") or "").strip().upper()
         if not re.fullmatch(r"C[1-9]\d*", cid):
             return False
-        if not cid:
-            return False
-        hit = jlcparts.lookup(cid)
+        hit = inventory.lookup(cid)
         if hit is None or (hit.get("stock") or 0) < floor:
             return False
         return _retail_verdict(cid, picky=False)[0] in ("ok", "unverified", "off")
@@ -1140,6 +1123,7 @@ def _resolve_bom_mpn_sourcing(
             named_parts=named_parts,
             brief=brief,
             in_stock=_stock_ok,
+            allow_swap=not verify_identity,
         )
         if decision.alternative is not None:
             alternative = decision.alternative
@@ -1159,7 +1143,8 @@ def _resolve_bom_mpn_sourcing(
                     reason=decision.reason,
                 )
             )
-        bom.assumptions.append(decision.reason)
+        if not verify_identity:
+            bom.assumptions.append(decision.reason)
         warnings.append(f"{part.ref} ({label}): {decision.reason}")
         if _assembled_chip_rc(part):
             bad.append(f"{part.ref}: assembled chip passive {cid} is not orderable: "
@@ -1176,7 +1161,8 @@ def _resolve_bom_mpn_sourcing(
             if receipt is not None:
                 receipt.append({"ref": part.ref, "verdict": "excluded_not_assembled"})
             continue
-        mpn = (part.mpn or "").strip()
+        implicit_order = recipe_order(part) if verify_identity else None
+        mpn = ((order_mpn(part) if verify_identity else part.mpn) or "").strip()
         note = part.sourcing_note or ""
         # A reviewed bare-board feature (a capacitive electrode, test point,
         # mounting hole, net tie) is copper, not an orderable part: it must never
@@ -1184,7 +1170,9 @@ def _resolve_bom_mpn_sourcing(
         # MPN its reviewed bundle carries.  The set is an exact reviewed list, so
         # this cannot waive sourcing for a real component.
         if jlcparts.is_unsourceable_hardware(part.footprint or ""):
-            if receipt is not None:
+            if verify_identity and (part.lcsc or extract_lcsc_pin(note)):
+                bad.append(f"{part.ref}: a bare-board feature cannot claim a purchased order")
+            elif receipt is not None:
                 receipt.append({"ref": part.ref, "verdict": "excluded_not_orderable"})
             continue
         note_cid = extract_lcsc_pin(note)
@@ -1193,6 +1181,7 @@ def _resolve_bom_mpn_sourcing(
         identities = {
             "selected": part.lcsc,
             "sourcing note": note_cid,
+            "reviewed recipe order": implicit_order.lcsc if implicit_order else None,
         }
         for source, manifest in (
             ("symbol manifest", symbol_manifest), ("footprint manifest", footprint_manifest)
@@ -1206,20 +1195,39 @@ def _resolve_bom_mpn_sourcing(
         if len(set(present.values())) > 1:
             bad.append(f"{part.ref}: conflicting LCSC identities: {present}")
             continue
-        cid = part.lcsc or note_cid
+        cid = next(iter(present.values()), None)
         if cid:
-            label = mpn or (part.value or "").strip() or part.symbol
-            hit = jlcparts.lookup(cid)
+            bundle_manifest = next(
+                (man for man in (footprint_manifest, symbol_manifest)
+                 if man is not None and (man.sourcing or {}).get("lcsc")), None
+            )
+            bundle_selected = bundle_manifest is not None and not (part.lcsc or note_cid)
+            label = bundle_manifest.name if bundle_selected else (mpn or part.value or part.symbol).strip()
+            hit = inventory.lookup(cid)
             # Bundle footprints are drawn for their manifest's own part;
             # the identity heuristics read stock naming conventions only.
             fp_is_bundle = footprint_manifest is not None
-            bundle_manifest = footprint_manifest or symbol_manifest
             verified_missing_bundle = (
-                hit is None
-                and bundle_manifest is not None
-                and str((bundle_manifest.sourcing or {}).get("lcsc") or "").strip().upper() == cid
-                and _retail_manifest_identity_verified(bundle_manifest, part.mpn)
+                hit is None and bundle_manifest is not None
+                and (not _assembled_chip_rc(part) or part.lcsc or note_cid)
+                and _retail_manifest_identity_verified(bundle_manifest, part.mpn, inventory=inventory)
             )
+            if verify_identity:
+                manifest_orders = {
+                    str(getattr(man, "mpn", "") or "").strip().casefold()
+                    for man in (symbol_manifest, footprint_manifest)
+                    if man is not None and (man.sourcing or {}).get("lcsc")
+                } - {""}
+                if mpn:
+                    manifest_orders.add(mpn.casefold())
+                if len(manifest_orders) > 1:
+                    bad.append(f"{part.ref}: conflicting exact order codes: {sorted(manifest_orders)}")
+                    continue
+                expected = next(iter(manifest_orders), None)
+                evidence = ExactObservation(hit, inventory.retail(cid))
+                if conflict := evidence.identity_conflict(cid, expected):
+                    bad.append(f"{part.ref} ({cid}): {conflict}")
+                    continue
             # All selected, prose, symbol and footprint identities were checked
             # for exact equality before catalog and stock handling.
             conflict = None
@@ -1233,11 +1241,14 @@ def _resolve_bom_mpn_sourcing(
                 ):
                     conflict = "the catalog value, package or specified ratings do not match the chip footprint"
             if hit is None and not verified_missing_bundle:
-                bad.append(
-                    f"{part.ref} ({label}): sourcing_note claims LCSC "
-                    f"{cid} which is not in the offline catalog; "
-                    f"find the real C# with lookup_lcsc_id"
-                )
+                if bundle_selected:
+                    bad.append(f"{part.ref}: bundle LCSC {cid} has no verified catalog or distributor identity")
+                else:
+                    bad.append(
+                        f"{part.ref} ({label}): sourcing_note claims LCSC "
+                        f"{cid} which is not in the offline catalog; "
+                        f"find the real C# with lookup_lcsc_id"
+                    )
             elif conflict:
                 bad.append(
                     f"{part.ref} ({label}): sourcing_note pins LCSC {cid}, "
@@ -1253,6 +1264,9 @@ def _resolve_bom_mpn_sourcing(
             if hit is None and not verified_missing_bundle or conflict:
                 continue
             if hit is not None and (hit.get("stock") or 0) < floor:
+                if verify_identity:
+                    _, info = _retail_verdict(cid, picky=False)
+                    _receipt(part, cid, hit, "insufficient_assembly", info, False)
                 _out_of_stock(
                     part,
                     label=label,
@@ -1270,6 +1284,8 @@ def _resolve_bom_mpn_sourcing(
                     )
                 verdict, info = _retail_verdict(cid, picky=_assembled_chip_rc(part))
                 if verdict == "dry":
+                    if verify_identity:
+                        _receipt(part, cid, hit, verdict, info, False)
                     _out_of_stock(
                         part,
                         label=label,
@@ -1285,60 +1301,8 @@ def _resolve_bom_mpn_sourcing(
                     if _assembled_chip_rc(part) and verdict != "ok":
                         bad.append(f"{part.ref}: retail orderability for {cid} is {verdict}; "
                                    "verify retail stock before committing")
-                    _receipt(part, cid, hit, verdict, info, False)
-            continue
-        man = symbol_manifest or footprint_manifest
-        if man is not None and (man.sourcing or {}).get("lcsc"):
-            # Curated/fetched bundle: existence is gated by _unresolved_lcsc;
-            # stock (both inventories) is gated here.
-            cid = str((man.sourcing or {}).get("lcsc")).strip().upper()
-            hit = jlcparts.lookup(cid)
-            if hit is None and (
-                _assembled_chip_rc(part) or not _retail_manifest_identity_verified(man, part.mpn)
-            ):
-                bad.append(
-                    f"{part.ref}: bundle LCSC {cid} has no verified catalog or distributor identity"
-                )
-            else:
-                part.lcsc = cid
-            if hit is None and (
-                _assembled_chip_rc(part) or not _retail_manifest_identity_verified(man, part.mpn)
-            ):
-                continue
-            if hit is not None and (hit.get("stock") or 0) < floor:
-                _out_of_stock(
-                    part,
-                    label=man.name,
-                    cid=cid,
-                    shortfall=(
-                        f"in the LCSC catalog with only {hit.get('stock') or 0} in stock for "
-                        f"JLCPCB assembly (< {floor})"
-                    ),
-                )
-            else:
-                if hit is None:
-                    warnings.append(
-                        f"{part.ref} ({cid}): exact distributor identity verified; "
-                        "not listed in the offline JLC catalog, so assembly stock is unverified"
-                    )
-                verdict, info = _retail_verdict(cid, picky=_assembled_chip_rc(part))
-                if verdict == "dry":
-                    _out_of_stock(
-                        part,
-                        label=man.name,
-                        cid=cid,
-                        shortfall=(
-                            f"out of stock at the lcsc.com retail storefront "
-                            f"({info['stock']} available, min buy {info['min_buy']})"
-                        ),
-                    )
-                else:
-                    if verdict == "unverified":
-                        unverified.append(f"{part.ref} ({cid})")
-                    if _assembled_chip_rc(part) and verdict != "ok":
-                        bad.append(f"{part.ref}: retail orderability for {cid} is {verdict}; "
-                                   "verify retail stock before committing")
-                    part.sourcing_note = (f"{note} " if note else "") + f"LCSC {cid}"
+                    if bundle_selected:
+                        part.sourcing_note = (f"{note} " if note else "") + f"LCSC {cid}"
                     _receipt(part, cid, hit, verdict, info, False)
             continue
         if not mpn:
@@ -1360,7 +1324,7 @@ def _resolve_bom_mpn_sourcing(
                 def _kw_candidates(term: str, *, limit: int = 10) -> list[dict]:
                     stocked = [
                         c
-                        for c in jlcparts.search(term, limit=limit)
+                        for c in inventory.search(term, limit=limit)
                         if (c.get("stock") or 0) >= floor
                         and _lcsc_identity_conflict(part, c) is None
                     ]
@@ -1405,7 +1369,9 @@ def _resolve_bom_mpn_sourcing(
                 best = None
                 unv = False
                 for cand in cands[:_RETAIL_WALK_CAP_KW]:
-                    verdict, _info = _retail_verdict(cand["lcsc"], picky=True)
+                    verdict, info = _retail_verdict(cand["lcsc"], picky=True)
+                    if verify_identity and ExactObservation(cand, info).identity_conflict(cand["lcsc"], None):
+                        continue
                     if verdict in ("ok", "off"):
                         best = cand
                         break
@@ -1448,12 +1414,12 @@ def _resolve_bom_mpn_sourcing(
         if key not in best_by_mpn:
             matches: list[dict] = []
             tried: list[str] = []
-            for cand in jlcparts.search(mpn, limit=10):
+            for cand in inventory.search(mpn, limit=10):
                 model = (cand.get("model") or "").upper()
                 # Exact model, or the orderable MPN extends the family name
                 # (e.g. "SS34" -> "SS34F"). Results are stock-ordered, so
                 # earlier matches are better-stocked.
-                if model == mkey or model.startswith(mkey):
+                if model == mkey or (not verify_identity and model.startswith(mkey)):
                     conflict = _lcsc_identity_conflict(part, cand)
                     if conflict:
                         tried.append(
@@ -1492,6 +1458,9 @@ def _resolve_bom_mpn_sourcing(
             unv = False
             for cand in eligible[:_RETAIL_WALK_CAP_MPN]:
                 verdict, info = _retail_verdict(cand["lcsc"], picky=True)
+                if verify_identity and (conflict := ExactObservation(cand, info).identity_conflict(cand["lcsc"], mpn)):
+                    tried.append(f"{cand['lcsc']}: {conflict}")
+                    continue
                 if verdict in ("ok", "off"):
                     best = cand
                     break
@@ -1545,7 +1514,9 @@ def _resolve_bom_mpn_sourcing(
     return bad, warnings
 
 
-def _unresolved_architecture_parts(architecture, project_root: Path) -> list[str]:
+def _unresolved_architecture_parts(
+    architecture, project_root: Path, *, inventory: InventoryContext | None = None
+) -> list[str]:
     """Pre-resolve named part families at architecture commit.
 
     Scans the architecture's assumptions and topologies for core_defaults
@@ -1562,6 +1533,7 @@ def _unresolved_architecture_parts(architecture, project_root: Path) -> list[str
     core_names = {b.bundle for b in catalog.blocks if b.bundle}
     if not core_names:
         return []
+    inventory = inventory or InventoryContext(catalog=jlcparts, storefront=lcsc_retail)
     # Scan architecture text for bundle name references.
     text_fields = list(architecture.assumptions) + list(architecture.topologies.values())
     combined_text = " ".join(text_fields)
@@ -1592,8 +1564,8 @@ def _unresolved_architecture_parts(architecture, project_root: Path) -> list[str
             )
         lcsc = (man.sourcing or {}).get("lcsc")
         if (
-            lcsc and jlcparts.available() and not jlcparts.lcsc_exists(lcsc)
-            and not _retail_manifest_identity_verified(man)
+            lcsc and inventory.available() and inventory.lookup(lcsc) is None
+            and not _retail_manifest_identity_verified(man, inventory=inventory)
         ):
             errors.append(
                 f"architecture references '{name}' but its LCSC {lcsc} "
@@ -4477,7 +4449,10 @@ def _cmd_stage_commit(args: argparse.Namespace) -> int:
     if stage == "architecture" and state.architecture is not None:
         architecture_failures: list[tuple[str, list[str]]] = []
 
-        bad = _unresolved_architecture_parts(state.architecture, state_path.resolve().parent.parent)
+        with InventoryContext(catalog=jlcparts, storefront=lcsc_retail).session() as inventory:
+            bad = _unresolved_architecture_parts(
+                state.architecture, state_path.resolve().parent.parent, inventory=inventory,
+            )
         if bad:
             architecture_failures.append(
                 (
@@ -4693,8 +4668,8 @@ def _cmd_stage_commit(args: argparse.Namespace) -> int:
     # --- BOM part-identity gates (aggregated) --------------------------------
     # Every check here is cheap and local (no live lookups), so ALL failing
     # classes are reported in ONE rejection: the model fixes polarity +
-    # missing sheets + edge conflicts + footprints + symbols + pin numbering +
-    # manifest C#s in a single guided round instead of burning one of its few
+    # missing sheets + edge conflicts + footprints + symbols + pin numbering
+    # in a single guided round instead of burning one of its few
     # commit attempts DISCOVERING each gate class in sequence (self-eval
     # 2026-07-07 runs 18/19 exhausted 5 attempts exactly that way). The
     # expensive/stateful gates (§9.26 live sourcing + §9.28 on the pinned ids)
@@ -4709,7 +4684,6 @@ def _cmd_stage_commit(args: argparse.Namespace) -> int:
     # - §9.27: a letter-pinned generic symbol (Device:Q_NPN -> B/C/E) on a
     #   numbered footprint passes ERC yet leaves every pad netless
     #   (KC-V8YWN8 / KC-B8NQEE).
-    # - manifest LCSC: a fabricated C# in a bundle manifest can never be priced.
     if stage == "bom" and state.bom is not None:
         with local_work(commit_progress, stage, "bom_identity") as mark_failed:
             project_root = state_path.resolve().parent.parent
@@ -4812,16 +4786,6 @@ def _cmd_stage_commit(args: argparse.Namespace) -> int:
                         bad_pins,
                     )
                 )
-            bad_lcsc = _unresolved_lcsc(state.bom, project_root, manifest_lookup=manifest_lookup)
-            if bad_lcsc:
-                failures.append(
-                    (
-                        "part library LCSC identity could not be verified against "
-                        "the offline catalog or its live distributor; check the "
-                        "ordering code and supplier availability",
-                        bad_lcsc,
-                    )
-                )
             if failures:
                 print(
                     json.dumps(
@@ -4837,36 +4801,27 @@ def _cmd_stage_commit(args: argparse.Namespace) -> int:
                 mark_failed()
                 return 3
 
-    # §9.26: every part must be a real, orderable LCSC part — in stock both
-    # for JLCPCB assembly (offline dump) and at the lcsc.com retail storefront
-    # (live check). Confident matches are pinned into sourcing_note so the fab
-    # BOM carries the C#, and the commit below persists the pins. A miss goes
-    # back to the model while its lookup tools are still in reach.
+    # Verify procurement on a staged projection; do not mutate accepted parts
+    # while collecting supplier evidence or evaluating alternatives.
     bom_warnings: list[str] = []
-    sourcing_receipt: list[dict] = []
+    sourcing = None
     if stage == "bom" and state.bom is not None:
-        with local_work(commit_progress, stage, "bom_sourcing") as mark_failed:
+        from kicraft.design.sourcing_policy import verify_bom_sourcing
+
+        with (
+            local_work(commit_progress, stage, "bom_sourcing") as mark_failed,
+            InventoryContext(catalog=jlcparts, storefront=lcsc_retail).session() as inventory,
+        ):
             try:
                 brief_text = (project_root / "brief.txt").read_text(encoding="utf-8")
             except OSError:
                 brief_text = ""
-            bad_mpn, bom_warnings = _resolve_bom_mpn_sourcing(
-                state.bom,
-                project_root,
-                sourcing_receipt,
-                # A part the brief names by its own order code belongs to the owner (they may hold
-                # stock or have a second source); the keep-or-swap rule reads both.
+            sourcing = verify_bom_sourcing(
+                state.bom, state.architecture, project_root, inventory=inventory,
                 named_parts=tuple(getattr(state.intent, "named_parts", ()) or ()),
-                brief=brief_text,
-                manifest_lookup=manifest_lookup,
+                brief=brief_text, manifest_lookup=manifest_lookup,
             )
-            from kicraft.design.sourcing_policy import validate_bom_accessories
-
-            accessory_bad, accessory_receipt = validate_bom_accessories(
-                state.bom, state.architecture)
-            bad_mpn.extend(accessory_bad)
-            sourcing_receipt.extend(accessory_receipt)
-            if bad_mpn:
+            if sourcing.errors:
                 print(
                     json.dumps(
                         {
@@ -4877,8 +4832,8 @@ def _cmd_stage_commit(args: argparse.Namespace) -> int:
                                 "JLCPCB assembly AND be in stock at the lcsc.com "
                                 "retail storefront"
                             ],
-                            "offenders": bad_mpn[:20],
-                            "offenders_total": len(bad_mpn),
+                            "offenders": sourcing.errors[:20],
+                            "offenders_total": len(sourcing.errors),
                         },
                         indent=2,
                     )
@@ -4886,35 +4841,14 @@ def _cmd_stage_commit(args: argparse.Namespace) -> int:
                 mark_failed()
                 return 3
 
-            # §9.28: an array LCSC on a single-passive footprint can't land — an
-            # 8-pin 0603x4 resistor array on a 2-pad R_0603 has fewer pads than pins.
-            bad_arrays = _check_passive_array_mismatch(
-                state.bom, project_root, manifest_lookup=manifest_lookup
-            )
-            if bad_arrays:
-                print(
-                    json.dumps(
-                        {
-                            "ok": False,
-                            "errors": [
-                                "9.28 BOM part(s) are multi-element arrays on "
-                                "single-passive footprints — pick a single-element "
-                                "LCSC part with lookup_lcsc_id"
-                            ],
-                            "offenders": bad_arrays[:20],
-                            "offenders_total": len(bad_arrays),
-                        },
-                        indent=2,
-                    )
-                )
-                mark_failed()
-                return 3
+            state.bom = sourcing.bom
+            bom_warnings.extend(sourcing.warnings)
 
             # Warn-only (never a rejection): a part whose LCSC pin count exceeds its
             # footprint's pad count can't land — a 40-position strip on a 2-pad jumper
             # (KC-6DCV66 J3/J4). Surfaced on the BOM tab, not a build blocker.
             for m in bom_position_mismatches(
-                state.bom.parts, project_root, manifest_lookup=manifest_lookup
+                state.bom.parts, project_root, manifest_lookup=manifest_lookup, inventory=inventory,
             ):
                 bom_warnings.append(m["message"])
 
@@ -4929,7 +4863,7 @@ def _cmd_stage_commit(args: argparse.Namespace) -> int:
     with local_work(commit_progress, stage, "bom_persist"):
         state_path.parent.mkdir(parents=True, exist_ok=True)
         atomic_write_text(state_path, state.model_dump_json(indent=2) + "\n")
-        if stage == "bom" and state.bom is not None and sourcing_receipt:
+        if stage == "bom" and state.bom is not None and sourcing is not None:
             parts_payload = [part.model_dump() for part in state.bom.parts]
             parts_digest = hashlib.sha256(
                 json.dumps(parts_payload, sort_keys=True, separators=(",", ":")).encode()
@@ -4939,15 +4873,19 @@ def _cmd_stage_commit(args: argparse.Namespace) -> int:
                 json.dumps(
                     {
                         "schema_version": 1,
-                        "checked_at": _dt.datetime.now(_dt.timezone.utc).isoformat(),
+                        "checked_at": _dt.datetime.fromtimestamp(
+                            sourcing.inventory["as_of"], _dt.timezone.utc
+                        ).isoformat(),
                         "parts_digest": parts_digest,
                         "policy": {
-                            "jlc_floor": _bom_stock_floor(),
-                            "retail_automatic_floor": lcsc_retail.retail_floor(),
+                            "jlc_floor": sourcing.inventory["assembly_floor"],
+                            "retail_automatic_floor": sourcing.inventory["retail_floor"],
                             "min_buy_rule": "max(retail_min_buy, retail_floor) for automatic picks",
                         },
-                        "catalog_age_days": jlcparts.dump_age_days(),
-                        "parts": sourcing_receipt,
+                        "catalog_age_days": sourcing.inventory["age_days"],
+                        "inventory": sourcing.inventory,
+                        "observations": sourcing.stock,
+                        "parts": sourcing.receipts,
                         "warnings": bom_warnings,
                     },
                     indent=2,
@@ -5063,10 +5001,10 @@ def _merge_design_state(state, state_path: Path, update) -> bool:
     return True
 
 
-def _persist_artifacts(state, state_path: Path | None, artifacts) -> None:
+def _persist_artifacts(state, state_path: Path | None, artifacts) -> bool:
     """Publish only this build's artifact fields, not its design snapshot."""
     if state is None:
-        return
+        return False
     if state_path is not None:
         def merge(current, data):
             active = current.artifacts
@@ -5080,8 +5018,9 @@ def _persist_artifacts(state, state_path: Path | None, artifacts) -> None:
             data["artifacts"] = payload
 
         if not _merge_design_state(state, state_path, merge):
-            return
+            return False
     state.artifacts = artifacts
+    return True
 
 
 def _persist_layout_history_manifest(state, state_path: Path, project_dir: Path, manifest) -> None:
@@ -6541,8 +6480,8 @@ def _verify_routed_board(
     unconnected = int(drc.get("unconnected", 0) or 0)
     courtyard = int(drc.get("courtyard", 0) or 0)
     keepout = int(drc.get("items_not_allowed", 0) or 0)
-    accepted = bool(v.get("accepted", False))
     reasons = list(v.get("rejection_reasons", []))
+    native_ok = v.get("accepted") is True and not reasons
     illegal_geometry = bool(
         v.get("obviously_illegal_routed_geometry", False)
         or "illegal_routed_geometry" in reasons
@@ -6579,7 +6518,6 @@ def _verify_routed_board(
             # so it's diagnosable.
             courtyard_minor_only = False
             if "courtyard_unmeasured" not in reasons:
-                accepted = False
                 reasons.append("courtyard_unmeasured")
             warnings.append(
                 f"courtyard overlap measurement unavailable — {courtyard} "
@@ -6594,10 +6532,8 @@ def _verify_routed_board(
             )
         else:
             if "courtyards_overlap" not in reasons:
-                accepted = False
                 reasons.append("courtyards_overlap")
     if keepout > 0 and "keepout_intrusion" not in reasons:
-        accepted = False
         reasons.append("keepout_intrusion")
     strand = _connector_stranded_refs(pcb)
     if strand:
@@ -6610,7 +6546,6 @@ def _verify_routed_board(
         )
     same_edge_violations = _required_same_edge_violations(pcb, required_same_edge_refs)
     if same_edge_violations:
-        accepted = False
         reasons.extend(reason for reason in same_edge_violations if reason not in reasons)
     # Hard fab-blockers only. A minor-courtyard-only or strand-only board is
     # NOT "ok" (it carries warnings) but it is fab-acceptable; genuine routed
@@ -6624,7 +6559,6 @@ def _verify_routed_board(
     review = physical_config.get("usb_geometry_mode") == "engineering_review"
     usb_ok = usb_receipt.get("geometry_ok", False) if review else usb_receipt["ok"]
     if not usb_ok:
-        accepted = False
         reasons.extend(usb_receipt.get("geometry_errors", usb_receipt["errors"]) if review
                        else usb_receipt["errors"])
     bench_ok = True
@@ -6633,7 +6567,6 @@ def _verify_routed_board(
         refill = (usb_receipt.get("native_refill") or {}).get("bench_power") or {}
         bench_ok = saved.get("ok") is True and refill.get("ok") is True
         if not bench_ok:
-            accepted = False
             if saved.get("ok") is not True:
                 reasons.extend(saved.get("errors") or ["bounded bench copper was not proven on the saved board"])
             if refill.get("ok") is not True:
@@ -6643,13 +6576,13 @@ def _verify_routed_board(
         pcb, evidence=physical_config.get("dangling_copper_evidence", []),
     )
     if not dangling_receipt["ok"]:
-        accepted = False
         reasons.append(
             "dangling copper audit incomplete" if not dangling_receipt.get("complete")
             else f"unproven dangling copper: {len(dangling_receipt.get('unproven', []))} violations"
         )
     physical_ok = (
-        shorts == 0
+        native_ok
+        and shorts == 0
         and unconnected == 0
         and keepout == 0
         and not blocking_courtyard
@@ -6660,7 +6593,7 @@ def _verify_routed_board(
         and dangling_receipt["ok"]
     )
     return {
-        "ok": accepted and shorts == 0 and unconnected == 0 and courtyard == 0 and keepout == 0,
+        "ok": physical_ok and courtyard == 0,
         "physical_ok": physical_ok,
         "fab_acceptable": physical_ok and usb_receipt["ok"] and not review,
         "shorts": shorts,
@@ -7582,8 +7515,18 @@ def _read_layout_authority(
         ) from exc
     if not isinstance(config, dict):
         raise ElectricalAuthorityError("projection", f"Invalid {config_path.name}; resynthesize.")
-    if getattr(state, "electrical_plan", None) is not None or "electrical_plan_sha256" in config:
+    plan = getattr(state, "electrical_plan", None)
+    if plan is not None or "electrical_plan_sha256" in config:
         verify_promotion(state_path, state, config, do_fab=do_fab)
+    if plan is not None and plan.get("schema_version") == 2:
+        from .synthesize import verify_emitted_projection
+
+        try:
+            verify_emitted_projection(
+                config_path.parent, state.project_stem, config["electrical_plan_sha256"],
+            )
+        except SynthesisInputError as exc:
+            raise ElectricalAuthorityError("projection", str(exc), stage="wiring") from exc
     return config
 
 
@@ -8113,7 +8056,13 @@ def _promote_verify_fab(
     if verify_summary_out is not None:
         verify_summary_out.update(verify_summary)
 
-    gate["board_sha256"] = hashlib.sha256(pcb.read_bytes()).hexdigest()
+    gate.update(
+        board_sha256=hashlib.sha256(pcb.read_bytes()).hexdigest(),
+        run_id=run_id,
+        run_started_at=run_started_at,
+        attempt_generation=_attempt_generation(),
+        electrical_plan_sha256=config.get("electrical_plan_sha256"),
+    )
     if engineering_review:
         atomic_write_text(
             pcb.with_suffix(".engineering-review.receipt.json"),
@@ -8124,8 +8073,9 @@ def _promote_verify_fab(
                 "physical_ok": physical_ok,
                 "run_id": run_id,
                 "run_started_at": run_started_at,
-                "attempt_generation": _attempt_generation(),
+                "attempt_generation": gate["attempt_generation"],
                 "board_sha256": gate["board_sha256"],
+                "electrical_plan_sha256": gate["electrical_plan_sha256"],
                 "usb_geometry_ok": gate.get("usb_routing", {}).get("geometry_ok", False),
                 "shorts": gate["shorts"],
                 "unconnected": gate["unconnected"],
@@ -8223,9 +8173,9 @@ def _promote_verify_fab(
             _persist_artifacts(state, state_path, artifacts)
         return 7
 
-    if not physical_ok:
+    if not physical_ok or (do_fab and gate["fab_acceptable"] is not True):
+        gate["ok"] = False
         return reject_candidate(authority_error)
-    atomic_write_text(verification_path, json.dumps(gate, indent=2) + "\n")
 
     # 4a. Non-blocking warnings (a minor, fraction-of-a-mm courtyard clip on an
     #     otherwise electrically-perfect board). The board IS fab-exported and
@@ -8239,6 +8189,8 @@ def _promote_verify_fab(
         except Exception as e:  # noqa: BLE001 - bookkeeping must never break the build
             print(f"[build]     (could not surface build warnings: {e})", file=sys.stderr)
 
+    if not do_fab:
+        atomic_write_text(verification_path, json.dumps(gate, indent=2) + "\n")
     if engineering_review:
         artifacts.status = "review_required"
         artifacts.pcb_errors = []
@@ -8251,7 +8203,11 @@ def _promote_verify_fab(
             project_dir, stem, artifacts, state=state,
             workspace=state_path.parent.parent if state_path is not None else None,
         )
-        _persist_artifacts(state, state_path, artifacts)
+        if not _persist_artifacts(state, state_path, artifacts):
+            return reject_candidate(ElectricalAuthorityError(
+                "conflict", "The saved design changed during draft export; reopen before publishing.",
+                stage="wiring",
+            ))
         _write_build_gate(state_path, gate)
         print(f"[build] DRAFT READY: {stem} — engineering review only, not for fabrication")
         print(f"  editable sources: {artifacts.review_zip}")
@@ -8300,7 +8256,14 @@ def _promote_verify_fab(
         step_coverage.get("missing_refs")
         if step_coverage.get("status") == "observed" else None
     )
-    _persist_artifacts(state, state_path, artifacts)
+    if not _persist_artifacts(state, state_path, artifacts):
+        return reject_candidate(ElectricalAuthorityError(
+            "conflict", "The saved design changed during fabrication export; reopen before publishing.",
+            stage="wiring",
+        ))
+    gate["fab_archive"] = artifacts.fab_zip.name
+    gate["fab_archive_sha256"] = fab["archive_sha256"]
+    atomic_write_text(verification_path, json.dumps(gate, indent=2) + "\n")
     _write_build_gate(state_path, gate)
 
     print()

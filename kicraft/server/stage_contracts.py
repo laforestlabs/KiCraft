@@ -606,7 +606,25 @@ def _json_response_format(name: str, schema: dict) -> dict:
 
 def _slot_response_schema(stage: str) -> dict:
     if stage == "intent":
-        return IntentStageResponse.model_json_schema()
+        schema = IntentStageResponse.model_json_schema()
+        schema["properties"].pop("evidence", None)
+        # Evidence and its nested types are compiler records, not provider fields.
+        definitions = schema.pop("$defs", {})
+        pending = [schema]
+        reachable = {}
+        while pending:
+            item = pending.pop()
+            if isinstance(item, dict):
+                ref = item.get("$ref", "").removeprefix("#/$defs/")
+                if ref in definitions and ref not in reachable:
+                    reachable[ref] = definitions[ref]
+                    pending.append(definitions[ref])
+                pending.extend(item.values())
+            elif isinstance(item, list):
+                pending.extend(item)
+        if reachable:
+            schema["$defs"] = reachable
+        return schema
     if stage == "bom":
         return BomStageResponse.model_json_schema()
     if stage == "wiring":
@@ -647,6 +665,7 @@ def _response_schema(stage: str) -> dict:
         **(slot_schema.pop("$defs", {}) or {}),
         **(question.pop("$defs", {}) or {}),
     }
+    definitions["Question"]["properties"].pop("decision_id", None)
     properties = dict(slot_schema.get("properties") or {})
     questions = dict((question.get("properties") or {}).get("questions") or {})
     questions["minItems"] = 0
@@ -1707,7 +1726,7 @@ def _schema_error_detail(exc: Exception) -> str:
 
 
 def _validate_constructed_architecture(
-    architecture: dict, prompt_state: dict, *, project_root: str,
+    architecture: dict, prompt_state: dict, *, project_root: str, constructed=None,
 ) -> models.BOM | None:
     """Return the validated composition, or None for a model-owned remainder."""
     _validate_converter_ratings(architecture, prompt_state)
@@ -1734,9 +1753,10 @@ def _validate_constructed_architecture(
 
     root = Path(project_root)
     try:
-        constructed = probe_architecture_construction({
-            **prompt_state, "architecture": architecture,
-        }, project_root=root)
+        if constructed is None:
+            constructed = probe_architecture_construction({
+                **prompt_state, "architecture": architecture,
+            }, project_root=root)
     except USBContractError as exc:
         raise StageSchemaError(
             str(exc), diagnostic=exc.diagnostic.model_dump(exclude_none=True),
@@ -1860,6 +1880,8 @@ def _normalize_stage_response(
     try:
         questions = payload.get("questions")
         if isinstance(questions, list) and questions:
+            if any(isinstance(q, dict) and (q.get("decision_id") or q.get("answer")) for q in questions):
+                raise ValueError("a provider cannot issue or answer a durable decision")
             return (
                 # Durable Question defaults are not claims made by the provider.
                 StageQuestionResponse.model_validate({"questions": questions}).model_dump(
@@ -1901,6 +1923,8 @@ def _normalize_stage_response(
             payload = restore_source_obligations(payload, prompt_state, stage=stage)
         validate_obligation_retention(stage, payload, prompt_state)
         if stage == "intent":
+            if payload.get("evidence") is not None:
+                raise ValueError("requirement evidence is assigned by the compiler")
             return IntentStageResponse.model_validate(payload).model_dump(exclude_none=True), 0
         if stage == "architecture":
             # These are server-derived persisted fields, not provider claims. Rebuild

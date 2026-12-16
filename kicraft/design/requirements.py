@@ -1,0 +1,812 @@
+"""Evidence-backed Intent normalization; never selects or approves a circuit."""
+
+from __future__ import annotations
+
+import re
+from collections import defaultdict
+from decimal import Decimal
+from functools import lru_cache
+from itertools import combinations
+
+from pydantic import TypeAdapter
+
+from .models import (
+    IntentSlot,
+    NegativeObligation,
+    QuantitativeObligation,
+    Question,
+    RequirementDecision,
+    RequirementEvidence,
+    RequirementExclusion,
+    RequirementObligation,
+    RequirementOperatingFact,
+    RequirementPart,
+    RequirementQuantity,
+    RequirementSourceSpan,
+)
+from .part_identity import (
+    accepted_part_identities,
+    class_key,
+    is_part_family,
+    non_part_obligation_row,
+    reviewed_identity_for_order_code,
+    reviewed_inventory,
+)
+from .synthesis.form_factor import extract_form_factor
+
+
+# Interface terms never imply that a particular connector, receptacle, or IC is present.
+_INTERFACES = {
+    "usb-c": "usb-c", "usb-type-c": "usb-c", "type-c": "usb-c", "usb-a": "usb-a",
+    "usb-pd": "usb-pd", "usb-c-pd": "usb-pd", "usb-power-delivery": "usb-pd",
+    "i2c": "i2c", "i²c": "i2c", "spi": "spi", "swd": "swd", "can": "can",
+    "rs-485": "rs-485", "rs485": "rs-485", "rs-232": "rs-232", "rs232": "rs-232",
+    "uart": "uart", "qwiic": "qwiic", "lora": "lora", "ble": "ble",
+}
+# Physical equivalence, not the larger set of parts that may satisfy a class.
+_ROLE = {
+    "mcu": "microcontroller", "microcontrollers": "microcontroller",
+    "push-button": "pushbutton", "trim-pot": "trim-potentiometer",
+    "usb-type-c-receptacle": "usb-c-receptacle", "usb-c-female-connector": "usb-c-receptacle",
+    "usb-type-c-connector": "usb-c-connector", "ffc-fpc-connector": "ffc-connector",
+    "fpc-ffc-connector": "ffc-connector", "fpc-connector": "ffc-connector",
+}
+_CLASSES = {
+    "microcontroller": r"(?:microcontrollers?|MCUs?)",
+    "active-part": r"active (?:parts?|components?)",
+    "edge-connector": r"edge connectors?",
+    "bnc-connector": r"BNC(?: (?:connectors?|jacks?))?",
+    "usb-c-receptacle": r"(?:USB[- ]?(?:type[- ]?)?C|type[- ]C) (?:female connectors?|receptacles?)",
+    "usb-c-plug": r"(?:USB[- ]?(?:type[- ]?)?C|type[- ]C) (?:male connectors?|plugs?)",
+    "usb-c-connector": r"(?:USB[- ]?(?:type[- ]?)?C|type[- ]C) connectors?",
+    "usb-a-connector": r"USB[- ]?A (?:connectors?|ports?)",
+    "ffc-connector": r"(?:FPC/FFC|FFC/FPC|FPC|FFC) connectors?",
+    "pin-header": r"(?:pin|GPIO|[0-9.]+\s*[- ]\s*(?:inch|mm)) headers?",
+    "screw-terminal": r"screw[- ]terminals?",
+    "coin-cell-holder": r"coin[- ]cell holders?",
+    "trim-potentiometer": r"trim[- ]?pot(?:entiometer)?s?",
+    "pushbutton": r"push[- ]?buttons?",
+    "audio-jack-3-5mm": r"3\.5\s*[- ]?mm\s+(?:audio )?jacks?",
+    "crystal": r"crystals?",
+    "warm-white-led": r"warm[- ]white LEDs?",
+    "led-0805": r"0805 LEDs?",
+    "led": r"LEDs?",
+}
+_CLASS_MATCH = re.compile(
+    r"(?<![\w-])(?:" + "|".join(
+        f"(?P<{key.replace('-', '_')}>{pattern})" for key, pattern in _CLASSES.items()
+    ) + r")(?![\w-])", re.I,
+)
+_INTERFACE_KEYS = {key.replace("-", ""): value for key, value in _INTERFACES.items()}
+_INTERFACE_MATCH = re.compile(
+    r"(?<![\w/-])(?:" + "|".join(
+        r"(?-i:CAN)|can(?=\s+bus\b)" if token == "can" else re.escape(token).replace(r"\-", "[- ]?")
+        for token in sorted(_INTERFACES, key=len, reverse=True)
+    ) + r")(?![\w/-])", re.I,
+)
+_ORDER_TOKEN = re.compile(r"(?<![\w/+-])[A-Za-z0-9]+(?:[./,-][A-Za-z0-9]+)*\+?[A-Za-z0-9]*(?![\w/+-])")
+_EXACT_CUE = re.compile(
+    r"(?i)\b(?:MPN|(?:manufacturer )?part (?:number|no\.?)|order(?:ing)? (?:code|number))"
+    r"\s*(?:[:=#]\s*|\s+)['\"]?([A-Za-z0-9][A-Za-z0-9.\-/+,]*[A-Za-z0-9+])"
+)
+_NEGATION = re.compile(
+    r"\b(?:no|without|exclude|excluding|forbid)\s+"
+    r"(?:(?:any|an?|the|onboard|on-board|external)\s+)*(?:MPN\s*[:#]?\s*)?$", re.I,
+)
+_PACKAGE = re.compile(r"[\s(,]*(?P<package>(?:LQFP|TQFP|QFN|DFN|SOIC|SSOP|TSSOP|SOT|DIP|BGA)[- ]\d{2,3})(?![\w-])", re.I)
+_PREFERENCE = re.compile(r"\b(?:prefer(?:ably|red)?|ideally|if possible|optional(?:ly)?)\b", re.I)
+_BOUNDARY = re.compile(r"(?<=[.;!?])\s+|[\r\n]+")
+
+
+def _span(brief: str, start: int, end: int) -> RequirementSourceSpan:
+    return RequirementSourceSpan(start=start, end=end, text=brief[start:end])
+
+
+def _clauses(brief: str):
+    start = 0
+    for match in _BOUNDARY.finditer(brief):
+        yield start, brief[start:match.start()]
+        start = match.end()
+    yield start, brief[start:]
+
+
+def _strength(prefix: str):
+    return "preferred" if _PREFERENCE.search(re.split(r"[,;]|\bbut\b", prefix, flags=re.I)[-1]) else "required"
+
+
+def _role(value: str) -> str:
+    key = class_key(value)
+    return _ROLE.get(key, key)
+
+
+@lru_cache(maxsize=1)
+def _inventory():
+    return {part.identity: part for part in reviewed_inventory()}
+
+
+def _identity(name: str, *, exact: bool = False):
+    key = name.casefold().strip()
+    order = reviewed_identity_for_order_code(key)
+    record = _inventory().get(order)
+    members = accepted_part_identities(key)
+    if not exact and key in {"bme280", "cr2032"}:
+        # A Bosch device and a standardized battery type, not package/order selectors.
+        return "device", key, record.family if record is not None else None
+    if exact or (record is not None and (order != key or not members or (record.lcsc and key not in members))):
+        kind, records = "exact_order", (record,) if record is not None else ()
+    elif is_part_family(key) or members:
+        kind = "family" if is_part_family(key) else "device"
+        records = tuple(_inventory()[item] for item in members if item in _inventory())
+    elif record is not None:
+        kind, records = "device", (record,)
+    else:
+        interface = _INTERFACE_KEYS.get(re.sub(r"[- ]", "", key))
+        if interface:
+            return "interface", interface, None
+        return "unknown", key, None
+    # A broad family may cover different packages/functions. Only a feature
+    # shared by all eligible records is evidence for a common physical class.
+    features = set.intersection(*(set(item.physical_features) for item in records)) if records else set()
+    if "microcontroller" in features:
+        role = "microcontroller"
+    elif len({item.family for item in records}) == 1 and records[0].family in features:
+        role = records[0].family
+    else:
+        role = next(iter(features)) if len(features) == 1 else None
+    # Keep the requested order spelling; the inventory alias is only lookup evidence.
+    return kind, key, role
+
+
+def _parts(source: IntentSlot, brief: str):
+    parts: list[RequirementPart] = []
+    excluded: list[RequirementExclusion] = []
+    discovered: list[str] = []
+    recorded: set[tuple] = set()
+    excluded_names: set[str] = set()
+
+    def add(name, kind, identity, role, offset=None, prefix=""):
+        strength = "inferred" if offset is None else _strength(prefix)
+        span = _span(brief, offset, offset + len(name)) if offset is not None else None
+        negative = _NEGATION.search(prefix)
+        if negative and kind != "interface":
+            excluded_names.add(name.casefold())
+            start = offset - len(prefix) + negative.start()
+            excluded.append(RequirementExclusion(
+                subject=identity, kind="physical_class" if kind == "physical_class" else "identity",
+                strength=strength, source=_span(brief, start, span.end),
+            ))
+            return
+        if negative:
+            return
+        coord = (kind, identity, offset)
+        if coord not in recorded:
+            recorded.add(coord)
+            package = None
+            package_span = None
+            if span and kind in {"exact_order", "device", "family"} and (match := _PACKAGE.match(brief, span.end)):
+                package = match["package"].upper().replace(" ", "-")
+                package_span = _span(brief, *match.span("package"))
+            parts.append(RequirementPart(kind=kind, identity=identity, name=name, physical_class=role,
+                package=package, package_source=package_span, strength=strength, source=span))
+            if kind in {"exact_order", "device", "family"} and strength == "required":
+                discovered.append(name)
+
+    for start, clause in _clauses(brief):
+        orders = {match.start(1) for match in _EXACT_CUE.finditer(clause)}
+        for match in _ORDER_TOKEN.finditer(clause):
+            name = match[0]
+            if match.start() not in orders and not any(char.isdigit() for char in name):
+                continue
+            kind, identity, role = _identity(name, exact=match.start() in orders)
+            if kind in {"exact_order", "device", "family"}:
+                add(name, kind, identity, role, start + match.start(), clause[:match.start()])
+        for match in _CLASS_MATCH.finditer(clause):
+            role = match.lastgroup.replace("_", "-")
+            add(match[0], "physical_class", role, role, start + match.start(), clause[:match.start()])
+        for match in _INTERFACE_MATCH.finditer(clause):
+            name = match[0]
+            compact = re.sub(r"[- ]", "", name.casefold())
+            add(name, "interface", _INTERFACE_KEYS[compact], None, start + match.start(), clause[:match.start()])
+        for name in source.named_parts:
+            match = re.search(r"(?<![\w/+-])" + re.escape(name) + r"(?![\w/+-])", clause, re.I)
+            if match is None or not name.strip():
+                continue
+            kind, identity, role = _identity(match[0], exact=match.start() in orders)
+            if kind == "unknown" and (physical := _CLASS_MATCH.fullmatch(match[0])):
+                identity = role = physical.lastgroup.replace("_", "-")
+                kind = "physical_class"
+            add(match[0], kind, identity, role, start + match.start(), clause[:match.start()])
+
+    supported = {part.name.casefold() for part in parts}
+    required = {part.name.casefold() for part in parts if part.strength == "required"}
+    names = [name for name in source.named_parts if name.casefold() in required or
+             (name.casefold() not in supported and name.casefold() not in excluded_names)]
+    for name in names:
+        if name.casefold() not in supported and name.strip():
+            add(name, *_identity(name))
+    seen_names = {name.casefold() for name in names}
+    for name in discovered:
+        if name.casefold() not in seen_names:
+            names.append(name)
+            seen_names.add(name.casefold())
+    parts.sort(key=lambda part: part.source.start if part.source else len(brief))
+    return tuple(parts), tuple(dict.fromkeys(excluded)), names
+
+
+# Use decimal conversion before storing floats: 0.1 in and 2.54 mm compare equal.
+_UNITS = {
+    "v": ("V", "1"), "vdc": ("V", "1"), "a": ("A", "1"), "hz": ("Hz", "1"),
+    "mm": ("mm", "1"), "cm": ("mm", "10"), "m": ("mm", "1000"), "in": ("mm", "25.4"),
+    "inch": ("mm", "25.4"), "inches": ("mm", "25.4"), "mil": ("mm", "0.0254"),
+    '"': ("mm", "25.4"), "ohm": ("ohm", "1"), "ohms": ("ohm", "1"), "ω": ("ohm", "1"),
+    "kohm": ("ohm", "1000"), "kω": ("ohm", "1000"),
+}
+_PREFIX = {"m": "1e-3", "M": "1e6", "k": "1e3", "G": "1e9", "µ": "1e-6", "μ": "1e-6", "u": "1e-6"}
+_UNIT = r"(?:VDC|[mkMGµu]?(?:V|A|Hz)|mm|cm|inch(?:es)?|in|mil|k?ohms?|k?Ω|\")"
+_NUMBER = r"[+−-]?(?:\d{1,12}(?:\.\d{1,12})?|\.\d{1,12})"
+_SCALAR = re.compile(rf"(?<![\w.+/-])(?P<number>{_NUMBER})\s*-?\s*(?P<unit>{_UNIT})(?![\w/])", re.I)
+_RANGE = re.compile(
+    rf"(?<![\w.+/-])(?P<lo>{_NUMBER})(?:\s*(?P<lo_unit>{_UNIT})(?!\w))?\s*"
+    rf"(?:to\s+|[–—-]\s*)(?P<hi>{_NUMBER})\s*(?P<unit>{_UNIT})(?!\w)", re.I,
+)
+_CHOICES = re.compile(
+    rf"(?<![\w.+/-])(?:{_NUMBER}(?:\s*{_UNIT}(?!\w))?\s*(?:,?\s*\bor\b|/|,)\s*)+"
+    rf"{_NUMBER}\s*(?P<unit>{_UNIT})(?!\w)", re.I,
+)
+_CHOICE_VALUE = re.compile(rf"(?P<number>{_NUMBER})(?:\s*(?P<unit>{_UNIT})(?!\w))?", re.I)
+_DIMENSIONS = re.compile(
+    rf"(?<![\w.])(?P<width>{_NUMBER})(?:\s*(?P<width_unit>mm|cm|in(?:ch(?:es)?)?|mil))?\s*[x×]\s*"
+    rf"(?P<height>{_NUMBER})\s*(?P<unit>mm|cm|in(?:ch(?:es)?)?|mil)(?![\w-])", re.I,
+)
+_CARDINAL = dict(zip(
+    "zero one single two dual three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen".split(),
+    (0, 1, 1, 2, 2, *range(3, 17)),
+))
+_COUNT = re.compile(r"(?<![\w.])(?P<count>\d{1,8}|" + "|".join(_CARDINAL) + r")[- ]+$", re.I)
+_HEADER_GRID = re.compile(r"\b([1-9]\d?)\s*[x×]\s*([1-9]\d?)\b(?=[^,;]{0,26}\bheaders?\b)", re.I)
+_CONTACT_COUNT = re.compile(r"\b(\d{1,4})\s*[- ]\s*(?:pin|position|contact)\b(?=[^,;]{0,26}\b(?:headers?|connectors?|terminals?)\b)", re.I)
+
+
+def _unit_scale(unit):
+    # SI prefixes are case-sensitive even when the base unit isn't.
+    if unit[:1] in _PREFIX and unit[1:].casefold() in {"v", "a", "hz"}:
+        return _UNITS[unit[1:].casefold()][0], _PREFIX[unit[0]]
+    return _UNITS.get(unit.casefold(), (unit, "1"))
+
+
+def _amount(number, unit):
+    standard, factor = _unit_scale(unit)
+    return float(Decimal(str(number).replace("−", "-")) * Decimal(factor)), standard
+
+
+def _subject(unit: str, clause: str, start: int, end: int):
+    # Local labels bind to a measurement. Wider context identifies the simple
+    # single-purpose cases but must not turn every V into a source supply rating.
+    before = clause[:start].casefold()
+    after = clause[end:].casefold()
+    near = before[-66:] + " " + after[:66]
+    if unit == "mm":
+        if re.search(r"\bpitch\b", before[-23:] + " " + after[:20]):
+            if re.search(r"fpc|ffc", before[-35:] + " " + after[:32]):
+                return "ffc-connector-pitch"
+            return "header-pitch" if "header" in near else "pitch"
+        if re.match(r"\s*[- ]*(?:(?:pin|gpio|servo) )?headers?\b", after):
+            return "header-pitch"
+        if re.search(r"(?:\bboard\b|\bpcb\b|\boutline\b|\bdiameter\b|\bcoaster\b)", near):
+            if re.search(r"\b(?:diameter|round|circular)\b|[⌀ø]", near):
+                return "board-diameter"
+            for axis, words in (("width", "width|wide"), ("height", "height|high")):
+                if re.search(rf"\b(?:{words})\b", before[-24:] + " " + after[:23]):
+                    return f"board-{axis}"
+        return "length"
+    if unit == "Hz":
+        for subject, words in (("crossover-frequency", "crossover"), ("cutoff-frequency", "cutoff|low-pass"),
+                               ("crystal-frequency", "crystal"), ("radio-frequency", "lora|radio|rf"),
+                               ("sample-rate", "sampling|sample rate|samples")):
+            if re.search(rf"\b(?:{words})\b", near):
+                return subject
+        return "frequency"
+    if unit == "ohm":
+        if re.search(r"\b(?:speakers?|woofers?|tweeters?|crossover)\b", near):
+            return "speaker-impedance"
+        if "source impedance" in near:
+            return "source-impedance"
+        return "resistance"
+    if unit not in {"V", "A"}:
+        return unit
+    what = "voltage" if unit == "V" else "current"
+    # Commas delimit unlike rails, except a list already consumed as one span.
+    left = re.split(r"[,;]", before)[-1][-56:]
+    right = re.split(r"[,;]|\band\b", after)[0][:48]
+    labels = (
+        ("relay-contact", r"relay contact|switched|switching load|contact ratings?"),
+        ("servo-supply", r"servo (?:power|supply|voltage)|(?:power|supply) (?:for |to )?servos?"),
+        ("motor-supply", r"motor (?:power|supply|voltage)|(?:power|supply) (?:for |to )?motors?"),
+        ("logic-supply", r"logic (?:supply|power|rail|voltage)"),
+        ("analog-input", r"analog (?:input|signal|source)|adc (?:input|range)"),
+        ("regulator-input", r"regulator input|converter input|\bvin\b"),
+        ("input", r"\binput(?: voltage| current)?\b|powered from"),
+        ("output", r"\boutputs?(?: voltage| current)?\b|per rail"),
+        ("load", r"\bload\b"),
+    )
+    candidates = []
+    for index, (label, pattern) in enumerate(labels):
+        candidates.extend((len(left) - match.end(), index, label) for match in re.finditer(pattern, left))
+        candidates.extend((match.start(), index, label) for match in re.finditer(pattern, right))
+    if candidates:
+        return f"{min(candidates)[2]}-{what}"
+    if re.search(r"\brelay (?:contacts?|outputs?)\b", near):
+        return f"relay-contact-{what}"
+    if what == "current" and re.search(r"\b(?:output|load|per rail|each rail)\b", near):
+        return "output-current"
+    return what
+
+
+def _relation(prefix: str, suffix: str):
+    if re.search(r"\b(?:at least|minimum(?: of)?|no less than)\s*$|(?:≥|>=)\s*$", prefix, re.I):
+        return "minimum"
+    if re.search(r"\b(?:up to|at most|maximum(?: of)?|no more than)\s*$|(?:≤|<=)\s*$", prefix, re.I) or re.match(r"\s*(?:max(?:imum)?|peak)\b", suffix, re.I):
+        return "maximum"
+    if re.search(r"\b(?:greater than|more than|above)\s*$|>\s*$", prefix, re.I):
+        return "greater_than"
+    if re.search(r"\b(?:less than|under|below)\s*$|<\s*$", prefix, re.I):
+        return "less_than"
+    return "equal"
+
+
+def _brief_quantities(brief: str):
+    quantities = []
+    for offset, clause in _clauses(brief):
+        used: list[tuple[int, int]] = []
+
+        def available(match):
+            return all(match.end() <= start or match.start() >= end for start, end in used)
+
+        def emit(match, subject, relation, values, unit):
+            used.append(match.span())
+            quantities.append(RequirementQuantity(
+                subject=subject, relation=relation, values=values, unit=unit,
+                source=_span(brief, offset + match.start(), offset + match.end()),
+                strength=_strength(clause[:match.start()]),
+            ))
+
+        for match in _DIMENSIONS.finditer(clause):
+            before, after = clause[:match.start()], clause[match.end():]
+            board = re.search(
+                r"\b(?:board|pcb|outline)(?: dimensions| size| footprint)?\s*(?::|of|is|at)?\s*$", before, re.I
+            ) or re.match(r"\s*(?:(?:rectangular|square) )?(?:board|pcb|outline)\b", after, re.I)
+            package = re.search(r"\b(?:package|component|footprint)\s*(?::|of)?\s*$", before, re.I) or re.match(
+                r"\s*(?:package|component|footprint|pads?)\b", after, re.I
+            )
+            prefix = "board" if board and not package else "package" if package else "object"
+            w, unit = _amount(match["width"], match["width_unit"] or match["unit"])
+            h, _ = _amount(match["height"], match["unit"])
+            emit(match, f"{prefix}-width", "equal", (w,), unit)
+            emit(match, f"{prefix}-height", "equal", (h,), unit)
+
+        for match in _CHOICES.finditer(clause):
+            if not re.search(r"/|\bor\b", match[0], re.I) and not re.search(
+                r"\b(?:switch[- ]selectable|selectable|settings?|one of)\b", clause, re.I
+            ):
+                continue
+            choices = [_amount(item["number"], item["unit"] or match["unit"])
+                       for item in _CHOICE_VALUE.finditer(match[0])]
+            if available(match) and len({unit for _, unit in choices}) == 1 and len({value for value, _ in choices}) > 1:
+                unit = choices[0][1]
+                emit(match, _subject(unit, clause, *match.span()), "alternatives", tuple(value for value, _ in choices), unit)
+
+        for match in _RANGE.finditer(clause):
+            if not available(match):
+                continue
+            lo, unit = _amount(match["lo"], match["lo_unit"] or match["unit"])
+            hi, hi_unit = _amount(match["hi"], match["unit"])
+            after = clause[match.end():].lstrip().casefold()
+            # A-to-B conversion specifies an input and an output, not a range.
+            conversion = re.search(r"\b(?:to|→)\b", match[0], re.I) and re.search(
+                r"\b(?:buck|boost|step[- ](?:down|up)|converter|regulator|conversion)\b", after[:55]
+            ) and not re.search(r"\b(?:input|output|range|supply)\b", after[:12])
+            if unit != hi_unit:
+                continue
+            if conversion and unit == "V":
+                emit(match, "input-voltage", "equal", (lo,), unit)
+                emit(match, "output-voltage", "equal", (hi,), unit)
+            elif lo <= hi:
+                emit(match, _subject(unit, clause, *match.span()), "range", (lo, hi), unit)
+
+        for match in _SCALAR.finditer(clause):
+            if not available(match):
+                continue
+            value, unit = _amount(match["number"], match["unit"])
+            subject = _subject(unit, clause, *match.span())
+            prefix, suffix = clause[:match.start()], clause[match.end():]
+            if unit == "V" and re.search(r"(?:±|\bplus\s*/?\s*minus)\s*$", prefix, re.I):
+                emit(match, "positive-rail-voltage", "equal", (abs(value),), unit)
+                emit(match, "negative-rail-voltage", "equal", (-abs(value),), unit)
+            else:
+                if subject == "current" and re.search(r"\b(?:buck|boost|step[- ](?:down|up))\b", suffix[:32], re.I) and any(
+                    quantity.subject == "output-voltage" and quantity.source.start >= offset for quantity in quantities
+                ):
+                    subject = "output-current"
+                emit(match, subject, _relation(prefix, suffix), (value,), unit)
+
+        for match in _HEADER_GRID.finditer(clause):
+            if available(match):
+                rows, columns = map(int, match.groups())
+                emit(match, "header-row", "equal", (rows,), "rows")
+                emit(match, "header-column", "equal", (columns,), "columns")
+                emit(match, "header-pin", "equal", (rows * columns,), "pins")
+        for match in _CONTACT_COUNT.finditer(clause):
+            if available(match):
+                context = clause[match.end():match.end() + 28].casefold()
+                prefix = "ffc-connector" if re.search(r"\b(?:fpc|ffc)\b", context) else "header" if "header" in context else "connector"
+                emit(match, f"{prefix}-pin", "equal", (int(match[1]),), "pins")
+
+        for match in re.finditer(r"\b([1-9][0-9]?)S(?=\s+(?:Li[- ]?ion\s+|LiPo\s+)?(?:battery|pack)\b)", clause, re.I):
+            emit(match, "battery-series-cell", "equal", (int(match[1]),), "cells")
+
+        for match in _CLASS_MATCH.finditer(clause):
+            prefix = clause[:match.start()]
+            if count := _COUNT.search(prefix):
+                word = count["count"].casefold()
+                value = int(word) if word.isdigit() else _CARDINAL[word]
+                quantity_start = count.start() + offset
+                quantities.append(RequirementQuantity(
+                    subject=match.lastgroup.replace("_", "-"), unit="items", values=(value,),
+                    relation=_relation(prefix[:count.start()], clause[match.end():]),
+                    strength=_strength(prefix[:count.start()]),
+                    source=_span(brief, quantity_start, offset + match.end()),
+                ))
+    return quantities
+
+
+_SUBJECT_ALIASES = {
+    "power-input-voltage": "input-voltage", "power-supply-voltage": "input-voltage",
+    "continuous-output-current": "output-current", "maximum-output-current": "output-current",
+    "board-outline-width": "board-width", "pcb-width": "board-width",
+    "board-outline-height": "board-height", "pcb-height": "board-height",
+    "pcb-diameter": "board-diameter", "outline-diameter": "board-diameter",
+    "fpc-ffc-connector-pitch": "ffc-connector-pitch",
+    "fpc-ffc-connector-contact": "ffc-connector-pin", "ffc-connector-contact": "ffc-connector-pin",
+}
+_GEOMETRY = {"board-width", "board-height", "board-diameter"}
+_SENSITIVE = {
+    "input-voltage", "output-voltage", "input-current", "output-current", "load-voltage", "load-current",
+    "relay-contact-voltage", "relay-contact-current", "servo-supply-voltage", "servo-supply-current",
+    "motor-supply-voltage", "motor-supply-current", "analog-input-voltage", "speaker-impedance",
+}
+_ADAPTER = TypeAdapter(RequirementObligation)
+
+
+def _obligation_quantity(obligation):
+    if obligation.kind == "quantity":
+        return _role(obligation.subject), "minimum", (float(obligation.minimum),), "items"
+    if obligation.kind != "quantitative":
+        return None
+    key = _role(obligation.quantity)
+    subject = _SUBJECT_ALIASES.get(key, key)
+    raw = (obligation.minimum, obligation.maximum) if obligation.relation == "range" else (obligation.value,)
+    values = tuple(_amount(value, obligation.unit)[0] for value in raw)
+    unit = _unit_scale(obligation.unit)[0]
+    return subject, obligation.relation, values, unit
+
+
+def _bounds(relation, values):
+    if relation in {"maximum", "less_than"}:
+        return float("-inf"), values[0]
+    if relation in {"minimum", "greater_than"}:
+        return values[0], float("inf")
+    return min(values), max(values)
+
+
+def _clash(first, second):
+    lo, hi = _bounds(second.relation, second.values)
+    if first.relation == "alternatives":
+        if second.relation == "alternatives":
+            return set(first.values).isdisjoint(second.values)
+        return not any(lo <= value <= hi and not (
+            (value == lo and second.relation == "greater_than") or (value == hi and second.relation == "less_than")
+        ) for value in first.values)
+    if second.relation == "alternatives":
+        return _clash(second, first)
+    other_lo, other_hi = _bounds(first.relation, first.values)
+    return (
+        hi < other_lo or other_hi < lo
+        or (hi == other_lo and (second.relation == "less_than" or first.relation == "greater_than"))
+        or (other_hi == lo and (first.relation == "less_than" or second.relation == "greater_than"))
+    )
+
+
+def _decision(subject, reason, text, *spans):
+    return RequirementDecision(decision_id=f"intent.{subject}", subject=subject, reason=reason,
+                               text=text, sources=tuple(dict.fromkeys(span for span in spans if span)))
+
+
+def _number_label(quantity):
+    joiner = " or " if quantity.relation == "alternatives" else "–"
+    return joiner.join(f"{value:g}" for value in quantity.values) + f" {quantity.unit}"
+
+
+def _operating_facts(brief: str):
+    facts = []
+    for subject, options in {
+        "motor-supply-source": {
+            "board-input": r"(?:board input|battery|\d+(?:\.\d+)?\s*V (?:input|supply|screw[- ]terminal)) (?:also )?(?:supplies|feeds|powers) (?:the )?motor(?:s| power| drivers?)?\b|\bmotor(?:s| drivers?)? (?:powered|supplied) (?:directly )?(?:by|from) (?:the )?(?:board input|battery|\d+(?:\.\d+)?\s*V)",
+            "separate": r"(?:separate|dedicated|external) motor (?:power|supply|rail)|\bmotor(?:s| drivers?)? (?:powered|supplied) (?:by|from) (?:a )?(?:separate|dedicated|external) (?:power )?(?:supply|rail)",
+        },
+        "field-supply-source": {
+            "onboard": r"\b(?:onboard|on-board) isolated (?:DC[- ]DC|power supply|converter)|\b(?:generate|provide) (?:the )?isolated (?:field[- ]side )?(?:rail|power|supply) (?:onboard|on-board)",
+            "external": r"\bexternal (?:isolated )?field[- ]side (?:isolated )?(?:\d+(?:\.\d+)?\s*V )?(?:rail|supply|power)|\bexternal isolated (?:rail|supply|power)|\bfield[- ]side (?:rail|power|supply) (?:is )?(?:externally supplied|provided externally)",
+        },
+        "radio-region": {
+            "EU": r"\b(?:EU868|EU433|Europe(?:an Union)?|EU(?: region| market))\b",
+            "US": r"\b(?:US915|FCC(?: region| rules)?|United States|US(?: region| market))\b",
+            "AU": r"\b(?:AU915|Australia)\b",
+            "AS923": r"\bAS923(?:-[1-4])?\b",
+            "IN865": r"\bIN865\b",
+        },
+        "external-signal-power-off": {
+            True: r"\b(?:external |analog )?(?:input|source|signal) (?:may|can|will) (?:remain |be )?(?:driv(?:e|en)|active|present) (?:while|when) (?:the )?board (?:is )?(?:off|unpowered)\b|\b(?:input|source|signal) (?:may|can|will) drive (?:an? |the )?(?:unpowered|powered[- ]off) board\b",
+            False: r"\b(?:input|source|signal) (?:is )?(?:disconnected|absent|inactive) (?:while|when) (?:the )?board (?:is )?(?:off|unpowered)\b",
+        },
+    }.items():
+        for value, pattern in options.items():
+            for match in re.finditer(pattern, brief, re.I):
+                if _NEGATION.search(brief[max(0, match.start() - 25):match.start()]):
+                    continue
+                facts.append(RequirementOperatingFact(subject=subject, value=value,
+                    strength=_strength(brief[max(0, match.start() - 25):match.start()]),
+                    source=_span(brief, *match.span())))
+    return tuple(sorted(facts, key=lambda fact: fact.source.start))
+
+
+def _missing_decisions(brief, quantities, facts):
+    bound = {item.subject for item in (*quantities, *facts) if item.strength == "required"}
+    rules = (
+        (r"\b(?:speaker\s+crossover|(?:passive|two[- ]way)\b[^.;]*\bcrossover)\b",
+         ("crossover-frequency", "What crossover frequency should the speaker network target?", {"crossover-frequency"}),
+         ("speaker-impedance", "What nominal speaker impedance should the crossover be designed for?", {"speaker-impedance"})),
+        (r"\b(?:PD|power delivery)\s+trigger\b",
+         ("output-current", "What continuous output current is required at the selected USB-PD voltages?", {"output-current", "load-current"})),
+        (r"\bisolated\b[^.;]*\b(?:RS[- ]?485|RS[- ]?422)\b|\b(?:RS[- ]?485|RS[- ]?422)\b[^.;]*\b(?:galvanic(?:ally)? isolat|isolated)\b",
+         ("field-supply-source", "Should the isolated field-side supply be provided externally or generated on the board?", {"field-supply-source"})),
+        (r"\bLoRa\b",
+          ("radio-region", "In which country or regulatory region will the LoRa device operate?", {"radio-region"})),
+        (r"\bhigh[- ]side\b[^.;]*\b(?:load switch|MOSFET)\b",
+         ("load-voltage", "What is the DC supply voltage or range for the switched load?", {"load-voltage", "input-voltage"})),
+        (r"\b(?:dual[- ]rail|split[- ]rail)\s+(?:power )?supply\b",
+         ("output-current", "What maximum output current is required on each supply rail?", {"output-current", "load-current"})),
+        (r"\brelay\s+(?:board|module|outputs?)\b",
+         ("relay-contact-voltage", "What maximum voltage must each relay contact switch?", {"relay-contact-voltage", "load-voltage"}),
+         ("relay-contact-current", "What maximum current must each relay contact switch?", {"relay-contact-current", "load-current"})),
+        (r"\bservo\b[^.;]*\b(?:driver|controller|headers?)\b",
+         ("servo-supply-voltage", "What voltage or range should the servo power rail accept?", {"servo-supply-voltage"})),
+        (r"\b(?:stepper motor \w+|motor drivers?)\b[^.;]*\b(?:supply|battery|power input|\d+\s*V screw terminal)\b|\b(?:battery|power input)\b[^.;]*\bmotor drivers?\b",
+         ("motor-supply-source", "Should the motor driver use the stated board power input or a separate motor supply?", {"motor-supply-source"})),
+    )
+    for trigger, *decisions in rules:
+        match = re.search(trigger, brief, re.I)
+        if match is None:
+            continue
+        for subject, text, alternatives in decisions:
+            if not alternatives & bound:
+                yield _decision(subject, "missing", text, _span(brief, *match.span()))
+    if (match := re.search(r"\bLoRa\b[^.;]*\bscrew[- ]terminal sensor input\b", brief, re.I)) and not re.search(
+        r"\b(?:analog|digital|contact closure|4\s*[-–]\s*20\s*mA|[01]\s*[-–]\s*10\s*V|I2C|SPI|RS[- ]?485|thermocouple)\b",
+        brief, re.I,
+    ):
+        yield _decision("sensor-input-signal", "missing", "What sensor signal should the screw-terminal input accept?",
+                        _span(brief, *match.span()))
+    if (match := re.search(r"\baudio\b[^.;]*\bjacks\b[^.;]*\bbuffer\b", brief, re.I)) and any(
+        row.subject == "audio-jack-3-5mm" and row.values[0] > 2 for row in quantities
+    ) and not re.search(r"\b(?:input jacks?|output jacks?|jacks? (?:are |as )?(?:inputs?|outputs?)|"
+                        r"(?:one|two|three|four|\d+) (?:stereo |mono )?(?:inputs?|outputs?))\b", brief, re.I):
+        yield _decision("audio-jack-assignment", "missing", "Which of the audio jacks are inputs and which are outputs?",
+                        _span(brief, *match.span()))
+
+
+def _rating_conflicts(parts, quantities, brief):
+    for part in parts:
+        if part.kind not in {"exact_order", "device", "family"} or part.strength != "required" or part.source is None:
+            continue
+        order = reviewed_identity_for_order_code(part.identity)
+        records = [_inventory().get(order)] if part.kind == "exact_order" else [
+            _inventory().get(key) for key in accepted_part_identities(part.identity) or (order,)
+        ]
+        if not records or any(record is None or "vin_min_v" not in record.operating_limits or
+                              "vin_max_v" not in record.operating_limits for record in records):
+            continue
+        for quantity in quantities:
+            if quantity.subject not in {"input-voltage", "regulator-input-voltage"} or quantity.strength != "required":
+                continue
+            # Do not attach a board supply rating to an arbitrary IC. Require
+            # that the named converter and supply belong to one local claim.
+            same_clause = any(base <= part.source.start < base + len(clause) and
+                              base <= quantity.source.start < base + len(clause) and
+                              re.search(r"\b(?:buck|boost|converter|regulator|vin)\b", clause, re.I)
+                              for base, clause in _clauses(brief))
+            if not same_clause:
+                continue
+            lo, hi = _bounds(quantity.relation, quantity.values)
+            if quantity.relation in {"minimum", "maximum", "greater_than", "less_than"}:
+                # A one-sided constraint is not a demand to span an infinite domain.
+                # The downstream electrical envelope must still be selected and proven.
+                continue
+            envelopes = [(item.operating_limits["vin_min_v"], item.operating_limits["vin_max_v"]) for item in records]
+            if all(lo < minimum or hi > maximum for minimum, maximum in envelopes):
+                yield _decision("regulator-input-voltage", "contradiction",
+                    f"The stated {_number_label(quantity)} input is outside the reviewed operating range for {part.name}. Should the input requirement or the specified part change?",
+                    part.source, quantity.source)
+
+
+def canonicalize_intent(source: IntentSlot, brief: str) -> IntentSlot:
+    """Normalize provable facts; keep exact orders and persisted obligation IDs intact.
+
+    Legacy/provider rows are an interpretation, never independent evidence about
+    a numeric operating point. Missing facts stay missing. An ambiguity about
+    circuit topology or a default's safety is not resolved by this pass.
+    """
+    parts, exclusions, names = _parts(source, brief)
+    quantities = _brief_quantities(brief)
+    facts = _operating_facts(brief)
+    unknowns = {item.decision_id: item for item in _missing_decisions(brief, quantities, facts)}
+    contradictions = {}
+    explicit = defaultdict(list)
+    preferred = defaultdict(list)
+    for quantity in quantities:
+        (explicit if quantity.strength == "required" else preferred)[quantity.subject, quantity.unit].append(quantity)
+
+    # Compare like quantities only, not numbers from different electrical roles
+    # or unnamed components. Equality for switch selections is not a single setpoint.
+    for (subject, _), rows in explicit.items():
+        if subject in {"length", "voltage", "current", "resistance", "frequency", "pitch", "object-width",
+                       "object-height", "package-width", "package-height"} or rows[0].unit == "items":
+            continue
+        for first, second in combinations(rows, 2):
+            if _clash(first, second):
+                label = subject.replace("-", " ")
+                item = _decision(subject, "contradiction",
+                    f"The brief gives conflicting {label} requirements ({_number_label(first)} and {_number_label(second)}). Which should apply?",
+                    first.source, second.source)
+                contradictions.setdefault(item.decision_id, item)
+
+    for first, second in combinations(facts, 2):
+        if first.subject == second.subject and first.value != second.value and first.strength == second.strength == "required" and first.subject != "radio-region":
+            label = first.subject.replace("-", " ")
+            item = _decision(first.subject, "contradiction", f"The brief gives conflicting instructions for {label}. Which should apply?", first.source, second.source)
+            contradictions.setdefault(item.decision_id, item)
+
+    for item in _rating_conflicts(parts, quantities, brief):
+        contradictions.setdefault(item.decision_id, item)
+
+    source_drive = next((row.may_drive_unpowered for row in source.obligations
+                         if row.kind == "external_analog_source" and row.may_drive_unpowered is not None), None)
+    if source_drive is not None:
+        subject = "external-signal-power-off"
+        backed = [fact for fact in facts if fact.subject == subject and fact.strength == "required"]
+        if not backed:
+            facts += (RequirementOperatingFact(subject=subject, value=source_drive, strength="inferred"),)
+            if brief.strip():
+                item = _decision(subject, "unsafe_inference",
+                    "Can the external signal remain connected and active while the board is unpowered?")
+                unknowns.setdefault(item.decision_id, item)
+        elif all(fact.value != source_drive for fact in backed):
+            item = _decision(subject, "contradiction",
+                "The brief and the interpreted requirement disagree on whether the external signal can drive an unpowered board. Which condition must the design support?",
+                *(fact.source for fact in backed))
+            contradictions.setdefault(item.decision_id, item)
+
+    for exclusion in exclusions:
+        if exclusion.strength != "required":
+            continue
+        for part in parts:
+            if part.strength != "required":
+                continue
+            if exclusion.kind == "identity":
+                conflict = reviewed_identity_for_order_code(part.identity) == reviewed_identity_for_order_code(exclusion.subject)
+            else:
+                conflict = part.physical_class == exclusion.subject
+            if conflict:
+                item = _decision(f"exclude-{exclusion.subject}", "contradiction",
+                    f"The brief both asks for {part.name} and excludes {exclusion.subject.replace('-', ' ')}. Which requirement should apply?",
+                    exclusion.source, part.source)
+                contradictions.setdefault(item.decision_id, item)
+                break
+
+    obligations = []
+    for obligation in source.obligations:
+        if obligation.kind == "physical":
+            retyped = non_part_obligation_row(obligation.model_dump())
+            key = _role(obligation.component_class)
+            if retyped is not None:
+                obligation = _ADAPTER.validate_python(retyped)
+            elif key in _ROLE.values() and key != obligation.component_class:
+                obligation = obligation.model_copy(update={"component_class": key})
+            elif key == "usb-c-connector" and any(
+                part.physical_class == "usb-c-receptacle" and part.strength == "required" for part in parts
+            ) and not any(part.physical_class in {"usb-c-connector", "usb-c-plug"} for part in parts):
+                obligation = obligation.model_copy(update={"component_class": "usb-c-receptacle"})
+        elif obligation.kind in {"quantity", "negative"}:
+            field = "subject" if obligation.kind == "quantity" else "absent_class"
+            value = getattr(obligation, field)
+            key = _role(value)
+            if key in _ROLE.values() and key != value:
+                obligation = obligation.model_copy(update={field: key})
+        if obligation.kind == "negative" and not any(row.subject == _role(obligation.absent_class) for row in exclusions):
+            exclusions += (RequirementExclusion(subject=_role(obligation.absent_class), kind="physical_class", strength="inferred"),)
+
+        if observed := _obligation_quantity(obligation):
+            subject, relation, values, unit = observed
+            matches = explicit.get((subject, unit), ())
+            compatible = any(
+                row.values == values and (row.relation == relation or relation == "minimum" and row.relation == "equal")
+                or relation == "equal" and row.relation == "alternatives" and values[0] in row.values
+                for row in matches
+            )
+            if not compatible:
+                interpreted = RequirementQuantity(subject=subject, relation=relation, values=values,
+                                                   unit=unit, strength="inferred")
+                quantities.append(interpreted)
+                if matches and len({(row.relation, row.values) for row in matches}) == 1 and _clash(matches[0], interpreted):
+                    label = subject.replace("-", " ")
+                    item = _decision(subject, "contradiction",
+                        f"The brief states {_number_label(matches[0])} for {label}, but the interpreted requirement is {_number_label(interpreted)}. Which requirement should apply?",
+                        matches[0].source)
+                    contradictions.setdefault(item.decision_id, item)
+                if brief.strip() and not matches and not preferred.get((subject, unit)) and subject in _SENSITIVE and (
+                    subject != "output-current" or not re.search(r"\bper[- ]port current limit", brief, re.I)
+                ):
+                    label = subject.replace("-", " ")
+                    item = _decision(subject, "unsafe_inference",
+                        f"What {label} should the design support? The interpreted value was not established by the brief.")
+                    unknowns.setdefault(item.decision_id, item)
+        obligations.append(obligation)
+
+    ids = {row.original_obligation_id for row in obligations}
+
+    def new_id(subject):
+        base = f"brief-{subject}"[:58]
+        candidate = base
+        counter = 2
+        while candidate in ids:
+            candidate = f"{base}-{counter}"
+            counter += 1
+        ids.add(candidate)
+        return candidate
+
+    # Preserve hard geometry and clear physical exclusions for consumers of
+    # ordinary obligation rows, too. Other evidence adds no unreviewed demand.
+    for subject in sorted(_GEOMETRY):
+        rows = explicit.get((subject, "mm"), ())
+        if len({(row.relation, row.values) for row in rows}) != 1 or any(
+            row.kind == "quantitative" and _obligation_quantity(row)[0] == subject for row in obligations
+        ):
+            continue
+        row = rows[0]
+        if row.relation in {"alternatives", "less_than", "greater_than"}:
+            continue
+        limits = {"minimum": row.values[0], "maximum": row.values[1]} if row.relation == "range" else {"value": row.values[0]}
+        obligations.append(QuantitativeObligation(kind="quantitative", original_obligation_id=new_id(subject),
+            quantity=subject.replace("-", " "), relation=row.relation, unit="mm", **limits))
+    for exclusion in exclusions:
+        if exclusion.kind == "physical_class" and exclusion.strength == "required" and not any(
+            row.kind == "negative" and _role(row.absent_class) == exclusion.subject for row in obligations
+        ):
+            obligations.append(NegativeObligation(kind="negative", original_obligation_id=new_id(f"no-{exclusion.subject}"),
+                                                  absent_class=exclusion.subject))
+
+    shape = source.form_factor or extract_form_factor(brief)
+    evidence = RequirementEvidence(
+        parts=parts, quantities=tuple(sorted(dict.fromkeys(quantities), key=lambda row: row.source.start if row.source else len(brief))),
+        exclusions=exclusions, operating_facts=facts,
+        unknowns=tuple(item for key, item in unknowns.items() if key not in contradictions),
+        contradictions=tuple(contradictions.values()),
+    )
+    return source.model_copy(update={"named_parts": names, "obligations": obligations, "form_factor": shape, "evidence": evidence})
+
+
+def requirement_questions(source: IntentSlot, brief: str) -> list[Question]:
+    """Ask each unresolved material decision once, before any design choice."""
+    evidence = canonicalize_intent(source, brief).evidence
+    assert evidence is not None
+    return [Question(stage="intent", decision_id=item.decision_id, text=item.text, blocking=True)
+            for item in (*evidence.contradictions, *evidence.unknowns)]

@@ -15,10 +15,13 @@ from kicraft.server.stage_work_units import (
     merge_wiring_units,
     plan_stage_work_units,
     probe_architecture_construction,
+    resolve_units,
     route_work_unit_ids,
     stage_draft_fingerprint,
+    unit_candidate_fingerprint,
     validate_unit_candidate,
 )
+from kicraft.design.models import StageDiagnostic, USBContext
 from kicraft.server.stage_contracts import BomComponentGroup
 
 
@@ -1583,28 +1586,50 @@ def test_bom_value_descriptions_are_not_treated_as_mpns():
     assert kept["groups"][0]["mpn"] == "RC0603FR-071KL"
 
 
-def test_curated_terminal_resolves_its_explicit_manufacturer_identity(tmp_path):
+@pytest.mark.parametrize("matching_inventory", [True, False])
+def test_curated_terminal_resolves_its_explicit_manufacturer_identity(
+    tmp_path, monkeypatch, matching_inventory,
+):
+    from test_bom_mpn_sourcing_gate import _FakeCatalog, _FakeRetail
+    from kicraft.design import cli_app
+
+    exact_order = "WJ126V-5.0-02P-14-00A"
+    observed_order = exact_order if matching_inventory else "WJ126V-5.0-03P-14-00A"
+    catalog = _FakeCatalog(by_lcsc={"C8404": {
+        "lcsc": "C8404", "model": observed_order, "brand": "KANGNEX",
+        "stock": 5000, "package": "Through Hole,P=5mm",
+        "description": "2P 5mm Screw Terminal",
+    }})
+    retail = _FakeRetail(by_lcsc={"C8404": {
+        "stock": 5000, "min_buy": 5, "product_code": "C8404",
+        "product_model": exact_order, "manufacturer": "KANGNEX",
+    }})
+    monkeypatch.setattr(cli_app, "jlcparts", catalog)
+    monkeypatch.setattr(cli_app, "lcsc_retail", retail)
     unit = StageWorkUnit("bom-s000", "bom", "A")
     payload = {
         "groups": [
             {
                 **_group("terminal", "A", prefix="J"),
                 "value": "2-pin screw terminal",
-                "mpn": "WJ126V-5.0-02P-14-00A",
+                "mpn": exact_order,
                 "symbol": "Connector_Generic:Conn_01x02",
                 "footprint": "TerminalBlock:TerminalBlock_bornier-2_P5.08mm",
             }
         ]
     }
+    extras = {"_validation_project_root": str(tmp_path)}
+    if not matching_inventory:
+        with pytest.raises(WorkUnitValidationError, match="assembly MPN"):
+            validate_unit_candidate(unit, payload, _state(), extras)
+        return
 
-    validated = validate_unit_candidate(
-        unit, payload, _state(), {"_validation_project_root": str(tmp_path)}
-    )
-
+    validated = validate_unit_candidate(unit, payload, _state(), extras)
     group = validated["groups"][0]
     assert group["symbol"].startswith("screw-terminal-5mm-2p:")
     assert group["footprint"].startswith("screw-terminal-5mm-2p:")
-    assert group["mpn"] == "WJ126V-5.0-02P-14-00A"
+    assert group["mpn"] == exact_order
+    assert group["sourcing_note"] == "LCSC C8404"
 
 
 def test_terminal_normalization_preserves_real_contact_count(tmp_path):
@@ -4586,5 +4611,214 @@ def test_probe_rejects_partial_deterministic_wiring_instead_of_returning_none(mo
         probe_architecture_construction(_probe_usb_breakout_state())
 
     assert caught.value.defects["missing"]
+    assert caught.value.defects["requirement-ids"] == ["usb"]
+    assert caught.value.unit.sheet == "BREAKOUT"
+
+
+def _mixed_resolution_state(*sheets):
+    state = _probe_usb_breakout_state()
+    for sheet in sheets:
+        state["architecture"]["sheets"].append({"name": sheet, "function": "Novel passive load"})
+        state["architecture"]["requirements"].append({
+            "id": sheet.lower(), "sheet": sheet, "role": "analog_block",
+            "family": "bespoke-passive-network",
+        })
+    return state
+
+
+def test_resolve_units_composes_the_bom_and_exact_wiring_frontiers():
+    state = _mixed_resolution_state("LOAD")
+    before = json.loads(json.dumps(state))
+    bom_frontier = resolve_units(state, project_root=None)
+    assert bom_frontier.stage == "bom"
+    (load_unit,) = bom_frontier.remaining
+    assert load_unit.requirement_ids == ("load",)
+    (usb_unit,) = bom_frontier.accepted
+    assert bom_frontier.unit_sources[usb_unit] == "lowerer"
+
+    bom_proposal = {load_unit.unit_id: {"groups": [_group("load", "LOAD", quantity=2)]}}
+    wiring_frontier = resolve_units(state, project_root=None, proposals=bom_proposal)
+    assert wiring_frontier.stage == "wiring"
+    assert wiring_frontier.accepted[usb_unit] == bom_frontier.accepted[usb_unit]
+    assert wiring_frontier.unit_sources[load_unit.unit_id] == "llm"
+    (wiring_unit,) = wiring_frontier.remaining
+    assert wiring_unit.requirement_ids == ("load",)
+    assert set(wiring_unit.expected_pins) == {("R1", "1"), ("R1", "2"), ("R2", "1"), ("R2", "2")}
+    assert "symbol_pinouts" in wiring_frontier.extras
+    assert wiring_frontier.graph is None
+    pins = [
+        {"ref": ref, "pin": pin, "net": "VBUS" if pin == "1" else "GND"}
+        for ref, pin in wiring_unit.expected_pins
+    ]
+
+    merged = resolve_units(
+        state, project_root=None, proposals={**bom_proposal, wiring_unit.unit_id: {"pins": pins}},
+    )
+    assert not merged.remaining and not merged.diagnostics
+    assert state == before
+    assert merged.graph["lowerer_ownership"] == wiring_frontier.prompt_state["bom"]["lowerer_ownership"]
+    model_graph = {
+        (endpoint["ref"], endpoint["pin"]): connection["net_name"]
+        for connection in merged.graph["connections"] if connection["sheet"] == "LOAD"
+        for endpoint in connection["endpoints"]
+    }
+    assert model_graph == {(row["ref"], row["pin"]): row["net"] for row in pins}
+
+
+@pytest.mark.parametrize("forgery", ["compiler-unit", "foreign-sheet", "private-field"])
+def test_resolve_units_refuses_forged_bom_ownership_and_preserves_siblings(forgery):
+    state = _mixed_resolution_state("LOAD", "SENSE")
+    frontier = resolve_units(state, project_root=None)
+    (compiler_id,) = frontier.accepted
+    load, sense = frontier.remaining
+    proposals = {load.unit_id: {"groups": [_group("load", "LOAD")]}}
+    bad_id, bad_group = sense.unit_id, _group("sense", "SENSE")
+    if forgery == "compiler-unit":
+        bad_id = compiler_id
+        bad_group["sheet"] = "BREAKOUT"
+    elif forgery == "foreign-sheet":
+        bad_group["sheet"] = "LOAD"
+    else:
+        bad_group["resolution_source"] = "lowerer"
+    proposals[bad_id] = {"groups": [bad_group]}
+
+    rejected = resolve_units(state, project_root=None, proposals=proposals)
+
+    (diagnostic,) = rejected.diagnostics
+    assert diagnostic.unit_id == bad_id
+    assert diagnostic.code == {
+        "compiler-unit": "immutable_work_unit",
+        "foreign-sheet": "wrong_sheet",
+        "private-field": "invalid_proposal",
+    }[forgery]
+    assert rejected.graph is None
+    assert rejected.remaining == (sense,)
+    assert rejected.accepted[compiler_id] == frontier.accepted[compiler_id]
+    assert rejected.accepted[load.unit_id]["groups"][0]["sheet"] == "LOAD"
+    assert route_work_unit_ids(rejected.diagnostics, rejected.units) == (bad_id,)
+
+
+def test_resolve_units_refuses_wiring_over_compiler_pins():
+    state = _mixed_resolution_state("LOAD")
+    (load,) = resolve_units(state, project_root=None).remaining
+    proposal = {load.unit_id: {"groups": [_group("load", "LOAD")]}}
+    frontier = resolve_units(state, project_root=None, proposals=proposal)
+    (wiring,) = frontier.remaining
+    locked = frontier.prompt_state["bom"]["lowerer_ownership"][0]
+    stolen = {"ref": locked["ref"], "pin": locked["pin"], "net": "WRONG"}
+    pins = [{"ref": ref, "pin": pin, "net": "GND"} for ref, pin in wiring.expected_pins]
+
+    refused = resolve_units(
+        state, project_root=None, proposals={**proposal, wiring.unit_id: {"pins": [*pins, stolen]}},
+    )
+    assert refused.graph is None
+    assert refused.remaining == (wiring,)
+    assert refused.accepted == frontier.accepted
+    (diagnostic,) = refused.diagnostics
+    assert diagnostic.unit_id == wiring.unit_id
+    assert diagnostic.defects["recipe-owned"] == [f"{locked['ref']}.{locked['pin']}"]
+
+
+def test_resolve_units_surfaces_compiler_defects_after_an_earlier_model_unit(monkeypatch):
+    from kicraft.server import stage_work_units
+
+    def construct(unit, _state):
+        if unit.sheet == "B":
+            raise ValueError("impossible reviewed circuit")
+        return None
+
+    monkeypatch.setattr(stage_work_units, "deterministic_bom_candidate", construct)
+
+    with pytest.raises(WorkUnitValidationError, match="impossible reviewed circuit") as error:
+        resolve_units(_state(), project_root=None)
+
+    assert error.value.unit_id == "bom-s001"
+    assert error.value.unit.sheet == "B"
+
+
+def test_typed_diagnostic_scope_cannot_route_to_a_sibling_named_in_prose():
+    units = (
+        StageWorkUnit("bom-r000", "bom", "CONTROL", requirement_ids=("driver",)),
+        StageWorkUnit("bom-s001", "bom", "CONTROL", requirement_ids=("novel",)),
+        StageWorkUnit("bom-s002", "bom", "SUPPORT", requirement_ids=("sense",)),
+    )
+    finding = StageDiagnostic(
+        code="missing_part", requirement_id="driver", sheet="CONTROL",
+        message="See also the SUPPORT circuitry and bom-s001 for context",
+    )
+    outer = StageDiagnostic(
+        code="aggregate_refusal", sheet="CONTROL", message="See findings", findings=[finding],
+    )
+
+    assert route_work_unit_ids({"diagnostics": [outer.model_dump()]}, units) == ("bom-r000",)
+    mismatched = finding.model_copy(update={"requirement_id": "invented"})
+    assert route_work_unit_ids(mismatched, units) == ()
+
+
+def test_typed_recipe_diagnostic_does_not_target_adjacent_model_work():
+    unit = StageWorkUnit("bom-s001", "bom", "CONTROL", recipe_ids=("known-recipe@1",))
+    finding = StageDiagnostic(
+        code="recipe_contract_failed", recipe="known-recipe@1", sheet="CONTROL",
+        message="An immutable recipe endpoint could not be realized.",
+    )
+    assert route_work_unit_ids(finding, (unit,)) == ()
+
+
+def test_typed_diagnostic_pin_routes_to_only_the_exact_owner():
+    units = (
+        StageWorkUnit("wiring-u000", "wiring", "A", ("U1",), (("U1", "1"),)),
+        StageWorkUnit("wiring-u001", "wiring", "A", ("U1",), (("U1", "2"),)),
+    )
+    diagnostic = StageDiagnostic(
+        code="usb_contract_failed", sheet="A", message="Scope U1 without widening to all its pins",
+        usb_context=USBContext(instance="usb", endpoints=[{"ref": "U1", "pin": "2"}]),
+    )
+    assert route_work_unit_ids(diagnostic, units) == ("wiring-u001",)
+    # No model unit owns this pin when the canonical allocation locked it.
+    assert route_work_unit_ids(diagnostic, units, pin_to_unit={("U1", "1"): "wiring-u000"}) == ()
+
+
+def test_unit_candidate_fingerprint_distinguishes_physical_edits_not_bom_presentation():
+    unit = StageWorkUnit("bom-s000", "bom", "A")
+    resistor, another = _group("load", "A", quantity=2), _group("bias", "A")
+    original = {
+        "groups": [resistor, another],
+        "arrays": [{"group_id": "load", "cols": 2, "pitch_mm": 2.54}],
+        "assumptions": ["original wording"],
+    }
+    rephrased = {
+        "groups": [another, {**resistor, "id": "load_bank", "sourcing_note": "new wording"}],
+        "arrays": [{**original["arrays"][0], "group_id": "load_bank"}],
+        "assumptions": ["different wording"],
+    }
+    fingerprint = unit_candidate_fingerprint(unit, original)
+    assert fingerprint == unit_candidate_fingerprint(unit, rephrased)
+    assert fingerprint != unit_candidate_fingerprint(
+        unit, {**original, "arrays": [{**original["arrays"][0], "group_id": "bias"}]},
+    )
+    assert fingerprint != unit_candidate_fingerprint(
+        unit, {**original, "groups": [{**resistor, "value": "2k"}, another]},
+    )
+
+
+def test_unit_candidate_fingerprint_retains_malformed_proposals_for_repair():
+    unit = StageWorkUnit("bom-s000", "bom", "A")
+    rejected = {"groups": [{"sheet": "A", "symbol": "absent"}], "arrays": [{"rows": 2}]}
+    equivalent = {**rejected, "assumptions": ["a different explanation"]}
+    corrected = {**rejected, "groups": [_group("real", "A")], "arrays": []}
+
+    assert unit_candidate_fingerprint(unit, rejected) == unit_candidate_fingerprint(unit, equivalent)
+    assert unit_candidate_fingerprint(unit, rejected) != unit_candidate_fingerprint(unit, corrected)
+
+
+def test_unit_candidate_fingerprint_distinguishes_wiring_edits_not_pin_order():
+    unit = StageWorkUnit("wiring-u000", "wiring", "A")
+    connected = {"ref": "U1", "pin": "1", "net": "INPUT"}
+    disconnected = {"ref": "U1", "pin": "2", "no_connect": True}
+    fingerprint = unit_candidate_fingerprint(unit, {"pins": [connected, disconnected]})
+    assert fingerprint == unit_candidate_fingerprint(unit, {"pins": [disconnected, connected]})
+    assert fingerprint != unit_candidate_fingerprint(
+        unit, {"pins": [connected, {"ref": "U1", "pin": "2", "net": "GND"}]},
+    )
 
 

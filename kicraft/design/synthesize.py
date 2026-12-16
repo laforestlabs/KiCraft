@@ -252,6 +252,41 @@ def _reconcile_generated_files(
 
 
 
+def verify_emitted_projection(project_dir: Path, stem: str, plan_sha256: str) -> dict[str, str]:
+    """Require the unchanged schematic projection of the accepted plan.
+
+    PCB copper and placement settings are allowed to evolve after synthesis;
+    the validated electrical source sheets are not.
+    """
+    manifest = project_dir / ".kicraft" / "synthesis-generated.json"
+    try:
+        payload = json.loads(manifest.read_bytes())
+        sheets = {name: digest for name, digest in payload["files"].items()
+                  if Path(name).suffix == ".kicad_sch"}
+        if (payload.get("status") == "complete"
+                and payload.get("electrical_plan_sha256") == plan_sha256
+                and f"{stem}.kicad_sch" in sheets):
+            for name, digest in sheets.items():
+                path = project_dir / name
+                if (Path(name).name != name or path.is_symlink()
+                        or hashlib.sha256(path.read_bytes()).hexdigest() != digest):
+                    break
+            else:
+                return sheets
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        pass
+    raise SynthesisInputError("The emitted schematic no longer matches the accepted plan; resynthesize.")
+
+
+def _electrical_projection(bom) -> tuple:
+    """Compare emitted membership and pin assignments by ref, not sheet."""
+    return (
+        {part.ref: part.model_dump(exclude={"sheet"}) for part in bom.parts},
+        sorted((row.net_name, ep.ref, ep.pin) for row in bom.connections for ep in row.endpoints),
+        sorted((pin.ref, pin.pin) for pin in bom.no_connect_pins),
+    )
+
+
 def run(
     state: ConversationState,
     project_dir: Path,
@@ -269,6 +304,26 @@ def run(
     assert state.project_stem is not None
     assert state.architecture is not None
     assert state.bom is not None
+
+    plan = state.electrical_plan
+    bound_bom = None
+    plan_sha256 = None
+    if plan is not None:
+        from kicraft.server.electrical_session import _layout_digest, digest, graph_digest
+
+        if ("pending_requirements" in plan
+                or plan.get("architecture") != digest(state.architecture.model_dump())
+                or plan.get("graph") != graph_digest(state.bom.model_dump())
+                or plan.get("layout") != _layout_digest(state.bom)):
+            raise SynthesisInputError("Accepted electrical plan does not match the design; revalidate before synthesis.")
+        plan_sha256 = digest(plan)
+        bound_bom = state.bom
+        # Sheet partitioning belongs to the emitted layout, not the committed
+        # plan. Preserve it unchanged for promotion, replay and resynthesis.
+        state = state.model_copy(update={
+            "architecture": state.architecture.model_copy(deep=True),
+            "bom": state.bom.model_copy(deep=True),
+        })
 
     # Resolved before anything is written, so an impossible stack-up fails the run cleanly
     # instead of leaving half-emitted files behind.
@@ -304,13 +359,14 @@ def run(
     # A decap-only ArraySpec (per-LED bypass caps mistakenly declared as their
     # own grid) would grid the caps on top of the LED array -> data ties blocked
     # -> doomed route. Drop it first so the caps become array companions.
-    drop_decap_only_arrays(state.bom)
-    normalize_array_decaps(state.bom)
+    if bound_bom is None:
+        drop_decap_only_arrays(state.bom)
+        normalize_array_decaps(state.bom)
     # Keep array sheets pure: a non-member, non-companion part (a header, an MCU)
     # sharing an array's sheet gets stranded ~60mm from the locked grid by the
     # leaf solver (KC-WXN3SN). Move it to its own sheet -> its own leaf, composed
     # adjacent to the array. Adds a sheet, so re-guard the root-stem collision.
-    isolate_array_sheets(state.bom, state.architecture)
+    isolate_array_sheets(state.bom, state.architecture, preserve_edge_zones=bound_bom is not None)
     # A sheet with edge-zoned connectors on opposite edges (e.g. J1 bottom +
     # J2/J3 top on the same sheet) can never compose into a single rigid leaf
     # (KC-58KPS3). Move the minority-edge connectors to their own sheet so
@@ -326,6 +382,8 @@ def run(
         split_dense_soc_sheets(state.bom, state.architecture)
     isolate_owned_blocks(state.bom, state.architecture)
     ensure_leaf_stems_distinct(state.project_stem, state.architecture.sheets)
+    if bound_bom is not None and _electrical_projection(state.bom) != _electrical_projection(bound_bom):
+        raise SynthesisInputError("Layout partitioning changed the accepted electrical graph.")
     try:
         usb_contracts = usb_routing_contracts(state.architecture, state.bom)
     except USBContractError as exc:
@@ -404,10 +462,8 @@ def run(
         intent=state.intent,
     )
     physical_cfg = json.loads(ap.read_text())
-    if state.electrical_plan is not None:
-        from kicraft.server.electrical_session import digest
-
-        physical_cfg["electrical_plan_sha256"] = digest(state.electrical_plan)
+    if plan_sha256 is not None:
+        physical_cfg["electrical_plan_sha256"] = plan_sha256
         atomic_write_text(ap, json.dumps(physical_cfg, indent=2) + "\n")
     record_written(ap)
     routing_power_nets = set(physical_cfg["power_nets"])
@@ -508,5 +564,7 @@ def run(
     manifest = project_dir / ".kicraft" / "synthesis-generated.json"
     payload = json.loads(manifest.read_text(encoding="utf-8"))
     payload["status"] = "complete"
+    if plan_sha256 is not None:
+        payload["electrical_plan_sha256"] = plan_sha256
     atomic_write_text(manifest, json.dumps(payload, indent=2, sort_keys=True) + "\n")
     return artifacts, results

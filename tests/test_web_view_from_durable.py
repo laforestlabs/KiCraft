@@ -208,6 +208,10 @@ async def test_existing_download_button_rechecks_the_board(reopen_harness):
     root = store.projects_dir / str(acct.id) / str(pid)
     board = root / "generated" / stem / f"{stem}.kicad_pcb"
     board.write_text("(kicad_pcb)")
+    from account_fixtures import seed_legacy_release
+
+    archive = Path(seed_legacy_release(root, board.parent))
+    original = archive.read_bytes()
     await _login(u)
     await u.open("/projects")
     button = u.find("Download", kind=ui.button)
@@ -216,7 +220,7 @@ async def test_existing_download_button_rechecks_the_board(reopen_harness):
     button.click()
 
     await u.should_see("This fabrication package is no longer current.")
-    assert (root / "kicraft_project.zip").read_bytes() == b"package"
+    assert archive.read_bytes() == original
 
 
 @pytest.mark.anyio

@@ -11,6 +11,7 @@ from kicraft.design.models import BOM, FunctionalSpec, IntentSlot
 from kicraft.design.part_identity import canonical_physical_features
 from kicraft.design.recipes.wave_a_mcus import STM32F103C8T6_MINIMAL
 from kicraft.design.recipes.wave_b_power import MCP1700_3V3, USB_C_USB2_DEVICE
+from kicraft.design.usb_identity import USB2_DEVICE_PROTOCOL, USB_C_PORT_PROTOCOL
 
 if TYPE_CHECKING:
     from kicraft.design.reviewed_composition import ReviewedDraft
@@ -50,12 +51,29 @@ def prepare(source: IntentSlot) -> ReviewedDraft:
             }:
                 raise ValueError(f"{fact.original_obligation_id}: HSE requires 8 MHz")
             key = "frequency"
-        elif fact.kind == "quantity" and "momentary-button" in canonical_physical_features(
-            fact.subject
-        ):
-            if fact.minimum != 2:
-                raise ValueError(f"{fact.original_obligation_id}: unsupported button count")
-            key = "button-count"
+        elif fact.kind == "quantitative" and fact.quantity.casefold() in {
+            "microcontroller package pins", "mcu package pins",
+        }:
+            if fact.relation != "equal" or fact.value != 48 or fact.unit.casefold() not in {"pin", "pins"}:
+                raise ValueError(f"{fact.original_obligation_id}: the reviewed MCU is LQFP-48")
+            key = "package-pin-count"
+        elif fact.kind == "external_interface":
+            if fact.protocol == "swd":
+                key = "swd"
+            elif fact.protocol in {USB2_DEVICE_PROTOCOL, USB_C_PORT_PROTOCOL}:
+                key = "usb-interface"
+            else:
+                key = None
+        elif fact.kind == "quantity":
+            features = canonical_physical_features(fact.subject) & physical
+            key = None
+            if len(features) == 1:
+                feature, = features
+                if feature == "momentary-button" and fact.minimum != 2:
+                    raise ValueError(f"{fact.original_obligation_id}: unsupported button count")
+                if feature != "momentary-button" and fact.minimum > 1:
+                    raise ValueError(f"{fact.original_obligation_id}: unsupported {feature} count")
+                key = f"{feature}-count"
         else:
             key = None
         if key is None or key in owners:
@@ -63,7 +81,7 @@ def prepare(source: IntentSlot) -> ReviewedDraft:
                 f"{fact.original_obligation_id}: unsupported or repeated STM32 obligation"
             )
         owners[key] = fact.original_obligation_id
-    if missing := (physical | {"frequency", "button-count"}) - owners.keys():
+    if missing := (physical | {"frequency", "momentary-button-count"}) - owners.keys():
         raise ValueError(f"missing STM32 obligations: {sorted(missing)}")
 
     core, usb, ldo = STM32F103C8T6_MINIMAL, USB_C_USB2_DEVICE, MCP1700_3V3
@@ -73,9 +91,13 @@ def prepare(source: IntentSlot) -> ReviewedDraft:
     if any(name.casefold() not in allowed for name in source.named_parts):
         raise ValueError("no reviewed STM32 implementation for the requested exact order")
 
-    cpu_ids = [owners[key] for key in ("microcontroller", "crystal", "frequency", "pin-header")]
-    usb_ids = [owners["usb-c-receptacle"]]
-    button_ids = [owners[key] for key in ("momentary-button", "button-count")]
+    cpu_ids = [owners[key] for key in (
+        "microcontroller", "crystal", "frequency", "pin-header", "microcontroller-count",
+        "crystal-count", "pin-header-count", "package-pin-count", "swd",
+    ) if key in owners]
+    usb_ids = [owners[key] for key in ("usb-c-receptacle", "usb-c-receptacle-count", "usb-interface")
+               if key in owners]
+    button_ids = [owners[key] for key in ("momentary-button", "momentary-button-count")]
     spec = FunctionalSpec(
         blocks=[
             dict(

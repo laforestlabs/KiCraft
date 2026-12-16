@@ -3,7 +3,7 @@
 from collections import Counter
 
 from .models import BOM, FunctionalSpec, IntentSlot
-from .part_identity import reviewed_part
+from .part_identity import class_key, reviewed_part
 
 FAMILY = "coin-cell-pulsed-emitter-array"
 ID = FAMILY + "@1"
@@ -61,35 +61,53 @@ def prepare(source: IntentSlot):
     if (not form or form.shape not in _COUNTS or form.standard or form.size_mm is not None
             or form.corner_radius_mm is not None or form.chamfer_mm is not None):
         raise ValueError("requires the approved star or snowman contour and unconstrained size")
-    if source.assumptions or {n.casefold() for n in source.named_parts} - {
-        "attiny402", _CONTROLLER.casefold(), "cr2032", _LED.casefold(),
-    }:
+    named = {n.casefold() for n in source.named_parts}
+    controllers = {"attiny402", _CONTROLLER.casefold()}
+    if source.assumptions or named - (controllers | {"cr2032", _LED.casefold(), _HOLDER.casefold()}):
         raise ValueError("unreviewed emitter order, controller order, cell or envelope")
+    warm_white = _LED.casefold() in named or any(
+        part.physical_class == "warm-white-led" and part.strength == "required"
+        and part.source is not None for part in (source.evidence.parts if source.evidence else ())
+    )
     claims = {}
     for row in source.obligations:
-        match row.kind:
-            case "physical" if row.component_class in {"warm-white-led", "attiny402", "coin-cell-holder"}:
-                key = row.component_class
-            case "quantity" if row.subject == "warm-white-led" and row.minimum == _COUNTS[form.shape]:
-                key = "emitters"
-            case "fabrication" if row.feature == f"{form.shape}-shaped-board-outline" and row.minimum is None:
-                key = "contour"
-            case "fabrication" if row.feature == "hang-hole" and row.minimum == 1 and row.unit is None:
-                key = "hole"
-            case _:
-                raise ValueError(f"{row.original_obligation_id}: unreviewed ornament constraint")
-        if key in claims:
-            raise ValueError(f"{row.original_obligation_id}: duplicate ornament constraint")
+        if row.kind == "physical":
+            key = class_key(row.component_class)
+            if key == "microcontroller" and named & controllers:
+                key = "attiny402"
+            elif key == "led" and warm_white:
+                key = "warm-white-led"
+            valid = key in {"warm-white-led", "attiny402", "coin-cell-holder"}
+        elif row.kind == "quantity":
+            key = "emitters"
+            subject = class_key(row.subject)
+            valid = row.minimum == _COUNTS[form.shape] and (
+                subject == "warm-white-led" or subject == "led" and warm_white
+            )
+        elif row.kind == "fabrication" and row.feature == f"{form.shape}-shaped-board-outline":
+            key, valid = "contour", row.minimum is None
+        elif row.kind == "fabrication" and row.feature == "hang-hole":
+            key, valid = "hole", row.minimum in {None, 1} and row.unit in {None, "holes"}
+        else:
+            key, valid = "", False
+        if not valid or key in claims:
+            raise ValueError(f"{row.original_obligation_id}: unreviewed or duplicate ornament constraint")
         claims[key] = row.original_obligation_id
-    if not {"warm-white-led", "attiny402", "emitters", "contour"} <= claims.keys():
-        raise ValueError("missing the reviewed emitter count, controller or contour")
+    if not {"warm-white-led", "attiny402", "emitters"} <= claims.keys():
+        raise ValueError("missing the reviewed emitter count or controller")
     owners = list(claims.values())
+    cell = [claims["coin-cell-holder"]] if "coin-cell-holder" in claims else []
     spec = FunctionalSpec(
-        blocks=[dict(name="ORNAMENT", category="drive", purpose=(
-            "Capacitively doubled, current-ballasted warm-white flash from a replaceable cell, "
-            "with a common return, isolated switched LED cathodes and UPDI programming"
-        ), obligation_ids=owners)],
-        connections=[], assumptions=[PROFILE], obligations=source.obligations,
+        blocks=[
+            dict(name="CELL", category="power", purpose="Removable CR2032 battery, supply ballast and reservoir",
+                 obligation_ids=cell),
+            dict(name="ORNAMENT", category="drive", purpose=(
+                "Capacitively doubled warm-white flash, isolated switched LED cathodes and UPDI programming"
+            ), obligation_ids=[identifier for identifier in owners if identifier not in cell]),
+        ],
+        connections=[dict(from_block="CELL", to_block="ORNAMENT", signal_type="power",
+                          description="Buffered cell supply and common return within the reviewed emitter circuit")],
+        assumptions=[PROFILE], obligations=source.obligations,
     )
     arch = ArchitectureIntent(
         mcu_present=True,
@@ -97,7 +115,7 @@ def prepare(source: IntentSlot):
         requirements=[dict(
             id="emitters", sheet="ORNAMENT", family=FAMILY, role="mcu_core", programming="updi",
             exact_part=_CONTROLLER, parameters={"shape": form.shape}, ties={"gnd": "GND"},
-            functional_blocks=["ORNAMENT"], obligation_ids=owners,
+            functional_blocks=["CELL", "ORNAMENT"], obligation_ids=owners,
         )],
         power={"rails": {"VDD_CELL_BUFFERED": {"voltage": 3.15, "from": "emitters.vdd"}}},
         assumptions=[PROFILE], obligations=source.obligations,

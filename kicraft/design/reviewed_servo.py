@@ -10,6 +10,8 @@ from kicraft.design.models import BOM, FunctionalSpec, IntentSlot
 from kicraft.design.part_identity import reviewed_part
 
 
+# Pending decisions answered only by explicit acceptance of this entire profile.
+PROFILE_DECISIONS = frozenset(["servo-supply-voltage"])
 QUESTION = (
     "Which servo supply, current limits, servo pinout and powered I²C host should this board use?"
 )

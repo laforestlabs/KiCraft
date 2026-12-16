@@ -3,21 +3,23 @@
 from __future__ import annotations
 
 import argparse
-import sys
 import hashlib
 import json
+import sys
+import time
 from collections import defaultdict
 from pathlib import Path
 
 from kicraft.cli.web_cost_report import STAGE_METRIC_FIELDS, STAGE_YIELD_FIELDS, load_stage_attempts
 from kicraft.design.recipes import recipe_summaries
 from kicraft.design.stage_semantics import DETECTOR_VERSION
+from kicraft.design.stage_state import DESIGN_STAGES as STAGES
 from kicraft.fsutil import atomic_write_text
 from kicraft.server.client import make_client
-from kicraft.server.stage_runtime import drive_stage
+from kicraft.server.session import read_state, run_session
 
-STAGES = ("intent", "functional_spec", "architecture", "bom", "wiring")
 CAMPAIGN_SCHEMA_VERSION = 1
+_EXECUTION_PIPELINE = "unified_session"
 CAMPAIGN_FLOOR = 306
 CLAIM_MINIMUM = 299
 _FORBIDDEN_FIELDS = {
@@ -190,6 +192,8 @@ def run_campaign(corpus_path: Path, output_dir: Path, *, client=None) -> dict:
         checkpoint_doc = json.loads(checkpoint.read_text(encoding="utf-8"))
         if checkpoint_doc.get("corpus_hash") != corpus["_source_hash"]:
             raise ValueError("campaign checkpoint corpus identity mismatch")
+        if checkpoint_doc.get("execution_pipeline") != _EXECUTION_PIPELINE:
+            raise ValueError("campaign checkpoint uses a different execution pipeline; use a new output directory")
         completed = checkpoint_doc.get("results", {})
         _assert_redacted_results(completed)
     client = client or make_client()
@@ -202,17 +206,26 @@ def run_campaign(corpus_path: Path, output_dir: Path, *, client=None) -> dict:
         workspace.mkdir(parents=True, exist_ok=True)
         state_path = workspace / ".kicraft" / "state.json"
         state_path.parent.mkdir(parents=True, exist_ok=True)
-        atomic_write_text(state_path, json.dumps(case.get("upstream_state") or {}, indent=2) + "\n")
-        result = drive_stage(
-            client,
-            case["stage"],
-            case["brief"],
-            state_path,
+        upstream = case.get("upstream_state") or {}
+        atomic_write_text(state_path, json.dumps(upstream, indent=2) + "\n")
+        atomic_write_text(workspace / "brief.txt", case["brief"])
+        started = time.monotonic()
+        outcome = run_session(
             workspace,
-            meta_ctx={"run_id": case_id},
+            case["brief"],
+            [case["stage"]],
+            client=client,
+            run_id=case_id,
+            auto_default_questions=False,
         )
-        state = json.loads(state_path.read_text(encoding="utf-8"))
+        wall_s = time.monotonic() - started
+        rows = outcome["results"]
+        result = next((row for row in reversed(rows) if row["stage"] == case["stage"]), {})
+        state = read_state(workspace)
         status = (state.get("stage_status") or {}).get(case["stage"], {})
+        prior_status = (upstream.get("stage_status") or {}).get(case["stage"], {})
+        if not result.get("commit_ok") and status == prior_status:
+            status = result
         observed = {row.get("code") for row in status.get("diagnostics") or []}
         expected = set(case.get("expected_diagnostic_codes") or [])
         ledger_path = getattr(getattr(client, "guard", None), "path", None)
@@ -228,9 +241,9 @@ def run_campaign(corpus_path: Path, output_dir: Path, *, client=None) -> dict:
         completed[case_id] = {
             "id": case_id,
             "stage": case["stage"],
-            "commit_ok": bool(result.get("commit_ok")),
+            "commit_ok": outcome["status"] == "ok" and result.get("commit_ok") is True,
             **{field: result.get(field) for field in STAGE_METRIC_FIELDS},
-            "failure_kind": result.get("failure_kind"),
+            "failure_kind": outcome.get("failure_kind") or result.get("failure_kind"),
             "semantic_clean": status.get("semantic_clean"),
             "diagnostic_codes": sorted(observed),
             "unlogged_defects": sorted(expected - observed),
@@ -241,10 +254,13 @@ def run_campaign(corpus_path: Path, output_dir: Path, *, client=None) -> dict:
             "advisory_only": bool(status.get("diagnostics"))
             and all(row.get("severity") == "advisory" for row in status.get("diagnostics") or []),
             "attempt_count": len(attempt_rows) if ledger_path is not None else None,
-            "cost_usd": result.get("cost_usd"),
-            "wall_s": result.get("wall_s"),
+            "cost_usd": sum(row.get("cost_usd") or 0.0 for row in rows),
+            "wall_s": wall_s,
             "valid": (
-                ledger_path is None or bool(attempt_rows) or (
+                ledger_path is None
+                or bool(attempt_rows)
+                or (not result and outcome["status"] in {"failed", "awaiting_input"})
+                or (
                     bool(stage_drive_id) and not any(
                         result.get(field) for field in ("drafts", "audit_calls", "reconciliation_calls")
                     )
@@ -257,8 +273,11 @@ def run_campaign(corpus_path: Path, output_dir: Path, *, client=None) -> dict:
             raise ValueError("campaign spend envelope exceeded")
         atomic_write_text(
             checkpoint,
-            json.dumps({"corpus_hash": corpus["_source_hash"], "results": completed}, indent=2)
-            + "\n",
+            json.dumps({
+                "corpus_hash": corpus["_source_hash"],
+                "execution_pipeline": _EXECUTION_PIPELINE,
+                "results": completed,
+            }, indent=2) + "\n",
         )
     by_stage = {
         stage: statistical_release_gate(
@@ -269,6 +288,7 @@ def run_campaign(corpus_path: Path, output_dir: Path, *, client=None) -> dict:
     report = {
         "schema_version": CAMPAIGN_SCHEMA_VERSION,
         "corpus_hash": corpus["_source_hash"],
+        "execution_pipeline": _EXECUTION_PIPELINE,
         "results": completed,
         "release_gates": by_stage,
     }

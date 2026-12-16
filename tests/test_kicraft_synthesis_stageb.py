@@ -19,7 +19,8 @@ from pathlib import Path
 import pytest
 
 from kicraft.design.models import ConversationState
-from kicraft.design.synthesize import run
+from kicraft.design.synthesize import SynthesisInputError, run, verify_emitted_projection
+from kicraft.server.electrical_session import _layout_digest, digest, graph_digest
 
 _FIXTURE = Path(__file__).resolve().parent / "fixtures" / "bmp280_reader_state.json"
 
@@ -67,3 +68,43 @@ def test_bmp280_stageb_synthesizes_erc_clean(tmp_path, bmp280_state) -> None:
     assert not shorts, "unintended net shorts (placement collision?):\n" + "\n".join(
         shorts
     )
+
+
+def _bind_plan(state):
+    state.electrical_plan = {
+        "schema_version": 2, "architecture": digest(state.architecture.model_dump()),
+        "graph": graph_digest(state.bom.model_dump()), "layout": _layout_digest(state.bom),
+    }
+
+
+def test_synthesis_rejects_detached_plan_before_writing(tmp_path, bmp280_state):
+    _bind_plan(bmp280_state)
+    bmp280_state.bom.parts[0].value += " changed"
+    output = tmp_path / "output"
+
+    with pytest.raises(SynthesisInputError, match="Accepted electrical plan does not match"):
+        run(bmp280_state, output)
+
+    assert not output.exists()
+
+
+@pytest.mark.skipif(shutil.which("kicad-cli") is None, reason="kicad-cli not installed")
+def test_bound_synthesis_preserves_plan_when_partitioning_sheet_files(tmp_path, bmp280_state):
+    # A hierarchy rewrite is valid for the emitted project but cannot rewrite
+    # accepted stage data or detach the sidecar from its source authority.
+    bmp280_state.architecture.sheets[0].stem = bmp280_state.project_stem
+    _bind_plan(bmp280_state)
+    accepted = bmp280_state.model_copy(deep=True)
+
+    artifacts, results = run(bmp280_state, tmp_path)
+
+    assert bmp280_state == accepted
+    assert artifacts.root_sch not in artifacts.leaf_schs
+    assert next(r for r in results if r.name.startswith("9.13")).ok
+    physical = json.loads(artifacts.autoplacer_json.read_text())
+    plan_sha256 = digest(accepted.electrical_plan)
+    assert physical["electrical_plan_sha256"] == plan_sha256
+    verify_emitted_projection(tmp_path, bmp280_state.project_stem, plan_sha256)
+    artifacts.leaf_schs[0].write_text("(kicad_sch)")
+    with pytest.raises(SynthesisInputError, match="emitted schematic no longer matches"):
+        verify_emitted_projection(tmp_path, bmp280_state.project_stem, plan_sha256)

@@ -10,6 +10,7 @@ verify/align/export seams (no pcbnew, no router)."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 
@@ -161,6 +162,7 @@ def test_passing_gate_promotes_and_exports(project, tmp_path, monkeypatch):
         zip_path = Path(project_dir) / "fab.zip"
         zip_path.write_text("zip", encoding="utf-8")
         return {"zip": str(zip_path), "files": ["a.gbr"], "fab_dir": project_dir,
+                "archive_sha256": hashlib.sha256(zip_path.read_bytes()).hexdigest(),
                 "bom_csv": None, "step": None, "board_3d_png": None}
 
     import kicraft.design.synthesis.fab_export as fab_export
@@ -285,6 +287,7 @@ def test_cmd_manual_route_end_to_end_with_stubbed_router(tmp_path, monkeypatch, 
         zp = Path(project_dir) / "fab.zip"
         zp.write_text("zip", encoding="utf-8")
         return {"zip": str(zp), "files": ["a.gbr"], "fab_dir": project_dir,
+                "archive_sha256": hashlib.sha256(zp.read_bytes()).hexdigest(),
                 "bom_csv": None, "step": None, "board_3d_png": None}
 
     monkeypatch.setattr(fab_export, "export_fab", fake_export)
@@ -293,6 +296,9 @@ def test_cmd_manual_route_end_to_end_with_stubbed_router(tmp_path, monkeypatch, 
     if not late_change:
         assert rc == 0
         assert prior_zip.read_bytes() == b"zip"
+        receipt = json.loads((pd / "WIDGET.verification.receipt.json").read_text())
+        assert receipt["attempt_generation"] == 31
+        assert receipt["fab_archive_sha256"] == hashlib.sha256(prior_zip.read_bytes()).hexdigest()
     else:
         assert rc == 7
         assert prior_zip.read_bytes() == b"prior delivery"

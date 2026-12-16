@@ -120,7 +120,11 @@ class Circuit:
 
     @property
     def fingerprint(self) -> str:
-        return digest([self.definition.model_dump(mode='json'), self.expansion.model_dump(mode='json')])
+        definition = self.definition.model_dump(mode='json')
+        # An absent budget declaration leaves an existing reference contract unchanged.
+        if not self.definition.full_input_reservation_ports:
+            definition.pop('full_input_reservation_ports')
+        return digest([definition, self.expansion.model_dump(mode='json')])
 
     @property
     def component_count(self) -> int:

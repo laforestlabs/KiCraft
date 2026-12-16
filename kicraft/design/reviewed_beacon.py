@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections import defaultdict
 
 from .models import BOM, IntentSlot
-from .part_identity import reviewed_part
+from .part_identity import class_key, reviewed_part
 
 FABRICATION_HOLD = "The BLE antenna corner, RF routing and rated MCU evidence need qualification."
 QUESTION = (
@@ -45,7 +45,7 @@ _HF_LOAD = "GJM1555C1H120FB01D"
 _CAP100N = "CL05B104KO5NNNC"
 _CAP1U = "CL10B105KA8NNNC"
 _MODE = {"power_mode": "normal-ldo", "lf_clock": "lfxo", "antenna": _ANTENNA}
-_CLASSES = frozenset({"bluetooth-le-soc", "chip-antenna", "coin-cell-holder", "push-button"})
+_CLASSES = frozenset({"bluetooth-le-soc", "chip-antenna", "coin-cell-holder", "pushbutton"})
 _ORDERS = {
     _MCU: "C190794", _ANTENNA: "C127629", _HOLDER: "C2979167", _BUTTON: "C2886894",
     _SWD: "C178289", _BIAS: "C25804", _HFXO: "C2636238", _LFXO: "C519280",
@@ -62,19 +62,44 @@ def prepare(source: IntentSlot):
     from .models import FunctionalSpec
     from .reviewed_composition import ReviewedDraft
 
-    allowed = {"nrf52840", *(mpn.casefold() for mpn in _ORDERS)}
-    if source.assumptions or source.form_factor or any(p.casefold() not in allowed for p in source.named_parts):
+    named = {part.casefold() for part in source.named_parts}
+    device = {"nrf52840", _MCU.casefold()}
+    allowed = device | {"cr2032", "chip antenna", "chip-antenna"} | {mpn.casefold() for mpn in _ORDERS}
+    if source.assumptions or source.form_factor or named - allowed:
         raise ValueError("unreviewed beacon part, mechanical or operating constraint")
-    owners = {}
+
+    physical = set()
+    claims = {}
     for fact in source.obligations:
-        if (fact.kind != "physical" or fact.component_class not in _CLASSES
-                or fact.component_class in owners):
+        if fact.kind == "physical":
+            key = class_key(fact.component_class)
+            if key in {"microcontroller", "nrf52840"} and named & device:
+                key = "bluetooth-le-soc"
+            if key == "push-button":
+                key = "pushbutton"
+            valid = key in _CLASSES
+            physical.add(key)
+        elif fact.kind == "quantity":
+            key = "pushbutton"
+            valid = class_key(fact.subject) in {"pushbutton", "push-button", "user-button"} and fact.minimum == 1
+        elif fact.kind == "quantitative":
+            key = "pushbutton"
+            valid = (
+                class_key(fact.quantity) in {"pushbutton", "push-button", "user-button"}
+                and fact.relation == "equal" and fact.value == 1
+                and class_key(fact.unit) in {"item", "button"}
+            )
+        else:
+            key, valid = "", False
+        claim = (fact.kind, key)
+        if not valid or claim in claims:
             raise ValueError(f"{fact.original_obligation_id}: incompatible or repeated beacon obligation")
-        owners[fact.component_class] = fact.original_obligation_id
-    if owners.keys() != _CLASSES:
+        claims[claim] = fact.original_obligation_id
+    if physical != _CLASSES:
         raise ValueError("missing typed BLE, chip antenna, battery-holder or button obligation")
-    core = [owners[key] for key in ("bluetooth-le-soc", "chip-antenna", "push-button")]
-    power = [owners["coin-cell-holder"]]
+    core = [claims["physical", key] for key in ("bluetooth-le-soc", "chip-antenna", "pushbutton")]
+    core.extend(identifier for (kind, _), identifier in claims.items() if kind != "physical")
+    power = [claims["physical", "coin-cell-holder"]]
     spec = FunctionalSpec(
         blocks=[
             dict(name="BEACON", category="process", purpose="BLE advertising, matching, chip antenna and user button", obligation_ids=core),

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 from typing import TYPE_CHECKING
 
 from .models import BOM, FunctionalSpec, IntentSlot
@@ -73,6 +75,19 @@ _PHYSICAL = {"usb-c-receptacle", "usb-a-connector", "status-led"}
 _QUANTITIES = {"usb-a-connector", "independent current-limiting channels", "status-led"}
 
 
+def _limited_split(row):
+    """One power input, two power-only outputs, independent limiting."""
+    if row.kind != 'conversion':
+        return False
+    return bool(
+        re.fullmatch(r'USB[- ]C (?:power )?input', row.input_kind.strip(), re.I)
+        and re.fullmatch(r'(?:2|two|dual) USB[- ]A (?:host[- ])?power outputs?', row.output_kind.strip(), re.I)
+        and re.fullmatch(r'(?:split|distribute) (?:input )?power (?:between|to|across) (?:the )?(?:two )?outputs '
+                         r'with (?:independent|per[- ]port) (?:per[- ]port )?current limiting[.]?',
+                         row.behavior.strip(), re.I)
+    )
+
+
 def prepare(source: IntentSlot) -> ReviewedDraft:
     """Resolve typed obligations for PROFILE, which still requires explicit approval."""
     from .architecture_intent import ArchitectureIntent
@@ -88,10 +103,18 @@ def prepare(source: IntentSlot) -> ReviewedDraft:
 
     owners = {}
     for row in source.obligations:
-        if row.kind == "physical" and row.component_class in _PHYSICAL:
-            key = (row.kind, row.component_class)
-        elif row.kind == "quantity" and row.subject in _QUANTITIES and row.minimum <= len(_OUTPUT_PORTS):
-            key = (row.kind, row.subject)
+        # A general LED/connector demand may be implemented by the specific
+        # hardware in this profile; it is not rewritten as that hardware.
+        aliases = {'led': 'status-led', 'usb-c-connector': 'usb-c-receptacle'}
+        if row.kind == 'physical' and aliases.get(row.component_class, row.component_class) in _PHYSICAL:
+            key = (row.kind, aliases.get(row.component_class, row.component_class))
+        elif (row.kind == 'quantity' and aliases.get(row.subject, row.subject) in _QUANTITIES
+              and row.minimum <= len(_OUTPUT_PORTS)):
+            key = (row.kind, aliases.get(row.subject, row.subject))
+        elif row.kind == 'external_interface' and row.protocol == 'usb-a-power-output':
+            key = (row.kind, row.protocol)
+        elif _limited_split(row):
+            key = (row.kind, 'per-port')
         else:
             raise ValueError(f"{row.original_obligation_id}: unreviewed USB power distribution obligation")
         if key in owners:
@@ -101,12 +124,14 @@ def prepare(source: IntentSlot) -> ReviewedDraft:
         *(("physical", name) for name in _PHYSICAL),
         *(("quantity", name) for name in _QUANTITIES),
     }
+    if ('conversion', 'per-port') in owners:
+        required.remove(('quantity', 'independent current-limiting channels'))
     if missing := required - owners.keys():
         raise ValueError(f"missing USB power distribution obligations: {sorted(missing)}")
 
     input_key = ("physical", "usb-c-receptacle")
     input_ids = [owners[input_key]]
-    output_ids = [owners[key] for key in sorted(required - {input_key})]
+    output_ids = [owners[key] for key in sorted(owners.keys() - {input_key})]
     input_block, output_block = "USB-C INPUT", "USB-A OUTPUTS"
     spec = FunctionalSpec(
         blocks=[
@@ -248,6 +273,7 @@ def lowerer() -> RegisteredLowerer:
 
     return RegisteredLowerer(
         _LOWERER, frozenset({_FAMILY}), _build,
+        external_interface_protocols=('usb-a-power-output',),
         parameter_keys=tuple(_PARAMETERS), required_parameter_keys=tuple(_PARAMETERS),
         parameter_choices=tuple((key, (value,)) for key, value in _PARAMETERS.items()),
         port_keys=tuple(_PORTS), required_port_keys=tuple(_PORTS), port_directions=tuple(_PORTS.items()),

@@ -11,6 +11,8 @@ if TYPE_CHECKING:
     from kicraft.design.lowering import LoweringArtifact, RegisteredLowerer
     from kicraft.design.reviewed_composition import ReviewedDraft
 
+# Pending decisions answered only by explicit acceptance of this entire profile.
+PROFILE_DECISIONS = frozenset(["output-current"])
 QUESTION = (
     "What input protection, operating voltage range, and balanced load on each isolated "
     "±12 V rail can you guarantee?"

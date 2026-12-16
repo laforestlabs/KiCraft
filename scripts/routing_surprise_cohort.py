@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Drive fresh "Surprise me" briefs through the real design+build pipeline.
 
-Mirrors the web worker / self-eval path: the five LLM design stages
-(``run_design``) then the deterministic synth+place+route+fab build
+Uses the shared design session (through ``run_design``) without answering
+clarifying questions, then the deterministic synth+place+route+fab build
 (``run_build``), for a set of seeds drawn from ``generate_brief``. Used to
 measure the routing tail on boards nobody hand-picked -- the fix being judged is
 in the build tail, so the brief set must not be the frozen corpus.
@@ -133,7 +133,6 @@ def main(argv: list[str] | None = None) -> int:
     for i, (label, brief) in enumerate(items, 1):
         rundir = out_root / f"{label}-{_slug(brief)}"
         rundir.mkdir(parents=True, exist_ok=True)
-        (rundir / "brief.txt").write_text(brief + "\n", encoding="utf-8")
         events = rundir / "events.jsonl"
 
         def progress(event: dict, _events=events, _label=label) -> None:

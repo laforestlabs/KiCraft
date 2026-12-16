@@ -314,13 +314,8 @@ kicraft stage-commit <stage> --slot-file F.json \
 
 kicraft-stage-debug debug-draft --workspace PATH --stage STAGE \
   --brief-file BRIEF [--instruction-file GUIDANCE] [--answers-file ANSWERS]
-# Runs the production provider and atomically saves a pending review artifact
-# without committing or stamping state.json.
-
-kicraft-stage-debug debug-commit --workspace PATH --stage STAGE \
-  --history-message-file MESSAGE
-# Stale-hash checks state.json, commits the exact accepted slot through
-# stage-commit, invalidates downstream stages, and finalizes the debug trace.
+# Runs the shared design session on an isolated copy and saves the result in
+# .kicraft/debug/<stage>.json. The diagnostic cannot change or accept project state.
 
 kicraft validate .kicraft/state.json
 # prints {ok, project_stem, slots_filled, open_questions, blocking_questions}

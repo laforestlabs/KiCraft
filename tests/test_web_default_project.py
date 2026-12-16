@@ -448,9 +448,11 @@ def test_presentation_complete_offers_only_the_current_package(store, user_id):
     (gen / "USB_BANK.kicad_sch").write_text("(kicad_sch)", encoding="utf-8")
     (gen / "USB_BANK.kicad_pcb").write_text("(kicad_pcb)", encoding="utf-8")
 
+    assert web._project_presentation(store.get_project(p.id))["download_ready"] is False
+    from account_fixtures import seed_legacy_release
+
+    seed_legacy_release(root, gen)
     pres = web._project_presentation(store.get_project(p.id))
-    # The fab package exists but was never produced by a recorded ok attempt with
-    # zip_path pointing at it -> still no download.
     assert pres["status"] in ("complete", "complete_with_warnings")
     assert pres["download_ready"] is True
     assert pres["zip_path"] == str(root / "kicraft_project.zip")
@@ -692,6 +694,7 @@ def test_recovery_question_stops_manufacturing(tmp_path, live_runs, monkeypatch,
         return 5
 
     monkeypatch.setattr(web, "run_session", run_session)
+    monkeypatch.setattr('kicraft.server.session.run_session', run_session)
     monkeypatch.setattr(cli_app, "run_post_wiring_lifecycle", lifecycle)
     monkeypatch.setattr(web, "_drive_build_queue", native_build)
     monkeypatch.setattr(web, "_persist_project", lambda state: None)
@@ -718,7 +721,7 @@ def test_rebuild_parks_instead_of_reporting_failure(tmp_path, live_runs, monkeyp
         return 5
 
     monkeypatch.setattr(web, "_drive_build_queue", native_build)
-    monkeypatch.setattr(web, "run_session",
+    monkeypatch.setattr('kicraft.server.session.run_session',
                         lambda *a, **kw: {"status": "awaiting_input", "questions": [question]})
     monkeypatch.setattr(web, "_file_failure_report", lambda st: reports.append(st))
     monkeypatch.setattr(web, "_persist_project", lambda st: None)

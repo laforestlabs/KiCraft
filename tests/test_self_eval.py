@@ -1,7 +1,7 @@
 """Offline tests for the batch self-eval harness (kicraft.eval.self_eval).
 
-The intricate orchestration — park/auto-answer resume loop, the events.jsonl
-whitelist, per-brief error isolation, and report compilation — is exercised here
+The orchestration — unattended clarification, the events.jsonl whitelist,
+per-brief error isolation, and report compilation — is exercised here
 with the real driver/eval calls monkeypatched out, so nothing hits OpenRouter,
 pcbnew, or a build. (The real park->answer->resume path against the deterministic
 stage CLIs is covered by tests/test_session.py.)
@@ -19,137 +19,6 @@ import pytest
 
 
 from kicraft.eval import self_eval as se
-
-
-# --------------------------------------------------------------------------- #
-# WS6: BOM-reconcile re-drive shared by the web app and the eval driver
-# --------------------------------------------------------------------------- #
-_DEFICIT_PARK = {
-    "status": "awaiting_input",
-    "last_stage": "wiring",
-    # A NON-passive ask (crystal): the deterministic passive-add pass cannot
-    # provision it, so these orchestration tests exercise the LLM re-drive
-    # path (and its stuck-loop detection) rather than the deterministic
-    # wiring-only fast path.
-    "questions": [
-        {"text": "add a 40MHz crystal (X2) for U1", "reconcile_target": "bom", "blocking": True}
-    ],
-}
-
-
-def _ws_with_bom(tmp_path, refs):
-    """A workspace whose committed state.json carries a BOM with *refs*."""
-    p = tmp_path / ".kicraft"
-    p.mkdir(parents=True, exist_ok=True)
-    (p / "state.json").write_text(
-        json.dumps({"bom": {"parts": [{"ref": r} for r in refs]}}), encoding="utf-8"
-    )
-    return tmp_path
-
-
-def test_maybe_bom_reconcile_redrives_on_deficit(monkeypatch, tmp_path):
-    from kicraft.server import session
-
-    ws = _ws_with_bom(tmp_path, ["U1", "C1"])
-    calls = []
-
-    def fake_run_session(w, brief, stages, **kw):
-        calls.append((list(stages), kw.get("instruction")))
-        _ws_with_bom(tmp_path, ["U1", "C1", "C2"])  # the pass adds a part
-        return {
-            "status": "ok",
-            "results": [{"cost_usd": 0.01}],
-            "questions": None,
-            "last_stage": "wiring",
-        }
-
-    monkeypatch.setattr(session, "run_session", fake_run_session)
-    res, passes = session.maybe_bom_reconcile(ws, "brief", dict(_DEFICIT_PARK))
-    assert passes == 1
-    assert res["status"] == "ok"
-    assert calls and calls[0][0] == ["bom", "wiring"]
-    assert "missing supporting parts" in calls[0][1]
-
-
-def test_maybe_bom_reconcile_noop_without_reconcile_target(monkeypatch):
-    from kicraft.server import session
-
-    def boom(*a, **k):
-        raise AssertionError("run_session must not be re-driven for a plain park")
-
-    monkeypatch.setattr(session, "run_session", boom)
-    park = {
-        "status": "awaiting_input",
-        "last_stage": "wiring",
-        "questions": [{"text": "which LED color?", "blocking": True}],
-    }
-    res, passes = session.maybe_bom_reconcile("/ws", "brief", park)
-    assert passes == 0
-    assert res is park
-
-
-def test_maybe_bom_reconcile_budget_cap_stops_redriving(monkeypatch):
-    from kicraft.server import session
-
-    def boom(*a, **k):
-        raise AssertionError("budget exhausted: reconcile must not re-drive")
-
-    monkeypatch.setattr(session, "run_session", boom)
-    res, passes = session.maybe_bom_reconcile(
-        "/ws", "brief", dict(_DEFICIT_PARK), reconcile_passes=session.BOM_RECONCILE_MAX_PASSES
-    )
-    assert passes == session.BOM_RECONCILE_MAX_PASSES
-    assert res == _DEFICIT_PARK
-
-
-def test_maybe_bom_reconcile_chain_counts_passes(monkeypatch, tmp_path):
-    # N3: a deficit CHAIN (each pass genuinely adds parts and wiring then
-    # surfaces the NEXT, different shortfall -- every real chain observed
-    # names a new part each link) advances the counter one pass at a time up
-    # to the budget -- the old single-shot guard made every chain >= 2
-    # unwinnable by construction. A pass that changes the BOM while the SAME
-    # deficit re-parks is no longer a chain link: that is run_22's
-    # added-something-irrelevant pathology, covered by the pointed-retry test
-    # in test_bom_reconcile_deterministic.py (2026-07-27 fix-plan P1).
-    from kicraft.server import session
-
-    ws = _ws_with_bom(tmp_path, ["U1"])
-    n = [0]
-
-    def fake_run_session(w, brief, stages, **kw):
-        n[0] += 1
-        _ws_with_bom(tmp_path, ["U1"] + [f"C{i}" for i in range(n[0])])
-        park = dict(_DEFICIT_PARK)  # wiring parks again on the NEXT deficit
-        park["questions"] = [
-            {"text": f"add a 1uF cap for U{n[0] + 1}", "reconcile_target": "bom", "blocking": True}
-        ]
-        return park
-
-    monkeypatch.setattr(session, "run_session", fake_run_session)
-    passes = 0
-    res = dict(_DEFICIT_PARK)
-    for expected in (1, 2, 3):
-        res, passes = session.maybe_bom_reconcile(ws, "brief", res, reconcile_passes=passes)
-        assert passes == expected
-    # Budget now exhausted: a 4th call must not re-drive.
-    res2, passes = session.maybe_bom_reconcile(ws, "brief", res, reconcile_passes=passes)
-    assert passes == session.BOM_RECONCILE_MAX_PASSES and res2 is res
-    assert n[0] == 3
-
-
-def test_maybe_bom_reconcile_nochange_pass_exhausts_budget(monkeypatch, tmp_path):
-    # A pass that changes nothing in the committed BOM is a stuck loop, not a
-    # chain: the budget is spent immediately (run_21-style single no-op stop).
-    from kicraft.server import session
-
-    ws = _ws_with_bom(tmp_path, ["U1", "C1"])
-
-    def fake_run_session(w, brief, stages, **kw):
-        return dict(_DEFICIT_PARK)  # parks again, BOM untouched
-
-    monkeypatch.setattr(session, "run_session", fake_run_session)
-    res, passes = session.maybe_bom_reconcile(ws, "brief", dict(_DEFICIT_PARK))
-    assert passes == session.BOM_RECONCILE_MAX_PASSES
 
 
 # --------------------------------------------------------------------------- #
@@ -195,21 +64,8 @@ def test_outline_check_classifies_promoted_parent(tmp_path, monkeypatch):
 
 
 # --------------------------------------------------------------------------- #
-# auto-answer + event writer
+# event writer
 # --------------------------------------------------------------------------- #
-def test_auto_answers_picks_first_suggested_option():
-    a = se._auto_answers(
-        [
-            {"text": "Battery?", "options": ["LiPo 1S", "AA"]},
-            {"text": "Color?", "options": []},
-        ]
-    )
-    assert a[0] == {"text": "Battery?", "answer": "LiPo 1S"}  # suggested option
-    assert a[1]["text"] == "Color?"
-    assert "default" in a[1]["answer"].lower()  # fallback when no options
-    assert se._auto_answers(None) == []
-
-
 def test_event_writer_keeps_only_design_and_build_kinds(tmp_path):
     p = tmp_path / "events.jsonl"
     prog = se._event_writer(p)
@@ -343,7 +199,7 @@ def test_stage_failure_report_reads_completed_campaign_without_provider_calls(tm
 
 
 # --------------------------------------------------------------------------- #
-# run_design: park -> auto-answer -> resume -> complete
+# run_design: report a blocking question without supplying an answer
 # --------------------------------------------------------------------------- #
 _FULL_STATE = {
     # A minimal state that satisfies the current stage contracts: the nested
@@ -374,57 +230,31 @@ _FULL_STATE = {
 }
 
 
-def test_run_design_parks_then_resumes_with_suggested_option(tmp_path, monkeypatch):
-    rundir = tmp_path / "run"
-    (rundir / ".kicraft").mkdir(parents=True)
-    seen_answers, seen_instructions, calls = [], [], {"n": 0}
+def test_run_design_parks_without_substituting_a_suggested_answer(tmp_path, monkeypatch):
+    question = {"text": "Battery?", "options": ["LiPo 1S"], "blocking": True, "answer": None}
+    path = tmp_path / ".kicraft" / "state.json"
+    path.parent.mkdir()
+    state = json.dumps({"open_questions": [question]})
 
-    def fake_run_session(
-        ws,
-        brief,
-        stages,
-        answers=None,
-        instruction=None,
-        client=None,
-        progress=None,
-        run_id=None,
-        auto_default_questions=None,
-    ):
-        calls["n"] += 1
-        seen_answers.append(answers)
-        seen_instructions.append(instruction)
-        if progress:
-            progress({"kind": "stage_start", "stage": stages[0]})
-        if calls["n"] == 1:  # first pass: park on a question
-            if progress:
-                progress({"kind": "question", "stage": "intent"})
-            return {
-                "status": "awaiting_input",
-                "last_stage": "intent",
-                "questions": [{"text": "Battery?", "options": ["LiPo 1S"], "blocking": True}],
-                "results": [{"cost_usd": 0.01, "needs_input": True}],
-            }
-        Path(ws, ".kicraft", "state.json").write_text(json.dumps(_FULL_STATE))  # resume completes
-        if progress:
-            progress({"kind": "stage_done", "stage": "wiring", "ok": True})
+    def park(ws, brief, stages, *, progress, **kwargs):
+        assert not kwargs.get("answers")
+        assert kwargs["auto_default_questions"] is False
+        path.write_text(state)
+        progress({"kind": "question", "stage": "intent", "questions": [question]})
         return {
-            "status": "ok",
-            "last_stage": "wiring",
-            "results": [{"cost_usd": 0.02, "commit_ok": True}],
-            "questions": None,
+            "status": "awaiting_input",
+            "last_stage": "intent",
+            "questions": [question],
+            "results": [{"cost_usd": 0.01, "needs_input": True}],
         }
 
-    monkeypatch.setattr(se, "run_session", fake_run_session)
-    events = rundir / "events.jsonl"
-    d = se.run_design(object(), "a USB LED", rundir, se._event_writer(events))
-
-    assert d["status"] == "ok" and d["questions"] == 1 and d["rounds"] == 2
-    assert round(d["cost_usd"], 4) == 0.03  # park attempt + resume both billed
-    assert seen_answers[0] is None  # opening pass asks nothing
-    assert seen_answers[1] == [{"text": "Battery?", "answer": "LiPo 1S"}]
-    assert d["clarification_assisted"] is True
-    kinds = [json.loads(line)["kind"] for line in events.read_text().splitlines()]
-    assert "question" in kinds and "stage_done" in kinds
+    monkeypatch.setattr(se, "run_session", park)
+    events = tmp_path / "events.jsonl"
+    result = se.run_design(object(), "a USB LED", tmp_path, se._event_writer(events))
+    assert result["status"] == "parked" and result["questions"] == result["rounds"] == 1
+    assert result["cost_usd"] == 0.01 and result["clarification_assisted"] is False
+    assert path.read_text() == state
+    assert len(events.read_text().splitlines()) == 1
 
 
 @pytest.mark.parametrize("boundary", ["saved-plan", "reviewed-disposition", "explicit-material"])
@@ -450,7 +280,7 @@ def test_run_design_does_not_answer_material_or_reviewed_park(tmp_path, monkeypa
     calls = []
 
     def fake_run_session(ws, brief, stages, **kw):
-        calls.append(kw["answers"])
+        calls.append(kw.get("answers"))
         state_path.write_text(parked_state)
         return {
             "status": "awaiting_input",
@@ -553,6 +383,47 @@ def test_run_design_retries_provider_busy_at_top_level(tmp_path, monkeypatch):
             "delay_s": 60.0,
         }
     ]
+
+
+@pytest.mark.parametrize("provider_busy", [False, True])
+def test_run_design_preserves_terminal_repair_failure_and_retry_limits(
+    tmp_path, monkeypatch, provider_busy
+):
+    calls = []
+    events = []
+    sleeps = []
+    failure = "provider_rate_limited" if provider_busy else "unit_repair_exhausted"
+    question = {"text": "add a 40MHz crystal (X2) for U1", "reconcile_target": "bom", "blocking": True}
+
+    def fail(ws, brief, stages, **kwargs):
+        assert not kwargs.get("answers") and not kwargs.get("instruction")
+        calls.append(kwargs["run_id"])
+        return {
+            "status": "failed",
+            "last_stage": "wiring",
+            "failure_kind": failure,
+            "message": "Rate limit" if provider_busy else "The same proposal was refused twice",
+            "reviewed": True,
+            "questions": [question],
+            "results": [
+                {"stage": "bom", "cost_usd": 0.01},
+                {"stage": "wiring", "cost_usd": 0.02},
+            ],
+        }
+
+    monkeypatch.setattr(se, "run_session", fail)
+    monkeypatch.setattr(se.time, "sleep", sleeps.append)
+    outcome = se.run_design(
+        object(), "a USB LED", tmp_path, events.append,
+        run_id="fixture-run", max_park_rounds=2, max_provider_retries=5,
+    )
+    rounds = 2 if provider_busy else 1
+    assert calls == ["fixture-run"] * rounds
+    assert outcome["rounds"] == rounds and outcome["provider_retries"] == rounds - 1
+    assert outcome["status"] == "failed" and outcome["failure_kind"] == failure
+    assert outcome["cost_usd"] == pytest.approx(0.03 * rounds)
+    assert len(sleeps) == len(events) == rounds - 1
+    assert not outcome["clarification_assisted"]
 
 
 def test_rate_limited_result_is_rerun_on_resume(tmp_path):
@@ -766,8 +637,8 @@ def test_evaluate_one_reports_only_explicit_design_observations(
 
 
 def test_evaluate_one_revalidates_complete_reviewed_design(tmp_path, monkeypatch):
+    from kicraft.design.stage_state import DESIGN_STAGES
     from kicraft.server.electrical_session import digest
-    from kicraft.server.stage_pipeline import DESIGN_STAGES
 
     entry = {"slug": "saved-filter", "archetype": "test", "brief": "Filter a 50 Ω input"}
     rundir = tmp_path / se._stem_for(1, entry)
@@ -783,7 +654,7 @@ def test_evaluate_one_revalidates_complete_reviewed_design(tmp_path, monkeypatch
     calls = []
 
     def fake_run_session(ws, brief, stages, **kw):
-        calls.append((list(stages), kw["answers"], kw["instruction"]))
+        calls.append((list(stages), kw.get("answers"), kw["auto_default_questions"]))
         return {
             "status": "failed",
             "last_stage": "bom",
@@ -799,7 +670,7 @@ def test_evaluate_one_revalidates_complete_reviewed_design(tmp_path, monkeypatch
         object(), 1, entry, tmp_path, judge_model=None, skip_judge=True, design_only=True
     )
 
-    assert calls == [(list(DESIGN_STAGES[1:]), None, se.NONINTERACTIVE_DEFAULTS_INSTRUCTION)]
+    assert calls == [(list(DESIGN_STAGES[1:]), None, False)]
     assert rec["design_status"] == "failed" and rec["design_committed"] is False
     assert rec["design_failure_kind"] == "electrical_inconclusive"
     assert rec["failed_stage"] == "bom"
@@ -1320,12 +1191,14 @@ def test_evaluate_one_uses_shared_build_to_design_recovery(tmp_path, monkeypatch
     policy the web worker uses: durable evidence, the owning stage re-driven
     once, then a rebuild -- never a second, eval-only repair branch."""
     from kicraft.fsutil import atomic_write_text
+    from kicraft.server import session
 
     attempts = {"builds": 0}
-    redrives: list[list[str]] = []
+    redrives = []
 
-    def fake_run_session(ws, brief, stages, **kw):
-        redrives.append(list(stages))
+    def fake_run_session(ws, brief, stages, *, recovery=None, **kw):
+        if recovery:
+            redrives.append((list(stages), recovery.owner_stage, recovery.action))
         Path(ws, ".kicraft", "state.json").write_text(json.dumps(_FULL_STATE))
         # the wiring repair clears the failing deterministic evidence
         (Path(ws) / ".kicraft" / "synthesis_check.json").write_text(
@@ -1359,6 +1232,7 @@ def test_evaluate_one_uses_shared_build_to_design_recovery(tmp_path, monkeypatch
         return 0
 
     monkeypatch.setattr(se, "run_session", fake_run_session)
+    monkeypatch.setattr(session, "run_session", fake_run_session)
     monkeypatch.setattr(se, "run_build", fake_run_build)
     monkeypatch.setattr(se, "run_post_wiring_lifecycle", lambda *a, **k: {})
     monkeypatch.setattr(se, "evaluate_project", lambda rd, client, **kw: _fake_report())
@@ -1373,7 +1247,7 @@ def test_evaluate_one_uses_shared_build_to_design_recovery(tmp_path, monkeypatch
         skip_judge=True,
     )
     assert attempts["builds"] == 2  # failed build + one rebuild after the repair
-    assert redrives[-1] == ["wiring"]  # the wiring-owned defect re-drove wiring
+    assert redrives == [(["wiring"], "wiring", "repair_wiring")]
     assert rec["build_rc"] == 0
     assert rec["build_recovery"]["status"] == "recovered"
     assert rec["build_recovery"]["attempts"] == 1

@@ -1,6 +1,9 @@
-from pathlib import Path
 import json
+from pathlib import Path
 
+import pytest
+
+from kicraft.eval import stage_reliability as campaign
 from kicraft.eval.stage_reliability import (
     exact_zero_failure_lower_bound,
     load_corpus,
@@ -14,6 +17,55 @@ def test_committed_corpus_has_full_stage_denominators():
     for case in corpus["cases"]:
         counts[case["stage"]] += 1
     assert set(counts.values()) == {306}
+
+
+def test_unified_campaign_preserves_historical_input_and_does_not_credit_stale_stage(
+    tmp_path, monkeypatch
+):
+    stage = "wiring"
+    brief = "Preserve the original 50 Ω constraint.\r\n"
+    upstream = {
+        "intent": {"goal": "Old intent summary"},
+        "stage_status": {stage: {"ok": True, "semantic_clean": True}},
+    }
+    corpus = {
+        "_source_hash": "frozen",
+        "manifest": {"spend_envelope_usd": 1.0},
+        "cases": [{
+            "id": "case", "stage": stage, "brief": brief, "upstream_state": upstream,
+            "expected_diagnostic_codes": ["required_value_missing"],
+        }],
+    }
+
+    def park(workspace, text, stages, **kwargs):
+        assert stages == [stage] and kwargs["run_id"] == "case"
+        assert text == brief and (workspace / "brief.txt").read_bytes() == brief.encode()
+        assert json.loads((workspace / ".kicraft" / "state.json").read_text()) == upstream
+        return {
+            "status": "awaiting_input", "failure_kind": "clarification_required",
+            "results": [{"stage": "architecture", "commit_ok": False, "cost_usd": 0.01}],
+        }
+
+    monkeypatch.setattr(campaign, "load_corpus", lambda _: corpus)
+    monkeypatch.setattr(campaign, "_validate_execution_manifest", lambda *_: None)
+    monkeypatch.setattr(campaign, "run_session", park)
+    report = campaign.run_campaign(tmp_path / "corpus.json", tmp_path, client=object())
+    result = report["results"]["case"]
+    assert result["commit_ok"] is False and result["semantic_clean"] is None
+    assert result["unlogged_defects"] == ["required_value_missing"]
+    assert result["cost_usd"] == 0.01
+    assert report["release_gates"][stage]["failures"]["commit"] == 1
+
+    checkpoint = tmp_path / "checkpoint.json"
+    old = checkpoint.read_text()
+    prior = json.loads(old)
+    prior.pop("execution_pipeline")
+    historical = json.dumps(prior)
+    checkpoint.write_text(historical)
+    with pytest.raises(ValueError, match="different execution pipeline"):
+        campaign.run_campaign(tmp_path / "corpus.json", tmp_path, client=object())
+    assert checkpoint.read_text() == historical
+    assert json.loads((tmp_path / "report.json").read_text()) == report
 
 
 def test_exact_zero_failure_bound_and_release_gate():

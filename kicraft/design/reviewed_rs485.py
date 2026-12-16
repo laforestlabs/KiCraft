@@ -14,6 +14,8 @@ if TYPE_CHECKING:
     from .reviewed_composition import ReviewedDraft
 
 
+# Pending decisions answered only by explicit acceptance of this entire profile.
+PROFILE_DECISIONS = frozenset(["field-supply-source"])
 QUESTION = (
     "Can you confirm mutually isolated external regulated 5 V supplies, 5 V host logic, and a "
     "short bench link with fixed manual receive/transmit selection and external termination "
@@ -73,8 +75,8 @@ _PORTS = tuple(port for port, _ in _PORT_DIRECTIONS)
 _HOST_VDD, _HOST_GND = "+5V_HOST", "GND_HOST"
 _FIELD_VDD, _FIELD_GND = "+5V_FIELD", "GND"
 _LINK_CLASSES = ("rs485-transceiver", "digital-isolator", "jumper")
-_LINK_FACTS = (*_LINK_CLASSES, "conversion", "direction")
-_BUS_FACTS = ("screw-terminal", "bus-contacts")
+_LINK_FACTS = (*_LINK_CLASSES, "conversion", "direction", "interface", "jumper-count")
+_BUS_FACTS = ("screw-terminal", "bus-contacts", "terminal-count", "terminal-width")
 # Role, reference prefix, exact MPN and schematic value.
 _COMPONENTS = (
     ("transceiver", "U", _MAX485, _MAX485),
@@ -105,6 +107,13 @@ def _fact_key(row: RequirementObligation) -> str | None:
     match row.kind:
         case "physical" if row.component_class in (*_LINK_CLASSES, "pin-header", "screw-terminal"):
             return row.component_class
+        case 'external_interface' if row.protocol in {'rs-485', 'rs485'}:
+            return 'interface'
+        case 'quantity' if row.minimum == 1 and row.subject in {'screw-terminal', 'jumper'}:
+            return 'terminal-count' if row.subject == 'screw-terminal' else 'jumper-count'
+        case 'quantitative' if (_normalized(row.quantity).replace('-', ' ') == 'screw terminal positions'
+                                and row.unit in {'positions', 'pins'} and row.value == 3 and row.relation == 'equal'):
+            return 'terminal-width'
         case "conversion" if matches_conversion(row):
             return "conversion"
         case "adjustability" if (
@@ -136,7 +145,13 @@ def prepare(source: IntentSlot) -> ReviewedDraft:
         if key in owners:
             raise ValueError(f"{row.original_obligation_id}: ambiguous or repeated isolated RS-485 obligation")
         owners[key] = row.original_obligation_id
-    if missing := {"rs485-transceiver", "conversion", "direction"} - owners.keys():
+    required = {'rs485-transceiver', 'conversion', 'direction'}
+    # An explicit interface and device provide a second proof of the requested
+    # function. Isolation and manual selection are proposed, not inferred ratings.
+    if ('interface' in owners and 'jumper' in owners and 'screw-terminal' in owners
+            and any(p.casefold() in {'max485', _MAX485.casefold()} for p in source.named_parts)):
+        required = set()
+    if missing := required - owners.keys():
         raise ValueError(f"missing isolated RS-485 obligations: {sorted(missing)}")
 
     blocks = (
@@ -300,6 +315,7 @@ def lowerer() -> RegisteredLowerer:
 
     return RegisteredLowerer(
         _LOWERER, frozenset({_FAMILY}), _build,
+        external_interface_protocols=('rs-485', 'rs485'),
         parameter_keys=("profile",), required_parameter_keys=("profile",),
         parameter_choices=(("profile", (_PROFILE_KEY,)),), required_exact_part=_MAX485,
         port_keys=_PORTS, required_port_keys=_PORTS, port_directions=_PORT_DIRECTIONS,

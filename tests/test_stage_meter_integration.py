@@ -1,74 +1,62 @@
 import json
 import sqlite3
-from types import SimpleNamespace
 
 import pytest
 
 from kicraft.cli.web_cost_report import load_stage_attempts
-from kicraft.server import client as gateway, decision_layer, draft_audit
+from kicraft.server import client as gateway
 from kicraft.server.config import DESIGN_PROFILES, Settings
 from kicraft.server.spend_guard import BudgetExceeded
-from kicraft.server.stage_driver import drive_stage
+from kicraft.server.proposal_runtime import ProposalRuntime
+from kicraft.server.stage_runtime import drive_stage
+from kicraft.server.stage_state_io import stamp_stage_status
 from kicraft.server.stage_meter import StageMeterSnapshot
 from test_client_provider import _FakeResp, _usage_chunk
-from test_stage_driver_retry import _header_board, _ok_intent_reply
+from test_stage_driver_retry import _ok_intent_reply
 
 
-@pytest.mark.parametrize('correction', [False, True])
-def test_real_draft_and_audit_publish_same_settled_metrics(tmp_path, monkeypatch, correction):
-    monkeypatch.setattr(decision_layer, '_api_key', lambda: 'decision-fixture')
-    monkeypatch.setattr(draft_audit, 'architecture_questions', lambda _: [
-        decision_layer.Question(key='q', prompt='Check the circuit?', kind='noul'),
-    ])
-    valid = _header_board({'VBUS': {'voltage': 5.0, 'from': None}})
-    invalid = _header_board({'VBUS': {'voltage': 5.0, 'from': 'ghost.vbus'}})
-    rows = iter([invalid, valid] if correction else [valid])
+@pytest.mark.parametrize("correction", [False, True])
+def test_real_proposals_publish_same_settled_metrics(tmp_path, monkeypatch, correction):
+    rows = iter(["first", "fixed"] if correction else ["first"])
     events, requests_seen = [], []
 
     def post(_url, *, json=None, **_):
-        assert events[-1]['kind'] == 'provider_dispatch'
-        requests_seen.append(bool(json.get('stream')))
-        if not json.get('stream'):
-            return SimpleNamespace(status_code=200, json=lambda: {'answers': {}, 'usage': {'cost': 0.000095508}})
-        slot = next(rows)
+        assert events[-1]["kind"] == "provider_dispatch"
+        requests_seen.append(json)
+        proposal = {"choice": next(rows)}
         return _FakeResp([
-            {'choices': [{'delta': {'content': __import__('json').dumps(slot)}, 'finish_reason': 'stop'}]},
+            {"choices": [{"delta": {"content": __import__("json").dumps(proposal)}, "finish_reason": "stop"}]},
             _usage_chunk(cost=0.009002550),
         ])
 
-    monkeypatch.setattr(gateway.requests, 'post', post)
-    client = gateway.CappedOpenRouterClient(Settings(
-        api_key='provider-fixture', ledger_path=tmp_path / 'ledger.db', enable_draft_audit=True,
-        enable_name_reconciliation=False, stage_semantics='observe',
-    ))
-    path = tmp_path / '.kicraft/state.json'
-    result = drive_stage(client, 'architecture', 'a header breakout', path, tmp_path,
-                         progress=events.append, meta_ctx={'run_id': 'measurement'})
-    assert requests_seen == [True] * (2 if correction else 1) + [False]
-    assert result['commit_ok'] is True
-    assert result['drafts'] == (2 if correction else 1)
-    assert result['repair_attempts'] == int(correction)
-    assert result['audit_calls'] == 1 and result['reconciliation_calls'] == 0
-    assert result['provider_ok'] is True
-    assert result['reader_contract_clean'] is not correction
-    assert result['first_draft_accepted'] is not correction
-    assert result['execution_source'] == 'provider'
-    assert result['cost_usd'] == pytest.approx(result['drafts'] * 0.009002550 + 0.000095508, abs=1e-12)
-    terminal = next(event for event in events if event['kind'] == 'stage_done')
-    state = json.loads(path.read_text())['stage_status']['architecture']
-    for key in StageMeterSnapshot.__annotations__:
-        if key != 'cost_usd':
-            assert terminal[key] == state[key] == result[key]
-    assert terminal['cost'] == state['cost_usd'] == result['cost_usd']
-    assert 'attempts' not in terminal and 'attempts' not in state and 'attempts' not in result
+    monkeypatch.setattr(gateway.requests, "post", post)
+    client = gateway.CappedOpenRouterClient(Settings(api_key="provider-fixture", ledger_path=tmp_path / "ledger.db"))
+    runtime = ProposalRuntime(lambda: client, tmp_path, "a header breakout", progress=events.append,
+                              run_id="measurement", max_tokens=4096, max_retries=2,
+                              attempt_observer=None, core_defaults=None)
+    options = {"scope": "header", "context": {"requirement_id": "header"},
+               "schema": {"type": "object", "properties": {"choice": {"type": "string"}}}}
+    assert runtime.request("architecture", **options) == {"choice": "first"}
+    if correction:
+        assert runtime.request("architecture", feedback={"code": "unknown_option"},
+                               **options) == {"choice": "fixed"}
+    path = tmp_path / ".kicraft/state.json"
+    runtime.finish("architecture", True)
+    result = runtime.measurements("architecture")
+    stamp_stage_status(path, "architecture", True, schema_ok=True, **result)
+    assert len(requests_seen) == result["drafts"] == 1 + correction
+    assert result["repair_attempts"] == int(correction)
+    assert result["provider_ok"] is True and result["execution_source"] == "provider"
+    assert result["cost_usd"] == pytest.approx(result["drafts"] * 0.009002550, abs=1e-12)
+    state = json.loads(path.read_text())["stage_status"]["architecture"]
     with sqlite3.connect(client.guard.path) as conn:
         conn.row_factory = sqlite3.Row
-        saved = conn.execute('SELECT * FROM stage_runs').fetchone()
+        saved = conn.execute("SELECT * FROM stage_runs").fetchone()
         for key in StageMeterSnapshot.__annotations__:
-            assert saved[key] == result[key]
-        assert saved['attempts'] is None
-        assert {row[0] for row in conn.execute('SELECT stage_drive_id FROM stage_attempts')} == {result['stage_drive_id']}
-    assert client.guard.spent_for_run('measurement') == pytest.approx(result['cost_usd'])
+            assert saved[key] == state[key] == result[key]
+        assert saved["attempts"] is None
+        assert {row[0] for row in conn.execute("SELECT stage_drive_id FROM stage_attempts")} == {result["stage_drive_id"]}
+    assert client.guard.spent_for_run("measurement") == pytest.approx(result["cost_usd"])
 
 
 def test_budget_refusal_does_not_publish_a_draft(tmp_path, monkeypatch):

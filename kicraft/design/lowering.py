@@ -4545,6 +4545,7 @@ for _lowerer in (
             ("sda", "bidirectional"), ("scl", "input"),
         ),
         reviewed_exact_part="SM04B-SRSS-TB(LF)(SN)",
+        external_interface_protocols=(I2C_HEADER_PROTOCOL,),
     ),
     RegisteredLowerer(
         "reviewed-connector@1",

@@ -708,13 +708,15 @@ def _clarifying_questions_block(allow_questions: bool) -> str:
     """
     if not allow_questions:
         return (
-            "\n- CLARIFYING QUESTIONS ARE DISABLED for this call: apply sensible "
-            "defaults, record each choice in `assumptions` ending with "
-            '"(defaulted)", and return the slot.'
+            "\n- CLARIFYING QUESTIONS ARE DISABLED for this call. Never infer a material "
+            "requirement or consent. Preserve unresolved facts; cosmetic defaults alone "
+            'may be recorded in `assumptions` ending with "(defaulted)".'
         )
     return (
-        "\n- CLARIFYING QUESTIONS: always produce the complete slot using safe "
-        "engineering defaults; a question never replaces the slot. Ask only when "
+        "\n- CLARIFYING QUESTIONS: preserve every supplied fact, including exact orders, "
+        "exclusions, units, mechanical constraints and counts. Do not invent electrical "
+        "limits, source or return paths, protocol roles, package or user consent. "
+        "A question parks the draft, not an instruction to guess. Ask only when "
         "no safe default exists and a wrong answer would materially change the "
         "manufactured board. Mark such decisions `material: true` and `blocking: true`. "
         "Never ask to confirm a default or a fact already "

@@ -171,6 +171,7 @@ EXTERNAL_LED_CURRENT = RecipeDefinition(
     exact_part="AL8860-EXTERNAL-LED-CURRENT", maturity="production", required_sheet_roles=("power",),
     parameter_defaults={"operating_profile": None},
     allowed_parameters={"operating_profile": (LED_PROFILE,)},
+    external_interface_protocols=('constant-current-led-output',),
     supply_current_reservations_a={"vin": 1.0},
     ports=(Port(name="vin", direction="power", supply_voltage_range_v=(4.80, 5.25)),
            Port(name="gnd", direction="power"), Port(name="enable", direction="input"),

@@ -10,124 +10,34 @@ from tempfile import TemporaryDirectory
 
 from .electrical_baseline import inventory
 from .electrical_offline import isolate
-from .electrical_qualification import cached_retail
+from kicraft.parts_library.lcsc_retail import frozen_observations
 
 
-def verify_channel(bom):
-    """Check actual paths without relying on net labels, refs, or the lowerer pin list."""
-    from collections import Counter
-
-    counts = Counter(p.mpn for p in bom.parts)
-    if (
-        counts.pop("KH-BNC50-3511", 0) != 2
-        or counts.pop("3296W-1-103LF", 0) != 1
-        or counts not in ({"C0805C103J5GACTU": 1}, {"C2012C0G1H103JT000N": 1})
-        or bom.no_connect_pins
-    ):
-        raise ValueError("passive channel component count or identity changed")
-    owners = {p.ref: (p.lowering_requirement_id, p.lowering_role) for p in bom.parts}
-    members = {}
-    sheets = {p.ref: p.sheet for p in bom.parts}
-    for net in bom.connections:
-        for p in net.endpoints:
-            if sheets[p.ref] != net.sheet:
-                raise ValueError("endpoint assigned to the wrong sheet")
-            members.setdefault(net.net_name, []).append((*owners[p.ref], p.pin))
-    actual = {frozenset(group) for group in members.values()}
-    expected = {
-        frozenset({("inlet", "bnc", "1"), ("filter", "trim_pot", "1")}),
-        frozenset(
-            {
-                ("outlet", "bnc", "1"),
-                ("filter", "trim_pot", "2"),
-                ("filter", "trim_pot", "3"),
-                ("filter", "capacitor", "1"),
-            }
-        ),
-        frozenset(
-            {
-                ("filter", "capacitor", "2"),
-                *((side, "bnc", pin) for side in ("inlet", "outlet") for pin in ("2", "3", "4")),
-            }
-        ),
-    }
-    if actual != expected or sum(map(len, members.values())) != 13:
-        raise ValueError("incorrect signal path, wiper tie or shield return")
-    locked = {(p.ref, p.pin, p.net) for p in bom.lowerer_ownership}
-    connected = {(p.ref, p.pin, net.net_name) for net in bom.connections for p in net.endpoints}
-    if locked != connected or len(locked) != 13:
-        raise ValueError("canonical owner and connected endpoints differ")
+from kicraft.design.reviewed_composition import verify_breakout, verify_channel
 
 
-def verify_breakout(bom):
-    """Amphenol drawing 12401610 rev C, page 1; do not trust signal names."""
-    receptacles = [p for p in bom.parts if p.mpn == "12401610E4#2A"]
-    headers = {
-        p.ref
-        for p in bom.parts
-        if p.mpn.upper() == "B-2100S04P-A110"
-        and p.footprint == "Connector_PinHeader_2.54mm:PinHeader_1x04_P2.54mm_Vertical"
-    }
-    if len(receptacles) != 1 or len(headers) != 4 or len(bom.parts) != 5:
-        raise ValueError("incorrect connector inventory")
-    jack = receptacles[0].ref
-    groups = [
-        "A1 A12 B1 B12",
-        "A4 A9 B4 B9",
-        "A5",
-        "B5",
-        "A8",
-        "B8",
-        "A6 B6",
-        "A7 B7",
-        "A2",
-        "A3",
-        "B11",
-        "B10",
-        "B2",
-        "B3",
-        "A11",
-        "A10",
-    ]
-    nets = {(p.ref, p.pin): n.net_name for n in bom.connections for p in n.endpoints}
-    pads = {(ref, str(i)) for ref in headers for i in range(1, 5)}
-    if len(nets) != 40 or {(p.ref, p.pin) for p in bom.no_connect_pins} != {(jack, "S1")}:
-        raise ValueError("missing contacts or unreviewed shell connection")
-    seen = set()
-    for group in groups:
-        values = {nets.get((jack, p)) for p in group.split()}
-        if (
-            len(values) != 1
-            or None in values
-            or seen & values
-            or sum(nets.get(p) in values for p in pads) != 1
-        ):
-            raise ValueError("missing, shorted or duplicated Type-C group")
-        seen.update(values)
-
-
-def probe_project(intent, root, row):
+def probe_project(intent, root, row, *, brief=None):
     """Exercise opt-in session, question, transaction and revalidated resume."""
     from kicraft.design.models import BOM, ConversationState
     from kicraft.design.stage_state import DESIGN_STAGES
-    from kicraft.server.electrical_session import CONFIRM, operating_point, graph_digest
-    from kicraft.server.reviewed_filter import active_capability, is_breakout, prepare_reviewed
+    from kicraft.server.electrical_session import CONFIRM, graph_digest
+    from kicraft.server.composition import resolve_composition
     from kicraft.server.session import run_session
 
     path = root / ".kicraft" / "state.json"
     path.parent.mkdir()
+    brief = intent.goal if brief is None else brief
+    (root / "brief.txt").write_bytes(brief.encode())
     state = ConversationState(intent=intent)
-    try:
-        prepare_reviewed(intent)
-    except ValueError:
-        # Explicit negative probes must stop at the compiler boundary, never
-        # request an experimental model design for an unsupported interpretation.
-        state.electrical_plan = {}
     path.write_text(state.model_dump_json())
+
+    def _no_proposal():
+        raise ValueError("unresolved proposal boundary in deterministic qualification")
 
     def run(answers=None):
         return run_session(
-            root, intent.goal, DESIGN_STAGES[1:], answers=answers, auto_default_questions=True
+            root, brief, DESIGN_STAGES[1:], answers=answers, auto_default_questions=True,
+            client_factory=_no_proposal
         )
 
     parked = run()
@@ -138,7 +48,10 @@ def probe_project(intent, root, row):
         raise RuntimeError("missing operating-point decision")
     saved = path.read_bytes()
     # This is an explicit engineering scenario, not an inferred user answer.
-    prompt, profile = operating_point(intent)
+    if parked['questions'][0]['stage'] != 'architecture':
+        return parked
+    selection = resolve_composition(ConversationState.model_validate_json(saved).intent)
+    prompt, profile = selection.question, selection.profile
     row["engineering_profile"] = profile
     question = parked["questions"][0]
     if prompt not in question["text"] or profile not in question["text"] or CONFIRM not in question["options"]:
@@ -152,8 +65,9 @@ def probe_project(intent, root, row):
     saved = path.read_bytes()
     state = json.loads(saved)
     actual = BOM.model_validate(state["bom"])
-    if capability := active_capability(intent):
-        capability.verify(actual)
+    if selection.contracts:
+        for contract in selection.contracts:
+            contract.verify(actual)
         row["engineering_checks"] = [
             "exact_orders",
             "contact_count",
@@ -162,7 +76,7 @@ def probe_project(intent, root, row):
             "ownership",
             "resume",
         ]
-    elif is_breakout(intent):
+    elif selection.passive == "breakout":
         verify_breakout(actual)
         row["engineering_checks"] = [
             "exact_orders",
@@ -213,7 +127,7 @@ def main():
         row for row in inventory() if row[0]["slug"] == "rc-lowpass-bnc"
     )
     results = []
-    with cached_retail(json.loads(args.retail.read_text())):
+    with frozen_observations(json.loads(args.retail.read_text())):
         for label, order in [
             ("original", None),
             ("exact_neighbor", "3296W-1-103LF"),

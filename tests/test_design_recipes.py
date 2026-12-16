@@ -3127,6 +3127,65 @@ def test_pin_allocator_is_order_stable_and_reports_impossible_parallel_bus():
         )
 
 
+def test_pin_allocator_revisits_contiguous_windows_without_moving_holds(monkeypatch):
+    from kicraft.design.models import RecipePinAllocation
+    from kicraft.design.recipes import pin_allocator as allocator
+    from kicraft.design.recipes.models import RecipeAllocatablePin
+
+    pins = tuple(
+        RecipeAllocatablePin(role="mcu", pin=str(gpio), gpio=gpio, capabilities=capabilities)
+        for gpio, capabilities in enumerate((
+            ("left", "adc", "pwm"), ("right", "adc", "pwm"),
+            ("left",), ("right",), ("adc", "pwm"),
+        ))
+    )
+    requests = [
+        allocator.PinAllocationRequest(
+            id=f"d_{index}", net=f"D{index}", capability=capability, group="bus", contiguous=True,
+        )
+        for index, capability in enumerate(("left", "right"))
+    ] + [
+        allocator.PinAllocationRequest(id="adc", net="A", capability="adc"),
+        allocator.PinAllocationRequest(id="pwm", net="P", capability="pwm"),
+    ]
+
+    allocations = allocate_pins(pins, requests)
+    assert {row.net: row.pin for row in allocations} == {"D0": "2", "D1": "3", "A": "0", "P": "1"}
+    assert allocate_pins(tuple(reversed(pins)), requests[::-1]) == allocations
+    assert allocate_pins(pins, requests, held={"D0": "2"}) == allocations
+    first_window = [
+        RecipePinAllocation(net="D0", pin="0", capability="left"),
+        RecipePinAllocation(net="D1", pin="1", capability="right"),
+    ]
+    with pytest.raises(PinAllocationError, match="unsatisfied_pin_capability"):
+        allocate_pins(pins, requests, existing=first_window)
+    with pytest.raises(PinAllocationError, match="unsatisfied_pin_capability"):
+        allocate_pins(pins, requests, held={"D0": "0"})
+
+    monkeypatch.setattr(allocator, "_PIN_SEARCH_LIMIT", 2)
+    with pytest.raises(PinAllocationError) as exc:
+        allocate_pins(pins, requests)
+    assert exc.value.code == "pin_allocation_inconclusive"
+
+
+def test_pin_allocator_revisits_alternatives_within_noncontiguous_group():
+    from kicraft.design.recipes.models import RecipeAllocatablePin
+    from kicraft.design.recipes.pin_allocator import PinAllocationRequest
+
+    pins = tuple(
+        RecipeAllocatablePin(role="mcu", pin=str(gpio), gpio=gpio, capabilities=capabilities)
+        for gpio, capabilities in enumerate((("a", "b"), ("a",), ("b",)))
+    )
+    requests = [
+        PinAllocationRequest(id="a", net="A", group="bus", capability="a"),
+        PinAllocationRequest(id="b", net="B", group="bus", capability="b"),
+        PinAllocationRequest(id="c", net="C", group="bus", capability="b"),
+    ]
+    assert {row.net: row.pin for row in allocate_pins(pins, requests)} == {
+        "A": "1", "B": "0", "C": "2",
+    }
+
+
 def test_pin_allocator_excludes_reserved_input_only_and_strapping_pins():
     from kicraft.design.models import RecipePinAllocation
     from kicraft.design.recipes.models import RecipeAllocatablePin

@@ -6,20 +6,25 @@ from functools import lru_cache
 import json
 import re
 
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 from typing import Literal
 from pathlib import Path
 
+from pydantic import ValidationError
+
 from kicraft.fsutil import atomic_write_text
-from kicraft.design.models import is_power_or_ground_name
+from kicraft.design.models import StageDiagnostic, is_power_or_ground_name
 from kicraft.design.recipes import locked_no_connect_pins, locked_pin_assignments
 from kicraft.design.synthesis.symbol_pinout import canonical_symbol_id
 from kicraft.parts_library.loader import PartManifestLookup
 from .stage_contracts import (
     BomArrayGroup,
     BomComponentGroup,
+    BomStageResponse,
     ConnectedPinAssignment,
     NoConnectPinAssignment,
+    WiringStageResponse,
     _expand_bom_groups,
     _normalize_stage_response,
     _requirement_owns_protected_group,
@@ -60,6 +65,21 @@ class StageWorkUnit:
     planned_resolution_source: str = "llm"
     recipe_ids: tuple[str, ...] = ()
     lowerer_ids: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class UnitResolution:
+    """Validated work and the current proposal frontier, without committing state."""
+
+    stage: Literal["bom", "wiring"]
+    prompt_state: dict
+    extras: dict
+    units: tuple[StageWorkUnit, ...]
+    remaining: tuple[StageWorkUnit, ...]
+    accepted: dict[str, dict]
+    unit_sources: dict[str, str]
+    diagnostics: tuple[StageDiagnostic, ...] = ()
+    graph: dict | None = None
 
 
 def _architecture_sheets(prompt_state: dict) -> tuple[str, ...]:
@@ -204,12 +224,19 @@ def _assert_deterministic_endpoints(
         if isinstance(part, dict) and part.get("ref")
     }
     for unit in units:
-        candidate = deterministic_wiring_candidate(unit, prompt_state, extras)
+        try:
+            candidate = deterministic_wiring_candidate(unit, prompt_state, extras)
+        except (TypeError, ValueError) as exc:
+            raise _attributed_deterministic_error(unit, exc) from exc
         if candidate is not None:
             carried.update(
                 (unit.sheet, str(row["net"]))
                 for row in candidate.get("pins") or []
                 if row.get("net")
+            )
+        elif unit.lowerer_ids:
+            raise _attributed_deterministic_error(
+                unit, ValueError("known lowerer wiring could not be rendered")
             )
         elif any(
             parts_by_ref[ref].get("resolution_source") != "recipe"
@@ -387,6 +414,10 @@ def plan_stage_work_units(
     inventory = _ref_pin_inventory(prompt_state, extras)
     locked_connected, locked_no_connect = _locked_pin_sets(prompt_state, extras)
     locked = locked_connected | locked_no_connect
+    bom_requirements = (
+        {unit.unit_id: unit.requirement_ids for unit in plan_stage_work_units("bom", prompt_state, {})}
+        if architecture.get("requirements") else {}
+    )
     parts_by_sheet: dict[str, list[dict]] = {sheet: [] for sheet in sheets}
     for part in bom.get("parts") or []:
         if not isinstance(part, dict) or not part.get("ref"):
@@ -425,12 +456,15 @@ def plan_stage_work_units(
                 resolution_id = str(part.get("resolution_id") or "__sheet__")
                 ordinary_buckets.setdefault(resolution_id, []).append(part)
         batches = [
-            (parts, lowerer_id, requirement_id)
+            (parts, lowerer_id, (requirement_id,))
             for (lowerer_id, requirement_id), parts in lowerer_buckets.items()
         ]
-        batches.extend((parts, None, None) for parts in ordinary_buckets.values())
+        batches.extend(
+            (parts, None, bom_requirements.get(source_id, ()))
+            for source_id, parts in ordinary_buckets.items()
+        )
 
-        for batch_parts, lowerer_id, requirement_id in batches:
+        for batch_parts, lowerer_id, requirement_ids in batches:
             pending_refs: list[str] = []
             pending_pins: list[tuple[str, str]] = []
 
@@ -450,7 +484,7 @@ def plan_stage_work_units(
                         planned_resolution_source=("lowerer" if lowerer_id is not None else "llm"),
                         recipe_ids=recipe_ids,
                         lowerer_ids=((lowerer_id,) if lowerer_id is not None else ()),
-                        requirement_ids=((requirement_id,) if requirement_id is not None else ()),
+                        requirement_ids=requirement_ids,
                     )
                 )
                 unit_index += 1
@@ -486,9 +520,7 @@ def plan_stage_work_units(
                                 ),
                                 recipe_ids=recipe_ids,
                                 lowerer_ids=((lowerer_id,) if lowerer_id is not None else ()),
-                                requirement_ids=(
-                                    (requirement_id,) if requirement_id is not None else ()
-                                ),
+                                requirement_ids=requirement_ids,
                             )
                         )
                         unit_index += 1
@@ -511,9 +543,12 @@ def plan_stage_work_units(
 class WorkUnitValidationError(ValueError):
     """A locally invalid unit candidate with all ownership defects attached."""
 
-    def __init__(self, unit_id: str, defects: dict[str, list[str]]):
+    def __init__(
+        self, unit_id: str, defects: dict[str, list[str]], *, unit: StageWorkUnit | None = None,
+    ):
         self.unit_id = unit_id
         self.defects = defects
+        self.unit = unit
         detail = "; ".join(f"{name}={values[:12]!r}" for name, values in defects.items() if values)
         super().__init__(f"work unit {unit_id} invalid: {detail}")
 
@@ -548,6 +583,11 @@ def unit_defect_diagnostic(error: "WorkUnitValidationError", error_text: str) ->
         # typed StageDiagnostic AND still names the unit and its per-check offenders.
         "unit_id": error.unit_id,
         "defects": error.defects,
+        **({"sheet": error.unit.sheet} if error.unit else {}),
+        **(
+            {"requirement_id": error.unit.requirement_ids[0]}
+            if error.unit and len(error.unit.requirement_ids) == 1 else {}
+        ),
     }
 
 
@@ -1610,39 +1650,48 @@ def _validate_bom_unit_sourcing(
     manifest_lookup: PartManifestLookup,
 ) -> tuple[list[BomComponentGroup], list[str]]:
     """Run §9.26 once per group and retain deterministic catalog pins."""
-    from kicraft.design.cli_app import _resolve_bom_mpn_sourcing
+    from kicraft.design.cli_app import jlcparts, lcsc_retail
     from kicraft.design.models import BOM, BomPart
+    from kicraft.design.sourcing_policy import verify_bom_sourcing
+    from kicraft.parts_library.inventory import InventoryContext
 
+    if not groups:
+        return groups, []
     validated: list[BomComponentGroup] = []
     defects: list[str] = []
-    for group in groups:
-        shared = group.model_dump(
-            exclude={"id", "reference_prefix", "quantity"},
-            exclude_none=True,
-        )
-        part = BomPart.model_validate({"ref": f"{group.reference_prefix}1", **shared})
-        alternate_ids: dict[str, list[str]] = {}
-        offenders, _warnings = _resolve_bom_mpn_sourcing(
-            BOM(parts=[part]), project_root, manifest_lookup=manifest_lookup, alternate_ids=alternate_ids,
-        )
-        for detail in offenders[:8]:
-            defects.append(
-                json.dumps(
-                    {
-                        "group_id": group.id,
-                        "field": "sourcing",
-                        "rejected_identifier": group.mpn or group.value,
-                        "candidates": alternate_ids.get(part.ref, []),
-                        "detail": str(detail)[:600],
-                    },
-                    sort_keys=True,
-                    separators=(",", ":"),
-                )
+    with InventoryContext(catalog=jlcparts, storefront=lcsc_retail).session() as inventory:
+        for group in groups:
+            shared = group.model_dump(
+                exclude={"id", "reference_prefix", "quantity"},
+                exclude_none=True,
             )
-        validated.append(
-            group.model_copy(update={"sourcing_note": part.sourcing_note or group.sourcing_note})
-        )
-    return validated, defects
+            part = BomPart.model_validate({"ref": f"{group.reference_prefix}1", **shared})
+            alternate_ids: dict[str, list[str]] = {}
+            assessment = verify_bom_sourcing(
+                BOM(parts=[part]), None, project_root, manifest_lookup=manifest_lookup,
+                alternate_ids=alternate_ids, inventory=inventory,
+            )
+            if assessment.errors:
+                for detail in assessment.errors[:8]:
+                    defects.append(
+                        json.dumps(
+                            {
+                                "group_id": group.id,
+                                "field": "sourcing",
+                                "rejected_identifier": group.mpn or group.value,
+                                "candidates": alternate_ids.get(part.ref, []),
+                                "detail": str(detail)[:600],
+                            },
+                            sort_keys=True,
+                            separators=(",", ":"),
+                        )
+                    )
+                continue
+            (sourced,) = assessment.bom.parts
+            validated.append(
+                group.model_copy(update={"sourcing_note": sourced.sourcing_note or group.sourcing_note})
+            )
+    return (groups if defects else validated), defects
 
 
 def _compiler_lowerer_matches(group: BomComponentGroup, requirements) -> list[tuple[dict, object]]:
@@ -2262,7 +2311,7 @@ def _validate_bom_unit(
             and not any(
                 _group_matches_requirement_identity(group, row) for row in unit_requirements
             )
-            and not _compiler_lowerer_matches(group, architecture_requirements)
+            and not _compiler_lowerer_matches(group, unit_requirements)
         )
         # A trusted pipeline candidate *is* this unit's implementation, so a
         # group that merely carries a sibling requirement's physical feature is
@@ -2397,7 +2446,7 @@ def _validate_bom_unit(
         root = Path(str(project_root))
         identity_defects = _bom_unit_identity_defects(groups, root)
         defects.update(identity_defects)
-        if not any(identity_defects.values()):
+        if not any(identity_defects.values()) and not extras.get("_validation_identity_only"):
             manifest_lookup = manifest_lookup or PartManifestLookup(root)
             groups, sourcing_defects = _validate_bom_unit_sourcing(groups, root, manifest_lookup)
             defects["unresolved-sourcing"] = sourcing_defects
@@ -2520,15 +2569,7 @@ def _standard_connector_wiring_candidate(
             ]
     if not candidate_pins:
         return None
-    try:
-        return _validate_wiring_unit(
-            unit,
-            {"pins": candidate_pins},
-            prompt_state,
-            extras,
-        )
-    except (WorkUnitValidationError, TypeError, ValueError):
-        return None
+    return _validate_wiring_unit(unit, {"pins": candidate_pins}, prompt_state, extras)
 
 
 def deterministic_wiring_candidate(
@@ -2752,6 +2793,7 @@ def merge_bom_units(
     group_to_unit: dict[str, str] = {}
     lowering_by_group: dict[str, dict] = {}
     independent_lowering_groups: set[str] = set()
+    trusted_groups: set[str] = set()
 
     def normalized_groups(rows):
         return _normalize_curated_group_identities([
@@ -2765,18 +2807,19 @@ def merge_bom_units(
         candidate = candidates.get(unit.unit_id)
         if candidate is None:
             raise ValueError(f"missing validated candidate for {unit.unit_id}")
-        # Reconstruct the compiler artifact; never trust provenance carried in
-        # the DTO.  Only an exact, independently generated group list can
-        # coexist with same-valued recipe components.
+        # A source label is not proof. Trust a compiler candidate only after
+        # independently reconstructing its groups AND placement declarations.
         regenerated = deterministic_bom_candidate(unit, prompt_state)
-        independently_lowered = (
+        regenerated_matches = (
             regenerated is not None
-            and bool(regenerated.get("_lowerer_id"))
             and _same_bom_group_construction(
                 normalized_groups(candidate.get("groups") or []),
                 normalized_groups(regenerated.get("groups") or []),
             )
+            and [BomArrayGroup.model_validate(row) for row in candidate.get("arrays") or []]
+            == [BomArrayGroup.model_validate(row) for row in regenerated.get("arrays") or []]
         )
+        independently_lowered = bool(regenerated_matches and regenerated.get("_lowerer_id"))
         prefix = f"{unit.unit_id.removeprefix('bom-')}_"
         local_to_global: dict[str, str] = {}
         for group in candidate.get("groups") or []:
@@ -2786,6 +2829,8 @@ def merge_bom_units(
             group_to_unit[global_id] = unit.unit_id
             if independently_lowered:
                 independent_lowering_groups.add(global_id)
+            if independently_lowered or (regenerated_matches and unit.unit_id in trusted_unit_ids):
+                trusted_groups.add(global_id)
             groups.append({**group, "id": global_id})
             role_metadata = (
                 (regenerated.get("_lowering_roles") or {}).get(local_id)
@@ -2812,16 +2857,7 @@ def merge_bom_units(
         "assumptions": _stable_dedupe(assumptions),
         "substitutions": _stable_dedupe(substitutions),
     }
-    trusted_lowering_group_ids = frozenset(
-        {
-            *lowering_by_group,
-            *(
-                group_id
-                for group_id, unit_id in group_to_unit.items()
-                if unit_id in trusted_unit_ids
-            ),
-        }
-    )
+    trusted_lowering_group_ids = frozenset(trusted_groups)
     validation_state = {
         **prompt_state,
         "_trusted_lowering_group_ids": trusted_lowering_group_ids,
@@ -2863,9 +2899,10 @@ def merge_wiring_units(
         candidate = candidates.get(unit.unit_id)
         if candidate is None:
             raise ValueError(f"missing validated candidate for {unit.unit_id}")
-        candidate_by_pin = {
-            (str(row["ref"]), str(row["pin"])): row for row in candidate.get("pins") or []
-        }
+        rows = candidate.get("pins") or []
+        candidate_by_pin = {(str(row["ref"]), str(row["pin"])): row for row in rows}
+        if len(candidate_by_pin) != len(rows) or candidate_by_pin.keys() - set(unit.expected_pins):
+            raise ValueError(f"validated unit {unit.unit_id} contains duplicate or unexpected pins")
         for pin in unit.expected_pins:
             prior = pin_to_unit.get(pin)
             if prior is not None:
@@ -2927,12 +2964,18 @@ def aggregate_stage_work_units(
                 "_independent_lowering_group_ids": independent_lowering_group_ids,
             },
         )
+        verified_sources = {
+            f"bom-{group_id.partition('_')[0]}" for group_id in trusted_lowering_group_ids
+        }
         for part in normalized.get("parts") or []:
             if part.get("recipe_id"):
                 continue
             unit_id = ref_to_unit.get(str(part.get("ref")))
             if unit_id:
-                part["resolution_source"] = unit_sources.get(unit_id, "llm")
+                part["resolution_source"] = (
+                    "lowerer" if unit_id in verified_sources
+                    else "reuse" if unit_sources.get(unit_id) == "reuse" else "llm"
+                )
                 part["resolution_id"] = unit_id
                 lowering = ref_to_lowering.get(str(part.get("ref")))
                 if lowering:
@@ -3031,70 +3074,194 @@ def _attributed_deterministic_error(
         defects = {"deterministic-construction": [str(exc)]}
     if unit.requirement_ids:
         defects.setdefault("requirement-ids", list(unit.requirement_ids))
-    return WorkUnitValidationError(unit.unit_id, defects)
+    return WorkUnitValidationError(unit.unit_id, defects, unit=unit)
+
+
+def _validate_unit_proposal(
+    unit: StageWorkUnit,
+    payload: dict,
+    prompt_state: dict,
+    extras: dict,
+    *,
+    decider=None,
+    manifest_lookup: PartManifestLookup | None = None,
+) -> dict:
+    if unit.stage == "wiring":
+        if (
+            not isinstance(payload, dict)
+            or payload.keys() != {"pins"}
+            or not isinstance(payload["pins"], list)
+        ):
+            payload = WiringStageResponse.model_validate(payload).model_dump()
+        validated = _validate_wiring_unit(unit, payload, prompt_state, extras)
+        if len(validated["pins"]) != len(payload["pins"]):
+            WiringStageResponse.model_validate(payload)  # Exact duplicate rows are not proposals.
+        return validated
+
+    dto = BomStageResponse.model_validate(payload)
+    wrong_sheet = [f"{group.id}:{group.sheet}" for group in dto.groups if group.sheet != unit.sheet]
+    if wrong_sheet:
+        raise WorkUnitValidationError(unit.unit_id, {"wrong-sheet": wrong_sheet})
+    # Private provenance never enters the model DTO, and a refused proposal is
+    # not permission to substitute a different (even deterministic) candidate.
+    return _validate_bom_unit(
+        unit,
+        dto.model_dump(exclude_none=True),
+        prompt_state,
+        extras,
+        _allow_deterministic_fallback=False,
+        decider=decider,
+        manifest_lookup=manifest_lookup,
+    )
+
+
+def _proposal_diagnostic(unit: StageWorkUnit, exc: ValueError | TypeError) -> StageDiagnostic:
+    if isinstance(exc, WorkUnitValidationError):
+        defects = exc.defects
+    elif isinstance(exc, ValidationError):
+        defects = {
+            "invalid-proposal": [
+                f"{'.'.join(map(str, issue['loc'])) or '<root>'}: {issue['msg']}"
+                for issue in exc.errors(include_url=False, include_context=False, include_input=False)[:12]
+            ],
+        }
+    else:
+        defects = {"invalid-proposal": [str(exc)]}
+    error = WorkUnitValidationError(unit.unit_id, defects, unit=unit)
+    return StageDiagnostic.model_validate(unit_defect_diagnostic(error, str(error)))
+
+
+def resolve_stage_units(
+    stage: Literal["bom", "wiring"],
+    prompt_state: dict,
+    extras: dict,
+    *,
+    proposals: Mapping[str, dict] | None = None,
+    decider=None,
+    manifest_lookup: PartManifestLookup | None = None,
+) -> UnitResolution:
+    """Resolve one prepared stage; rejected proposals never replace accepted work.
+
+    The result separates compiler refusals (raised), model proposal refusals
+    (scoped diagnostics), and genuinely outstanding model work (remaining units).
+    Only validated stage candidates enter ``accepted``; aggregation is the
+    caller's existing stage-commit step.
+    """
+    units = plan_stage_work_units(stage, prompt_state, extras)
+    accepted: dict[str, dict] = {}
+    sources: dict[str, str] = {}
+    remaining: list[StageWorkUnit] = []
+    diagnostics: list[StageDiagnostic] = []
+    proposals = proposals if proposals is not None else {}
+    known = {unit.unit_id for unit in units}
+    for unit_id in sorted(proposals.keys() - known):
+        diagnostics.append(StageDiagnostic(
+            code="unknown_work_unit",
+            severity="repair_required",
+            message=f"No {stage} work unit owns {unit_id!r}.",
+            unit_id=unit_id,
+        ))
+    for unit in units:
+        unit_id = unit.unit_id
+        try:
+            deterministic = (
+                deterministic_bom_candidate(unit, prompt_state)
+                if stage == "bom" else deterministic_wiring_candidate(unit, prompt_state, extras)
+            )
+            if deterministic is not None:
+                accepted[unit_id] = validate_unit_candidate(
+                    unit, deterministic, prompt_state, extras, manifest_lookup=manifest_lookup,
+                )
+                sources[unit_id] = "lowerer"
+            elif unit.planned_resolution_source == "lowerer":
+                raise ValueError("known lowerer work could not be rendered")
+        except (TypeError, ValueError) as exc:
+            raise _attributed_deterministic_error(unit, exc) from exc
+
+        if deterministic is not None:
+            if unit_id in proposals:
+                diagnostics.append(StageDiagnostic(
+                    code="immutable_work_unit",
+                    severity="repair_required",
+                    message=f"{unit_id} is compiler-owned and cannot be replaced.",
+                    unit_id=unit_id,
+                    sheet=unit.sheet,
+                    requirement_id=unit.requirement_ids[0] if len(unit.requirement_ids) == 1 else None,
+                ))
+            continue
+        if unit_id in proposals:
+            try:
+                accepted[unit_id] = _validate_unit_proposal(
+                    unit, proposals[unit_id], prompt_state, extras,
+                    decider=decider, manifest_lookup=manifest_lookup,
+                )
+                sources[unit_id] = "llm"
+                continue
+            except (TypeError, ValueError) as exc:
+                diagnostics.append(_proposal_diagnostic(unit, exc))
+        remaining.append(unit)
+    return UnitResolution(
+        stage, prompt_state, extras, units, tuple(remaining), accepted, sources, tuple(diagnostics),
+    )
+
+
+def resolve_units(
+    prompt_state: dict,
+    *,
+    project_root: Path | None,
+    proposals: Mapping[str, dict] | None = None,
+    validate_bom_identity: bool = True,
+) -> UnitResolution:
+    """Construct a BOM/wiring graph or retain accepted units and the model frontier.
+
+    Project-local CAD identity preflight does not consult suppliers; sourcing
+    and final engineering gates remain the responsibility of the stage commit.
+    """
+    proposals = proposals if proposals is not None else {}
+    # Wiring unit IDs and refs are established only after the entire BOM has
+    # passed aggregation. Defer wiring proposals until that frontier exists.
+    bom_proposals = {
+        unit_id: payload for unit_id, payload in proposals.items() if not unit_id.startswith("wiring-")
+    }
+    bom_extras = (
+        {"_validation_project_root": str(project_root), "_validation_identity_only": True}
+        if validate_bom_identity and project_root is not None else {}
+    )
+    bom_resolution = resolve_stage_units("bom", prompt_state, bom_extras, proposals=bom_proposals)
+    if bom_resolution.remaining or bom_resolution.diagnostics:
+        return bom_resolution
+
+    bom, *_ = aggregate_stage_work_units(
+        "bom", bom_resolution.units, bom_resolution.accepted, prompt_state,
+        unit_sources=bom_resolution.unit_sources, project_root=project_root,
+    )
+    wiring_state = {**prompt_state, "bom": bom}
+    wiring_extras = _deterministic_wiring_extras(bom, project_root=project_root)
+    wiring_resolution = resolve_stage_units(
+        "wiring", wiring_state, wiring_extras,
+        proposals={unit_id: payload for unit_id, payload in proposals.items() if unit_id not in bom_proposals},
+    )
+    graph = None
+    if not wiring_resolution.remaining and not wiring_resolution.diagnostics:
+        wiring, *_ = aggregate_stage_work_units(
+            "wiring", wiring_resolution.units, wiring_resolution.accepted, wiring_state,
+            unit_sources=wiring_resolution.unit_sources, project_root=project_root,
+        )
+        graph = {**bom, **wiring}
+    return UnitResolution(
+        stage="wiring", prompt_state=wiring_state, extras=wiring_extras,
+        units=wiring_resolution.units, remaining=wiring_resolution.remaining,
+        accepted={**bom_resolution.accepted, **wiring_resolution.accepted},
+        unit_sources={**bom_resolution.unit_sources, **wiring_resolution.unit_sources},
+        diagnostics=wiring_resolution.diagnostics, graph=graph,
+    )
 
 
 def probe_architecture_construction(
     prompt_state: dict, *, project_root: Path | None = None,
 ) -> dict | None:
-    """Compile all deterministic architecture work without state, files, or providers.
-
-    ``None`` means at least one unit is genuinely model-owned. Deterministic
-    candidates are validated and merged through the production compiler; a
-    malformed lowerer or locked-pin contradiction therefore raises its existing
-    attributed validation error instead of becoming model work.
-    """
-    bom_units = plan_stage_work_units("bom", prompt_state, {})
-    bom_candidates: dict[str, dict] = {}
-    bom_sources: dict[str, str] = {}
-    for unit in bom_units:
-        try:
-            candidate = deterministic_bom_candidate(unit, prompt_state)
-            if candidate is None:
-                return None
-            candidate["_trusted_deterministic_candidate"] = True
-            bom_candidates[unit.unit_id] = validate_unit_candidate(
-                unit,
-                candidate,
-                prompt_state,
-                {},
-            )
-        except (WorkUnitValidationError, TypeError, ValueError) as exc:
-            raise _attributed_deterministic_error(unit, exc) from exc
-        bom_sources[unit.unit_id] = "lowerer"
-    bom, _ref_to_unit, _pin_to_unit, _ref_to_unit_ids, _expanded = aggregate_stage_work_units(
-        "bom",
-        bom_units,
-        bom_candidates,
-        prompt_state,
-        unit_sources=bom_sources,
-        project_root=project_root,
-    )
-
-    wiring_state = {**prompt_state, "bom": bom}
-    wiring_extras = _deterministic_wiring_extras(bom, project_root=project_root)
-    wiring_units = plan_stage_work_units("wiring", wiring_state, wiring_extras)
-    wiring_candidates: dict[str, dict] = {}
-    wiring_sources: dict[str, str] = {}
-    for unit in wiring_units:
-        try:
-            candidate = deterministic_wiring_candidate(unit, wiring_state, wiring_extras)
-            if candidate is None:
-                return None
-            wiring_candidates[unit.unit_id] = validate_unit_candidate(
-                unit, candidate, wiring_state, wiring_extras
-            )
-        except (WorkUnitValidationError, TypeError, ValueError) as exc:
-            raise _attributed_deterministic_error(unit, exc) from exc
-        wiring_sources[unit.unit_id] = "lowerer"
-    wiring, _ref_to_unit, _pin_to_unit, _ref_to_unit_ids, _expanded = aggregate_stage_work_units(
-        "wiring",
-        wiring_units,
-        wiring_candidates,
-        wiring_state,
-        unit_sources=wiring_sources,
-    )
-    return {**bom, **wiring}
+    """Legacy architecture gate: require a completely deterministic graph."""
+    return resolve_units(prompt_state, project_root=project_root, validate_bom_identity=False).graph
 
 
 def route_work_unit_ids(
@@ -3105,7 +3272,62 @@ def route_work_unit_ids(
     pin_to_unit: dict[tuple[str, str], str] | None = None,
     ref_to_unit_ids: dict[str, tuple[str, ...]] | None = None,
 ) -> tuple[str, ...]:
-    """Map bounded gate evidence to owning units; unscoped evidence targets all."""
+    """Route structured ownership first; only unscoped legacy evidence uses prose."""
+    def scopes(row: object):
+        if isinstance(row, StageDiagnostic):
+            row = row.model_dump(exclude_none=True)
+        if isinstance(row, (list, tuple)):
+            for child in row:
+                yield from scopes(child)
+        elif isinstance(row, dict):
+            found_nested_scope = False
+            for key in ("findings", "diagnostics", "diagnostic"):
+                if key in row:
+                    for child in scopes(row[key]):
+                        found_nested_scope = True
+                        yield child
+            if not found_nested_scope and (
+                any(row.get(key) for key in ("unit_id", "requirement_id", "sheet", "recipe"))
+                or (row.get("usb_context") or {}).get("endpoints")
+            ):
+                yield row
+
+    selected: set[str] = set()
+    explicitly_scoped = False
+    for row in scopes(evidence):
+        explicitly_scoped = True
+        if unit_id := row.get("unit_id"):
+            selected.add(unit_id)
+            continue
+        endpoints = (row.get("usb_context") or {}).get("endpoints") or []
+        requirement_id, sheet, recipe = (row.get(key) for key in ("requirement_id", "sheet", "recipe"))
+        if recipe and not requirement_id and not endpoints:
+            # Recipes compile outside the model-facing units. The recipes a
+            # unit lists are immutable context, not parts that unit may edit.
+            continue
+        endpoint_owners: set[str] = set()
+        for endpoint in endpoints:
+            ref, pin = endpoint["ref"], endpoint["pin"]
+            if pin_to_unit is not None:
+                if owner := pin_to_unit.get((ref, pin)):
+                    endpoint_owners.add(owner)
+            elif ref_to_unit is not None:
+                if owner := ref_to_unit.get(ref):
+                    endpoint_owners.add(owner)
+            else:
+                endpoint_owners.update(
+                    unit.unit_id for unit in units if (ref, pin) in unit.expected_pins
+                )
+        selected.update(
+            unit.unit_id for unit in units
+            if (not endpoints or unit.unit_id in endpoint_owners)
+            and (not requirement_id or requirement_id in unit.requirement_ids)
+            and (not sheet or sheet == unit.sheet)
+            and (not recipe or recipe in unit.recipe_ids)
+        )
+    if explicitly_scoped:
+        return tuple(unit.unit_id for unit in units if unit.unit_id in selected)
+
     text = json.dumps(evidence, sort_keys=True, default=str)
 
     def mentions(token: str) -> bool:
@@ -3141,7 +3363,6 @@ def route_work_unit_ids(
             )
         )
 
-    selected: set[str] = set()
     for pin, unit_id in (pin_to_unit or {}).items():
         if mentions(f"{pin[0]}.{pin[1]}"):
             selected.add(unit_id)
@@ -3157,6 +3378,71 @@ def route_work_unit_ids(
     if not selected:
         return tuple(unit.unit_id for unit in units)
     return tuple(unit.unit_id for unit in units if unit.unit_id in selected)
+
+
+def unit_candidate_fingerprint(unit: StageWorkUnit, payload: object) -> str:
+    """Identify a proposal's construction, including malformed trials before repair."""
+
+    def encode(value: object) -> str:
+        return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+    def rows(key: str) -> list:
+        if key not in payload:
+            return []
+        value = payload[key]
+        return list(value) if isinstance(value, (list, tuple)) else [value]
+
+    def row_shape(row: object, schema, *, exclude: set[str]) -> object:
+        try:
+            return schema.model_validate(row).model_dump(
+                mode="json", exclude=exclude, exclude_none=True,
+            )
+        except ValidationError:
+            if isinstance(row, dict):
+                return {key: value for key, value in row.items() if key not in exclude}
+            return row
+
+    if not isinstance(payload, dict):
+        construction = payload
+    elif unit.stage == "wiring":
+        construction = sorted({encode(pin) for pin in rows("pins")})
+    else:
+        groups = rows("groups")
+        arrays_by_group: dict[str, list[str]] = {}
+        orphan_arrays = []
+        for array in rows("arrays"):
+            group_id = array.get("group_id") if isinstance(array, dict) else None
+            if not isinstance(group_id, str):
+                orphan_arrays.append(encode(array))
+                continue
+            shape = row_shape(array, BomArrayGroup, exclude={"group_id"})
+            arrays_by_group.setdefault(group_id, []).append(encode(shape))
+        parts = []
+        known_groups: set[str] = set()
+        for group in groups:
+            group_id = group.get("id") if isinstance(group, dict) else None
+            physical = row_shape(group, BomComponentGroup, exclude={"id", "datasheet", "sourcing_note"})
+            if isinstance(physical, dict) and isinstance(physical.get("accessories"), (list, tuple)):
+                physical["accessories"] = sorted(map(encode, physical["accessories"]))
+            if isinstance(group_id, str):
+                known_groups.add(group_id)
+                parts.append(encode([physical, sorted(arrays_by_group.get(group_id, ()))]))
+            else:
+                parts.append(encode([physical, group_id]))
+        orphan_arrays.extend(
+            encode([group_id, sorted(shapes)])
+            for group_id, shapes in arrays_by_group.items() if group_id not in known_groups
+        )
+        construction = {
+            "parts": sorted(parts),
+            "orphan_arrays": sorted(orphan_arrays),
+            "substitutions": sorted({
+                encode([row.get("wanted"), row.get("got")] if isinstance(row, dict) else row)
+                for row in rows("substitutions")
+            }),
+        }
+    encoded = encode([unit.stage, unit.unit_id, construction]).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
 
 
 def stage_draft_fingerprint(

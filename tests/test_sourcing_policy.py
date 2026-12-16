@@ -187,40 +187,33 @@ def test_no_question_for_a_part_the_brief_does_not_name():
     assert asked == []
 
 
-def test_the_parts_stage_asks_with_the_briefs_own_named_parts(monkeypatch):
-    """The runtime hook: the question is built from the committed intent's named parts and the
-    brief, and comes back bounded the way the stage parks questions."""
-    from kicraft.server import stage_runtime
-
-    seen: dict = {}
-
-    def fake_stock_questions(parts, *, named_parts=(), brief="", **_kwargs):
-        seen["parts"] = list(parts)
-        seen["named_parts"] = tuple(named_parts)
-        seen["brief"] = brief
-        return [
-            {
-                "text": "LED-A is out of stock. Build with it, or change it?",
-                "blocking": True,
-                "options": ["Keep LED-A as designed", "Use LED-B (in stock)"],
-            }
-        ]
-
-    monkeypatch.setattr(sourcing_policy, "stock_questions", fake_stock_questions)
-    candidate = {"parts": [{"ref": "D1", "mpn": "LED-A"}], "connections": []}
-    questions = stage_runtime._bom_stock_questions(
-        candidate, {"intent": {"named_parts": ["LED-A"]}}, "A board with a power LED."
+def test_named_dry_order_uses_bound_supplier_evidence():
+    parts = [
+        {"ref": ref, "mpn": "LED-A", "lcsc": "C123456"}
+        for ref in ("D1", "D2")
+    ]
+    assembly = {"model": "LED-A", "stock": 1000}
+    retail = {"product_code": "C123456", "product_model": "LED-A", "stock": 2, "min_buy": 5}
+    (question,) = sourcing_policy.stock_questions(
+        parts, brief="Use LED-A for the indicator", observations={"C123456": [assembly, retail]},
+        assembly_floor=100, retail_floor=100, catalog_age_days=1,
     )
+    assert question["stage"] == "bom" and question["blocking"]
+    assert "2 available, min buy 5" in question["text"]
+    assert question["options"][0] == "Keep LED-A as designed"
 
-    assert seen["named_parts"] == ("LED-A",)
-    assert seen["brief"] == "A board with a power LED."
-    assert [q["text"] for q in questions] == ["LED-A is out of stock. Build with it, or change it?"]
-    assert questions[0]["blocking"] is True and questions[0]["options"][0].startswith("Keep")
-    # Fail-soft: no parts, or an auditor that blows up, never blocks a draft.
-    assert stage_runtime._bom_stock_questions({"connections": []}, {}, "") == []
 
-    def boom(*_args, **_kwargs):
-        raise RuntimeError("storefront down")
+def test_named_stock_question_does_not_infer_shortfalls():
+    parts = [{"ref": "D1", "mpn": "LED-A", "lcsc": "C123456"}]
 
-    monkeypatch.setattr(sourcing_policy, "stock_questions", boom)
-    assert stage_runtime._bom_stock_questions(candidate, {}, "") == []
+    def ask(assembly, retail, age):
+        return sourcing_policy.stock_questions(
+            parts, named_parts=("C123456",), observations={"C123456": (assembly, retail)},
+            assembly_floor=100, retail_floor=100, catalog_age_days=age,
+        )
+
+    assert not ask(None, {"stock": 0, "min_buy": 1}, 1)  # unbound storefront record
+    assert not ask({"model": "LED-A", "stock": 0}, None, 9)  # stale assembly
+    assert not ask({"model": "LED-B", "stock": 0}, None, 1)  # wrong part
+    (question,) = ask({"model": "LED-A", "stock": 0}, None, 1)
+    assert "0 in JLCPCB assembly stock" in question["text"]

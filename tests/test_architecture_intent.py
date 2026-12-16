@@ -1458,12 +1458,10 @@ def test_generic_named_mcu_keeps_a_reviewed_explicit_member_instead_of_the_defau
 
 
 
-def test_missing_external_load_current_parks_with_one_question(tmp_path):
-    """The load current is the user's fact: ask once, never repair or invent (§4 B2)."""
-    from test_stage_driver_retry import _ScriptedClient
-
-    from kicraft.server.config import Settings
-    from kicraft.server.stage_runtime import drive_stage
+def test_external_load_current_diagnostic_does_not_invent_a_rating():
+    """The load current is an upstream fact, not an architecture default."""
+    from kicraft.design.stage_semantics import diagnose_stage, external_load_budget_stated
+    from kicraft.server.stage_contracts import _normalize_stage_response
 
     state = {"intent": {
         "goal": "a USB-C ESP32-S3 HUB75 controller and LED string",
@@ -1481,81 +1479,14 @@ def test_missing_external_load_current_parks_with_one_question(tmp_path):
         {"from_block": "USB_C_PD_INPUT", "to_block": "ADDRESSABLE_LED_OUTPUT",
          "signal_type": "power", "description": "5 V power for the external LED string."},
     ]}}
-    workspace = tmp_path / "ws"
-    state_path = workspace / ".kicraft" / "state.json"
-    state_path.parent.mkdir(parents=True)
-    state_path.write_text(json.dumps(state), encoding="utf-8")
-
-    def _reply(payload: dict) -> dict:
-        return {
-            "text": json.dumps(payload),
-            "reasoning": "",
-            "finish_reason": "stop",
-            "cost_usd": 0.0,
-        }
-
-    def _drive(
-        brief: str, answers: list[dict] | None = None
-    ) -> tuple[dict, list[dict], _ScriptedClient]:
-        events: list[dict] = []
-        client = _ScriptedClient(
-            [_reply(_hub75_intent()) for _ in range(4)]
-        )
-        client.s = Settings(api_key="test")
-        result = drive_stage(
-            client,
-            "architecture",
-            brief,
-            state_path,
-            workspace,
-            progress=events.append,
-            answers=answers,
-        )
-        return result, events, client
-
-    # The brief states no current: park with exactly one question, one provider
-    # call, no repair round, and no commit.
-    parked, events, client = _drive("a USB-C ESP32-S3 HUB75 controller and LED string")
-    assert parked["needs_input"] is True
-    assert parked["commit_ok"] is False
-    assert len(client.calls) == 1
-    assert len(parked["questions"]) == 1
-    assert parked["questions"][0]["blocking"] is True
-    assert not [event for event in events if event.get("kind") == "retry"]
-    assert [event["kind"] for event in events if event.get("kind") == "question"] == ["question"]
-    # Durable: a reopened project shows the question.
-    open_questions = json.loads(state_path.read_text(encoding="utf-8"))["open_questions"]
-    assert [row["text"] for row in open_questions] == [parked["questions"][0]["text"]]
-
-    # The brief already carries the number: the model is told to state it
-    # (today's repair), and nobody asks the user. The finding itself is
-    # diagnosed either way — the brief decides only whether the user is asked.
-    repaired, events, client = _drive(
-        "a USB-C ESP32-S3 HUB75 controller and LED string drawing 2 A at 5 V"
-    )
-    assert not repaired.get("needs_input")
-    assert not [event for event in events if event.get("kind") == "question"]
-    assert [
-        event["code"]
-        for event in events
-        if event.get("kind") == "stage_diagnostic"
-        and event.get("code") == "architecture_external_load_current_unspecified"
-    ]
-    assert len(client.calls) >= 2  # a repair call, not the user's answer
-
-    # The user answered the parked question: the same board is never asked twice
-    # for a number it now holds.
-    resumed, events, client = _drive(
-        "a USB-C ESP32-S3 HUB75 controller and LED string",
-        answers=[
-            {
-                "text": parked["questions"][0]["text"],
-                "answer": "Up to 2 A",
-            }
-        ],
-    )
-    assert not resumed.get("needs_input")
-    assert not [event for event in events if event.get("kind") == "question"]
+    brief = state["intent"]["goal"]
+    slot, _ = _normalize_stage_response("architecture", _hub75_intent(), {})
+    codes = {finding.code for finding in diagnose_stage(
+        "architecture", brief=brief, upstream_state=state, candidate=slot,
+    )}
+    assert "architecture_external_load_current_unspecified" in codes
+    assert not external_load_budget_stated(brief)
+    assert external_load_budget_stated(f"{brief} drawing 2 A at 5 V")
 
 
 def test_intent_slot_rejects_unknown_fields_and_partial_ranges():
@@ -3603,6 +3534,61 @@ def _one_part_intent(requirement: dict, signals: list[dict] | None = None) -> di
         "signals": signals or [],
         "assumptions": [],
     }
+
+
+@pytest.mark.parametrize("restriction", [None, "exact", "named", "saved", "constraint", "limit"])
+def test_unpinned_mcu_family_uses_compatible_recipe_only_for_pin_shortfall(restriction, monkeypatch):
+    from kicraft.design.recipes import resolver
+
+    payload = _one_part_intent(
+        {"id": "mcu", "role": "mcu_core", "family": "stm32g0", "supply": "+3V3"},
+        [
+            {"name": f"PWM_{index}", "from": f"mcu.pwm_{index}", "to": "edge:CONTROLS"}
+            for index in range(4)
+        ],
+    )
+    payload["power"]["rails"] = {"+3V3": {"voltage": 3.3, "from": "input.pin1"}}
+    payload["requirements"][0]["ties"]["pin1"] = "+3V3"
+    preferred = "STM32G030K6T6"
+    other = "STM32G030F6P6"
+    if restriction == "exact":
+        payload["requirements"][1]["exact_part"] = preferred
+    architecture = derive_architecture(payload)
+    intent = None
+    if restriction == "named":
+        intent = {"named_parts": [preferred]}
+    elif restriction == "constraint":
+        intent = {"constraints": ["The MCU must use a 32-lead package."]}
+    elif restriction == "limit":
+        monkeypatch.setattr(resolver, "_PIN_RECIPE_SEARCH_LIMIT", 0)
+    elif restriction in {None, "saved"}:
+        three_outputs = derive_architecture({**payload, "signals": payload["signals"][:3]})
+        baseline = resolver.resolve_architecture_recipes(three_outputs)
+        assert not baseline.blocking
+        assert baseline.exact_parts["mcu"] == preferred
+        if restriction == "saved":
+            architecture.recipe_selections = baseline.selections
+
+    result = resolver.resolve_architecture_recipes(architecture, intent)
+    if restriction is None:
+        assert not result.blocking
+        assert result.exact_parts["mcu"] == other
+        selection = next(row for row in result.selections if "mcu" in row.requirement_ids)
+        assert {row.net for row in selection.pin_allocations} == {f"PWM_{i}" for i in range(4)}
+        assert len({row.pin for row in selection.pin_allocations}) == 4
+        # Replaying the family contract with the saved solution cannot move it
+        # back to the registry default even after the fourth PWM is removed.
+        three_outputs.recipe_selections = [selection]
+        replayed = resolver.resolve_architecture_recipes(three_outputs)
+        assert not replayed.blocking
+        assert replayed.exact_parts["mcu"] == other
+        assert {row.net: row.pin for row in replayed.selections[0].pin_allocations} == {
+            row.net: row.pin for row in selection.pin_allocations if row.net != "PWM_3"
+        }
+    else:
+        assert "mcu" not in result.exact_parts
+        expected = "pin_allocation_inconclusive" if restriction == "limit" else "unsatisfied_pin_capability"
+        assert {row.code for row in result.blocking} == {expected}
 
 
 @pytest.mark.parametrize("selector,expected", [("4", "4"), ("VDD", "4"), ("VSS", "5")])

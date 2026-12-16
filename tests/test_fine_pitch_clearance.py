@@ -24,13 +24,14 @@ def test_connector_shield_annular_padstack_waived(monkeypatch, tmp_path):
         "copper_edge_clearance": 0, "courtyard": 0,
         "solder_mask_bridge": 0, "annular_width": 2, "padstack": 2,
         "total": 4, "violations": [], "ran": True,
-        "report_text": report, "timed_out": False, "missing_cli": False,
+        "report_text": report, "returncode": 0, "report_complete": True,
+        "timed_out": False, "missing_cli": False,
     }
     monkeypatch.setattr(routing_board, "run_kicad_cli_drc", lambda *_a, **_k: dict(canned))
     monkeypatch.setattr(
         routing_board,
         "count_board_tracks",
-        lambda *_a, **_k: {"traces": 1, "vias": 0, "total_length_mm": 1.0},
+        lambda *_a, **_k: {"traces": 1, "vias": 0, "total_length_mm": 1.0, "footprints": 1},
     )
     v = routing_board.validate_routed_board(
         board, cfg={"component_zones": {"J1": {"edge": True}}}
@@ -50,13 +51,14 @@ def test_connector_shield_not_waived_when_ref_unknown(monkeypatch, tmp_path):
         "copper_edge_clearance": 0, "courtyard": 0,
         "solder_mask_bridge": 0, "annular_width": 1, "padstack": 0,
         "total": 1, "violations": [], "ran": True,
-        "report_text": report, "timed_out": False, "missing_cli": False,
+        "report_text": report, "returncode": 0, "report_complete": True,
+        "timed_out": False, "missing_cli": False,
     }
     monkeypatch.setattr(routing_board, "run_kicad_cli_drc", lambda *_a, **_k: dict(canned))
     monkeypatch.setattr(
         routing_board,
         "count_board_tracks",
-        lambda *_a, **_k: {"traces": 1, "vias": 0, "total_length_mm": 1.0},
+        lambda *_a, **_k: {"traces": 1, "vias": 0, "total_length_mm": 1.0, "footprints": 1},
     )
     v = routing_board.validate_routed_board(board, cfg={"component_zones": {}})
     assert "footprint_internal_annular_count" not in v

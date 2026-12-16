@@ -1,6 +1,7 @@
 """Opt-in envelope for one external, low-forward-voltage power LED."""
 
 from collections import Counter
+import re
 
 from .models import BOM, ConversionObligation, FunctionalSpec, IntentSlot
 from .part_identity import physical_inventory_record, reviewed_part
@@ -25,10 +26,13 @@ PROFILE = (
 
 
 def matches_conversion(row: ConversionObligation) -> bool:
-    return (
-        " ".join(row.input_kind.casefold().split()) in {"usb-c input power", "usb-c power"}
-        and " ".join(row.output_kind.casefold().split()) == "constant current for one power led"
-        and " ".join(row.behavior.casefold().split()) == "regulate the current through one power led"
+    return bool(
+        re.fullmatch(r'USB[- ]C (?:input(?: power)?|power)', row.input_kind.strip(), re.I)
+        and re.fullmatch(r'constant current for (?:one|a single) power LED|(?:power )?LED current',
+                         row.output_kind.strip(), re.I)
+        and re.fullmatch(r'(?i:(?:regulate the current through|(?:provide )?constant[- ]current drive for) '
+                         r'(?:one|a single) power LED)(?: at (?:1(?:\.0+)? A|1000 mA))?[.]?',
+                         row.behavior.strip())
     )
 
 
@@ -47,17 +51,23 @@ def prepare(source: IntentSlot):
     claims = {}
     for row in source.obligations:
         match row.kind:
-            case "physical" if row.component_class == "usb-c-receptacle":
+            case "physical" if row.component_class in {"usb-c-receptacle", "usb-c-connector"}:
                 key = "connector"
             case "conversion" if matches_conversion(row):
                 key = "conversion"
             case "quantitative" if (
-                row.quantity.casefold() == "led constant-current setpoint"
+                row.quantity.casefold() in {"led constant-current setpoint", "led output current"}
                 and row.relation == "equal"
-                and (row.value, row.unit.casefold()) in ((1, "a"), (1000, "ma"))
+                and (row.value, row.unit) in ((1, "A"), (1000, "mA"))
             ):
                 key = "setpoint"
-            case "fabrication" if row.feature == "heatsink-copper-area" and row.minimum is None:
+            case 'quantitative' if (row.quantity.casefold() in {'power led count', 'power leds driven'}
+                                    and row.relation == 'equal' and row.value == 1
+                                    and row.unit.casefold() in {'led', 'items'}):
+                key = 'load_count'
+            case 'external_interface' if row.protocol == 'constant-current-led-output':
+                key = 'output'
+            case 'fabrication' if row.feature in {'heatsink-copper-area', 'copper-area'} and row.minimum is None:
                 key = "heatsink"
             case "negative" if row.absent_class == "microcontroller":
                 key = "no_mcu"
@@ -70,7 +80,8 @@ def prepare(source: IntentSlot):
         raise ValueError(f"Missing USB-C LED obligations: {sorted(missing)}")
 
     source_block, led_block, connector_block = "USB C SOURCE", "LED DRIVE", "LED TERMINAL"
-    owned_source, owned_led = [claims["connector"]], [claims["conversion"], claims["setpoint"]]
+    owned_source = [claims['connector']]
+    owned_led = [claims[key] for key in ('conversion', 'setpoint', 'load_count', 'output') if key in claims]
     return ReviewedDraft(
         FunctionalSpec(
             blocks=[

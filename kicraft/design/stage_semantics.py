@@ -794,6 +794,15 @@ def _omitted_demanded_classes(brief: str, candidate: dict) -> list[StageDiagnost
         if isinstance(row, dict)
     ).casefold()
     recorded_words = {word for word in re.split(r"[\s\-_]+", recorded) if word}
+    # A physical op-amp explicitly buffering an analog output is not a
+    # missing logic buffer. Keep the omission diagnostic for bare 'buffered'.
+    if 'op-amp' in recorded.split() and any(
+        isinstance(row, dict) and row.get('kind') == 'conversion'
+        and re.search(r'\bop[- ]amp[- ](?:output[- ])?buffer(?:ed)?\b',
+                      _text([row.get('output_kind'), row.get('behavior')]), re.I)
+        for row in candidate.get('obligations', [])
+    ):
+        recorded_words.add('buffer')
     text = str(brief or "").casefold()
     offenders = [
         f"{form!r} -> {class_name}"
@@ -4220,6 +4229,13 @@ def _architecture_bound_load_budget(upstream: dict, candidate: dict, brief: str)
         )
     ] if envelope_failures else []
 
+    def transfer_reserve_extra(definition, input_port, estimated):
+        # The full registered input reserve was already added to the rail.
+        # Keep the larger bound on this one port, not two copies of its load.
+        if input_port in definition.full_input_reservation_ports:
+            return max(0.0, estimated - definition.supply_current_reservations_a[input_port])
+        return estimated
+
     reserves: dict[str, float] = {}
     pixel_rails = set()
     strips = []
@@ -4255,7 +4271,8 @@ def _architecture_bound_load_budget(upstream: dict, candidate: dict, brief: str)
             if rail in rails:
                 strips.append((req, rail))
         output = ports.get("output") or ports.get("vout")
-        input_rail = ports.get("input") or ports.get("vin")
+        input_port = "input" if ports.get("input") else "vin"
+        input_rail = ports.get(input_port)
         rating = definition.rated_output_current_a
         if (not getattr(definition, "pass_through", False)
                 and rating is not None and output in rails and input_rail in rails
@@ -4267,7 +4284,9 @@ def _architecture_bound_load_budget(upstream: dict, candidate: dict, brief: str)
             else:
                 input_voltage = rails[input_rail] * (0.95 if input_rail in protected_inputs else 1.0)
                 input_current = rating * rails[output] / (input_voltage * 0.8)
-            reserves[input_rail] = reserves.get(input_rail, 0.0) + input_current
+            reserves[input_rail] = reserves.get(input_rail, 0.0) + transfer_reserve_extra(
+                definition, input_port, input_current
+            )
 
     # Reduce a converter's upstream planning allocation only when every bound
     # consumer of its output has an explicit reviewed reservation, a known
@@ -4299,7 +4318,8 @@ def _architecture_bound_load_budget(upstream: dict, candidate: dict, brief: str)
     for req in requirements:
         definition = definitions.get(str(req.get("id") or ""))
         ports = req.get("ports") or {}
-        input_rail = ports.get("input") or ports.get("vin")
+        input_port = "input" if ports.get("input") else "vin"
+        input_rail = ports.get(input_port)
         output = ports.get("output") or ports.get("vout")
         if (definition is None or getattr(definition, "pass_through", False)
                 or definition.rated_output_current_a is None
@@ -4353,7 +4373,10 @@ def _architecture_bound_load_budget(upstream: dict, candidate: dict, brief: str)
         else:
             scale = rails[output] / (rails[input_rail] * 0.95 * 0.8)
             old, new = rated * scale, planned_output * scale
-        reserves[input_rail] += new - old
+        reserves[input_rail] += (
+            transfer_reserve_extra(definition, input_port, new)
+            - transfer_reserve_extra(definition, input_port, old)
+        )
 
     # Series paths consume only their own input reservation plus downstream
     # planning current, not their full rating or a converter efficiency penalty.
@@ -5104,8 +5127,35 @@ def _wiring(upstream: dict, candidate: dict) -> list[StageDiagnostic]:
         nets.setdefault(str(row.get("net_name") or ""), set()).update(
             str(ep.get("ref")) for ep in row.get("endpoints") or [] if isinstance(ep, dict)
         )
+    def reaches_flash(refs):
+        if any(ref.startswith('U') for ref in refs):
+            return True
+        # A series BOOTSEL resistor separates the switch label from QSPI CS.
+        # Require both resistor pins and actual MCU + flash CS endpoints in
+        # the same recipe instance, not a similarly named net elsewhere.
+        for ref in refs:
+            resistor = parts.get(ref, {})
+            if resistor.get('recipe_role') != 'bootsel_resistor':
+                continue
+            owner = (resistor.get('recipe_id'), resistor.get('recipe_instance'))
+            if not all(owner):
+                continue
+            contacts = [(row, str(ep.get('pin'))) for row in bom.get('connections', [])
+                        for ep in row.get('endpoints', []) if ep.get('ref') == ref]
+            if len(contacts) != 2 or {pin for _, pin in contacts} != {'1', '2'}:
+                continue
+            for row, _ in contacts:
+                pins = {(part.get('recipe_role'), str(ep.get('pin'))) for ep in row['endpoints']
+                        if (part := parts.get(ep.get('ref'))) and
+                        (part.get('recipe_id'), part.get('recipe_instance')) == owner}
+                if {('mcu', '56'), ('flash', '1')} <= pins and any(
+                    parts.get(ep.get('ref'), {}).get('mpn') == 'RP2040' for ep in row['endpoints']
+                ):
+                    return True
+        return False
+
     bootsel_nets = [refs for name, refs in nets.items() if "bootsel" in name.lower()]
-    if bootsel_nets and all(not any(ref.startswith("U") for ref in refs) for refs in bootsel_nets):
+    if any(not reaches_flash(refs) for refs in bootsel_nets):
         diagnostics.append(
             _diag(
                 "wiring_bootsel_unreachable",

@@ -52,6 +52,121 @@ class ReviewedPart:
         return self.bundle is not None and self.symbol is not None and self.footprint is not None
 
 
+@dataclass(frozen=True)
+class SupplierManufacturer:
+    """Reviewed names for the same manufacturer in the two supplier catalogs."""
+
+    retail: str
+    assembly: str
+
+
+# Scope each supplier spelling to the orders for which it was independently
+# checked; a manufacturer alias is not evidence for an unrelated listing.
+_REVIEWED_SUPPLIER_MANUFACTURERS = {
+    code: SupplierManufacturer(retail, assembly)
+    for retail, assembly, codes in (
+        ("Walsin", "Walsin Tech Corp", "C127629"),
+        ("NORDIC", "Nordic Semicon", "C190794"),
+        ("E-Switch", "E-Switch", "C2886894"),
+        ("MYOUNG", "MYOUNG", "C2979167"),
+        ("ECS", "ECS", "C2636238"),
+        ("NDK", "NDK", "C519280"),
+        ("Samsung Electro-Mechanics", "Samsung Electro-Mechanics",
+         "C107368 C1525 C29936 C66501 C23630 C1591 C15850 C52923 C5673 C49066"),
+        ("muRata", "Murata Electronics",
+         "C161304 C77177 C76915 C2912277 C77110 C77093 C86038 C77096 C71629 C161530 C408142 "
+         "C77026 C77042 C77055 C77095 C85980"),
+        ("Chilisin", "Chilisin Elec", "C2903683"),
+        ("TDK", "TDK", "C694499 C76626 C694521"),
+        ("Kinghelm", "Shenzhen Kinghelm Elec", "C2837587"),
+        ("BOURNS", "BOURNS", "C34846 C840530"),
+        ("KEMET", "KEMET", "C2167597 C21390358"),
+        ("Amphenol", "Amphenol ICC", "C5119948 C178289 C3172723"),
+        ("Ckmtw", "Ckmtw(Shenzhen Cankemeng)", "C124378 C124376"),
+        ("XFCN", "XFCN", "C46595973"),
+        ("MICROCHIP", "Microchip Tech", "C116490 C39051 C616056"),
+        ("YAGEO", "YAGEO",
+         "C95204 C723637 C116692 C5370002 C105580 C126359 C114928 C98220 C107701 C114668 C60490 "
+         "C106235 C854236 C137714 C137752 C163425 C185343 C246015 C114610 C105579 C14675"),
+        ("KANGNEX", "Ningbo Kangnex Elec", "C8404 C8401 C2931152"),
+        ("NXP", "NXP Semicon", "C2678753"),
+        ("AOS", "Alpha & Omega Semicon", "C431196 C15127 C20917"),
+        ("MDD(Microdiode Semiconductor)", "MDD(Microdiode Semiconductor)", "C173431"),
+        ("onsemi", "onsemi", "C81464 C895444 C23848"),
+        ("UNI-ROYAL", "UNI-ROYAL(Uniroyal Elec)", "C25804"),
+        ("ReSine PS", "ReSine PS", "C20617261"),
+        ("Coilcraft", "Coilcraft", "C3911753"),
+        ("Nichicon", "Nichicon", "C729678"),
+        ("DMBJ", "DMBJ", "C970664"),
+        ("ROQANG", "ROQANG", "C72482"),
+        ("Samtec", "Samtec", "C7402729"),
+        ("MAXIM", "Analog Devices Inc./Maxim Integrated", "C19738"),
+        ("ADI", "Analog Devices", "C22261"),
+        ("TI", "Texas Instruments", "C55266 C12084 C40256 C131941 C10425 C2864845 C89347"),
+        ("Korean Hroparts Elec", "Korean Hroparts Elec", "C530629 C165948"),
+        ("LITEON", "Lite-On", "C125094"),
+        ("DreamLNK", "DreamLNK", "C2844472"),
+        ("ST", "STMicroelectronics", "C94085 C8734 C7519"),
+        ("Bosch", "Bosch Sensortec", "C92489"),
+        ("JST", "JST", "C160404"),
+        ("CONNFLY Elec", "CONNFLY Elec", "C77831"),
+        ("YXC Crystal Oscillators", "YXC Crystal Oscillators", "C2682774"),
+        ("C&K", "C&K", "C221681"),
+        ("Raspberry Pi", "Raspberry Pi", "C2040"),
+        ("ABRACON", "Abracon LLC", "C20625731"),
+        ("Winbond", "Winbond Elec", "C179173"),
+        ("ESPRESSIF", "Espressif Systems", "C2913201"),
+        ("cjiang", "cjiang (Changjiang Microelectronics Tech)", "C167218"),
+        ("Taiyo Yuden", "Taiyo Yuden", "C385906"),
+        ("DIODES", "Diodes Incorporated", "C500782 C85098"),
+        ("VISHAY", "Vishay Intertech", "C844904"),
+        ("CHONGTIAN", "CHONGTIAN", "C54741550"),
+    )
+    for code in codes.split()
+}
+
+
+@dataclass(frozen=True)
+class ReviewedAccessory:
+    mpn: str
+    manufacturer: SupplierManufacturer
+
+
+# A procured accessory has supplier identity but no PCB symbol/land pair.
+_REVIEWED_ACCESSORIES = {
+    "C6680974": ReviewedAccessory("SNT-100-BL-G", SupplierManufacturer("Samtec", "Samtec")),
+}
+
+
+def reviewed_supplier_manufacturer(lcsc: str) -> SupplierManufacturer | None:
+    return _REVIEWED_SUPPLIER_MANUFACTURERS.get(lcsc)
+
+
+def reviewed_accessory(lcsc: str) -> ReviewedAccessory | None:
+    return _REVIEWED_ACCESSORIES.get(lcsc)
+
+
+def recipe_order(part) -> ReviewedPart | None:
+    """Reviewed ordering identity for an exact recipe-owned value and land."""
+    if (
+        part.recipe_id == "usb-c-usb2-device@2"
+        and part.recipe_role == "usb_series"
+        and part.value == "22R"
+        and part.mpn is None
+        and part.lcsc in (None, "C107701")
+        and part.symbol == "Device:R"
+        and part.footprint == "Resistor_SMD:R_0603_1608Metric"
+    ):
+        return reviewed_part("rc0603fr-0722rl")
+    return None
+
+
+def order_mpn(part) -> str | None:
+    """The order code a purchased part claims, including a bound recipe order."""
+    order = recipe_order(part)
+    return order.identity if order is not None else part.mpn
+
+
 # Manufacturer evidence reviewed 2026-09-16 is recorded per physical record.
 # These metadata records are an inventory, not substitutions: the identity,
 # package, and complete library pair all remain mandatory at selection time.

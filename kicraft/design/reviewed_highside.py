@@ -14,6 +14,8 @@ if TYPE_CHECKING:
     from .reviewed_composition import ReviewedDraft
 
 
+# Pending decisions answered only by explicit acceptance of this entire profile.
+PROFILE_DECISIONS = frozenset(["load-voltage"])
 QUESTION = (
     "Can you confirm a protected 15 V supply, common-return 3.3 V logic, and an intermittent "
     "10 A resistive load with IEC-rated terminals (not 10 A UL)?"

@@ -451,6 +451,7 @@ def _export_fab(
     return {
         "fab_dir": str(fab),
         "zip": str(zip_path),
+        "archive_sha256": receipt["archive_sha256"],
         "files": files,
         "bom_csv": str(bom_csv) if bom_csv else None,
         "accessories_csv": str(accessories_csv) if accessories_csv else None,

@@ -77,6 +77,7 @@ from .recipes.resolver import (
     _family_recipes,
     _fixed_lowerer_owns_part,
     _net_identity,
+    _pin_recipe_alternatives,
     _recipe_containing_exact_part,
     _recipe_for_exact,
     _rom_uart_variant_for,
@@ -3064,20 +3065,25 @@ def derive_architecture(
                         sheet=row.sheet,
                         evidence=[f"{pin['number']}={pin['name']}" for pin in symbol_pins],
                     )
+        exact_part = row.exact_part
+        if exact_part is None and catalog.recipe is not None:
+            definition = catalog.recipe.definition
+            # A family catalog proves the logical ports, not an exact part
+            # commitment. Defer that decision when another reviewed MCU can
+            # realize the same catalog with different pin resources.
+            if row.role != "mcu_core" or not any(
+                _pin_recipe_alternatives(row.family, definition, recipes)
+            ):
+                exact_part = definition.exact_part
+        elif exact_part is None and catalog.lowerer is not None:
+            exact_part = catalog.lowerer.reviewed_exact_part
         requirements[row.id] = CircuitRequirement(
             id=row.id,
             sheet=row.sheet,
             role=row.role,
             standard_stacking_role=row.standard_stacking_role,
             family=row.family,
-            # The recipe's own exact part is the identity the resolver would settle on anyway;
-            # stating it here keeps the resolved payload explicit instead of inferred.
-            exact_part=row.exact_part
-            or (
-                catalog.recipe.definition.exact_part if catalog.recipe is not None
-                else catalog.lowerer.reviewed_exact_part if catalog.lowerer is not None
-                else None
-            ),
+            exact_part=exact_part,
             parameters=dict(row.parameters),
             interfaces=list(row.interfaces),
             functional_blocks=list(row.functional_blocks),

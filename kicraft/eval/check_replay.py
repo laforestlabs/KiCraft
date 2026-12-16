@@ -198,20 +198,19 @@ def normalize_candidate(
 ) -> dict:
     """The runtime's pre-diagnosis normalization, applied exactly once.
 
-    The runtime diagnoses ``_normalize_candidate_for_diagnostics(...)``, not the raw
+    The historical runtime diagnosed ``_normalize_candidate_for_diagnostics(...)``, not the raw
     provider payload, so a replay that skips it scores a different object than the
     live check did. It is applied *once* because it is deliberately not idempotent
     (``complete_over_rated_supply`` adds the rail a load needs, so a second pass
     duplicates it) -- verified against the archive 2026-09-26.
 
-    ``decider`` is None on purpose: the replay measures the *deterministic* checks,
-    never a Jev answer, so the same archive replays to the same table.
+    Replay measures only deterministic checks, never a provider decision.
     """
     from kicraft.server.stage_runtime import _normalize_candidate_for_diagnostics
 
     with _offline_research():
         return _normalize_candidate_for_diagnostics(
-            stage, dict(candidate), brief, dict(upstream), decider=None
+            stage, dict(candidate), brief, dict(upstream)
         )
 
 

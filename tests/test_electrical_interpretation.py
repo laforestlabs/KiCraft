@@ -41,6 +41,17 @@ def test_compatible_bounds_are_not_equal_or_contradictory():
     assert not result["contradictions"]
 
 
+def test_case_sensitive_si_prefixes_are_not_merged():
+    def load(unit):
+        return IntentSlot(goal="Load", obligations=[dict(
+            kind="quantitative", original_obligation_id="current",
+            quantity="output current", relation="equal", value=5, unit=unit,
+        )])
+
+    result = score(load("mA"), load("MA"))
+    assert result["missing"] == result["invented"] == ["current"]
+
+
 def test_reversing_a_component_exclusion_is_a_contradiction():
     reference = IntentSlot(
         goal="Passive",

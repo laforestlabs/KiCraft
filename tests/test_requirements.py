@@ -1,0 +1,205 @@
+from __future__ import annotations
+
+import pytest
+from pydantic import ValidationError
+
+from kicraft.design.models import ConversationState, IntentSlot, QuantitativeObligation
+from kicraft.design.requirements import canonicalize_intent, requirement_questions
+
+
+def _intent(**fields):
+    return IntentSlot(goal="Make the requested board", **fields)
+
+
+def _questions(brief, source=None):
+    return {question.decision_id for question in requirement_questions(source or _intent(), brief)}
+
+
+def test_exact_orders_and_nonphysical_names_survive_roundtrip():
+    brief = (
+        "Use an STM32L0 MCU, MAX31855KASA+T thermocouple amplifier, and PCA9685PW,118. "
+        "Expose I²C on Qwiic and USB-C; a CR2032 powers the board. "
+        "Use MPN QP-77/12+ for the switch."
+    )
+    source = _intent(named_parts=["MAX31855KASA+T", "PCA9685PW,118", "I²C"])
+    intent = canonicalize_intent(source, brief)
+    facts = {part.name: part for part in intent.evidence.parts}
+    assert facts["MAX31855KASA+T"].kind == "exact_order"
+    assert facts["PCA9685PW,118"].kind == "exact_order"
+    assert facts["QP-77/12+"].kind == "exact_order"
+    assert facts["STM32L0"].kind == "family"
+    assert facts["CR2032"].kind == "device"
+    assert facts["CR2032"].physical_class is None
+    assert all(facts[name].kind == "interface" and facts[name].physical_class is None
+               for name in ("I²C", "Qwiic", "USB-C"))
+    for fact in intent.evidence.parts:
+        span = fact.source
+        assert brief[span.start:span.end] == span.text == fact.name
+    with pytest.raises(ValidationError, match="frozen"):
+        facts["MAX31855KASA+T"].source.start = 0
+    assert "QP-77/12+" in intent.named_parts
+    assert ConversationState.model_validate_json(ConversationState(intent=intent).model_dump_json()).intent == intent
+    assert canonicalize_intent(intent, brief) == intent
+    assert source.named_parts == ["MAX31855KASA+T", "PCA9685PW,118", "I²C"]
+
+
+def test_connector_class_does_not_widen_protocol_or_guess_gender():
+    source = _intent(obligations=[dict(kind="physical", original_obligation_id="usb", component_class="usb-c-connector")])
+    ambiguous = canonicalize_intent(source, "Use USB-C for power.")
+    explicit = canonicalize_intent(source, "Use a USB-C receptacle for power.")
+    assert ambiguous.obligations[0].component_class == "usb-c-connector"
+    assert explicit.obligations[0].component_class == "usb-c-receptacle"
+    assert explicit.obligations[0].original_obligation_id == "usb"
+    assert not requirement_questions(ambiguous, "Use USB-C for power.")
+
+
+@pytest.mark.parametrize(('unit', 'magnitude'), [('mHz', .001), ('MHz', 1e6), ('mV', .001), ('MV', 1e6), ('mA', .001), ('MA', 1e6)])
+def test_si_prefix_case_is_engineering_evidence(unit, magnitude):
+    intent = canonicalize_intent(_intent(), f'Input signal: 1 {unit}.')
+    assert [row.values for row in intent.evidence.quantities] == [(magnitude,)]
+
+
+def test_dimensions_keep_units_value_and_strength_without_copying_part_pitch_to_board():
+    brief = "Use a 30 × 2.5 cm PCB outline with 0.1-inch headers. Prefer a 25 mm board height."
+    intent = canonicalize_intent(_intent(), brief)
+    quantities = {(q.subject, q.strength): q for q in intent.evidence.quantities}
+    assert quantities["board-width", "required"].values == (300,)
+    assert quantities["board-height", "required"].values == (25,)
+    assert quantities["board-height", "preferred"].values == (25,)
+    assert quantities["header-pitch", "required"].values == (2.54,)
+    assert quantities["header-pitch", "required"].source.text == "0.1-inch"
+    assert {(r.quantity, r.value, r.unit) for r in intent.obligations} == {
+        ("board width", 300, "mm"), ("board height", 25, "mm"),
+    }
+    assert canonicalize_intent(intent, brief) == intent
+
+
+def test_named_component_exclusion_is_never_a_positive_order():
+    brief = "No microcontroller and no BME280. Use ATtiny1614 with six 0805 LEDs."
+    intent = canonicalize_intent(_intent(named_parts=["BME280", "ATtiny1614"]), brief)
+    assert intent.named_parts == ["ATtiny1614"]
+    exclusions = {(row.kind, row.subject) for row in intent.evidence.exclusions}
+    assert exclusions == {("physical_class", "microcontroller"), ("identity", "bme280")}
+    assert next(row for row in intent.evidence.quantities if row.subject == "led-0805").values == (6,)
+    assert _questions(brief, intent) == {"intent.exclude-microcontroller"}
+
+
+@pytest.mark.parametrize(("brief", "missing"), [
+    ("A passive two-way speaker crossover for 8 ohm speakers.", {"intent.crossover-frequency"}),
+    ("A passive two-way speaker crossover for 8 ohm speakers at 2 kHz.", set()),
+    ("A high-side MOSFET load switch driving a 10 A load.", {"intent.load-voltage"}),
+    ("A 24 V input to a high-side MOSFET load switch driving a 10 A load.", set()),
+    ("A servo driver with a power input.", {"intent.servo-supply-voltage"}),
+    ("A servo driver with a 5–6 V servo supply.", set()),
+    ("An isolated RS-485 transceiver with external field-side power.", set()),
+    ("An isolated RS-485 transceiver.", {"intent.field-supply-source"}),
+    ("LoRa in the United States at 915 MHz, with a digital screw-terminal sensor input.", set()),
+    ("A stepper motor controller with an A4988. The 12 V input powers the motor.", set()),
+    ("A USB-C PD trigger with switchable 9 V, 12 V, or 20 V outputs.", {"intent.output-current"}),
+    ("A USB-C PD trigger with switchable 9 V, 12 V, or 20 V outputs. Required output current 500 mA.", set()),
+    ("A relay board. Relay contacts: 30 VDC, 5 A maximum.", set()),
+    ("A USB-C input to a dual USB-A power splitter with per-port current limiting.", set()),
+])
+def test_clarification_only_when_a_material_fact_is_missing(brief, missing):
+    assert _questions(brief) == missing
+
+
+def test_distinct_supply_roles_and_switch_choices_do_not_conflict():
+    brief = "USB-C PD trigger with 5 V logic supply and switch-selectable 9 V, 12 V, or 20 V output. Output current is at least 0.5 A."
+    evidence = canonicalize_intent(_intent(), brief).evidence
+    quantities = {row.subject: row for row in evidence.quantities}
+    assert quantities["logic-supply-voltage"].values == (5,)
+    assert quantities["output-voltage"].relation == "alternatives"
+    assert quantities["output-voltage"].values == (9, 12, 20)
+    assert quantities["output-current"].relation == "minimum"
+    assert not evidence.contradictions
+    assert not evidence.unknowns
+
+
+@pytest.mark.parametrize("selection", ("9/12/20 V", "9, 12, or 20 V", "9 V, 12 V, 20 V"))
+def test_compact_voltage_selections_are_not_conflicting_setpoints(selection):
+    source = _intent(obligations=[
+        dict(kind="quantitative", original_obligation_id=f"selection-{v}", quantity="output voltage",
+             relation="equal", value=v, unit="V") for v in (9, 12, 20)
+    ])
+    brief = f"A USB PD trigger with switch-selectable {selection} output. Output current is 2 A."
+    evidence = canonicalize_intent(source, brief).evidence
+    assert not evidence.contradictions
+    assert not evidence.unknowns
+    assert next(row for row in evidence.quantities if row.subject == "output-voltage").values == (9, 12, 20)
+
+
+def test_unbacked_power_off_safety_assumption_is_not_an_operating_fact():
+    source = _intent(obligations=[dict(
+        kind="external_analog_source", original_obligation_id="source", may_drive_unpowered=False,
+    )])
+    bare = "Read an external analog input."
+    assert _questions(bare, source) == {"intent.external-signal-power-off"}
+    proven = "Read an external analog input. The source is disconnected while the board is off."
+    assert not _questions(proven, source)
+    evidence = canonicalize_intent(source, proven).evidence
+    condition = evidence.operating_facts[0]
+    assert condition.value is False and condition.strength == "required"
+    assert proven[condition.source.start:condition.source.end] == condition.source.text
+
+
+def test_quantitative_conflicts_preserve_original_obligation():
+    source = _intent(obligations=[QuantitativeObligation(
+        kind="quantitative", original_obligation_id="v", quantity="input voltage", relation="equal", value=50, unit="V",
+    )])
+    brief = "Build a circuit with an input voltage of 5000 mV and output voltage of 3.3 V."
+    fixed = canonicalize_intent(source, brief)
+    assert fixed.obligations[0] == source.obligations[0]
+    assert _questions(brief, fixed) == {"intent.input-voltage"}
+    assert _questions("Input voltage is 5 V. Input voltage is 12 V.", source) == {"intent.input-voltage"}
+    inferred = canonicalize_intent(source, "Build a circuit from an external supply.").evidence.unknowns
+    assert [(row.decision_id, row.reason) for row in inferred] == [("intent.input-voltage", "unsafe_inference")]
+
+
+def test_conflicting_component_count_is_not_reduced_by_normalization():
+    source = _intent(obligations=[dict(
+        kind="quantity", original_obligation_id="bncs", subject="bnc-connector", minimum=3,
+    )])
+    brief = "A passive filter with two BNC connectors."
+    normalized = canonicalize_intent(source, brief)
+    assert normalized.obligations[0] == source.obligations[0]
+    assert _questions(brief, normalized) == {"intent.bnc-connector"}
+
+
+def test_preferred_order_stays_evidence_and_strict_quantity_is_not_inclusive():
+    brief = "Prefer MPN ZX-88/2. Board width must be less than 30 mm. Board width is exactly 30 mm."
+    normalized = canonicalize_intent(_intent(named_parts=["ZX-88/2"]), brief)
+    assert normalized.named_parts == []
+    assert [(part.name, part.strength) for part in normalized.evidence.parts] == [
+        ("ZX-88/2", "preferred"),
+    ]
+    assert {(quantity.relation, quantity.values) for quantity in normalized.evidence.quantities} == {
+        ("less_than", (30,)), ("equal", (30,)),
+    }
+    assert _questions(brief, normalized) == {"intent.board-width"}
+
+
+def test_device_package_and_connector_dimensions_keep_separate_roles():
+    brief = "Use STM32F103 (LQFP-48) on a 60 x 45 mm PCB; break out the signals to a 2x10 0.1-inch GPIO header."
+    normalized = canonicalize_intent(_intent(), brief)
+    device = next(part for part in normalized.evidence.parts if part.name == "STM32F103")
+    assert device.package == "LQFP-48"
+    assert brief[device.package_source.start:device.package_source.end] == "LQFP-48"
+    dimensions = {row.subject: row.values for row in normalized.evidence.quantities}
+    assert dimensions == {
+        "board-width": (60,), "board-height": (45,), "header-row": (2,),
+        "header-column": (10,), "header-pin": (20,), "header-pitch": (2.54,),
+    }
+
+
+def test_ratings_refuse_incompatible_named_converter_without_substituting_it():
+    brief = "A 5 V to 3.3 V 3 A buck converter board (TPS5430) with screw terminals."
+    fixed = canonicalize_intent(_intent(), brief)
+    assert fixed.named_parts == ["TPS5430"]
+    assert {(row.subject, row.values) for row in fixed.evidence.quantities} >= {
+        ("input-voltage", (5,)), ("output-voltage", (3.3,)), ("output-current", (3,)),
+    }
+    assert [(row.decision_id, row.reason) for row in fixed.evidence.contradictions] == [
+        ("intent.regulator-input-voltage", "contradiction"),
+    ]
+    assert not _questions(brief.replace("5 V to", "12 V to"))

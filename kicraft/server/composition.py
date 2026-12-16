@@ -1,0 +1,243 @@
+"""Resolve typed obligations into immutable circuit fragments and an open frontier.
+
+Builders are electrical contracts, not routes through the session. A builder may
+cover a strict subset. Only a validated expansion can own parts or pins.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, replace
+from types import ModuleType
+from collections import Counter
+from itertools import combinations, islice
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from kicraft.design import (
+    reviewed_beacon, reviewed_dac, reviewed_distribution, reviewed_dualrail,
+    reviewed_environment, reviewed_esp, reviewed_highside, reviewed_ornament,
+    reviewed_radio, reviewed_rs485, reviewed_servo, reviewed_usb_led,
+)
+from kicraft.design.architecture_intent import (
+    ArchitectureIntent, IntentPower, IntentRequirement, IntentSheet, IntentSignal,
+)
+from kicraft.design.models import BlockConnection, FunctionalBlock, FunctionalSpec, IntentSlot
+from kicraft.design.reviewed_composition import ReviewedDraft
+from . import reviewed_can, reviewed_rp2040, reviewed_stm
+
+
+# Each builder validates its own envelope. No ordering or successful lookup
+# authorizes substitution, ignoring a fact, or writing the final architecture.
+CONTRACTS = (
+    reviewed_beacon, reviewed_can, reviewed_dac, reviewed_distribution,
+    reviewed_dualrail, reviewed_environment, reviewed_esp, reviewed_highside,
+    reviewed_ornament, reviewed_radio, reviewed_rp2040, reviewed_rs485,
+    reviewed_servo, reviewed_stm, reviewed_usb_led,
+)
+
+
+def fabrication_holds(architecture) -> tuple[str, ...]:
+    """Derive holds from realized hardware, even for proposed compositions."""
+    if not architecture:
+        return ()
+    families = {r.family for r in architecture.requirements}
+    held = {
+        'rp2040-usb-c-castellated': reviewed_rp2040,
+        'nrf52840-walsin-ble': reviewed_beacon,
+        'protected-resistive-highside': reviewed_highside,
+        'pca9685-servo-bank': reviewed_servo,
+    }
+    if 'usb-c-usb2-device' in families:
+        held['stm32f103c8'] = reviewed_stm
+    return tuple(sorted(contract.FABRICATION_HOLD for family, contract in held.items()
+                        if family in families))
+
+
+@dataclass(frozen=True)
+class Composition:
+    draft: ReviewedDraft | None
+    remaining: tuple[str, ...]
+    contracts: tuple[ModuleType, ...] = ()
+    question: str | None = None
+    profile: str | None = None
+    protected: tuple[str, ...] = ()
+    passive: str | None = None
+
+    @property
+    def complete(self):
+        return self.draft is not None and not self.remaining
+
+
+class Fragment(BaseModel):
+    """Provider surface: additive topology, no provenance or acceptance fields."""
+    model_config = ConfigDict(extra='forbid')
+    blocks: list[FunctionalBlock] = Field(min_length=1, max_length=64)
+    connections: list[BlockConnection] = Field(default_factory=list, max_length=256)
+    sheets: list[IntentSheet] = Field(min_length=1, max_length=64)
+    requirements: list[IntentRequirement] = Field(min_length=1, max_length=256)
+    signals: list[IntentSignal] = Field(default_factory=list, max_length=512)
+    power: IntentPower = Field(default_factory=IntentPower)
+    comms_protocols: list[str] = Field(default_factory=list, max_length=32)
+    operating_conditions: list[str] = Field(default_factory=list, max_length=32)
+
+
+def _closed_fragment(source, draft, contract=None, passive=None):
+    from .electrical_session import PROFILE, QUESTION
+    if contract:
+        question, profile = contract.QUESTION, contract.PROFILE
+    elif passive == 'breakout':
+        question = 'Which Type-C contact mapping should the passive headers expose?'
+        profile = ('All 16 signal and rail groups on 2.54 mm headers; floating shell, '
+                   'no CC termination or power negotiation')
+    else:
+        question, profile = QUESTION, PROFILE
+    # The profile is a separate decision, not an inferred default in the
+    # functional spec. Keep all other assumptions as normal semantic inputs.
+    if profile in draft.spec.assumptions:
+        draft = replace(draft, spec=draft.spec.model_copy(update={
+            'assumptions': [text for text in draft.spec.assumptions if text != profile],
+        }))
+    ids = {o.original_obligation_id for o in draft.spec.obligations}
+    return Composition(draft, tuple(o.original_obligation_id for o in source.obligations
+                                    if o.original_obligation_id not in ids),
+                       (contract,) if contract else (), question, profile,
+                       tuple(r.id for r in draft.architecture.requirements), passive)
+
+
+def resolve_composition(source: IntentSlot) -> Composition:
+    """Enumerate qualified expansions; reserve their actual obligation ownership.
+
+    Never project away operating, negative, order, count or geometric constraints.
+    Additional independent physical demands can be proposed around a sealed block.
+    """
+    from .reviewed_filter import prepare_filter, prepare_passive
+    from kicraft.design.supported_architecture import supported_architecture_intent, supported_functional_spec
+
+    ids = tuple(o.original_obligation_id for o in source.obligations)
+    if len(set(ids)) != len(ids):
+        raise ValueError('duplicate source obligation identity')
+    # A legacy interpretation can carry *suggestions*. They stay in the
+    # immutable source evidence and are explicitly superseded by a reviewed
+    # profile, never treated as statements by the customer.
+    explicit = [a for a in source.assumptions if not a.rstrip().casefold().endswith('(defaulted)')]
+    inputs = source.model_copy(update={'assumptions': explicit})
+    candidates = []
+    failures = {}
+    builders = [(m.prepare, m, None) for m in CONTRACTS]
+    builders.extend([(prepare_filter, None, 'filter'), (prepare_passive, None, 'breakout')])
+    physical = [o for o in source.obligations if o.kind == 'physical']
+    # An adjustment and its mechanism must never become independent work.
+    # Never omit competing instances of a class or a counted subject.
+    from kicraft.design.part_identity import class_key, quantity_subject_binds
+    coupled = {class_key(o.mechanism) for o in source.obligations if o.kind == 'adjustability'}
+    classes = Counter(class_key(o.component_class) for o in physical)
+    count_subjects = [o.subject for o in source.obligations if o.kind == 'quantity']
+    separable = sorted(o.original_obligation_id for o in physical
+                       if classes[class_key(o.component_class)] == 1
+                       and class_key(o.component_class) not in coupled
+                       and not any(quantity_subject_binds(subject, o.component_class) for subject in count_subjects))
+    # Prefer maximal coverage. Search a complete tier or decline to guess;
+    # never choose an assignment based on enumeration order.
+    def projections():
+        yield inputs, 0
+        for n in range(1, min(len(physical), len(separable) + 1)):
+            groups = list(islice(combinations(separable, n), 65))
+            if len(groups) > 64:
+                break
+            for excluded in groups:
+                obligations = [o for o in inputs.obligations if o.original_obligation_id not in excluded]
+                yield inputs.model_copy(update={'obligations': obligations}), n
+
+    for scope, uncovered in projections():
+        if candidates and len(candidates[0].remaining) < uncovered:
+            break
+        for build, contract, passive in builders:
+            try:
+                draft = build(scope)
+            except ValueError as exc:
+                failures.setdefault(build, str(exc))
+                continue
+            candidates.append(_closed_fragment(source, draft, contract, passive))
+    if candidates:
+        if len(candidates) != 1:
+            raise ValueError('ambiguous electrical assignment: competing ownership of source obligations')
+        return candidates[0]
+    # A refused protected construction is not unknown model work. The anchor
+    # identifies a particular electrical function, not a board class.
+    for fact in source.obligations:
+        if (fact.kind == 'adjustability' and 'cutoff' in class_key(fact.parameter).split('-')
+                and any(o.component_class == 'bnc-connector' for o in physical)):
+            raise ValueError(failures[prepare_filter])
+        if fact.kind == 'conversion':
+            for module in (reviewed_highside, reviewed_rs485, reviewed_usb_led):
+                if module.matches_conversion(fact):
+                    raise ValueError(failures[module.prepare])
+    if any(o.kind == 'quantitative' and o.quantity.casefold() == 'header pitch' for o in source.obligations) and any(
+        o.component_class == 'usb-c-receptacle' for o in physical
+    ) and all(o.component_class in {'usb-c-receptacle', 'pin-header'} for o in physical):
+        raise ValueError(failures[prepare_passive])
+    data = source.model_dump(exclude_none=True, exclude={'evidence'})
+    spec = supported_functional_spec(data, brief=source.goal)
+    if spec is not None:
+        arch = supported_architecture_intent(data, spec, brief=source.goal)
+        if arch is None:
+            raise ValueError('inconsistent functional and electrical contract')
+        draft = ReviewedDraft(FunctionalSpec.model_validate(spec), ArchitectureIntent.model_validate(arch))
+        return Composition(draft, (), question='Confirm these operating conditions?',
+                           profile='; '.join(draft.spec.assumptions) or 'Use the stated power and signal constraints.',
+                           protected=tuple(r.id for r in draft.architecture.requirements))
+    return Composition(None, ids)
+
+
+def bind_fragment(source: IntentSlot, selection: Composition, proposal: Fragment) -> Composition:
+    """Merge only the open region. Re-derive all pins, orders and witnesses later."""
+    if selection.complete:
+        raise ValueError('no unresolved requirements')
+    owned = set(selection.remaining)
+    blocks = {b.name for b in proposal.blocks}
+    sheets = {s.name for s in proposal.sheets}
+    requirements = {r.id for r in proposal.requirements}
+    if len(requirements) != len(proposal.requirements) or requirements.intersection(selection.protected):
+        raise ValueError('duplicate or compiler-owned requirement')
+    if any(set(b.obligation_ids) - owned for b in proposal.blocks):
+        raise ValueError('proposed block claims a protected fact')
+    for r in proposal.requirements:
+        if set(r.obligation_ids) - owned or r.sheet not in sheets or not r.functional_blocks or not set(r.functional_blocks) <= blocks:
+            raise ValueError(f'{r.id}: implementation outside the proposal scope')
+    base = selection.draft
+    spec = base.spec if base else FunctionalSpec(blocks=[])
+    arch = base.architecture if base else ArchitectureIntent(sheets=[], requirements=[])
+    if sheets.intersection(s.name for s in arch.sheets) or blocks.intersection(b.name for b in spec.blocks):
+        raise ValueError('proposed sheet or function overlaps accepted ownership')
+    rails = arch.power.rails
+    if set(proposal.power.rails) & rails.keys():
+        raise ValueError('proposed rail redefines a protected supply')
+    for signal in proposal.signals:
+        endpoints = [signal.from_ref, *signal.peers()]
+        if any(p.partition('.')[0] not in requirements for p in endpoints):
+            raise ValueError('proposal cannot bind protected internal pins')
+    if base:
+        if any(c.from_block not in blocks or c.to_block not in blocks for c in proposal.connections):
+            raise ValueError('proposed logical connection to a sealed function')
+        if any(rail.from_ref and rail.from_ref.partition('.')[0] not in requirements
+               for rail in proposal.power.rails.values()):
+            raise ValueError('proposed supply claims a protected generator')
+        reserved = {s.name for s in arch.signals} | set(rails)
+        if reserved.intersection(s.name for s in proposal.signals):
+            raise ValueError('proposed net shadows a protected signal')
+        for req in proposal.requirements:
+            if reserved.intersection([req.supply, *req.supply_bindings.values(), *req.reference_bindings.values(), *req.ties.values()]):
+                raise ValueError('unapproved load on a protected interface')
+    combined = FunctionalSpec(blocks=[*spec.blocks, *proposal.blocks],
+                              connections=[*spec.connections, *proposal.connections],
+                              assumptions=[*spec.assumptions, *proposal.operating_conditions],
+                              obligations=source.obligations)
+    topology = ArchitectureIntent(
+        sheets=[*arch.sheets, *proposal.sheets], requirements=[*arch.requirements, *proposal.requirements],
+        signals=[*arch.signals, *proposal.signals],
+        power=IntentPower(rails={**rails, **proposal.power.rails}),
+        mcu_present=arch.mcu_present or any(r.role == 'mcu_core' for r in proposal.requirements),
+        topologies=arch.topologies, standard_form_factor=arch.standard_form_factor,
+        comms_protocols=list(dict.fromkeys([*arch.comms_protocols, *proposal.comms_protocols])),
+        obligations=source.obligations, assumptions=[*arch.assumptions, *proposal.operating_conditions],
+    )
+    return replace(selection, draft=ReviewedDraft(combined, topology), remaining=())
