@@ -29,6 +29,7 @@ from .part_identity import (
     class_key,
     is_part_family,
     non_part_obligation_row,
+    off_board_source_class,
     reviewed_identity_for_order_code,
     reviewed_inventory,
 )
@@ -738,6 +739,13 @@ def canonicalize_intent(source: IntentSlot, brief: str) -> IntentSlot:
         row.kind == "physical" and "led" in _role(row.component_class).split("-")
         and _role(row.component_class) not in {"led", "led-0805"} for row in source.obligations
     )
+    # A separately supplied cell cannot be a placed part. Bind its board
+    # interface only when the user actually specified the mate.
+    sources = [row for row in source.obligations
+               if cell and row.kind == "physical" and off_board_source_class(row.component_class)]
+    cell_holder = re.search(r"\b(?:CR\d{4}|coin[- ]cell)(?:\s+coin[- ]cell)?\s+holder\b", brief, re.I)
+    if cell_holder and _NEGATION.search(brief[max(0, cell_holder.start()-25):cell_holder.start()]):
+        cell_holder = None
     obligations = []
     for obligation in source.obligations:
         if obligation.kind == "physical":
@@ -745,6 +753,18 @@ def canonicalize_intent(source: IntentSlot, brief: str) -> IntentSlot:
             key = _role(obligation.component_class)
             if retyped is not None:
                 obligation = _ADAPTER.validate_python(retyped)
+            elif cell and len(sources) == 1 and obligation is sources[0] and key in {
+                "battery", "cell", "coin-cell", "coin-cell-battery", cell.group().casefold(),
+                f"{cell.group().casefold()}-battery",
+            }:
+                if cell_holder and not any(row.kind == "physical" and _role(row.component_class) == "coin-cell-holder"
+                                           for row in source.obligations):
+                    obligation = obligation.model_copy(update={"component_class": "coin-cell-holder"})
+                elif not cell_holder and not re.search(r"\b(?:connector|leads?|cable|solder tabs?)\b", brief, re.I):
+                    item = _decision("cell-interface", "missing",
+                        "How should the coin cell connect to the board: an onboard coin-cell holder, "
+                        "a wired connection, or a specified connector?", _span(brief, *cell.span()))
+                    unknowns[item.decision_id] = item
             elif key == "led" and led_package:
                 obligation = obligation.model_copy(update={"component_class": "led-0805"})
             elif key in _ROLE.values() and key != obligation.component_class:

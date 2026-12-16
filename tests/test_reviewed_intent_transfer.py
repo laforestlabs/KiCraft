@@ -58,6 +58,27 @@ def _esp():
     )
 
 
+def test_power_source_is_not_an_extra_component_around_a_protected_cell_supply(tmp_path):
+    source = _ornament("star", 5)
+    source = source.model_copy(update={"obligations": [*source.obligations,
+        IntentSlot(goal="battery", obligations=[_physical("supply", "battery")]).obligations[0]]})
+    unresolved = canonicalize_intent(source, source.goal)
+    assert "cell-interface" in {q.subject for q in unresolved.evidence.unknowns}
+    assert unresolved.obligations[-1].component_class == "battery"
+    assert resolve_composition(unresolved).remaining == ("supply",)
+    answered = canonicalize_intent(source, source.goal + "\nFit an onboard coin-cell holder.")
+    assert answered.obligations[-1].component_class == "coin-cell-holder"
+    assert answered.obligations[-1].original_obligation_id == "supply"
+    assert not any(q.subject == "cell-interface" for q in answered.evidence.unknowns)
+    selection = resolve_composition(answered)
+    assert selection.complete and selection.question == reviewed_ornament.QUESTION
+    _, bom = _construct(answered, tmp_path, selection.draft)
+    reviewed_ornament.verify(bom)
+    wired = canonicalize_intent(source, source.goal + " Use leads, no coin-cell holder.")
+    assert next(o for o in wired.obligations if o.original_obligation_id == "supply").component_class == "battery"
+    assert any(o.kind == "negative" and o.absent_class == "coin-cell-holder" for o in wired.obligations)
+
+
 def _ornament(shape, count):
     layout = "five warm-white LEDs, one per tip" if shape == "star" else "warm-white LEDs in the head, body and base"
     mechanical = ({"kind": "fabrication", "feature": "hang-hole", "original_obligation_id": "hanger"},) if shape == "star" else (
