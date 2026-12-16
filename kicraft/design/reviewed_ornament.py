@@ -143,8 +143,15 @@ def prepare(source: IntentSlot):
         elif row.kind == "quantitative" and row.relation == "equal":
             key = "exact-emitters"
             valid = (
-                row.value == _COUNTS[form.shape] and class_key(row.unit) == "led"
-                and is_emitter(row.quantity)
+                row.value == _COUNTS[form.shape] and is_emitter(row.quantity)
+                and (class_key(row.unit) == "led" or (
+                    row.unit == "items" and source.evidence and any(
+                        q.source and q.strength == "required" and q.relation == "equal"
+                        and q.unit == row.unit and q.values == (row.value,)
+                        and class_key(q.subject) == class_key(row.quantity)
+                        for q in source.evidence.quantities
+                    )
+                ))
             )
         elif row.kind == "fabrication" and row.feature in {
             "board-outline", f"{form.shape}-outline", f"{form.shape}-shaped-outline", f"{form.shape}-shaped-board-outline",

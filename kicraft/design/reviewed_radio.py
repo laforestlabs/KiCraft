@@ -64,8 +64,11 @@ def prepare(source: IntentSlot):
         or any(s.casefold() not in allowed for s in source.named_parts)
     ):
         raise ValueError("unreviewed radio package, mechanical or operating constraint")
-    from .part_identity import canonical_physical_features
+    from .part_identity import canonical_physical_features, reviewed_part, reviewed_record_realizes_class
 
+    hardware = {role: reviewed_part(order) for role, order in zip(
+        (*_CORE, "screw-terminal"), (_MCU, _MODULE, "132289", _SENSOR), strict=True
+    )}
     claims = {}
     roles = (*_CORE, "screw-terminal")
     for row in source.obligations:
@@ -82,7 +85,8 @@ def prepare(source: IntentSlot):
             raise ValueError(f"{row.original_obligation_id}: incompatible radio requirement")
         features = canonical_physical_features(name)
         matches = [role for role in roles if features == canonical_physical_features(role)
-                   or (role == "lora-radio-module" and name == "lora-module")]
+                   or (features <= canonical_physical_features(role)
+                       and reviewed_record_realizes_class(hardware[role], name))]
         if len(matches) != 1 or (row.kind, matches[0]) in claims:
             raise ValueError(f"{row.original_obligation_id}: incompatible or repeated radio requirement")
         claims[row.kind, matches[0]] = row.original_obligation_id

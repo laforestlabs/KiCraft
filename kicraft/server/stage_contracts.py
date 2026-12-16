@@ -120,6 +120,18 @@ class _SourceRef(BaseModel):
 
 def _intent_operands(schema, operands):
     """Extend the provider grammar only. Durable consumers share the same typed IR."""
+    from kicraft.design.lowering import registered_lowerers
+    from kicraft.design.recipes import registered_recipes
+
+    protocols = {protocol for lowerer in registered_lowerers() for protocol in lowerer.external_interface_protocols}
+    protocols.update(protocol for registered in registered_recipes()
+                     if registered.definition.maturity == "production"
+                     for protocol in registered.definition.external_interface_protocols)
+    port = schema["$defs"]["ExternalInterfaceObligation"]["properties"]["protocol"]
+    port["description"] += (
+        " Direct interface contracts: " + ", ".join(sorted(protocols))
+        + ". Use the exact key only for that electrical function. Retain unlisted protocols as stated."
+    )
     items = schema["properties"]["obligations"]["items"]
     for variant in (_Transfer, _SourceRef):
         definition = variant.model_json_schema()

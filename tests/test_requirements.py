@@ -66,6 +66,10 @@ def test_terminal_role_reuses_the_explicit_voltage_not_a_provider_yes():
                 "options": ["Yes", "No"]}
     lines = autonomous_assumptions(normalized, [question])
     assert "current-limited DC" in lines[-1] and "Yes" not in lines[-1]
+    shared = dict(question, text="Is the 18 V screw terminal the board's power input?")
+    assert "current-limited DC" in autonomous_assumptions(normalized, [shared])[-1]
+    with pytest.raises(ValueError, match="No bounded"):
+        autonomous_assumptions(normalized, [dict(shared, topics=["supply", "logic"])])
     with pytest.raises(ValueError, match="No bounded"):
         autonomous_assumptions(normalized, [{**question, "text": "Is the 24 V screw terminal a motor supply input?"}])
 

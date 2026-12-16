@@ -29,6 +29,20 @@ def circuit(source, tmp_path_factory):
     return SimpleNamespace(architecture=Architecture.model_validate(raw), bom=bom)
 
 
+def test_module_role_uses_selected_hardware_evidence(source, tmp_path):
+    from kicraft.design.synthesis.validation import check_requirement_physical_realization
+
+    typed = source.model_copy(deep=True)
+    module = typed.obligations[-1]
+    module.component_class = "sx1276-module"
+    raw, bom = _construct(typed, tmp_path, prepare(typed))
+    verify(bom)
+    assert check_requirement_physical_realization(Architecture.model_validate(raw), bom).ok
+    module.component_class = "sx1276-ic"
+    with pytest.raises(ValueError, match="incompatible"):
+        prepare(typed)
+
+
 def test_conducted_radio_programming_and_rf_ports(circuit):
     from kicraft.design.synthesis.sheet_partition import isolate_owned_blocks
 

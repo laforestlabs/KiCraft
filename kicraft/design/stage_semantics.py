@@ -796,14 +796,26 @@ def _omitted_demanded_classes(brief: str, candidate: dict) -> list[StageDiagnost
     recorded_words = {word for word in re.split(r"[\s\-_]+", recorded) if word}
     # A physical op-amp explicitly buffering an analog output is not a
     # missing logic buffer. Keep the omission diagnostic for bare 'buffered'.
+    from kicraft.design.reviewed_dac import matches_conversion
+    from kicraft.design.models import ConversionObligation
+    from pydantic import ValidationError
+
+    def proves_buffer(row):
+        # A reviewed transfer already specifies its output stage. Do not
+        # infer another digital component from an adjective on that stage.
+        try:
+            return matches_conversion(ConversionObligation.model_validate(row))
+        except ValidationError:
+            return False
+
     if {"op-amp", "operational-amplifier"} & set(recorded.split()) and any(
         isinstance(row, dict) and row.get('kind') == 'conversion'
-        and re.search(
+        and (proves_buffer(row) or re.search(
             r'\b(?:(?:op[- ]amp|operational amplifier)[- ](?:output[- ])?buffer(?:ed|ing)?'
             r'|buffer(?:ed|ing)? (?:(?:the )?(?:analog )?output |it )?(?:with|using|by) (?:an? )?'
             r'(?:op[- ]amp|operational amplifier))\b',
             _text([row.get('output_kind'), row.get('behavior')]), re.I,
-        )
+        ))
         for row in candidate.get('obligations', [])
     ):
         recorded_words.add('buffer')

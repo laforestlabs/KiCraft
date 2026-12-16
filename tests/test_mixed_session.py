@@ -101,6 +101,25 @@ def test_compiler_binds_versioned_array_without_allowing_retargeting():
         Fragment.model_validate(raw)
 
 
+def test_constructors_without_exact_selector_retain_identity_and_check_expansion():
+    from kicraft.server.composition import Fragment
+
+    raw = _fragment()
+    first, second = raw["requirements"]
+    first.update(family="ch224k-pd-selectable@2", role="power_input")
+    second.update(family="screw-terminal@1", role="connector", exact_part="WJ126V-5.0-02P-14-00A")
+    parts = Fragment.model_validate(raw)
+    pd, terminal = parts.requirements
+    assert pd.family == "usb-pd-selectable-trigger" and pd.exact_part is None
+    assert terminal.family == "screw-terminal" and terminal.exact_part == second["exact_part"]
+    selections = [{"recipe": first["family"], "requirement_ids": [pd.id]}]
+    state = {"requirements": [pd.model_dump(), terminal.model_dump()], "recipe_selections": selections}
+    parts.check_selections(state)
+    state["requirements"][-1]["family"] = "pin-header"
+    with pytest.raises(ValueError, match="lowerer"):
+        parts.check_selections(state)
+
+
 def test_matching_array_owner_expands_without_broadcast_or_inventing_members():
     from kicraft.server.composition import Fragment
 

@@ -242,7 +242,7 @@ def autonomous_assumptions(source, questions: list[dict], *, brief: str = "") ->
                         if q.subject == "terminal-voltage" and q.strength == "required")
             text = question["text"]
             if (re.search(r"\bscrew[- ]terminal\b", text, re.I)
-                    and re.search(r"\bmotor[- ](?:power|supply)\b", text, re.I)
+                    and topics == {"supply"}
                     and not re.search(r"\b(?:logic|current|AC|output|battery)\b", text, re.I)
                     and {float(v) for v in re.findall(r"(?<![-.\d])(\d+(?:\.\d+)?)\s*V\b", text, re.I)} == {voltage}):
                 topics.add("terminal-supply-role")

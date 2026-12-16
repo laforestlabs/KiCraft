@@ -59,8 +59,8 @@ def _topology_schema(open_ids):
     sheet['stem']['pattern'] = SHEET_STEM_RE.pattern
     requirements = defs['ProposedPart']['properties']
     requirements['family']['description'] = (
-        'For a circuit recipe with family and exact_part, use its versioned recipe ID here '
-        'and omit exact_part. Otherwise use the published lowerer family or a novel hardware family.'
+        'For a circuit recipe use its versioned recipe ID here. For a lowerer with one family '
+        'use its lowerer ID. Otherwise name the published family or a novel hardware family.'
     )
     requirements['functional_blocks'].update(
         minItems=1, description='Exact name(s) of the local blocks implemented by this requirement.',

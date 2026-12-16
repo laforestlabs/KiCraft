@@ -818,7 +818,9 @@ def source_operands(brief: str) -> dict[str, dict]:
     excluded = {row.subject for row in exclusions}
     operands = {}
     for part in parts:
-        if (part.strength != "required" or not part.source or not part.physical_class
+        # An untyped noun may denote external equipment. Only offer a selector
+        # for an identified device; keep its placement an explicit choice.
+        if (part.kind == "physical_class" or part.strength != "required" or not part.source or not part.physical_class
                 or part.identity in excluded or part.physical_class in excluded):
             continue
         row = dict(kind="physical", component_class=part.physical_class)

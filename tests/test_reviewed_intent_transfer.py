@@ -38,9 +38,10 @@ def test_source_operands_bind_without_retyping_exact_part_or_supply(tmp_path):
     assert set(contract.schema["$defs"]["_SourceRef"]["properties"]["ref"]["enum"]) == set(facts)
     assert "USB-C" not in refs  # protocol name alone does not prove hardware
     rows = [dict(kind="source", ref=refs[name], original_obligation_id=label)
-            for name, label in [("ESP32-S3", "controller"), ("BME280", "sense"), ("LED", "lamp")]]
+            for name, label in [("ESP32-S3", "controller"), ("BME280", "sense")]]
+    assert "LED" not in refs
     raw = dict(project_stem="ENV", goal=brief, named_parts=["ESP32-S3", "BME280", "USB-C"],
-               obligations=[*rows, _physical("inlet", "usb-c-connector")])
+               obligations=[*rows, _physical("inlet", "usb-c-connector"), _physical("lamp", "led")])
     decoded, _ = _normalize_stage_response("intent", raw, state)
     source = canonicalize_intent(IntentSlot.model_validate(decoded), brief)
     assert raw["obligations"][1]["kind"] == "source"
@@ -84,6 +85,12 @@ def test_typed_transfer_is_not_authority_to_rewrite_ports_or_drop_a_qualifier():
                 operator="transceive with galvanic isolation", sink="RS-485 differential signals")
     link = decode(term)
     assert matches_conversion(link) and "galvanic isolation" in link.behavior
+    dac = decode(dict(term, source="digital code", sink="analog voltage",
+                      operator="R-2R ladder with op-amp unity gain buffer"))
+    candidate = {"obligations": [_physical("output", "op-amp"), dac.model_dump()]}
+    assert not any(row.code == "intent_demanded_class_omitted" for row in diagnose_stage(
+        "intent", brief="An op-amp buffered output", upstream_state={}, candidate=candidate,
+    ))
     assert not matches_conversion(decode(dict(term, sink="audio signal")))
     with pytest.raises(StageSchemaError):
         decode(dict(term, mode="full duplex"))

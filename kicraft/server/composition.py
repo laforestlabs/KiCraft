@@ -105,6 +105,7 @@ class Fragment(BaseModel):
     connections: list[BlockConnection] = Field(default_factory=list, max_length=256)
     sheets: list[IntentSheet] = Field(min_length=1, max_length=64)
     _requested_recipes: dict[str, str] = PrivateAttr(default_factory=dict)
+    _requested_lowerers: dict[str, str] = PrivateAttr(default_factory=dict)
     requirements: list[ProposedPart] = Field(
         min_length=1, max_length=256,
         description='State each part, its contract and the exact local blocks it implements. '
@@ -174,22 +175,35 @@ class Fragment(BaseModel):
                 requirements.append(ProposedPart.model_validate(fields))
         if sum(1 if sig.start is None else sig.end - sig.start + 1 for sig in self.signals) > 512:
             raise ValueError('more than 512 expanded signals')
-        constructors = None
+        recipes = lowerers = None
         for i, row in enumerate(requirements):
             if '@' not in row.family:
                 continue
-            if constructors is None:
-                constructors = {r.definition.recipe: r.definition for r in registered_recipes()
-                                if r.definition.maturity == "production" and r.definition.family
-                                and r.definition.exact_part}
-            definition = constructors.get(row.family)
-            if definition is None:
-                raise ValueError(f"{row.id}: not an active selectable recipe: {row.family}")
-            if row.exact_part is not None and row.exact_part != definition.exact_part:
+            if recipes is None:
+                recipes = {r.definition.recipe: r.definition for r in registered_recipes()
+                           if r.definition.maturity == "production" and r.definition.family}
+                lowerers = {r.lowerer_id: r for r in registered_lowerers()}
+            definition = recipes.get(row.family)
+            lowerer = lowerers.get(row.family)
+            if definition and lowerer:
+                raise ValueError(f"{row.id}: ambiguous constructor ID; specify its family instead")
+            if definition:
+                family = definition.family
+                selector = definition.exact_part
+                self._requested_recipes[row.id] = row.family
+            elif lowerer:
+                families = {name.replace('_', '-') for name in lowerer.families}
+                if len(families) != 1:
+                    raise ValueError(f"{row.id}: select one published family from {sorted(lowerer.families)}")
+                family = min(lowerer.families, key=lambda name: ('_' in name, name))
+                selector = lowerer.required_exact_part
+                self._requested_lowerers[row.id] = row.family
+            else:
+                raise ValueError(f"{row.id}: not an active selectable constructor: {row.family}")
+            if selector and row.exact_part is not None and row.exact_part != selector:
                 raise ValueError(f"{row.id}: explicit exact_part conflicts with {row.family}")
-            self._requested_recipes[row.id] = row.family
             requirements[i] = row.model_copy(update={
-                'family': definition.family, 'exact_part': definition.exact_part,
+                'family': family, 'exact_part': selector or row.exact_part,
             })
         self.requirements = requirements
         self.requirement_arrays = []
@@ -198,7 +212,7 @@ class Fragment(BaseModel):
 
 
     def check_selections(self, architecture):
-        if not self._requested_recipes:
+        if not self._requested_recipes and not self._requested_lowerers:
             return
         actual = {}
         for selection in architecture.get("recipe_selections", ()):
@@ -207,6 +221,12 @@ class Fragment(BaseModel):
         for owner, recipe in self._requested_recipes.items():
             if actual.get(owner) != {recipe}:
                 raise ValueError(f"{owner}: requested constructor {recipe} did not resolve unchanged")
+        if self._requested_lowerers:
+            families = {family: r.lowerer_id for r in registered_lowerers() for family in r.families}
+            resolved = {row["id"]: families.get(row["family"]) for row in architecture["requirements"]}
+            for owner, lowerer in self._requested_lowerers.items():
+                if owner in actual or resolved.get(owner) != lowerer:
+                    raise ValueError(f"{owner}: requested lowerer {lowerer} did not resolve unchanged")
 
 
 def _closed_fragment(source, draft, contract=None, passive=None):

@@ -69,6 +69,23 @@ def test_open_or_miswired_pump_branch_is_rejected(star, role, pin, target):
         verify(bom)
 
 
+def test_projected_item_count_needs_matching_required_source(tmp_path):
+    from kicraft.design.requirements import canonicalize_intent, source_operands
+
+    brief = "Put five warm-white LEDs on the board."
+    data = _intent("star", 5).model_dump()
+    row, = [v["row"] for v in source_operands(brief).values() if v["row"]["kind"] == "quantitative"]
+    data["obligations"][2] = dict(row, original_obligation_id="emitters_count")
+    source = IntentSlot.model_validate(data)
+    with pytest.raises(ValueError, match="emitters_count"):
+        prepare(source)
+    grounded = canonicalize_intent(source, brief)
+    _, bom = _construct(grounded, tmp_path, prepare(grounded))
+    verify(bom)
+    with pytest.raises(ValueError, match="emitters_count"):
+        prepare(canonicalize_intent(source, "Put six warm-white LEDs on the board."))
+
+
 def test_controller_count_needs_its_physical_witness(tmp_path):
     data = _intent("star", 5).model_dump()
     data["obligations"][0]["component_class"] = "microcontroller"
