@@ -240,14 +240,14 @@ _PROFILE_TOPICS = {
 }
 
 
-def reviewed_question_offer(source: IntentSlot, questions: list[dict]) -> bool:
-    """Group covered questions into consent. Never treat a match as approval."""
+def reviewed_question_offer(source: IntentSlot, questions: list[dict], *, selection=None) -> bool:
+    """Identify a reviewed answer. Never treat a match as approval."""
     if not questions or not source.evidence or source.evidence.contradictions:
         return False
     try:
-        selection = resolve_composition(source)
+        selection = selection or resolve_composition(source)
     except ValueError:
-        return False  # Keep the original questions; never repair around a refusal.
+        return False
     if not selection.complete or not selection.profile or not selection.question:
         return False
     offered = {key for module in selection.contracts for key in getattr(module, "PROFILE_DECISIONS", ())}

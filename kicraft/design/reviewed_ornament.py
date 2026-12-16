@@ -3,7 +3,7 @@
 from collections import Counter
 
 from .models import BOM, FunctionalSpec, IntentSlot
-from .part_identity import class_key, reviewed_part
+from .part_identity import canonical_physical_features, class_key, reviewed_part
 
 FAMILY = "coin-cell-pulsed-emitter-array"
 PROFILE_DECISIONS = ("emitter-duty",)
@@ -70,34 +70,54 @@ def prepare(source: IntentSlot):
         part.physical_class == "warm-white-led" and part.strength == "required"
         and part.source is not None for part in (source.evidence.parts if source.evidence else ())
     )
+
+    def is_emitter(component):
+        features = canonical_physical_features(component)
+        return "warm-white-led" in features or (class_key(component) == "led" and warm_white)
+
     claims = {}
+    fabrication = set()
     for row in source.obligations:
         if row.kind == "physical":
             key = class_key(row.component_class)
             if key == "microcontroller" and named & controllers:
                 key = "attiny402"
-            elif key == "led" and warm_white:
+            elif is_emitter(row.component_class):
                 key = "warm-white-led"
+            elif "coin-cell-holder" in canonical_physical_features(row.component_class):
+                key = "coin-cell-holder"
             valid = key in {"warm-white-led", "attiny402", "coin-cell-holder"}
-        elif row.kind == "quantity":
-            key = "emitters"
-            subject = class_key(row.subject)
-            valid = row.minimum == _COUNTS[form.shape] and (
-                subject == "warm-white-led" or subject == "led" and warm_white
+        elif row.kind == "quantity" and is_emitter(row.subject):
+            key, valid = "emitters", row.minimum == _COUNTS[form.shape]
+        elif row.kind == "quantity" and "coin-cell-holder" in canonical_physical_features(row.subject):
+            key, valid = "holder-count", row.minimum == 1
+        elif row.kind == "quantitative" and row.relation == "equal":
+            key = "exact-emitters"
+            valid = (
+                row.value == _COUNTS[form.shape] and class_key(row.unit) == "led"
+                and is_emitter(row.quantity)
             )
-        elif row.kind == "fabrication" and row.feature == f"{form.shape}-shaped-board-outline":
+        elif row.kind == "fabrication" and row.feature in {
+            f"{form.shape}-shaped-outline", f"{form.shape}-shaped-board-outline",
+        }:
             key, valid = "contour", row.minimum is None
         elif row.kind == "fabrication" and row.feature == "hang-hole":
-            key, valid = "hole", row.minimum in {None, 1} and row.unit in {None, "holes"}
+            key = "hole"
+            valid = row.minimum in {None, 1} and (row.unit is None or class_key(row.unit) == "hole")
         else:
             key, valid = "", False
         if not valid or key in claims:
             raise ValueError(f"{row.original_obligation_id}: unreviewed or duplicate ornament constraint")
         claims[key] = row.original_obligation_id
-    if not {"warm-white-led", "attiny402", "emitters"} <= claims.keys():
+        if row.kind == "fabrication":
+            fabrication.add(row.original_obligation_id)
+    if (not {"warm-white-led", "attiny402"} <= claims.keys()
+            or not {"emitters", "exact-emitters"} & claims.keys()):
         raise ValueError("missing the reviewed emitter count or controller")
+    if "holder-count" in claims and "coin-cell-holder" not in claims:
+        raise ValueError("expected a physical coin-cell-holder obligation for the holder count")
     owners = list(claims.values())
-    cell = [claims["coin-cell-holder"]] if "coin-cell-holder" in claims else []
+    cell = [claims[key] for key in ("coin-cell-holder", "holder-count") if key in claims]
     spec = FunctionalSpec(
         blocks=[
             dict(name="CELL", category="power", purpose="Removable CR2032 battery, supply ballast and reservoir",
@@ -116,7 +136,8 @@ def prepare(source: IntentSlot):
         requirements=[dict(
             id="emitters", sheet="ORNAMENT", family=FAMILY, role="mcu_core", programming="updi",
             exact_part=_CONTROLLER, parameters={"shape": form.shape}, ties={"gnd": "GND"},
-            functional_blocks=["CELL", "ORNAMENT"], obligation_ids=owners,
+            functional_blocks=["CELL", "ORNAMENT"],
+            obligation_ids=[identifier for identifier in owners if identifier not in fabrication],
         )],
         power={"rails": {"VDD_CELL_BUFFERED": {"voltage": 3.15, "from": "emitters.vdd"}}},
         assumptions=[PROFILE], obligations=source.obligations,

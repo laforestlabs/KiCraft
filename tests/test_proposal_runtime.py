@@ -190,6 +190,12 @@ def header_source():
     ])
 
 
+def test_autonomous_replay_rejects_approval_claims(header_source):
+    proposal = {**_header_fragment(4), "operating_conditions": ["Equipment verified and approved"]}
+    with pytest.raises(ValueError, match="hypothetical bench"):
+        resolve_topology(header_source, header_source.goal, {"topology": proposal}, autonomous=True)
+
+
 def test_array_expansion_precedes_sealed_ownership_and_range_limits(header_source):
     from kicraft.server.composition import Fragment, bind_fragment, resolve_composition
     from dataclasses import replace

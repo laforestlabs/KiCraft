@@ -660,11 +660,12 @@ def _write_failed_erc(workspace):
 
 
 @pytest.mark.parametrize("path", ["review", "swallowed_review", "erc"])
-def test_recovery_question_stops_manufacturing(tmp_path, live_runs, monkeypatch, path):
+@pytest.mark.parametrize("autonomous", [False, True])
+def test_required_recovery_detail_stops_manufacturing(tmp_path, live_runs, monkeypatch, path, autonomous):
     from kicraft.design import cli_app
 
     state = web._fresh_run_state()
-    state.update(ws=str(tmp_path), auto_default_questions=False)
+    state.update(ws=str(tmp_path), auto_default_questions=autonomous)
     calls = []
     builds = []
     question = {"text": "Confirm the interface?", "stage": "wiring",
@@ -675,6 +676,9 @@ def test_recovery_question_stops_manufacturing(tmp_path, live_runs, monkeypatch,
         calls.append(kwargs)
         if len(calls) == 1:
             return {"status": "ok"}
+        if kwargs["auto_default_questions"]:
+            return {"status": "failed", "last_stage": "wiring", "failure_kind": "electrical_unsupported",
+                    "retry_action": "new_from_brief", "message": "Specify the interface in a revised brief."}
         return {"status": "awaiting_input", "last_stage": "wiring", "questions": [question]}
 
     def lifecycle(state_path, ws, progress, rewire, **kwargs):
@@ -699,18 +703,23 @@ def test_recovery_question_stops_manufacturing(tmp_path, live_runs, monkeypatch,
     monkeypatch.setattr(web, "_drive_build_queue", native_build)
     monkeypatch.setattr(web, "_persist_project", lambda state: None)
     web._run_design(state, ["wiring"])
-    assert state["awaiting_input"] is True
-    assert state["questions"] == [question]
-    assert state["ok"] is None
+    assert len(calls) == 2
+    assert state["awaiting_input"] is not autonomous
+    assert state["questions"] == ([] if autonomous else [question])
+    assert state["ok"] is (False if autonomous else None)
+    if autonomous:
+        terminal = state["events"][-1]
+        assert terminal["message"] == "Specify the interface in a revised brief."
+        assert terminal["retry_action"] == "new_from_brief"
     assert builds == (["build"] if path == "erc" else [])
-    assert all(call["auto_default_questions"] is False for call in calls)
+    assert all(call["auto_default_questions"] is autonomous for call in calls)
 
 
-def test_rebuild_parks_instead_of_reporting_failure(tmp_path, live_runs, monkeypatch):
-    """A Rebuild whose build-to-design recovery parks on a question must wait for
-    the answer: not a failed build, no stale zip, and no failure report filed."""
+@pytest.mark.parametrize("autonomous", [False, True])
+def test_rebuild_preserves_project_policy_on_recovery(tmp_path, live_runs, monkeypatch, autonomous):
+    """Do not rebuild after a redrive needs a detail: park only in interactive mode."""
     state = web._fresh_run_state()
-    state.update(ws=str(tmp_path), brief="a USB LED")
+    state.update(ws=str(tmp_path), brief="a USB LED", auto_default_questions=autonomous)
     builds = []
     reports = []
     question = {"text": "Which regulator?", "stage": "wiring", "blocking": True}
@@ -720,20 +729,28 @@ def test_rebuild_parks_instead_of_reporting_failure(tmp_path, live_runs, monkeyp
         _write_failed_erc(ws)
         return 5
 
+    def recover(ws, brief, stages, **kwargs):
+        if kwargs["auto_default_questions"]:
+            return {"status": "failed", "last_stage": "wiring", "failure_kind": "electrical_unsupported",
+                    "retry_action": "new_from_brief", "message": "Specify the required regulator."}
+        return {"status": "awaiting_input", "questions": [question]}
+
     monkeypatch.setattr(web, "_drive_build_queue", native_build)
-    monkeypatch.setattr('kicraft.server.session.run_session',
-                        lambda *a, **kw: {"status": "awaiting_input", "questions": [question]})
+    monkeypatch.setattr('kicraft.server.session.run_session', recover)
     monkeypatch.setattr(web, "_file_failure_report", lambda st: reports.append(st))
     monkeypatch.setattr(web, "_persist_project", lambda st: None)
     monkeypatch.setattr(web, "_finish_attempt", lambda st: None)
 
     web._rerun_build_worker(state, "build")
-    assert state["status"] == "awaiting_input"
-    assert state["awaiting_input"] is True
-    assert state["questions"] == [question]
-    assert builds == ["build"]  # no rebuild while parked
-    assert reports == []  # a parked rebuild is not a failure
-    assert state.get("failed") is not True
+    assert state["status"] == (None if autonomous else "awaiting_input")
+    assert state["awaiting_input"] is not autonomous
+    assert state["questions"] == ([] if autonomous else [question])
+    assert builds == ["build"]
+    assert reports == ([state] if autonomous else [])
+    assert state["failed"] is autonomous
+    if autonomous:
+        assert state["electrical_message"] == "Specify the required regulator."
+        assert state["retry_action"] == "new_from_brief"
 
 
 def test_build_target_derives_the_first_build_from_a_committed_design(tmp_path):

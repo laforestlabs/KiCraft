@@ -244,6 +244,76 @@ def test_run_cli_parks_for_reviewed_consent(tmp_path, monkeypatch, capsys, saved
     assert not changed["all_committed"] and state_path.read_bytes() == before
 
 
+@pytest.mark.parametrize("command", ["run", "replay"])
+def test_cli_shows_applied_profile_without_requesting_consent(tmp_path, monkeypatch, capsys, command):
+    from kicraft.design.models import ConversationState, IntentSlot
+    from kicraft.eval.electrical_baseline import inventory
+    from kicraft.server import stage_driver
+    from kicraft.server.electrical_session import CONFIRM
+
+    _, brief, facts, _, _ = next(inventory())
+    assumption = "Which legend style? → Compact (defaulted)"
+    intent = IntentSlot(
+        goal=brief,
+        assumptions=[assumption],
+        **{key: facts[key] for key in ("named_parts", "constraints", "obligations")},
+    )
+    source = tmp_path / ".kicraft" / "state.json"
+    source.parent.mkdir()
+    snapshot = ConversationState(intent=intent).model_dump_json()
+    source.write_text(snapshot, encoding="utf-8")
+    monkeypatch.setattr(sd, "make_budget_client", lambda *_: pytest.fail("profile required a provider"))
+    monkeypatch.setattr(sd, "run_design_cli", lambda *a, **kw: pytest.fail("built an intermediate stage"))
+    if command == "run":
+        args = ["run", "--brief", brief, "--workspace", str(tmp_path), "--stages", "architecture"]
+    else:
+        args = ["replay", "--state", str(source), "--stage", "architecture"]
+
+    assert stage_driver.main([*args, "--auto-default-questions"]) == 0
+    output = capsys.readouterr().out
+    assert assumption in output and CONFIRM not in output
+    assert "Automatically selected operating decisions to review:" in output
+    state_line = next(line for line in output.splitlines() if line.startswith("state: "))
+    state_path = Path(state_line.removeprefix("state: "))
+    state = json.loads(state_path.read_bytes())
+    decision, = state["electrical_plan"]["decisions"]
+    assert decision["source"] == "autonomous"
+    for key in ("answer", "rationale", "implications"):
+        assert decision[key] in output
+    assert state["architecture"] and not state["open_questions"]
+    if command == "replay":
+        assert source.read_text(encoding="utf-8") == snapshot
+
+
+def test_run_cli_requires_explicit_stock_exception_even_when_defaulting(tmp_path, monkeypatch, capsys):
+    from kicraft.design.models import ConversationState, IntentSlot, Question
+    from kicraft.server import stage_driver
+
+    brief = "Use the specified sensor for a controller board."
+    question = Question(
+        stage="bom",
+        decision_id="stock:pending-sensor-order",
+        text="The specified sensor is unavailable. Proceed with the exact order anyway?",
+        options=["Proceed with the exact order", "Change the brief"],
+        blocking=True,
+    )
+    path = tmp_path / ".kicraft" / "state.json"
+    path.parent.mkdir()
+    snapshot = ConversationState(intent=IntentSlot(goal=brief), open_questions=[question]).model_dump_json()
+    path.write_text(snapshot, encoding="utf-8")
+    monkeypatch.setattr(sd, "make_budget_client", lambda *_: pytest.fail("stock rejection required a provider"))
+    monkeypatch.setattr(sd, "run_design_cli", lambda *a, **kw: pytest.fail("built without a stock decision"))
+
+    assert stage_driver.main([
+        "run", "--brief", brief, "--workspace", str(tmp_path), "--auto-default-questions",
+    ]) == 1
+    output = capsys.readouterr().out
+    assert "Failure at bom: electrical_unavailable" in output
+    assert question.text in output and "Review the exact order." in output
+    assert "parked" not in output
+    assert path.read_text(encoding="utf-8") == snapshot
+
+
 @pytest.mark.parametrize("wiring_complete", [False, True])
 def test_full_pipeline_keeps_requested_limits_and_requires_durable_wiring(
     tmp_path, monkeypatch, wiring_complete

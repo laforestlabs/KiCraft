@@ -2,7 +2,7 @@
 
 from collections import Counter, defaultdict
 
-from kicraft.design.architecture_intent import ArchitectureIntent
+from kicraft.design.architecture_intent import ArchitectureIntent, CAN_INTERFACE_PROTOCOLS
 from kicraft.design.models import BOM, FunctionalSpec, IntentSlot
 from kicraft.design.part_identity import canonical_physical_features, class_key, reviewed_part
 from kicraft.design.reviewed_composition import ReviewedDraft
@@ -45,39 +45,51 @@ def prepare(source: IntentSlot) -> ReviewedDraft:
         "db9-connector": socket.physical_features,
         "termination-resistor": resistor.physical_features,
     }
+    blocks = {"microcontroller": "CORE", "can-transceiver": "PHY", "db9-connector": "BUS",
+              "termination-resistor": "PHY", "termination": "PHY", "interface": "BUS"}
     claims = {}
     for fact in source.obligations:
-        if fact.kind == "physical":
-            features = canonical_physical_features(fact.component_class)
+        if fact.kind in {"physical", "quantity"}:
+            subject = fact.component_class if fact.kind == "physical" else fact.subject
+            features = canonical_physical_features(subject)
             matches = [key for key, classes_for_role in classes.items() if features & classes_for_role]
             if len(matches) != 1:
                 reason = (
                     "a solder link does not provide a fitted switch"
-                    if class_key(fact.component_class) == "switch"
-                    else f"no reviewed CAN physical {fact.component_class}"
+                    if class_key(subject) == "switch"
+                    else f"no reviewed CAN physical {subject}"
                 )
                 raise ValueError(f"{fact.original_obligation_id}: {reason}")
             key = matches[0]
+            if fact.kind == "quantity" and fact.minimum != 1:
+                raise ValueError(f"{fact.original_obligation_id}: unsupported CAN {key} count")
         elif (
             fact.kind == "adjustability"
-            and fact.mechanism == "switch"
-            and fact.parameter.casefold()
-            in {"can termination", "can bus termination", "can bus termination enabled or disabled"}
+            and class_key(fact.mechanism) in {"switch", "solder-link", "solder-jumper"}
+            and class_key(fact.parameter) in {
+                "bus-termination", "bus-termination-enabled", "can-termination", "can-bus-termination",
+                "can-termination-enabled", "can-bus-termination-enabled",
+                "can-bus-termination-enabled-or-disabled",
+            }
         ):
             key = "termination"
+        elif fact.kind == "external_interface" and class_key(fact.protocol) in CAN_INTERFACE_PROTOCOLS:
+            key = "interface"
         else:
-            raise ValueError(f"{fact.original_obligation_id}: unreviewed CAN control")
-        if key in claims:
-            raise ValueError("repeated CAN requirement")
-        claims[key] = fact.original_obligation_id
-    if {"microcontroller", "can-transceiver", "db9-connector", "termination"} - claims.keys():
+            raise ValueError(f"{fact.original_obligation_id}: unreviewed CAN control or interface")
+        claim = (fact.kind, key)
+        if claim in claims:
+            raise ValueError(f"{fact.original_obligation_id}: repeated CAN requirement")
+        claims[claim] = fact.original_obligation_id
+    if not {
+        ("physical", "microcontroller"), ("physical", "can-transceiver"),
+        ("physical", "db9-connector"), ("adjustability", "termination"),
+    } <= claims.keys():
         raise ValueError("expected one controller, transceiver, switchable terminator and DE-9")
-    ids = {
-        "CORE": [claims["microcontroller"]],
-        "PHY": [claims[key] for key in ("can-transceiver", "termination", "termination-resistor")
-                if key in claims],
-        "BUS": [claims["db9-connector"]],
-    }
+    if ("quantity", "termination-resistor") in claims and ("physical", "termination-resistor") not in claims:
+        raise ValueError("expected a physical termination resistor obligation for the resistor count")
+    ids = {block: [identifier for (_, key), identifier in claims.items() if blocks[key] == block]
+           for block in ("CORE", "PHY", "BUS")}
     spec = FunctionalSpec(
         blocks=[
             dict(name=name, category=category, purpose=purpose, obligation_ids=ids.get(name, []))

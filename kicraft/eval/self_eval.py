@@ -443,7 +443,7 @@ def _write_campaign_manifest(
         "review_provider_order": list(settings.review_provider_order),
         "judge_model": judge_model,
         "judge_provider_order": list(settings.judge_provider_order),
-        "clarification_policy": "auto_defaults_without_answers" if auto_default_questions else "park_without_answers",
+        "clarification_policy": "autonomous_design" if auto_default_questions else "park_without_answers",
         "response_policies": {
             "intent": "kicraft_intent_response_v2",
             "architecture": "kicraft_topology_proposal_v1",
@@ -1953,7 +1953,7 @@ def main(argv=None) -> int:
     ap.add_argument(
         "--auto-default-questions",
         action="store_true",
-        help="use the web checkbox policy on original design-only briefs; never submit answers or consent",
+        help="authorize bounded design assumptions, never user answers, sourcing exceptions or fabrication",
     )
     ap.add_argument(
         "--max-park-rounds",

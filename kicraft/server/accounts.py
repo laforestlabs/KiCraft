@@ -298,7 +298,7 @@ class Project:
     # Human-quotable unique id (KC-XXXXXX) shown in the workspace so a user can
     # reference this exact board in a support report. See new_board_code().
     board_code: str | None = None
-    auto_default_questions: bool = True
+    auto_default_questions: bool = False
     attempt_generation: int = 0
     attempt_started_at: str | None = None
 
@@ -538,6 +538,7 @@ class AccountStore:
                 "like_count INTEGER NOT NULL DEFAULT 0,"
                 "quality TEXT,"
                 "board_code TEXT,"
+                "auto_default_questions INTEGER NOT NULL DEFAULT 0,"
                 "FOREIGN KEY(user_id) REFERENCES users(id))"
             )
             self._ensure_project_columns(conn)
@@ -782,8 +783,17 @@ class AccountStore:
             conn.execute("ALTER TABLE projects ADD COLUMN attempt_started_at TEXT")
             conn.execute("UPDATE projects SET attempt_started_at=created_at")
         if "auto_default_questions" not in cols:
-            conn.execute(
-                "ALTER TABLE projects ADD COLUMN auto_default_questions INTEGER NOT NULL DEFAULT 1")
+            conn.execute("ALTER TABLE projects ADD COLUMN auto_default_questions "
+                         "INTEGER NOT NULL DEFAULT 0")
+        # The legacy checkbox was pre-checked and did not authorize unattended
+        # operation. Reset only the preference, not any saved design decisions.
+        # The marker and reset commit together, so later opt-ins survive restart.
+        if conn.execute(
+            "INSERT OR IGNORE INTO app_settings (key, value) "
+            "VALUES ('autonomous_design_opt_in_schema', '1')"
+        ).rowcount:
+            conn.execute("UPDATE projects SET auto_default_questions=0 "
+                         "WHERE auto_default_questions!=0")
         if "is_public" not in cols:
             conn.execute(
                 "ALTER TABLE projects ADD COLUMN is_public INTEGER NOT NULL DEFAULT 1")
@@ -1549,7 +1559,7 @@ class AccountStore:
 
     def create_project(self, user_id: int, brief: str, *,
                        is_public: bool | None = None,
-                       auto_default_questions: bool = True) -> int | None:
+                       auto_default_questions: bool = False) -> int | None:
         """Check current verification/quota and reserve the design atomically."""
         with admit_new_work(self.path), self._conn() as conn:
             conn.execute("BEGIN IMMEDIATE")

@@ -36,7 +36,7 @@ def probe_project(intent, root, row, *, brief=None):
 
     def run(answers=None):
         return run_session(
-            root, brief, DESIGN_STAGES[1:], answers=answers, auto_default_questions=True,
+            root, brief, DESIGN_STAGES[1:], answers=answers, auto_default_questions=False,
             client_factory=_no_proposal
         )
 

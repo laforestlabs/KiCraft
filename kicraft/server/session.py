@@ -306,6 +306,7 @@ def run_session(
     if any(stage not in DESIGN_STAGES for stage in stages):
         raise ValueError('unknown design milestone')
     target = stages[-1]
+    autonomous = auto_default_questions is True and not review_before_commit
     edit = None if instruction == NONINTERACTIVE_DEFAULTS_INSTRUCTION else instruction
     pending = reviewed_user_questions(state)
     plan = state.get('electrical_plan') or {}
@@ -342,7 +343,8 @@ def run_session(
 
     results = []
     original = state
-    if pending and not state.get('intent') and not answers and not edit and pending[0]['stage'] == 'intent':
+    if (pending and not state.get('intent') and not answers and not edit and not autonomous
+            and pending[0]['stage'] == 'intent'):
         return finish(dict(status='awaiting_input', results=[], last_stage='intent',
                            questions=[q for q in pending if q['stage'] == 'intent'],
                            partial_intent=state.get('partial_intent'), reviewed=any(q.get('material') for q in pending)))
@@ -404,6 +406,10 @@ def run_session(
                             updated['open_questions'] = remaining
                         atomic_write_text(path, json.dumps(updated, indent=2) + '\n')
                 retryable = row.get('failure_kind') == 'provider_rate_limited'
+                if row.get("failure_kind") == "electrical_refusal":
+                    return finish(dict(status="failed", results=results, last_stage="intent", questions=None,
+                                       failure_kind="electrical_refusal", message=row["error"],
+                                       retryable=False, retry_action="new_from_brief"))
                 return finish(dict(status='awaiting_input' if row.get('needs_input') else
                                    'ok' if row.get('commit_ok') else 'failed',
                     results=results, questions=(questions[:1] if state.get('intent') else questions) or None, last_stage='intent',
@@ -426,7 +432,7 @@ def run_session(
     outcome = None
     try:
         outcome = compile_plan(root, brief, state, answers, edit, progress, original_state=original,
-                               runtime=runtime, target=target, recovery=recovery)
+                               runtime=runtime, target=target, recovery=recovery, autonomous=autonomous)
     finally:
         for stage in runtime.stages:
             runtime.finish(stage, bool(outcome and outcome['status'] == 'ok'),
@@ -1649,6 +1655,7 @@ def run_build_recovery(
                 "rc": rc, "attempts": attempts, "max_attempts": max_attempts,
                 "status": "blocked",
                 "failure_kind": (result or {}).get("failure_kind") or "redrive_failed",
+                **{key: result[key] for key in ("message", "last_stage", "retry_action") if key in (result or {})},
                 "cause": failure.cause(),
                 "events": state.events, "needs_input": False, "questions": [],
             }

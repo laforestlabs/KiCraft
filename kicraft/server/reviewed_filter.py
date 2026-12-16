@@ -416,7 +416,10 @@ def assess_reviewed(source: IntentSlot, root: Path, *, selection=None, proposals
         options = [o for o in orders if o.casefold() in named] or orders
     eliminated = []
     for index, order in enumerate(options):
-        draft = first if index == 0 else prepare_filter(source, capacitor=order)
+        # Build alternatives with the same explicit inputs as composition.
+        draft = first if index == 0 else prepare_filter(source.model_copy(update={
+            'assumptions': [a for a in source.assumptions if not a.rstrip().casefold().endswith('(defaulted)')],
+        }), capacitor=order)
         architecture, bom = _construct(source, root, draft, proposals=proposals)
         from kicraft.design.models import Architecture
 

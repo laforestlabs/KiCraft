@@ -4,7 +4,10 @@ from kicraft.design.lowering import inspect_lowerer
 from kicraft.design.models import Architecture, IntentSlot
 from kicraft.design.reviewed_composition import verify_crossings
 from kicraft.design.reviewed_highside import matches_conversion, prepare, verify
-from kicraft.design.synthesis.validation import check_fs_connections_mapped
+from kicraft.design.synthesis.validation import (
+    check_fs_connections_mapped,
+    check_requirement_physical_realization,
+)
 from kicraft.eval.electrical_baseline import inventory
 from kicraft.server.reviewed_filter import _construct
 
@@ -110,6 +113,18 @@ def test_refuses_high_current_and_unreviewed_conversion(reviewed_intent):
         prepare(source)
 
 
+@pytest.mark.parametrize("behavior", [
+    "Logic-controlled N-channel MOSFET high-side switching",
+    "Logic-controlled P-channel MOSFET low-side switching",
+])
+def test_logic_control_signal_does_not_waive_switch_topology(reviewed_intent, behavior):
+    source = reviewed_intent.model_copy(deep=True)
+    conversion = next(row for row in source.obligations if row.kind == "conversion")
+    conversion.input_kind, conversion.behavior = "logic control signal", behavior
+    with pytest.raises(ValueError, match=conversion.original_obligation_id):
+        prepare(source)
+
+
 def test_wrong_exact_part_cannot_use_reviewed_architecture(reviewed_intent, tmp_path):
     source = reviewed_intent.model_copy(deep=True)
     source.named_parts = ["AO3401A"]
@@ -134,7 +149,11 @@ def test_refuses_unapproved_or_bypassed_lowering(constructed):
         assert artifact is None and rejection is not None
 
 
-def test_logic_input_does_not_waive_thermal_hold(reviewed_intent, tmp_path):
+@pytest.mark.parametrize(("input_kind", "behavior"), [
+    ("logic control", "Logic-controlled high-side switching using a P-channel MOSFET"),
+    ("logic control signal", "Logic-controlled P-channel MOSFET high-side switching"),
+])
+def test_logic_input_does_not_waive_thermal_hold(reviewed_intent, input_kind, behavior, tmp_path):
     from kicraft.server.composition import resolve_composition, fabrication_holds
     from kicraft.design.reviewed_highside import FABRICATION_HOLD
 
@@ -142,14 +161,28 @@ def test_logic_input_does_not_waive_thermal_hold(reviewed_intent, tmp_path):
     data["named_parts"] = ["P-channel MOSFET"]
     for fact in data["obligations"]:
         if fact["kind"] == "conversion":
-            fact.update(input_kind="logic control", behavior=fact["behavior"].replace("through", "using"))
+            fact.update(input_kind=input_kind, behavior=behavior)
         if fact["kind"] == "quantitative":
             fact.update(quantity="load current", relation="equal", value=10)
-    data["obligations"].append(dict(kind="fabrication", original_obligation_id="copper", feature="thermal-pad"))
+    data["obligations"].extend([
+        dict(kind="external_interface", original_obligation_id="output", protocol="screw-terminal-dc-power-output"),
+        dict(kind="fabrication", original_obligation_id="copper", feature="thermal-pad"),
+    ])
     intent = IntentSlot.model_validate(data)
     selection = resolve_composition(intent)
     assert selection.complete and selection.question
     raw, bom = _construct(intent, tmp_path, selection.draft)
     verify(bom)
-    assert FABRICATION_HOLD in fabrication_holds(Architecture.model_validate(raw))
-    assert selection.draft.spec.obligations[-1].kind == "fabrication"
+    architecture = Architecture.model_validate(raw)
+    assert FABRICATION_HOLD in fabrication_holds(architecture)
+    assert {row.original_obligation_id: row for row in architecture.obligations} == {
+        row.original_obligation_id: row for row in intent.obligations
+    }
+    load = next(req for req in architecture.requirements if req.id == "load")
+    assert any(row.original_obligation_id == "output" for row in load.obligations)
+    assert check_requirement_physical_realization(architecture, bom).ok
+    terminal = next(p for p in bom.parts if p.lowering_requirement_id == load.id)
+    net = next(net for net in bom.connections if net.net_name == load.ports["pin1"] and net.sheet == terminal.sheet)
+    net.endpoints = [ep for ep in net.endpoints if ep.ref != terminal.ref]
+    assert any(f"E_EXTERNAL_INTERFACE {load.id!r}" in row
+               for row in check_requirement_physical_realization(architecture, bom).offenders)

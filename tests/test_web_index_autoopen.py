@@ -17,6 +17,7 @@ from __future__ import annotations
 from account_fixtures import seed_project
 
 import importlib
+import json
 import shutil
 import sys
 from pathlib import Path
@@ -30,6 +31,7 @@ from kicraft.server.config import LEGAL_VERSION
 pytestmark = pytest.mark.anyio
 
 EMAIL, PASSWORD = "dev@example.com", "hunter2hunter2"
+AUTO_DEFAULTS = "Auto Default Questions"
 WEB = "kicraft.server.web"
 STATE_FIXTURE = Path(__file__).parent / "fixtures" / "bmp280_reader_state.json"
 
@@ -117,7 +119,7 @@ async def test_login_throttle_keeps_generic_error(harness):
     await u.should_not_see("design a PCB from a sentence")
 
 
-def _persisted_project(store, user_id: int, brief: str, stem: str, *, auto_default_questions=True) -> int:
+def _persisted_project(store, user_id: int, brief: str, stem: str, *, auto_default_questions=False) -> int:
     """Lay a finished project on disk the way build-in-place does (brief +
     .kicraft/state.json + the fab package) and record its row, so open/clone flows
     run against the real artifact layout."""
@@ -327,7 +329,7 @@ async def test_cloned_project_opens_with_bom(harness):
     owner = store.create_user("owner@example.com", "ownerpw12345")
     owner = store.consume_verification_token(store.create_verification_token(owner.id))
     src_id = _persisted_project(store, owner.id, "bmp280 reader", "BMP280_READER",
-                                auto_default_questions=False)
+                                auto_default_questions=True)
 
     pid, err = web._clone_project(store.get_project(src_id), acct,
                                   make_private=False)
@@ -374,14 +376,14 @@ async def test_reviewed_operating_point_requires_explicit_approval_on_reopen(har
 
     u, _, store, acct = harness
     _, brief, facts, _, _ = next(inventory())
-    pid = seed_project(store, acct.id, brief)
+    pid = seed_project(store, acct.id, brief, auto_default_questions=False)
     root = store.projects_dir / str(acct.id) / str(pid)
     (root / ".kicraft").mkdir(parents=True)
     intent = IntentSlot(goal=brief, **{k: facts[k] for k in ("constraints", "named_parts", "obligations")})
     state = ConversationState(intent=intent)
     path = root / ".kicraft/state.json"
     path.write_text(state.model_dump_json())
-    result = run_session(root, brief, remaining_stages(state.model_dump()), auto_default_questions=True)
+    result = run_session(root, brief, remaining_stages(state.model_dump()), auto_default_questions=False)
     assert result["status"] == "awaiting_input"
     saved = path.read_bytes()
     store.finish_project(pid, "awaiting_input", stem="FILTER", dir_path=str(root))
@@ -403,12 +405,11 @@ async def test_reviewed_operating_point_requires_explicit_approval_on_reopen(har
 
 
 async def test_reopen_shows_earlier_intent_question_before_compiler_consent(harness):
-    import json
     from kicraft.server.electrical_session import CONFIRM
 
     u, _, store, acct = harness
     brief = "Two-channel filter"
-    pid = seed_project(store, acct.id, brief)
+    pid = seed_project(store, acct.id, brief, auto_default_questions=False)
     root = store.projects_dir / str(acct.id) / str(pid)
     path = root / ".kicraft/state.json"
     path.parent.mkdir(parents=True)
@@ -430,30 +431,79 @@ async def test_reopen_shows_earlier_intent_question_before_compiler_consent(harn
     await u.should_not_see(CONFIRM)
 
 
-async def test_checked_defaults_propose_but_do_not_submit_material_answers(harness, monkeypatch):
-    from nicegui import ui
-    from kicraft.server.stage_state_io import attach_questions
+async def test_reopen_shows_decisions_and_prefills_a_separate_revision(harness):
+    from kicraft.server.electrical_session import CONFIRM
 
-    u, web, store, acct = harness
-    pid = seed_project(store, acct.id, "Controller board", auto_default_questions=True)
+    u, _, store, acct = harness
+    original = "Two-channel passive filter"
+    pid = seed_project(store, acct.id, original, auto_default_questions=True)
     root = store.projects_dir / str(acct.id) / str(pid)
     path = root / ".kicraft/state.json"
-    attach_questions(path, "intent", [
-        dict(stage="intent", text="Choose a USB role", decision_id="intent.usb-role",
-             blocking=True, material=True, options=[]),
-    ])
-    store.finish_project(pid, "awaiting_input", stem="CONTROLLER", dir_path=str(root))
+    path.parent.mkdir(parents=True)
+    assumption = "Which connector? → Screw terminal (defaulted); matches the low-current design."
+    path.write_text(json.dumps({
+        "intent": {"goal": original, "assumptions": [assumption]},
+        "electrical_plan": {"decisions": [
+            {"id": "operating-profile", "answer": "High-impedance load", "source": "autonomous",
+             "rationale": "Reviewed for a low-impedance source.",
+             "implications": "Do not expect the cutoff at a 50 Ω load."},
+        ]},
+    }))
+    store.finish_project(pid, "failed", stem="FILTER", dir_path=str(root))
     before = path.read_bytes()
     await _login(u)
-    await u.should_see("USB-C for power only (Proposed default)")
-    assert any(e.value == "USB-C for power only" for e in u.find(ui.input).elements)
-    u.find("Submit & continue").click()
-    await u.should_see("Verify the proposed answers before continuing.")
-    check = u.find("I verified the proposed answers")
-    check.click()
-    u.find("USB-C for data only").click()
-    assert not next(iter(check.elements)).value
+    await u.open(f"/?project={pid}")
+    await u.should_see("Design decisions")
+    await u.should_see(assumption)
+    await u.should_see("Automatically selected operating profile: High-impedance load")
+    await u.should_see("Rationale: Reviewed for a low-impedance source.")
+    await u.should_see("Implications: Do not expect the cutoff at a 50 Ω load.")
+    await u.should_not_see(CONFIRM)
+
+    u.find("Revise in a new design").click()
+    await u.should_see("Describe your board")
+    assert next(iter(u.find("Describe your board").elements)).value == original
+    assert next(iter(u.find(AUTO_DEFAULTS).elements)).value is False
+    assert [p.id for p in store.list_projects(acct.id)] == [pid]
+    assert store.get_project(pid).auto_default_questions is True
     assert path.read_bytes() == before
+
+
+async def test_opted_in_blocker_stops_and_reopens_with_prefilled_revision(harness, monkeypatch):
+    u, web, store, acct = harness
+    message = "Specify the measured enclosure clearance in a revised brief."
+    builds = []
+
+    def scenario(ws, brief, stages, **kwargs):
+        if not kwargs["auto_default_questions"]:
+            return {"status": "awaiting_input", "questions": [
+                {"stage": "intent", "text": "What is the enclosure clearance?", "blocking": True}]}
+        return {"status": "failed", "last_stage": "intent",
+                "failure_kind": "electrical_unsupported", "retry_action": "new_from_brief",
+                "message": message}
+
+    monkeypatch.setattr(web, "run_session", scenario)
+    monkeypatch.setattr(web, "_drive_build_queue", lambda *a, **kw: builds.append(a))
+    await _login(u)
+    await u.should_see("allow stock exceptions, or authorize fabrication")
+    u.find(AUTO_DEFAULTS).click()
+    original = "A controller for my existing enclosure"
+    u.find("Describe your board").type(original)
+    u.find("Design").click()
+    await u.should_see(message, retries=15)
+    await u.should_see("Start a new design from this brief", retries=15)
+    project = store.list_projects(acct.id)[0]
+    assert project.status == "failed"
+    assert project.auto_default_questions is True
+    assert not builds
+    await u.open(f"/?project={project.id}")
+    await u.should_see(message)
+    await u.should_not_see("Answer questions")
+    await u.should_not_see("Continue design")
+    u.find("Start a new design from this brief").click()
+    await u.should_see("Describe your board")
+    assert next(iter(u.find("Describe your board").elements)).value == original
+    assert next(iter(u.find(AUTO_DEFAULTS).elements)).value is False
 
 
 async def test_interactive_policy_reopens_and_requires_every_blocker(harness, monkeypatch):
@@ -483,9 +533,7 @@ async def test_interactive_policy_reopens_and_requires_every_blocker(harness, mo
 
     monkeypatch.setattr(web, "run_session", scenario)
     await _login(u)
-    checkbox = next(iter(u.find("Auto default questions?").elements))
-    assert checkbox.value is True
-    u.find("Auto default questions?").click()
+    assert next(iter(u.find(AUTO_DEFAULTS).elements)).value is False
     u.find("Describe your board").type("A connector board")
     u.find("Design").click()
     await u.should_see("Which mounting style?")
@@ -511,6 +559,6 @@ async def test_interactive_policy_reopens_and_requires_every_blocker(harness, mo
         {"text": "Which mounting style?", "answer": "Mounting holes"},
     ]
     u.find("New design").click()
-    await u.should_see("Auto default questions?")
-    assert next(iter(u.find("Auto default questions?").elements)).value is True
+    await u.should_see(AUTO_DEFAULTS)
+    assert next(iter(u.find(AUTO_DEFAULTS).elements)).value is False
     assert store.get_project(project.id).auto_default_questions is False

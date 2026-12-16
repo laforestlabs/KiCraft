@@ -39,7 +39,7 @@ def matches_conversion(row: ConversionObligation) -> bool:
             rf"{current} for {led}|{led} (?:drive|current|drive current)", _words(row.output_kind), re.I,
         )
         and re.fullmatch(
-            rf"(?i:(?:provide|deliver) {current}(?: (?:drive )?for {led})?"
+            rf"(?i:(?:provide|deliver) {current}(?: drive)?(?: for {led})?"
             rf"|{current} drive for {led}|regulate (?:the )?(?:{led} current|current through {led})"
             rf"|drive {led} (?:at|with) {current})(?: at (?:1(?:\.0+)? ?A|1000(?:\.0+)? ?mA))?",
             _words(row.behavior),
@@ -66,8 +66,10 @@ def prepare(source: IntentSlot):
                 key = "connector"
             case "conversion" if matches_conversion(row):
                 key = "conversion"
+            # The required single-output conversion supplies the load context
+            # when the current is typed as "output current" without a load name.
             case "quantitative" if (
-                re.fullmatch(r"led (?:constant[- ]current setpoint|(?:(?:drive|output) )?current)",
+                re.fullmatch(r"output current|led (?:constant[- ]current setpoint|(?:(?:drive|output) )?current)",
                              _words(row.quantity), re.I)
                 and row.relation == "equal"
                 and (row.value, row.unit.strip()) in ((1, "A"), (1000, "mA"))

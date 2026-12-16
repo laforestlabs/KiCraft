@@ -5196,15 +5196,71 @@ def _verified_spi_header(architecture, requirement, bom, nets, *, fixed_only: bo
     return bool(matches)
 
 
+def _verified_can_interface(architecture, connector, bom) -> bool:
+    from kicraft.design.lowering import verified_lowering
+
+    if (
+        connector.role != "connector" or (connector.exact_part or "").casefold() != "ds1034-09funsi44"
+        or set(connector.ports) != {"can_h", "can_l", "gnd"}
+    ):
+        return False
+    lowered = verified_lowering(connector, bom)
+    if lowered is None or lowered[0].lowerer_id != "reviewed-de9-connector@1":
+        return False
+    high, low, ground = (connector.ports[key] for key in ("can_h", "can_l", "gnd"))
+    phys = [
+        row for row in architecture.requirements
+        if row.family == "can-node-3v3" and row.exact_part == "SN65HVD230"
+        and all(row.ports.get(key) == net for key, net in (("canh", high), ("canl", low), ("gnd", ground)))
+    ]
+    if len(phys) != 1:
+        return False
+    (phy,) = phys
+    tx, rx, vdd = (phy.ports.get(key) for key in ("tx", "rx", "vdd"))
+    if not all((tx, rx, vdd)) or len({tx, rx, vdd, high, low, ground}) != 6:
+        return False
+    if architecture.rail_voltages.get(vdd) != 3.3:
+        return False
+    cores = [
+        row for row in architecture.requirements
+        if row.family == "stm32f103c8" and row.exact_part == "STM32F103C8T6"
+        and all(row.ports.get(key) == net for key, net in (("can_tx", tx), ("can_rx", rx),
+                                                         ("gnd", ground), ("vdd", vdd)))
+    ]
+    if len(cores) != 1:
+        return False
+    (core,) = cores
+    for requirement, recipe in ((phy, "sn65hvd230-can-node@2"), (core, "stm32f103c8t6-minimal@3")):
+        manifests = [m for m in bom.recipe_ownership if m.recipe == recipe
+                     and m.requirement_ids == [requirement.id]]
+        if len(manifests) != 1 or not _has_trusted_recipe_topology_witness(
+            requirement, bom, None, manifest=manifests[0], architecture=architecture,
+        ):
+            return False
+        if requirement is core and {
+            (pin.capability, pin.pin, pin.net) for pin in manifests[0].pin_allocations
+            if pin.capability in {"can-rx", "can-tx"}
+        } != {("can-rx", "45", rx), ("can-tx", "46", tx)}:
+            return False
+    crossings = {net.name: {endpoint.sheet for endpoint in net.endpoints}
+                 for net in architecture.inter_sheet_nets}
+    return all(
+        a.sheet == b.sheet or {a.sheet, b.sheet} <= crossings.get(net, set())
+        for a, b, net in ((core, phy, tx), (core, phy, rx), (phy, connector, high), (phy, connector, low))
+    )
+
+
 def _external_interface_has_construction_witness(architecture, requirement, bom, protocol: str, nets) -> bool:
     """Prove an external interface from a complete reviewed construction."""
-    from kicraft.design import reviewed_dac
+    from kicraft.design import reviewed_dac, reviewed_servo
+    from kicraft.design.architecture_intent import CAN_INTERFACE_PROTOCOLS
     from kicraft.design.lowering import (
         POWER_OUTPUT_HEADER_PROTOCOL,
         SPI_HEADER_PROTOCOL,
         lower_requirement,
         lowerer_supports_external_interface,
     )
+    from kicraft.design.part_identity import class_key
     from kicraft.design.qwiic import I2C_HEADER_PROTOCOL
     from kicraft.design.recipes.actuator_interfaces import A4988_COIL_PORTS, STEPPER_MOTOR_OUTPUT_PROTOCOL
     from kicraft.design.recipes.registry import get_recipe
@@ -5222,6 +5278,10 @@ def _external_interface_has_construction_witness(architecture, requirement, bom,
         return bool(_canonical_lowerer_refs(requirement, bom)) and reviewed_dac.verifies_output_port(
             architecture, requirement, bom,
         )
+    if protocol == reviewed_servo.PWM_PROTOCOL:
+        return reviewed_servo.verifies_pwm_output(architecture, requirement, bom)
+    if class_key(protocol) in CAN_INTERFACE_PROTOCOLS:
+        return _verified_can_interface(architecture, requirement, bom)
     if protocol == STEPPER_MOTOR_OUTPUT_PROTOCOL:
         from kicraft.design.recipes.resolver import _net_identity
 

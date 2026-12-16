@@ -40,7 +40,7 @@ from .config import (
     StageResponsePolicy,
 )
 from .client import classify_provider_exception
-from .question_policy import normalize_question_options, preference_default
+from .question_policy import autonomous_assumptions, design_assumption, normalize_question_options, preference_default
 from .stage_contracts import (
     StageResponseContract,
     StageSchemaError,
@@ -1955,7 +1955,7 @@ def _drive_intent(
     active_client = client
     t0 = time.monotonic()
     cpu0 = _child_cpu_s()
-    # In unattended intent interpretation, only ordinary questions may default.
+    autonomous = auto_default_questions is True and not review_before_commit
     auto_default = _auto_default_questions_enabled(
         stage,
         review_before_commit=review_before_commit,
@@ -2031,13 +2031,21 @@ def _drive_intent(
     messages = [
         {
             "role": "system",
-            "content": build_system(contract, policy.collection_bounds)
+            "content": build_system(contract, policy.collection_bounds, autonomous=autonomous)
             + "\nInterpret the stated requirements only. Leave unspecified electrical and "
             "physical facts unknown. Do not choose a supply, connection, class or part "
             "that the user did not specify.",
         },
         {"role": "user", "content": user},
     ]
+    if autonomous:
+        messages[0]["content"] += (
+            "\nAutonomous design mode. Options are conditional proposals only, never requirements. "
+            "No waiver, substitution, verified equipment fact or safety approval. Keep conflicts explicit. "
+            "Represent a connector once by its physical class and applicable counts, not as a second "
+            "protocol unless the brief specifies bus behavior. Use typed adjustment mechanisms, "
+            "quantities and conversions rather than encoding multiple constraints in one description."
+        )
     response_format = contract.response_format
 
     # Rebuild corrections from the original prompt, not an accumulated transcript.
@@ -2081,10 +2089,12 @@ def _drive_intent(
 
     defaults = {}
     deferred = {}
+    refusal = None
     retained = (prompt_state.get("partial_intent") or {}).get("assumptions", []) if answers else []
 
     def decode_intent(facts):
         """Resolve proposals before normal validation, including repair and serialization."""
+        nonlocal refusal
         outcome = decode_stage_response(prepared, facts)
         if outcome.kind not in {"questions", "candidate"}:
             return outcome
@@ -2095,6 +2105,8 @@ def _drive_intent(
                 q["blocking"] = True
             return outcome
         if not auto_default or any(q.get("reconcile_target") for q in questions):
+            return outcome
+        if autonomous and "goal" not in candidate:
             return outcome
         # Re-evaluate deferred topics on every replacement draft. A repair
         # that loses the reviewed profile must reopen them, not inherit it.
@@ -2107,13 +2119,19 @@ def _drive_intent(
                 if auto_default_questions is True:
                     q["material"] = True
                 pending[q["text"]] = q
-        if pending and "goal" in candidate and auto_default_questions is True and not review_before_commit:
-            from .composition import reviewed_question_offer
-
+        if autonomous and "goal" in candidate:
+            deferred.update(pending)
             source = canonicalize_intent(models.IntentSlot.model_validate(candidate), brief)
-            if reviewed_question_offer(source, list(pending.values())):
-                deferred.update(pending)
-                pending.clear()
+            try:
+                decisions = autonomous_assumptions(source, list(pending.values()))
+            except ValueError as exc:
+                refusal = str(exc)
+                return AttemptOutcome("questions", {**outcome.payload, "candidate": {
+                    **candidate, "questions": [{"text": refusal, "blocking": True, "material": True}],
+                }})
+            if decisions:
+                candidate["assumptions"] = list(dict.fromkeys([*candidate.get("assumptions", []), *decisions]))
+            pending.clear()
         if pending:
             candidate["questions"] = list(pending.values())
             outcome = AttemptOutcome("questions", outcome.payload)
@@ -2122,25 +2140,30 @@ def _drive_intent(
             outcome = AttemptOutcome("candidate", outcome.payload)
         if "goal" not in candidate:
             return outcome
-        if deferred and not pending:
-            assumptions = candidate.setdefault("assumptions", [])
-            for text in deferred:
-                line = f"{text} → Review the proposed operating conditions; confirmation required (defaulted)"
-                if line not in assumptions:
-                    assumptions.append(line)
         if defaults or retained:
             assumptions = candidate.setdefault("assumptions", [])
             for line in retained:
                 if line.endswith(" (defaulted)") and " → " in line and line not in assumptions:
                     assumptions.append(line)
             for text, choice in defaults.items():
-                line = f"{text} → {choice} (defaulted)"
+                line = (design_assumption(text, choice, "recommended cosmetic preference",
+                                         "affects presentation only") if autonomous
+                        else f"{text} → {choice} (defaulted)")
                 if line not in assumptions:
                     assumptions.append(line)
         return outcome
 
     def park_for_questions(candidate: dict, raw_response: str, *, include_debug: bool) -> dict:
         questions = candidate["questions"]
+        if autonomous:
+            reason = refusal or "No complete typed interpretation for: " + "; ".join(q["text"] for q in questions)
+            return finalize_stage(
+                client, run_id=run_id, stage=stage, state_path=state_path, progress=progress,
+                ok=False, t0=t0, cpu0=cpu0, cost_usd=total_cost, attempts=attempts, rounds=rounds,
+                tool_calls=tool_calls_ct, emitted_collection_count=0, expanded_component_count=0,
+                outcome={"failure_kind": "electrical_refusal",
+                         "error": f"{reason} Revise the brief to resolve this requirement."},
+            )
         partial_intent = (
             _bind_intent_evidence({k: v for k, v in candidate.items() if k != "questions"}, brief)
             if "goal" in candidate

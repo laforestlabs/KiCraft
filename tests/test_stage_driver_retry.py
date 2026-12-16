@@ -1921,7 +1921,7 @@ def test_material_questions_park_the_typed_intent(tmp_path, monkeypatch, route):
 
     result = stage_driver_mod.drive_stage(
         client, "intent", brief, state_path, tmp_path,
-        auto_default_questions=True, review_before_commit=route == "review",
+        auto_default_questions=False, review_before_commit=route == "review",
     )
 
     assert result["needs_input"] and not result["commit_ok"] and "slot" not in result

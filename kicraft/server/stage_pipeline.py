@@ -68,6 +68,18 @@ def make_budget_client(budget_usd: float = 0.25):
     return CappedOpenRouterClient(settings, guard=guard)
 
 
+def assumption_review(state: dict, *, intent_draft: dict | None = None) -> dict:
+    """Separate assumptions and automatic decisions from any user approvals."""
+    intent = intent_draft if intent_draft is not None else state.get("intent")
+    decisions = (state.get("electrical_plan") or {}).get("decisions") or ()
+    return {
+        "assumptions": (intent or {}).get("assumptions") or [],
+        "autonomous_decisions": [
+            decision for decision in decisions if decision.get("source") == "autonomous"
+        ],
+    }
+
+
 def run_pipeline(
     brief,
     workspace,
@@ -81,6 +93,8 @@ def run_pipeline(
     core_defaults=None,
     client=None,
     on_stage=None,
+    *,
+    auto_default_questions: bool | None = None,
 ) -> dict:
     """Drive the requested milestones, building only a complete durable design."""
     from .session import read_state, remaining_stages, run_build_recovery, run_session
@@ -105,6 +119,7 @@ def run_pipeline(
         progress=progress,
         core_defaults=core_defaults,
         on_stage=on_stage,
+        auto_default_questions=auto_default_questions,
     )
     state = read_state(ws)
     all_committed = outcome["status"] == "ok" and all(stage_done(s, state) for s in stages)
@@ -130,30 +145,37 @@ def run_pipeline(
             max_tokens=max_tokens,
             max_retries=max_retries,
             on_stage=on_stage,
+            auto_default_questions=auto_default_questions,
         )
-        build_rc = recovery.get("rc")
+        build_rc = recovery["rc"]
+    recovery_summary = None
+    if recovery is not None:
+        recovery_summary = {key: recovery.get(key) for key in (
+            "status", "attempts", "max_attempts", "failure_kind"
+        )}
+        if auto_default_questions and build_rc != 0:
+            events = recovery.get("events") or ()
+            recovery_summary.update({
+                "message": recovery.get("message") or (events[-1].get("reason") if events else None),
+                "last_stage": recovery.get("last_stage"),
+                "retry_action": recovery.get("retry_action"),
+                "questions": recovery.get("questions"),
+            })
     guard = outcome.get("guard")
     if recovery is not None and getattr(client, "guard", None) is not None:
         guard = client.guard.status()
     return {
         **{key: outcome.get(key) for key in (
-            "status", "questions", "last_stage", "failure_kind", "message"
+            "status", "questions", "last_stage", "failure_kind", "message", "retry_action"
         )},
         "stages": outcome["results"],
         "all_committed": all_committed,
         "guard": guard,
         "state_path": str(outcome.get("state_path") or _state_path(ws)),
         "build_rc": build_rc,
-        "build_recovery": (
-            {
-                "status": recovery.get("status"),
-                "attempts": recovery.get("attempts"),
-                "max_attempts": recovery.get("max_attempts"),
-                "failure_kind": recovery.get("failure_kind"),
-            }
-            if recovery is not None
-            else None
-        ),
+        "build_recovery": recovery_summary,
+        **(assumption_review(read_state(ws) if recovery is not None else state)
+           if auto_default_questions else {}),
     }
 
 
@@ -168,6 +190,8 @@ def drive_replay(
     attempt_observer=None,
     instruction=None,
     on_stage=None,
+    *,
+    auto_default_questions: bool | None = None,
 ) -> dict:
     """Replay a milestone against a private copy of state and its original brief."""
     from .session import read_state, run_session
@@ -218,7 +242,10 @@ def drive_replay(
         attempt_observer=attempt_observer,
         instruction=instruction,
         on_stage=on_stage,
+        auto_default_questions=auto_default_questions,
     )
+    ok = outcome["status"] == "ok"
+    state = read_state(tmp) if ok or auto_default_questions else None
     return {
         "brief": brief,
         "brief_source": "brief.txt" if original is not None else "intent.goal",
@@ -229,5 +256,9 @@ def drive_replay(
         "status": outcome["status"],
         "questions": outcome.get("questions"),
         "message": outcome.get("message"),
-        "all_committed": outcome["status"] == "ok" and stage_done(stage, read_state(tmp)),
+        "failure_kind": outcome.get("failure_kind"),
+        "last_stage": outcome.get("last_stage"),
+        "retry_action": outcome.get("retry_action"),
+        "all_committed": ok and stage_done(stage, state),
+        **(assumption_review(state) if auto_default_questions else {}),
     }

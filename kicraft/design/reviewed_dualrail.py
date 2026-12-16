@@ -81,11 +81,13 @@ def _words(text: str) -> str:
 
 def _matches_conversion(row: ConversionObligation) -> bool:
     """Accept only 24 V input to bipolar 12 V conversion, not other behavior."""
+    # The behavior need not repeat the input; prepare also requires the
+    # original 24 V input voltage and both signed output voltage obligations.
     return bool(
         re.fullmatch(rf"{_INPUT}(?: input)?|power|voltage", _words(row.input_kind))
-        and re.fullmatch(rf"{_RAILS}|power|voltage|dual[- ]rail dc", _words(row.output_kind))
+        and re.fullmatch(rf"{_RAILS}|power|voltage|dual[- ]rail dc(?: output)?", _words(row.output_kind))
         and re.fullmatch(
-            rf"(?:convert|step down) (?:the )?(?:input|{_INPUT}(?: input)?) (?:to|into) {_RAILS}"
+            rf"(?:convert|step down) (?:(?:the )?(?:input|{_INPUT}(?: input)?) )?(?:to|into) {_RAILS}"
             rf"(?: using (?:a )?{_CONVERTER})?"
             rf"|(?:produce|provide|generate) (?:both output rails|{_RAILS})"
             rf" from (?:the (?:same )?input|{_INPUT}(?: input)?)(?: using (?:a )?{_CONVERTER})?",

@@ -2591,7 +2591,7 @@ def _fresh_run_state() -> dict:
         "failed": False,
         "user_id": None, "project_id": None, "brief": "",
         "status": None, "awaiting_input": False, "questions": [],
-        "auto_default_questions": True,
+        "auto_default_questions": False,
         "prices_rev": 0, "run_id": None, "_event_seq": 0,
         # The reduced activity of the CURRENT attempt (activity.reduce_activity),
         # folded event by event as the stream arrives; None until the first event.
@@ -2786,8 +2786,8 @@ def _finish_attempt(state: dict) -> None:
             event[key] = state.get(key)
     if state.get("failure_kind") == "draft_evidence_unavailable":
         event.update(stage="place_route", message=_DRAFT_EVIDENCE_UNAVAILABLE)
-    if str(state.get("failure_kind")).startswith("electrical_"):
-        event["message"] = state.get("electrical_message")
+    if status == "failed" and state.get("electrical_message"):
+        event["message"] = state["electrical_message"]
     if state.get("failure_kind") == "release_package_unavailable":
         event.update(stage="fab", message=_RELEASE_PACKAGE_UNAVAILABLE)
     if status == "failed" and (cause := state.get("build_cause")):
@@ -3088,15 +3088,15 @@ def _durable_attempt_outcome(root: Path | None) -> dict:
                 "message": _activity.human_failure_text(event.get("message")),
                 "retryable": event.get("retryable"),
                 "retry_action": event.get("retry_action"),
+                "reconciled": event.get("reconciled"),
             }
     if typed_failure:
         return {**identity, "stage": typed_failure["stage"], "failure": typed_failure}
     if outcome.get("status") not in ("failed", "interrupted"):
         return identity
-    message = (outcome.get("message") if outcome.get("failure_kind") in (
-                   "draft_evidence_unavailable", "release_package_unavailable")
-               or str(outcome.get("failure_kind")).startswith("electrical_")
-               else cause_text or stage_statement)
+    message = outcome.get("message")
+    if not message or (outcome.get("reconciled") and outcome.get("failure_kind") == "orphaned_build"):
+        message = cause_text or stage_statement or message
     if not message:
         return identity
     stage = outcome.get("stage")
@@ -4540,6 +4540,7 @@ def _project_presentation(p, *, live=None, job=None, activity=None,
         durable_failure = live_cause or durable.get("failure") or {}
         if (_activity.is_usb_diagnostic(durable_failure.get("diagnostic"))
                 or durable_failure.get("kind") == "release_package_unavailable"
+                or durable_failure.get("retry_action") == "new_from_brief"
                 or str(durable_failure.get("kind")).startswith("electrical_")):
             act.update(failure=durable_failure, stage=durable_failure["stage"], phase_status="failed")
         elif not (act.get("failure") or {}).get("message") and durable_failure:
@@ -4709,15 +4710,15 @@ def _project_presentation(p, *, live=None, job=None, activity=None,
     )
     if block_blind_retry:
         action = "support"
-    if stopped and str(failure.get("kind")).startswith("electrical_"):
+    if stopped and failure.get("retry_action") == "new_from_brief":
         block_blind_retry = True
         detail = failure.get("message") or detail
-        if failure["kind"] in ("electrical_inconclusive", "electrical_unavailable") and sj.get("electrical_plan"):
-            action = "revalidate"
-        elif failure["kind"] == "electrical_conflict" and failure.get("retry_action") == "new_from_brief":
-            action = "new_from_brief"
-        else:
-            action = "support"
+        action = "new_from_brief"
+    elif stopped and str(failure.get("kind")).startswith("electrical_"):
+        block_blind_retry = True
+        detail = failure.get("message") or detail
+        action = ("revalidate" if failure["kind"] in ("electrical_inconclusive", "electrical_unavailable")
+                  and sj.get("electrical_plan") else "support")
     # The honest assurance reading of this project's own evidence (see
     # _project_assurance). Derived, never stored: a reopen reads the same files
     # and reaches the same answer, and no surface may claim more than this.
@@ -4768,6 +4769,8 @@ def _project_presentation(p, *, live=None, job=None, activity=None,
         # the recorded evidence/assumptions/limitations every surface shows next
         # to a status or a download.
         "assurance": assurance,
+        "intent_assumptions": (sj.get("intent") or {}).get("assumptions") or (),
+        "electrical_decisions": (sj.get("electrical_plan") or {}).get("decisions") or (),
         # The artifact-derived per-stage outcomes this reading was based on, so a
         # caller (the workspace's replay selection) can reuse it instead of
         # re-deriving.
@@ -5113,6 +5116,16 @@ def _adopt_session_outcome(state: dict, result: dict) -> bool:
     return False
 
 
+def _adopt_recovery_stop(state: dict, recovery: dict) -> bool:
+    if (recovery["status"] == "awaiting_input"
+            or (recovery["status"] == "blocked" and recovery.get("last_stage"))):
+        # A stopped design redrive owns the explanation, not the older build
+        # error that triggered it. Keep review-required native exits separate.
+        _adopt_session_outcome(state, recovery)
+        return True
+    return _adopt_build_failure(state, recovery)
+
+
 def _bound_design_brief(state: dict, ws: Path, saved: dict) -> str:
     """Bind the original, unmodified brief before interpretation or revalidation."""
     path = ws / "brief.txt"
@@ -5228,10 +5241,11 @@ def _rerun_build_worker(state: dict, kind: str) -> None:
             saved = read_state(ws)
             brief = _bound_design_brief(state, ws, saved)
             state["brief"] = brief
+            auto_default_questions = state["auto_default_questions"]
             if saved.get("electrical_plan") is not None:
                 result = run_session(
                     ws, brief, DESIGN_STAGES[1:], progress=progress, run_id=run_id,
-                    auto_default_questions=state.get("auto_default_questions", True),
+                    auto_default_questions=auto_default_questions,
                 )
                 if not _adopt_session_outcome(state, result):
                     return
@@ -5271,10 +5285,7 @@ def _rerun_build_worker(state: dict, kind: str) -> None:
                 "max_attempts": recovery.get("max_attempts"),
                 "failure_kind": recovery.get("failure_kind"),
             }
-            if recovery.get("status") == "awaiting_input":
-                _adopt_session_outcome(state, recovery)
-                return
-            if _adopt_build_failure(state, recovery):
+            if _adopt_recovery_stop(state, recovery):
                 return
         # Surface whatever board the build left behind -- on a failed verify
         # the promote tail keeps the failed candidate, and inspecting it is
@@ -5286,6 +5297,8 @@ def _rerun_build_worker(state: dict, kind: str) -> None:
             _adopt_review_outcome(state, ws, pd)
             return
         if rc != 0:
+            if recovery:
+                state["failure_kind"] = recovery.get("failure_kind") or state.get("failure_kind")
             state["ok"] = False
             return
         _package_web_build(state, ws, pd, kind=kind)
@@ -5335,12 +5348,8 @@ def _ensure_workspace(state: dict) -> Path | None:
     return pd
 
 
-class _AwaitingInputDuringLifecycle(Exception):
-    """Stop an advisory lifecycle when its re-drive needs a user answer."""
-
-    def __init__(self, result: dict) -> None:
-        super().__init__("The wiring re-drive is awaiting user input.")
-        self.result = result
+class _LifecycleRedriveStopped(Exception):
+    """Exit the advisory lifecycle without building after a stopped redrive."""
 
 
 @_track_project_worker
@@ -5384,7 +5393,7 @@ def _run_design(state: dict, stages, answers=None, *, mode: str = "design") -> N
         def progress(ev):
             _record_progress_event(state, ev, run_id=run_id)
 
-        auto_default_questions = state.get("auto_default_questions", True)
+        auto_default_questions = state["auto_default_questions"]
         res = run_session(
             ws, brief, stages, answers=answers,
             progress=progress, run_id=run_id, core_defaults=core_defaults,
@@ -5416,9 +5425,10 @@ def _run_design(state: dict, stages, answers=None, *, mode: str = "design") -> N
                 )
                 if rr.get("guard"):
                     state["spend"] = _project_spend_usd(state.get("project_id"))
-                if rr.get("status") == "awaiting_input":
+                if (rr["status"] == "awaiting_input"
+                        or (auto_default_questions and rr["status"] != "ok")):
                     pending_post_wiring_result = rr
-                    raise _AwaitingInputDuringLifecycle(rr)
+                    raise _LifecycleRedriveStopped("The design repair did not complete.")
 
             state["post_wiring_lifecycle"] = run_post_wiring_lifecycle(
                 _state_path(ws),
@@ -5430,8 +5440,8 @@ def _run_design(state: dict, stages, answers=None, *, mode: str = "design") -> N
                 execution_mode="web",
                 expected_reviewed_plan=res.get("receipt"),
             )
-        except _AwaitingInputDuringLifecycle as pause:
-            pending_post_wiring_result = pause.result
+        except _LifecycleRedriveStopped:
+            pass  # the callback stored the outcome, even if the lifecycle swallowed the exception
         except Exception:
             if reviewed:
                 raise  # required deterministic silkscreen is not advisory
@@ -5472,10 +5482,7 @@ def _run_design(state: dict, stages, answers=None, *, mode: str = "design") -> N
             "max_attempts": recovery.get("max_attempts"),
             "failure_kind": recovery.get("failure_kind"),
         }
-        if recovery.get("status") == "awaiting_input":
-            _adopt_session_outcome(state, recovery)
-            return
-        if _adopt_build_failure(state, recovery):
+        if _adopt_recovery_stop(state, recovery):
             return
         rc = recovery.get("rc")
         # Surface whatever board the build left behind: on a failed verify the
@@ -7055,8 +7062,8 @@ def _clone_project_locked(source, cloner, make_private: bool):
     if src is None or src.is_symlink() or not src.is_dir():
         return None, "missing"
     try:
-        pid = store.create_project(cloner.id, source.brief or "", is_public=not make_private,
-                                   auto_default_questions=source.auto_default_questions)
+        # Copy the saved design, not another owner's authorization for future decisions.
+        pid = store.create_project(cloner.id, source.brief or "", is_public=not make_private)
     except ProductionDraining:
         return None, "draining"
     if pid is None:
@@ -8412,12 +8419,14 @@ def index(prompt: str = "", project: str = ""):
             "Describe your board",
             placeholder="Describe your board, big or small. Be bold.") \
             .props("rows=4 stack-label").classes("w-full kc-brief")
-        auto_default_chk = ui.checkbox("Auto default questions?", value=True) \
-            .props("dense size=xs").classes("text-xs").style("color:#94a3b8") \
-            .tooltip("Pick recommended preferences and propose reviewed engineering defaults. "
-                     "You still confirm operating conditions, physical facts and substitutions. "
-                     "Uncheck to answer each question yourself.")
-
+        auto_default_chk = ui.checkbox("Auto Default Questions", value=False) \
+            .props("dense size=xs").classes("text-xs").style("color:#94a3b8")
+        auto_default_help = ui.label(
+            "KiCraft can use recommended design preferences and reviewed operating profiles "
+            "when your brief leaves room. It won't invent external facts, change explicit "
+            "requirements, allow stock exceptions, or authorize fabrication. If a required "
+            "detail has no safe default, the run stops. Leave unchecked to answer questions yourself."
+        ).classes("text-xs").style("color:#94a3b8")
 
         # One-click inspiration: "Surprise me" composes a fresh random brief
         # (kicraft.server.examples.generate_brief; the cycling placeholder in
@@ -8474,8 +8483,8 @@ def index(prompt: str = "", project: str = ""):
             header's "New design" button now."""
             prompt_label.text = (prompt_text or "").strip()
             prompt_display.set_visibility(True)
-            for el in (welcome_card, brief, auto_default_chk, chips_row, notify_chk,
-                       design_btn, new_btn, arrow_hint, continue_btn):
+            for el in (welcome_card, brief, auto_default_chk, auto_default_help, chips_row,
+                       notify_chk, design_btn, new_btn, arrow_hint, continue_btn):
                 if el is not None:
                     el.set_visibility(False)
 
@@ -8483,7 +8492,7 @@ def index(prompt: str = "", project: str = ""):
             """Back to a blank composer: restore the prompt box and its chrome."""
             prompt_display.set_visibility(False)
             prompt_label.text = ""
-            for el in (brief, auto_default_chk, chips_row, notify_chk, design_btn):
+            for el in (brief, auto_default_chk, auto_default_help, chips_row, notify_chk, design_btn):
                 if el is not None:
                     el.set_visibility(True)
 
@@ -8638,6 +8647,11 @@ def index(prompt: str = "", project: str = ""):
             assurance_exp.set_visibility(False)
             assurance_sig = [None]
 
+            with ui.expansion("Design decisions", icon="rule", value=True).classes("w-full") \
+                    .props('dense header-class="text-xs text-grey-5"') as decisions_exp:
+                decisions_box = ui.column().classes("w-full gap-2")
+            decisions_exp.set_visibility(False)
+
             def _copy_summary_code():
                 code = state.get("board_code")
                 if code:
@@ -8731,7 +8745,6 @@ def index(prompt: str = "", project: str = ""):
                         if stage:
                             ui.label(stage).classes("text-xs kc-stage-pill")
                     widgets = []
-                    proposed = []
                     for q in qs:
                         with ui.row().classes("w-full"):
                             with ui.element("div").classes("kc-bubble") \
@@ -8751,11 +8764,6 @@ def index(prompt: str = "", project: str = ""):
                             guidance = "Default: keep on hold. No part change or stock exception is approved."
                         elif suggestion and q.get("material", True):
                             guidance = "Proposed default only. Verify or edit it before continuing."
-                            if state.get("auto_default_questions") and not re.search(
-                                r"\b(?:unknown|unsure|not sure|check|verify|specify|other)\b", suggestion, re.I
-                            ):
-                                ans.set_value(suggestion)
-                                proposed.append(ans)
                         elif suggestion:
                             guidance = "Select the recommended default or enter a different answer."
                         else:
@@ -8777,11 +8785,6 @@ def index(prompt: str = "", project: str = ""):
                                             " kc-qchip-recommended" if recommended else ""))
                         widgets.append((q, ans))
                     view["question_inputs"] = [a for _q, a in widgets]
-                    verified = None
-                    if proposed:
-                        verified = ui.checkbox("I verified the proposed answers against my requirements.", value=False)
-                        for field in proposed:
-                            field.on_value_change(lambda _: verified.set_value(False))
 
                     def submit_answers():
                         answers = [{"text": q.get("text", ""),
@@ -8790,9 +8793,6 @@ def index(prompt: str = "", project: str = ""):
                         if len(answers) != len(widgets) or not answers:
                             ui.notify("Answer each required question before continuing.",
                                       color="warning")
-                            return
-                        if verified is not None and not verified.value:
-                            ui.notify("Verify the proposed answers before continuing.", color="warning")
                             return
                         _answer_and_resume(stage, answers)
 
@@ -9063,9 +9063,10 @@ def index(prompt: str = "", project: str = ""):
             nonlocal state
             state = _fresh_run_state()
             _replace_project_url(None)
-            auto_default_chk.value = True
+            auto_default_chk.value = False
             brief.value = ""
             _reset_view()
+            question_box.clear()
             tabs.reset()
             summary_card.set_visibility(False)
             failure_card.set_visibility(False)
@@ -9079,6 +9080,11 @@ def index(prompt: str = "", project: str = ""):
             refresh_account_ui()  # re-enables Design when quota allows
 
         new_btn.on_click(start_fresh)
+
+        def _revise_design():
+            original = state.get("brief") or ""
+            start_fresh()
+            use_prompt(original)
 
         def start():
             nonlocal state
@@ -9538,9 +9544,8 @@ def index(prompt: str = "", project: str = ""):
                 brief_text = state.get("brief") or ""
                 if brief_text:
                     ui.button("Start a new design from this brief", icon="replay",
-                              on_click=lambda t=brief_text: ui.navigate.to(
-                                  f"/?prompt={quote(t)}")) \
-                        .props("dense outline no-caps")
+                              on_click=_revise_design).props("dense outline no-caps") \
+                        .tooltip("Edit the original brief in a new design. This project stays unchanged.")
             elif action == "support":
                 ui.button("Contact support", icon="support_agent",
                           on_click=lambda: open_support_dialog()) \
@@ -9564,8 +9569,43 @@ def index(prompt: str = "", project: str = ""):
             return pres["status"] in ("failed", "interrupted") and bool(
                 state.get("project_id"))
 
+        def _paint_design_decisions(pres: dict) -> None:
+            assumptions = pres["intent_assumptions"]
+            decisions = pres["electrical_decisions"]
+            opted_in = state["auto_default_questions"]
+            can_revise = bool(state.get("brief")) and pres["action"] != "new_from_brief"
+            sig = (assumptions, decisions, opted_in, can_revise)
+            if sig == view.get("decisions_sig"):
+                return
+            view["decisions_sig"] = sig
+            decisions_box.clear()
+            visible = bool(assumptions or decisions or opted_in)
+            decisions_exp.set_visibility(visible)
+            if not visible:
+                return
+            with decisions_box:
+                if opted_in:
+                    ui.label("Automatic defaults enabled for this design. Design choices do "
+                             "not constitute fabrication approval.").classes("text-xs text-grey-5")
+                for assumption in assumptions:
+                    ui.label(f"Assumption: {assumption}").classes("text-xs whitespace-pre-wrap")
+                for decision in decisions:
+                    if not isinstance(decision, dict) or not decision.get("answer"):
+                        continue
+                    label = ("Automatically selected operating profile"
+                             if decision.get("source") == "autonomous" else "Recorded electrical decision")
+                    ui.label(f"{label}: {decision['answer']}").classes("text-xs whitespace-pre-wrap")
+                    for key, title in (("rationale", "Rationale"), ("implications", "Implications")):
+                        if text := decision.get(key):
+                            ui.label(f"{title}: {text}").classes("text-xs whitespace-pre-wrap text-grey-5")
+                if can_revise:
+                    ui.button("Revise in a new design", icon="edit_note",
+                              on_click=_revise_design).props("flat dense no-caps") \
+                        .tooltip("Specify your preferred choices in a new brief. This project stays unchanged.")
+
         def _paint_summary(pres: dict) -> None:
             """Refresh the clock, then repaint execution facts only when changed."""
+            _paint_design_decisions(pres)
             act = state.get("activity") or {}
             # Time passes even when execution facts do not. Keep the live clock
             # and last-event age fresh without inferring an execution outcome.
@@ -9752,7 +9792,8 @@ def index(prompt: str = "", project: str = ""):
                                 else pres["headline"])
                     ui.label(headline).classes("text-sm font-medium") \
                         .style("color:#fecaca")
-                if not stage_issues and pres["detail"] and pres["detail"] != pres["headline"]:
+                if (pres["detail"] and pres["detail"] != headline
+                        and (not stage_issues or pres["action"] == "new_from_brief")):
                     ui.label(pres["detail"]).classes("text-xs whitespace-pre-wrap") \
                         .style("color:#fca5a5")
                 for issue in unassigned:

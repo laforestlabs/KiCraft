@@ -62,6 +62,7 @@ from .models import (
     is_power_or_ground_name,
     obligation_requires_requirement_owner,
 )
+from .part_identity import class_key
 from .recipe_versions import MCU_OWNED_USB_SERIES_RECIPES
 from .recipes.actuator_interfaces import A4988_COIL_PORTS, A4988_MODE_PORTS, STEPPER_MOTOR_OUTPUT_PROTOCOL
 from .recipes.models import RegisteredRecipe
@@ -2822,6 +2823,20 @@ def _append_data_logger_storage(
     }), None
 
 
+CAN_INTERFACE_PROTOCOLS = frozenset({"can", "can-bus", "classical-can"})
+
+
+def _claims_can_interface(intent: ArchitectureIntent, connector: IntentRequirement) -> bool:
+    """The reviewed DE-9 uses its named CAN pins, not a generic serial mapping."""
+    links = {(signal.from_ref, peer) for signal in intent.signals for peer in signal.peers()}
+    return any(
+        row.family == "can-node-3v3" and row.exact_part == "SN65HVD230"
+        and {(f"{row.id}.canh", f"{connector.id}.can_h"),
+             (f"{row.id}.canl", f"{connector.id}.can_l")} <= links
+        for row in intent.requirements
+    )
+
+
 def derive_architecture(
     intent: ArchitectureIntent | dict,
     functional_spec: object | None = None,
@@ -2975,15 +2990,27 @@ def derive_architecture(
             )
             # A buffered voltage output spans its follower and off-board connector;
             # the header alone has no analog-output capability.
-            from kicraft.design import reviewed_dac
+            from kicraft.design import reviewed_dac, reviewed_servo
 
             dac_witness = (
                 obligation.protocol == reviewed_dac.ANALOG_OUTPUT_PROTOCOL
                 and reviewed_dac.claims_output_port(intent, row)
             )
+            pwm_witness = (
+                obligation.protocol == reviewed_servo.PWM_PROTOCOL
+                and reviewed_servo.claims_pwm_output(intent, row)
+            )
+            can_witness = (
+                class_key(obligation.protocol) in CAN_INTERFACE_PROTOCOLS
+                and row.role == "connector"
+                and row.exact_part == "DS1034-09FUNSi44"
+                and catalog is not None and catalog.lowerer is not None
+                and catalog.lowerer.lowerer_id == "reviewed-de9-connector@1"
+                and _claims_can_interface(intent, row)
+            )
             # Lowerer contacts are checked after binding, then the delivered BOM
             # must witness the complete reviewed graph at the same physical gate.
-            if not (recipe_witness or lowerer_witness or dac_witness):
+            if not (recipe_witness or lowerer_witness or dac_witness or pwm_witness or can_witness):
                 _fail(
                     "external_interface_unrealized",
                     f"requirement {row.id!r} must select a reviewed construction for "
@@ -5060,8 +5087,6 @@ def derive_architecture(
     # Registered lowerers own a finite published contract. Once all architecture
     # bindings exist, reject an invalid known contract here rather than treating
     # its deterministic coverage miss as model-owned BOM work.
-    from kicraft.design.part_identity import canonical_physical_features, class_key
-
     for requirement_id, requirement in sorted(requirements.items()):
         if requirement.family != "switch-input":
             continue
@@ -5140,7 +5165,6 @@ def derive_architecture(
     # land on exactly one recipe-published EN input, and the shunt's selected level must be a
     # sourced logic rail inside that exact recipe's reviewed EN limit. This leaves an ordinary
     # switch-input free for buttons while refusing a raw 18/24 V rail or an invented target.
-    from kicraft.design.part_identity import canonical_physical_features, class_key
     from kicraft.design.recipes.wave_b_power import enable_control_drive_range
 
     for requirement_id, requirement in sorted(requirements.items()):

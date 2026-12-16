@@ -152,11 +152,14 @@ def _host_power_intent(reviewed_intent, protocol):
             if row.get(key) in aliases:
                 row[key] = aliases[row[key]]
         facts.append(row)
-    facts.append(dict(kind="external_interface", original_obligation_id="output", protocol=protocol))
+    facts.extend([
+        dict(kind="quantity", original_obligation_id="input-count", subject="usb-c-connector", minimum=1),
+        dict(kind="external_interface", original_obligation_id="output", protocol=protocol),
+    ])
     return IntentSlot.model_validate({**source, "obligations": facts})
 
 
-@pytest.mark.parametrize("protocol", ["usb-a-host-power", "usb-a-power-output"])
+@pytest.mark.parametrize("protocol", ["usb-a-host-power", "usb-a-power-output", "usb-a-power"])
 def test_power_only_interface_has_two_independent_constructed_ports(reviewed_intent, protocol, tmp_path):
     source = _host_power_intent(reviewed_intent, protocol)
     selection = resolve_composition(source)
@@ -166,17 +169,32 @@ def test_power_only_interface_has_two_independent_constructed_ports(reviewed_int
     verify(bom)
     assert check_requirement_physical_realization(architecture, bom).ok
     driver = next(req for req in architecture.requirements if req.role == "driver")
+    sink = next(req for req in architecture.requirements if req.role == "power_input")
     assert next(row.protocol for row in driver.obligations if row.kind == "external_interface") == protocol
+    assert {row.component_class for row in sink.obligations if row.kind == "physical"} == {"usb-c-connector"}
+    assert len([part for part in bom.parts if part.recipe_role == "connector"]) == 1
+    assert {row.original_obligation_id: row for row in architecture.obligations} == {
+        row.original_obligation_id: row for row in source.obligations
+    }
     # With a power contact removed, the canonical external-port witness must fail.
     ref = _branch_ref(bom, "output_connector", 1)
     net = _net_at(bom, ref, "1")
     net.endpoints = [ep for ep in net.endpoints if ep.ref != ref]
-    assert not check_requirement_physical_realization(architecture, bom).ok
+    assert any(f"E_EXTERNAL_INTERFACE {driver.id!r}" in row
+               for row in check_requirement_physical_realization(architecture, bom).offenders)
 
 
-def test_data_interface_cannot_use_the_power_only_branches(reviewed_intent):
+@pytest.mark.parametrize("protocol", ["usb-a-host-data", "usb-a-bc1.2-charging"])
+def test_data_or_negotiated_charging_cannot_use_power_only_branches(reviewed_intent, protocol):
     with pytest.raises(ValueError, match="output: unreviewed"):
-        prepare(_host_power_intent(reviewed_intent, "usb-a-host-data"))
+        prepare(_host_power_intent(reviewed_intent, protocol))
+
+
+def test_second_input_does_not_compile(reviewed_intent):
+    intent = _host_power_intent(reviewed_intent, "usb-a-power")
+    next(row for row in intent.obligations if row.original_obligation_id == "input-count").minimum = 2
+    with pytest.raises(ValueError, match="input-count: unreviewed"):
+        prepare(intent)
 
 
 def test_third_output_does_not_compile(reviewed_intent):

@@ -698,7 +698,7 @@ def _bounded_output_contract(stage: str, bounds: tuple[CollectionBound, ...] | N
     )
 
 
-def _clarifying_questions_block(stage: str, allow_questions: bool) -> str:
+def _clarifying_questions_block(stage: str, allow_questions: bool, *, autonomous=False) -> str:
     """The clarify instruction for the contract's shape.
 
     When questions are allowed the schema carries a required ``questions`` array
@@ -712,6 +712,14 @@ def _clarifying_questions_block(stage: str, allow_questions: bool) -> str:
             'may be recorded in `assumptions` ending with "(defaulted)".'
         )
     if stage == "intent":
+        recommendation = (
+            "For missing information the compiler prefers reviewed operating profiles. "
+            "Offer concrete, conservative bench design targets in options; place the most "
+            "defensible recommendation first, with a short reason, not a request to check "
+            "specifications or approve. Leave assumptions empty. Never claim an external "
+            "measurement. For conflicts describe what would need to change, without changing it. "
+            if autonomous else "For unknown external facts recommend checking the actual specification first. "
+        )
         return (
             "\n- INTERPRETATION AND CLARIFICATION: report what the user asked for; "
             "do not design the circuit in this stage. Leave unspecified implementation "
@@ -731,8 +739,8 @@ def _clarifying_questions_block(stage: str, allow_questions: bool) -> str:
             "facts already supplied. Ask one decision per question. Use `material: true` "
             "and `blocking: true` for electrical, safety, sourcing and fit decisions. "
             "Only harmless preferences may use `material: false`. Give 2–4 distinct choices "
-            "in `options`, recommended default first, and allow a freeform answer. For "
-            "unknown external facts recommend checking the actual specification first. "
+            "in `options`, recommended default first, and allow a freeform answer. "
+            f"{recommendation}"
             "A recommendation is never a user requirement, approval or consent. "
             "Tag each question with `topics` from the schema: e.g. supply for the proposed "
             "power supply, usb-role for data versus power, cell for battery format, "
@@ -765,6 +773,7 @@ def build_system(
     collection_bounds: tuple[CollectionBound, ...] | None = None,
     *,
     work_unit_instructions: str | None = None,
+    autonomous: bool = False,
 ) -> str:
     stage = contract.stage
     spec = _spec_text(stage)
@@ -795,7 +804,7 @@ def build_system(
         "- Use only allowed enum values; honor every naming pattern and uniqueness/reference "
         "constraint.\n"
         '- Every "assumptions" entry must end with "(defaulted)".\n'
-        f"{_clarifying_questions_block(stage, contract.allow_questions)}"
+        f"{_clarifying_questions_block(stage, contract.allow_questions, autonomous=autonomous)}"
         f"{_stage_extra(stage)}"
     )
 

@@ -391,7 +391,7 @@ def test_layout_receipt_refresh_reuses_consent_and_does_not_recommit_unchanged_s
         verify_saved(root, durable)
     assert refusal.value.stage == "bom"
 
-    refreshed = compile_plan(root, pilot.goal, json.loads(path.read_bytes()))
+    refreshed = compile_plan(root, pilot.goal, json.loads(path.read_bytes()), autonomous=True)
     assert refreshed["status"] == "ok", refreshed.get("message")
     assert refreshed["receipt"] == fresh["receipt"]
     assert [row["stage"] for row in refreshed["results"]] == ["bom", "wiring"]
@@ -399,6 +399,86 @@ def test_layout_receipt_refresh_reuses_consent_and_does_not_recommit_unchanged_s
     resumed = compile_plan(root, pilot.goal, json.loads(original))
     assert resumed["status"] == "ok" and resumed["results"] == []
     assert path.read_bytes() == original
+
+
+def test_autonomous_pending_profile_keeps_a_distinct_build_receipt(
+    reviewed_workspace, in_process_commits, pilot,
+):
+    from kicraft.design.models import ConversationState
+    from kicraft.server import electrical_session as electrical
+
+    root, path = reviewed_workspace
+    initial = path.read_bytes()
+    parked = electrical.compile_plan(root, pilot.goal, json.loads(initial))
+    (question,) = parked["questions"]
+    pending = path.read_bytes()
+    other_point = [{"text": question["text"], "decision_id": question["decision_id"], "answer": "50 Ω"}]
+    rejected = electrical.compile_plan(root, pilot.goal, json.loads(pending), answers=other_point, autonomous=True)
+    assert rejected["failure_kind"] == "electrical_conflict"
+    assert path.read_bytes() == pending
+
+    published = electrical.compile_plan(root, pilot.goal, json.loads(pending), autonomous=True)
+    assert published["status"] == "ok", published.get("message")
+    receipt = published["receipt"]
+    (decision,) = receipt["decisions"]
+    assert decision["id"] != question["decision_id"]
+    assert decision["source"] == "autonomous" and decision["answer"] == receipt["profile"]
+    assert "not authorization to manufacture" in decision["implications"]
+    original = path.read_bytes()
+    approved = ConversationState.model_validate_json(original)
+    assert not approved.open_questions
+    config = {"electrical_plan_sha256": electrical.digest(receipt)}
+    electrical.verify_promotion(path, approved, config, do_fab=False)
+    replay = electrical.compile_plan(root, pilot.goal, json.loads(original))
+    assert replay["status"] == "ok" and replay["results"] == []
+    assert path.read_bytes() == original
+
+    approved.electrical_plan["decisions"] = [{"id": question["decision_id"], "answer": electrical.CONFIRM}]
+    forged = approved.model_dump_json()
+    path.write_text(forged)
+    config = {"electrical_plan_sha256": electrical.digest(approved.electrical_plan)}
+    with pytest.raises(electrical.ElectricalAuthorityError, match="operating decision is stale"):
+        electrical.verify_promotion(path, approved, config, do_fab=False)
+    rejected = electrical.compile_plan(root, pilot.goal, json.loads(forged), autonomous=True)
+    assert rejected["failure_kind"] == "electrical_conflict"
+    assert path.read_text() == forged
+
+
+def test_autonomous_pending_decision_refuses_changed_intent(pilot, tmp_path):
+    from kicraft.design.models import ConversationState
+    from kicraft.server.electrical_session import compile_plan
+
+    path = tmp_path / ".kicraft" / "state.json"
+    path.parent.mkdir()
+    path.write_text(ConversationState(intent=pilot).model_dump_json())
+    parked = compile_plan(tmp_path, pilot.goal, json.loads(path.read_bytes()))
+    assert parked["status"] == "awaiting_input"
+    stale = json.loads(path.read_bytes())
+    stale["intent"]["constraints"].append("Use the existing bench fixture.")
+    path.write_text(json.dumps(stale))
+    before = path.read_bytes()
+    rejected = compile_plan(tmp_path, pilot.goal, stale, autonomous=True)
+    assert rejected["failure_kind"] == "electrical_conflict" and not rejected["questions"]
+    assert path.read_bytes() == before
+
+
+def test_autonomous_compiler_does_not_default_a_named_order_shortfall(reviewed_workspace, pilot):
+    import os
+    import sqlite3
+
+    from kicraft.design.models import ConversationState
+    from kicraft.server.electrical_session import compile_plan
+
+    root, path = reviewed_workspace
+    pilot.named_parts.append("C2012C0G1H103JT000N")
+    path.write_text(ConversationState(intent=pilot).model_dump_json())
+    before = path.read_bytes()
+    with sqlite3.connect(os.environ["KICRAFT_JLCPARTS_DB"]) as db:
+        db.execute("UPDATE jlc_components SET stock = 0 WHERE lcsc = 76626")
+    result = compile_plan(root, pilot.goal, json.loads(before), autonomous=True)
+    assert result["failure_kind"] == "electrical_unavailable" and result["last_stage"] == "bom"
+    assert "C2012C0G1H103JT000N" in result["message"] and result["questions"] is None
+    assert path.read_bytes() == before
 
 
 def test_renewed_consent_preserves_old_approval_until_atomic_success(
@@ -540,7 +620,7 @@ def test_extra_channel_is_not_silently_discarded(pilot):
         prepare_filter(pilot)
 
 
-def test_reviewed_decisions_are_not_auto_defaulted_or_retried(pilot, tmp_path, monkeypatch):
+def test_disabled_defaults_keep_reviewed_decisions_interactive(pilot, tmp_path, monkeypatch):
     import json
     from kicraft.design.models import ConversationState
     from kicraft.server import session
@@ -552,7 +632,7 @@ def test_reviewed_decisions_are_not_auto_defaulted_or_retried(pilot, tmp_path, m
 
     def run(answers=None):
         return session.run_session(
-            tmp_path, pilot.goal, ["architecture"], answers=answers, auto_default_questions=True
+            tmp_path, pilot.goal, ["architecture"], answers=answers, auto_default_questions=False
         )
 
     monkeypatch.setattr(session, "drive_stage", lambda *a, **kw: pytest.fail("provider fallback"))
@@ -596,7 +676,8 @@ def test_material_user_question_precedes_operating_point_even_with_defaults(pilo
     path.write_text(ConversationState(intent=pilot, open_questions=[question]).model_dump_json())
     before = path.read_bytes()
     result = run_session(tmp_path, pilot.goal, DESIGN_STAGES, auto_default_questions=True)
-    assert result["status"] == "awaiting_input" and result["questions"] == [question.model_dump()]
+    assert result["failure_kind"] == "electrical_unsupported" and result["questions"] is None
+    assert result["last_stage"] == "intent" and question.text in result["message"]
     assert path.read_bytes() == before
 
 

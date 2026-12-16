@@ -36,11 +36,18 @@ def counted_bank(reviewed_intent):
         row for row in intent.obligations
         if row.kind != "physical" or row.component_class != "pwm-driver"
     ]
-    intent.obligations.append(QuantitativeObligation(
-        kind="quantitative", original_obligation_id="channels", quantity="servo driver channels",
-        relation="equal", value=16, unit="channels",
-    ))
-    return intent
+    return IntentSlot.model_validate({
+        **intent.model_dump(),
+        "obligations": [
+            *intent.obligations,
+            QuantitativeObligation(
+                kind="quantitative", original_obligation_id="channels", quantity="driver channels",
+                relation="equal", value=16, unit="channels",
+            ),
+            dict(kind="quantity", original_obligation_id="power-entry", subject="screw-terminal", minimum=1),
+            dict(kind="external_interface", original_obligation_id="outputs", protocol="servo-pwm"),
+        ],
+    })
 
 
 def test_named_driver_and_channel_count_build_the_powered_pwm_bank(counted_bank, tmp_path):
@@ -52,8 +59,20 @@ def test_named_driver_and_channel_count_build_the_powered_pwm_bank(counted_bank,
     physical = check_requirement_physical_realization(architecture, bom)
     assert physical.ok, physical.offenders
     driver = next(req for req in architecture.requirements if req.id == "pca")
-    assert driver.exact_part == "PCA9685PW,118"
-    assert next(row for row in counted_bank.obligations if row.original_obligation_id == "channels") in driver.obligations
+    assert {row.original_obligation_id for row in driver.obligations} == {"channels", "outputs"}
+    assert any(row.original_obligation_id == "power-entry" for row in architecture.obligations)
+    terminal = next(block for block in selection.draft.spec.blocks if block.name == "SERVO POWER")
+    assert "power-entry" in terminal.obligation_ids
+
+    # An exact header and correctly named nets do not prove an output if the
+    # last channel's signal lands on its power contact.
+    header = next(part for part in bom.parts if part.lowering_requirement_id == "servo15")
+    for net in bom.connections:
+        for contact in net.endpoints:
+            if contact.ref == header.ref:
+                contact.pin = {"2": "3", "3": "2"}.get(contact.pin, contact.pin)
+    physical = check_requirement_physical_realization(architecture, bom)
+    assert any("external protocol 'servo-pwm'" in row for row in physical.offenders)
 
 
 @pytest.mark.parametrize(
@@ -63,6 +82,16 @@ def test_incompatible_channel_claim_is_not_consumed(counted_bank, attribute, val
     setattr(next(row for row in counted_bank.obligations if row.original_obligation_id == "channels"),
             attribute, value)
     with pytest.raises(ValueError, match="channels: unreviewed"):
+        prepare(counted_bank)
+
+
+@pytest.mark.parametrize(("identity", "field", "value"), [
+    ("power-entry", "minimum", 2),
+    ("outputs", "protocol", "dshot"),
+])
+def test_rejects_non_equivalent_power_entry_and_output_protocol(counted_bank, identity, field, value):
+    setattr(next(row for row in counted_bank.obligations if row.original_obligation_id == identity), field, value)
+    with pytest.raises(ValueError, match=identity):
         prepare(counted_bank)
 
 

@@ -4,6 +4,7 @@ from kicraft.design.models import Architecture, IntentSlot
 from kicraft.design.reviewed_ornament import prepare, verify
 from kicraft.design.synthesis.ornament_geometry import approved_geometry
 from kicraft.design.synthesis.sheet_partition import isolate_owned_blocks
+from kicraft.design.synthesis.validation import check_requirement_physical_realization
 from kicraft.server.reviewed_filter import _construct
 
 
@@ -74,6 +75,45 @@ def test_layout_cannot_claim_more_emitters_or_substitute_exact_controller():
     source.named_parts = ["CR2032", "ATTINY402-SSN"]
     with pytest.raises(ValueError, match="controller order"):
         prepare(source)
+
+
+def test_ornament_proves_exact_emitter_count_without_bom_claims_for_geometry(tmp_path):
+    source = _intent("star", 5)
+    facts = source.model_dump()["obligations"]
+    facts[2] = dict(kind="quantitative", original_obligation_id="count", quantity="warm-white LEDs",
+                    relation="equal", value=5, unit="LEDs")
+    facts[3]["feature"] = "star-shaped-outline"
+    facts[4]["unit"] = "hole"
+    facts.extend([
+        dict(kind="physical", original_obligation_id="holder", component_class="cr2032-holder"),
+        dict(kind="quantity", original_obligation_id="holder-count", subject="cr2032-holder", minimum=1),
+    ])
+    variant = IntentSlot.model_validate({**source.model_dump(), "obligations": facts})
+    draft = prepare(variant)
+    raw, bom = _construct(variant, tmp_path, draft)
+    architecture = Architecture.model_validate(raw)
+    verify(bom)
+    assert check_requirement_physical_realization(architecture, bom).ok
+    assert any(row.kind == "quantitative" and row.original_obligation_id == "count"
+               for row in architecture.requirements[0].obligations)
+    assert {row.original_obligation_id for row in architecture.obligations if row.kind == "fabrication"} == {
+        "geometry", "hole",
+    }
+    assert not any(row.kind == "fabrication" for req in architecture.requirements for row in req.obligations)
+    assert sum((part.lowering_role or "").startswith("led_") for part in bom.parts) == 5
+
+
+@pytest.mark.parametrize("fact", [
+    dict(kind="physical", component_class="coin-cell-battery"),
+    dict(kind="fabrication", feature="snowman-shaped-outline"),
+    dict(kind="quantity", subject="coin-cell-holder", minimum=2),
+])
+def test_ornament_does_not_substitute_for_offboard_source_or_unmatched_geometry(fact):
+    source = _intent("star", 5)
+    facts = [*source.obligations, dict(original_obligation_id="requested", **fact)]
+    variant = IntentSlot.model_validate({**source.model_dump(), "obligations": facts})
+    with pytest.raises(ValueError, match="requested:"):
+        prepare(variant)
 
 
 def test_native_build_demands_the_user_approved_profile(star, tmp_path):

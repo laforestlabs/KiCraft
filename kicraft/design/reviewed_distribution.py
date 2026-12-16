@@ -71,10 +71,12 @@ _SINK_PARTS = {
     "cc_pulldown": ("RC0603FR-075K1L", "C105580", "5.1k 1%"),
 }
 _SINK_DATA_NC = ("A6", "A7", "B6", "B7", "A8", "B8")
-_PHYSICAL = {"usb-c-receptacle", "usb-a-connector", "status-led"}
-_QUANTITIES = {"usb-a-connector", "independent current-limiting channels", "status-led"}
-_ALIASES = {"led": "status-led", "usb-c-connector": "usb-c-receptacle"}
-_OUTPUT_PROTOCOLS = ("usb-a-power-output", "usb-a-host-power")
+_INPUT_CLASS = "usb-c-receptacle"
+_PHYSICAL = {_INPUT_CLASS, "usb-a-connector", "status-led"}
+_BRANCH_QUANTITIES = {"usb-a-connector", "independent current-limiting channels", "status-led"}
+_CAPACITY = {_INPUT_CLASS: 1, **dict.fromkeys(_BRANCH_QUANTITIES, len(_OUTPUT_PORTS))}
+_ALIASES = {"led": "status-led", "usb-c-connector": _INPUT_CLASS}
+_OUTPUT_PROTOCOLS = ("usb-a-power-output", "usb-a-host-power", "usb-a-power")
 
 
 def _limited_split(row):
@@ -109,8 +111,8 @@ def prepare(source: IntentSlot) -> ReviewedDraft:
         # hardware in this profile; it is not rewritten as that hardware.
         if row.kind == "physical" and (name := _ALIASES.get(row.component_class, row.component_class)) in _PHYSICAL:
             key = (row.kind, name)
-        elif (row.kind == "quantity" and (name := _ALIASES.get(row.subject, row.subject)) in _QUANTITIES
-              and row.minimum <= len(_OUTPUT_PORTS)):
+        elif (row.kind == "quantity" and (name := _ALIASES.get(row.subject, row.subject)) in _CAPACITY
+              and row.minimum <= _CAPACITY[name]):
             key = (row.kind, name)
         elif row.kind == "external_interface" and row.protocol in _OUTPUT_PROTOCOLS:
             key = (row.kind, "power-outputs")
@@ -123,7 +125,7 @@ def prepare(source: IntentSlot) -> ReviewedDraft:
         owners[key] = row.original_obligation_id
     required = {
         *(("physical", name) for name in _PHYSICAL),
-        *(("quantity", name) for name in _QUANTITIES),
+        *(("quantity", name) for name in _BRANCH_QUANTITIES),
     }
     # The same reviewed branches implement the external power-port obligation
     # even when the intent doesn't represent limiting as its own typed fact.
@@ -132,9 +134,9 @@ def prepare(source: IntentSlot) -> ReviewedDraft:
     if missing := required - owners.keys():
         raise ValueError(f"missing USB power distribution obligations: {sorted(missing)}")
 
-    input_key = ("physical", "usb-c-receptacle")
-    input_ids = [owners[input_key]]
-    output_ids = [owners[key] for key in sorted(owners.keys() - {input_key})]
+    input_keys = (("physical", _INPUT_CLASS), ("quantity", _INPUT_CLASS))
+    input_ids = [owners[key] for key in input_keys if key in owners]
+    output_ids = [owners[key] for key in sorted(key for key in owners if key not in input_keys)]
     input_block, output_block = "USB-C INPUT", "USB-A OUTPUTS"
     spec = FunctionalSpec(
         blocks=[

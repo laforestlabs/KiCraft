@@ -707,6 +707,53 @@ def test_headless_pipeline_uses_the_shared_recovery(tmp_path, monkeypatch):
     assert driver_calls[-1]["client"] is driver_calls[0]["active_client"] is client
 
 
+@pytest.mark.parametrize("automatic", [False, True])
+def test_run_cli_reports_an_actionable_autonomous_recovery_failure(
+    tmp_path, monkeypatch, capsys, automatic,
+):
+    from types import SimpleNamespace
+
+    from kicraft.server import session, stage_driver, stage_pipeline as sp
+
+    saved = _state(tmp_path)
+    calls = []
+
+    def run(workspace, brief, stages, *, auto_default_questions, recovery=None, **kwargs):
+        calls.append((list(stages), auto_default_questions))
+        if recovery is None:
+            return {"status": "ok", "results": []}
+        if auto_default_questions:
+            return {
+                "status": "failed",
+                "failure_kind": "explicit_requirement_required",
+                "last_stage": "wiring",
+                "message": "Provide the verified connector pinout in the brief.",
+                "retry_action": "new_from_brief",
+                "results": [],
+            }
+        return {"status": "awaiting_input", "questions": [{"text": "What is the connector pinout?"}]}
+
+    def build(cmd, *, cwd):
+        _failing(cwd, [("9.12 ERC", ["Pin R1.1 not connected"])])
+        return SimpleNamespace(returncode=5)
+
+    monkeypatch.setattr(session, "run_session", run)
+    monkeypatch.setattr(sp, "run_design_cli", build)
+    args = ["run", "--brief", saved["intent"]["goal"], "--workspace", str(tmp_path), "--stages", "intent"]
+    if automatic:
+        args.append("--auto-default-questions")
+    assert stage_driver.main(args) == int(automatic)
+    assert calls == [(["intent"], True if automatic else None),
+                     (["wiring"], True if automatic else None)]
+    output = capsys.readouterr().out
+    assert "build rc: 5" in output
+    if automatic:
+        assert "Failure at wiring: explicit_requirement_required" in output
+        assert "Provide the verified connector pinout in the brief." in output
+        assert "Next action: new from brief." in output
+        assert "parked" not in output
+
+
 def test_headless_pipeline_returns_review_required(tmp_path, monkeypatch):
     from types import SimpleNamespace
 

@@ -121,11 +121,14 @@ def test_required_labels_show_power_input_and_floating_led_polarity_only_when_pr
     assert f"required silk {inlet}: interface function not verified" in required_silk_defects(state)
 
 
-@pytest.mark.parametrize(("output_kind", "behavior"), [
-    ("power LED drive", "provide constant current"),
-    ("single high-power LED current", "Deliver constant-current drive for one LED at 1000 mA."),
+@pytest.mark.parametrize(("output_kind", "behavior", "quantity"), [
+    ("power LED drive", "provide constant current", "LED drive current"),
+    ("single high-power LED current", "Deliver constant-current drive for one LED at 1000 mA.", "LED drive current"),
+    ("power LED drive", "Provide constant-current drive.", "output current"),
 ])
-def test_equivalent_led_drive_claims_use_the_constructed_current_loop(request_slot, output_kind, behavior, tmp_path):
+def test_equivalent_led_drive_claims_use_the_constructed_current_loop(
+    request_slot, output_kind, behavior, quantity, tmp_path,
+):
     source = request_slot.model_copy(deep=True)
     for row in source.obligations:
         if row.kind == "physical":
@@ -133,7 +136,7 @@ def test_equivalent_led_drive_claims_use_the_constructed_current_loop(request_sl
         elif row.kind == "conversion":
             row.input_kind, row.output_kind, row.behavior = "USB-C power input", output_kind, behavior
         elif row.kind == "quantitative":
-            row.quantity, row.value, row.unit = "LED drive current", 1, "A"
+            row.quantity, row.value, row.unit = quantity, 1, "A"
         elif row.kind == "fabrication":
             row.feature = "copper-area"
     selection = resolve_composition(source)
@@ -143,7 +146,11 @@ def test_equivalent_led_drive_claims_use_the_constructed_current_loop(request_sl
     assert check_requirement_physical_realization(architecture, bom).ok
     assert check_reviewed_constant_current_led_feedback(architecture, bom).ok
     driver = next(req for req in architecture.requirements if req.id == "driver")
-    assert {row.original_obligation_id for row in driver.obligations} == {"loop", "setpoint"}
+    assert {row.original_obligation_id: row for row in driver.obligations} == {
+        row.original_obligation_id: row for row in source.obligations
+        if row.original_obligation_id in {"loop", "setpoint"}
+    }
+    assert _reviewed_led_current_loop(*_observed(bom)) == pytest.approx(1)
     verify(bom)
 
 
@@ -151,12 +158,13 @@ def test_equivalent_led_drive_claims_use_the_constructed_current_loop(request_sl
                                      "drive two power LEDs with constant current"])
 def test_led_drive_conversion_rejects_incompatible_behavior(request_slot, behavior):
     source = request_slot.model_copy(deep=True)
+    next(row for row in source.obligations if row.kind == "quantitative").quantity = "output current"
     next(row for row in source.obligations if row.kind == "conversion").behavior = behavior
     with pytest.raises(ValueError, match="loop: unsupported"):
         prepare(source)
 
 
-def test_lookalike_inductor_and_out_of_envelope_setpoint_are_refused(compiled, request_slot):
+def test_lookalike_inductor_is_refused(compiled):
     _, source = compiled
     bom = source.model_copy(deep=True)
     inductor = next(p for p in bom.parts if p.recipe_role == "inductor")
@@ -165,7 +173,15 @@ def test_lookalike_inductor_and_out_of_envelope_setpoint_are_refused(compiled, r
         verify(bom)
     assert _reviewed_led_current_loop(*_observed(bom)) is None
 
+
+@pytest.mark.parametrize(("quantity", "relation", "value"), [
+    ("output current", "equal", 900),
+    ("output current", "maximum", 1000),
+    ("input current", "equal", 1000),
+])
+def test_non_equivalent_current_claim_is_refused(request_slot, quantity, relation, value):
     slot = request_slot.model_copy(deep=True)
-    next(fact for fact in slot.obligations if fact.kind == "quantitative").value = 900
+    setpoint = next(fact for fact in slot.obligations if fact.kind == "quantitative")
+    setpoint.quantity, setpoint.relation, setpoint.value = quantity, relation, value
     with pytest.raises(ValueError, match="setpoint: unsupported"):
         prepare(slot)

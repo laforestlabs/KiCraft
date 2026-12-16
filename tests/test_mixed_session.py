@@ -132,6 +132,20 @@ def mixed_workspace(tmp_path, frozen):
     return tmp_path / "continuity-filter"
 
 
+def test_autonomous_mixed_session_commits_and_replays_without_human_answers(mixed_workspace):
+    client = _ScriptedClient(("intent", _intent()), ("architecture", _fragment()),
+                             ("bom", _coupon_bom()), ("wiring", _coupon_wiring))
+    result = run_session(mixed_workspace, _BRIEF, DESIGN_STAGES, client=client, auto_default_questions=True)
+    assert result["status"] == "ok", result
+    state = json.loads(Path(result["state_path"]).read_bytes())
+    assert all(state["stage_status"][stage]["ok"] for stage in DESIGN_STAGES)
+    assert state["electrical_plan"]["decisions"][0]["source"] == "autonomous"
+    assert not state.get("intent_answers") and not state.get("open_questions")
+    replay = run_session(mixed_workspace, _BRIEF, ["wiring"], auto_default_questions=True,
+                         client_factory=lambda: pytest.fail("replay contacted model"))
+    assert replay["status"] == "ok" and replay["receipt"]["graph"] == result["receipt"]["graph"]
+
+
 def test_mixed_session_preserves_reviewed_filter_and_commits_only_after_consent(mixed_workspace):
     client = _ScriptedClient(
         ("intent", _intent()),

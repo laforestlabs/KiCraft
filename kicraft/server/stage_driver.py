@@ -9,12 +9,13 @@ import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from kicraft.build_outcome import REVIEW_REQUIRED_RC
 from kicraft.design.stage_state import DESIGN_STAGES, stage_done
 from kicraft.fsutil import atomic_write_text
 
 from .session import read_state, run_session
 from .stage_meter import StageMeterSnapshot
-from .stage_pipeline import drive_replay, make_budget_client, run_pipeline
+from .stage_pipeline import assumption_review, drive_replay, make_budget_client, run_pipeline
 from .storage import _state_path
 
 
@@ -79,6 +80,14 @@ def main(argv=None) -> int:
     p_draft.add_argument("--max-retries", type=int, default=2)
     p_draft.set_defaults(func=_cmd_debug_draft)
 
+    for parser in (p_run, p_replay, p_draft):
+        parser.add_argument(
+            "--auto-default-questions",
+            action="store_true",
+            default=None,
+            help="allow bounded design defaults, not missing facts, stock exceptions or manufacture",
+        )
+
     args = ap.parse_args(argv)
     return args.func(args)
 
@@ -101,13 +110,20 @@ def _cmd_run(args) -> int:
         build=not args.no_build,
         quality=args.quality,
         on_stage=_print_stage,
+        auto_default_questions=args.auto_default_questions,
     )
-    if out.get("status") == "awaiting_input":
-        _print_questions(out.get("questions"))
-    elif out.get("status") == "failed" and out.get("message"):
-        print(f"\n{out['message']}")
+    _print_session_outcome(out, automatic=args.auto_default_questions)
+    build_rc = out["build_rc"]
+    build_incomplete = build_rc is not None and build_rc != 0
+    if args.auto_default_questions and build_incomplete:
+        recovery = out["build_recovery"]
+        if build_rc == REVIEW_REQUIRED_RC:
+            print("\nBuild requires review; not ready for manufacture.")
+        else:
+            print(f"\nBuild recovery: {recovery['status']}")
+            _print_failure(recovery)
     print(f"\ncommitted stages: {'all' if out['all_committed'] else 'partial/failed'}")
-    print(f"build rc: {out['build_rc'] if out['build_rc'] is not None else 'skipped'}")
+    print(f"build rc: {build_rc if build_rc is not None else 'skipped'}")
     guard = out.get("guard")
     if guard:
         print(
@@ -117,7 +133,7 @@ def _cmd_run(args) -> int:
     else:
         print("total spent: unavailable")
     print(f"state: {out['state_path']}")
-    return 0 if out["all_committed"] else 1
+    return int(not out["all_committed"] or bool(args.auto_default_questions and build_incomplete))
 
 
 def _print_stage(result: dict) -> None:
@@ -144,12 +160,47 @@ def _print_stage(result: dict) -> None:
     print(line)
 
 
-def _print_questions(questions) -> None:
-    print("\nparked on a question for the user:")
+def _print_questions(questions, *, automatic: bool = False) -> None:
+    if automatic:
+        print("\nCannot proceed automatically; an explicit answer is required:")
+    else:
+        print("\nparked on a question for the user:")
     for question in questions or ():
         print(f"  Q: {question.get('text')}")
         for option in question.get("options") or ():
             print(f"     - {option}")
+
+
+def _print_failure(out: dict) -> None:
+    if kind := out.get("failure_kind"):
+        stage = out.get("last_stage")
+        print(f"\nFailure{' at ' + stage if stage else ''}: {kind}")
+    if message := out.get("message"):
+        print(f"\n{message}")
+    if action := out.get("retry_action"):
+        print(f"Next action: {action.replace('_', ' ')}.")
+    if questions := out.get("questions"):
+        _print_questions(questions, automatic=True)
+
+
+def _print_session_outcome(out: dict, *, automatic: bool | None) -> None:
+    if automatic:
+        if assumptions := out.get("assumptions"):
+            print("\nDesign assumptions to review:")
+            for assumption in assumptions:
+                print(f"  - {assumption}")
+        if decisions := out.get("autonomous_decisions"):
+            print("\nAutomatically selected operating decisions to review:")
+            for decision in decisions:
+                print(f"  - {decision['id']}: {decision['answer']}")
+                print(f"    Rationale: {decision['rationale']}")
+                print(f"    Implications: {decision['implications']}")
+        if out.get("status") in ("failed", "awaiting_input"):
+            _print_failure(out)
+    elif out.get("status") == "awaiting_input":
+        _print_questions(out.get("questions"))
+    elif out.get("status") == "failed" and out.get("message"):
+        print(f"\n{out['message']}")
 
 
 class _JsonlAttemptTrace:
@@ -180,6 +231,7 @@ def _cmd_replay(args) -> int:
             max_retries=args.max_retries,
             attempt_observer=trace,
             on_stage=_print_stage,
+            auto_default_questions=args.auto_default_questions,
         )
     except OSError as exc:
         print(f"could not write replay trace: {exc}", file=sys.stderr)
@@ -192,10 +244,7 @@ def _cmd_replay(args) -> int:
         if trace is not None:
             print(f"trace: {trace.path}")
         return 2
-    if out.get("status") == "awaiting_input":
-        _print_questions(out.get("questions"))
-    elif out.get("status") == "failed" and out.get("message"):
-        print(f"\n{out['message']}")
+    _print_session_outcome(out, automatic=args.auto_default_questions)
     if out.get("brief_source") == "intent.goal":
         print("Original brief unavailable; replay used the recorded intent goal.")
     print(f"\nworkspace: {out['workspace']}  (source state untouched)")
@@ -274,6 +323,7 @@ def _cmd_debug_draft(args) -> int:
         return 2
 
     events: list[dict] = []
+    review = {}
     try:
         with TemporaryDirectory(prefix="kc-debug-") as tmp:
             shadow = Path(tmp)
@@ -294,23 +344,33 @@ def _cmd_debug_draft(args) -> int:
                 answers=answers or None,
                 instruction=instruction,
                 review_before_commit=True,
+                auto_default_questions=args.auto_default_questions,
             )
             result = next(
                 (row for row in reversed(outcome["results"]) if row["stage"] == args.stage),
                 {"stage": args.stage, "commit_ok": False},
             )
-            if outcome["status"] == "ok":
+            if outcome["status"] == "ok" or args.auto_default_questions:
                 state = read_state(shadow)
+            if outcome["status"] == "ok":
                 slot = state.get(args.stage)
                 if args.stage == "wiring" and (bom := state.get("bom")):
                     slot = {key: bom.get(key, []) for key in ("connections", "no_connect_pins")}
                 if slot is not None and stage_done(args.stage, state):
                     status = (state.get("stage_status") or {}).get(args.stage, {})
                     result = {**status, **result, "commit_ok": True, "slot": slot}
+            if args.auto_default_questions:
+                review = assumption_review(
+                    state, intent_draft=result.get("slot") if args.stage == "intent" else None,
+                )
         if outcome["status"] == "awaiting_input":
             result = {**result, "needs_input": True, "questions": outcome["questions"]}
         elif outcome["status"] == "failed" and outcome.get("message"):
             result = {**result, "error": outcome["message"]}
+        if args.auto_default_questions:
+            for key in ("failure_kind", "retry_action"):
+                if outcome.get(key):
+                    result[key] = outcome[key]
     except Exception as exc:  # provider/config/runtime failures become durable evidence
         usage = next((event for event in reversed(events) if event.get("kind") == "stage_usage"), {})
         result = {
@@ -339,6 +399,7 @@ def _cmd_debug_draft(args) -> int:
         "answers": answers,
         "result": result,
         "events": events,
+        **review,
     }
     try:
         _write_debug_artifact(artifact_path, artifact)
@@ -346,21 +407,21 @@ def _cmd_debug_draft(args) -> int:
         print(f"could not write debug artifact: {exc}", file=sys.stderr)
         return 2
 
-    print(
-        json.dumps(
-            {
-                "artifact": str(artifact_path),
-                "status": status,
-                "stage": args.stage,
-                "cost_usd": result.get("cost_usd", 0.0),
-                "attempts": result.get("attempts", 0),
-                "question_count": len(result.get("questions") or []),
-                "diagnostic_count": len(result.get("diagnostics") or []),
-            },
-            separators=(",", ":"),
-        )
-    )
-    return 1 if status == "failed" else 0
+    summary = {
+        "artifact": str(artifact_path),
+        "status": status,
+        "stage": args.stage,
+        "cost_usd": result.get("cost_usd", 0.0),
+        "attempts": result.get("attempts", 0),
+        "question_count": len(result.get("questions") or []),
+        "diagnostic_count": len(result.get("diagnostics") or []),
+        **review,
+    }
+    if args.auto_default_questions:
+        summary.update({key: result[key] for key in ("error", "failure_kind", "retry_action")
+                        if result.get(key)})
+    print(json.dumps(summary, separators=(",", ":")))
+    return int(status == "failed" or bool(args.auto_default_questions and status == "needs_input"))
 
 
 if __name__ == "__main__":

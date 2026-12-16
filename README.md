@@ -17,10 +17,10 @@ KiCraft is a multi-layer pipeline. Top-down:
 
 ## Web clarification policy
 
-The board composer places **Auto default questions?** below the brief, checked
-by default. Uncheck it to answer design ambiguities yourself. The choice belongs
-to the project: reopening, answering, recovery re-drives, and cloning retain it;
-**New design** resets it to checked.
+**Auto Default Questions** is an opt-in below the brief. The choice belongs to
+the project: reopening and recovery retain it. New designs, revisions and
+clones start unchecked. An older project's checkbox does not grant advance
+authorization for engineering decisions.
 
 Interactive questions offer ordered choices with the first labeled
 **Recommended default**, plus a freeform answer field. Recommendations are not
@@ -47,15 +47,22 @@ editing another owner's design requires an explicit clone into your workspace.
 
 ### Reviewing an electrical plan
 
-For a supported circuit, check the interpreted requirements, exact parts and
-proposed operating conditions before confirming. Automatic defaults do not
-answer material questions. If the operating point is wrong, start a new design
-from the corrected brief rather than approving it to continue.
+Leave **Auto Default Questions** off to review electrical choices before
+continuing. Enabling it (CLI: `--auto-default-questions`) authorizes KiCraft to
+select bounded operating conditions for design generation, including material
+engineering defaults. It does not authorize substitutions of required parts,
+purchases, publication or manufacturing. Conflicting requirements or an
+unverified design can still stop generation.
+
+Review the assumptions and operating limits in the project. They are design
+targets, not measurements of your equipment. To override them, start a new
+design with the corrected values in the brief. Verify the actual supply,
+interfaces and loads before use.
 
 If supply evidence is unavailable, reopen the project in **My projects** and
 choose **Revalidate electrical plan**. This rechecks the saved requirements and
-parts without requesting another model design. A changed decision needs fresh
-approval. A schematic alone is not a board download, and revalidation does not
+parts without requesting another model design. A changed decision requires
+revalidation. A schematic alone is not a board download, and revalidation does not
 remove fabrication holds.
 
 ### What the page claims: assurance and export labels
@@ -312,8 +319,18 @@ kicraft stage-commit <stage> --slot-file F.json \
 # archive. Returns {"ok": true, ...} or {"ok": false, "errors": [...]} so the
 # active agent can correct a rejected candidate.
 
+kicraft-stage-debug run --workspace PATH --brief "PROJECT DESCRIPTION" \
+  [--stages STAGE,...] [--no-build] [--auto-default-questions]
+# The flag allows bounded design defaults during generation and build repair.
+# Review the reported assumptions and operating decisions before manufacture.
+# Missing electrical facts and stock exceptions still require explicit input.
+
+kicraft-stage-debug replay --state STATE --stage STAGE [--auto-default-questions]
+# Drives the stage against a private copy of the saved design.
+
 kicraft-stage-debug debug-draft --workspace PATH --stage STAGE \
-  --brief-file BRIEF [--instruction-file GUIDANCE] [--answers-file ANSWERS]
+  --brief-file BRIEF [--instruction-file GUIDANCE] [--answers-file ANSWERS] \
+  [--auto-default-questions]
 # Runs the shared design session on an isolated copy and saves the result in
 # .kicraft/debug/<stage>.json. The diagnostic cannot change or accept project state.
 

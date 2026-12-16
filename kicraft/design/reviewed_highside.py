@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+import re
 from typing import TYPE_CHECKING
 
 from .models import BOM, ConversionObligation, FunctionalSpec, IntentSlot, QuantitativeObligation
@@ -62,20 +63,24 @@ _SWITCH_PARTS = (
     ("base_pulldown", "R", _R10K, "C25804", "10k"),
 )
 _TERMINALS = ("supply", "logic", "load")
+_OUTPUT_PROTOCOL = "screw-terminal-dc-power-output"
 _SWITCH_CLASSES = frozenset({"p-channel-mosfet", "thermal-pad", "npn-transistor", "zener-diode"})
 
 
 def matches_conversion(row: ConversionObligation) -> bool:
     """Do not claim unrelated converters or generic unspecified load switches."""
     source, output, behavior = (
-        " ".join(field.casefold().split())
+        " ".join(field.casefold().replace("‑", "-").split()).removesuffix(".")
         for field in (row.input_kind, row.output_kind, row.behavior)
     )
     return (
-        source in {"logic control", "logic control and load supply"}
+        re.fullmatch(r"logic control(?: signal)?(?: and load supply)?", source) is not None
         and output == "switched load power"
-        and behavior.replace(" using ", " through ")
-        == "logic-controlled high-side switching through a p-channel mosfet"
+        and re.fullmatch(
+            r"logic[- ]controlled (?:high[- ]side switching (?:through|using) a p[- ]channel mosfet"
+            r"|p[- ]channel mosfet high[- ]side switching)",
+            behavior,
+        ) is not None
     )
 
 
@@ -116,6 +121,8 @@ def prepare(source: IntentSlot) -> ReviewedDraft:
                 key = "conversion"
             case "quantitative" if _matches_current(row):
                 key = "load-current"
+            case "external_interface" if row.protocol == _OUTPUT_PROTOCOL:
+                key = "load-output"
             case _:
                 raise ValueError(f"{row.original_obligation_id}: unreviewed high-side obligation or limit")
         if key in owners:
@@ -135,7 +142,7 @@ def prepare(source: IntentSlot) -> ReviewedDraft:
                    if key in owners],
         "SUPPLY": [],
         "CONTROL": [],
-        "LOAD": [owners["screw-terminal"]] if "screw-terminal" in owners else [],
+        "LOAD": [owners[key] for key in ("screw-terminal", "load-output") if key in owners],
     }
     spec = FunctionalSpec(
         blocks=[dict(name=name, category=category, purpose=purpose, obligation_ids=owned[name])

@@ -22,14 +22,16 @@ def _intent_candidate() -> dict:
     }
 
 
-def test_debug_draft_writes_complete_artifact_without_state(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("automatic", [False, True])
+def test_debug_draft_writes_complete_artifact_without_state(tmp_path, monkeypatch, capsys, automatic):
     brief = tmp_path / "brief.txt"
     brief.write_text("USB-powered status LED.\n", encoding="utf-8")
     slot = _intent_candidate()
 
-    def run(workspace, text, stages, *, progress, review_before_commit, **kwargs):
+    def run(workspace, text, stages, *, progress, review_before_commit, auto_default_questions, **kwargs):
         assert workspace != tmp_path and text == brief.read_text() and stages == ["intent"]
         assert review_before_commit
+        assert auto_default_questions is (True if automatic else None)
         progress({"kind": "stage_start", "stage": "intent"})
         progress({"kind": "candidate_review", "stage": "intent", "attempt": 1})
         result = {
@@ -63,6 +65,7 @@ def test_debug_draft_writes_complete_artifact_without_state(tmp_path, monkeypatc
             "intent",
             "--brief-file",
             str(brief),
+            *(["--auto-default-questions"] if automatic else []),
         ]
     )
 
@@ -74,6 +77,11 @@ def test_debug_draft_writes_complete_artifact_without_state(tmp_path, monkeypatc
     assert artifact["basis_sha256"] == "absent"
     assert artifact["brief"] == "USB-powered status LED.\n"
     assert artifact["result"]["slot"] == slot
+    if automatic:
+        assert summary["assumptions"] == slot["assumptions"]
+        assert artifact["assumptions"] == slot["assumptions"]
+    else:
+        assert "assumptions" not in summary
     assert [event["kind"] for event in artifact["events"]] == [
         "stage_start",
         "candidate_review",

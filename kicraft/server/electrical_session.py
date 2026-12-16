@@ -1,4 +1,4 @@
-"""Single staged transaction for compiled and proposed circuits. Never infer consent."""
+"""Atomic electrical compilation with separate reviewed and autonomous authority."""
 
 from __future__ import annotations
 
@@ -21,7 +21,8 @@ from kicraft.fsutil import atomic_write_text
 from .reviewed_filter import assess_reviewed, normalized_draft, projections
 from .composition import fabrication_holds
 from .resolution import resolve_topology, resolve_proposals
-from kicraft.design.requirements import canonicalize_intent, requirement_questions
+from kicraft.design.requirements import canonicalize_intent
+from .question_policy import engineering_default, validate_profile
 from .stage_meter import StageMeter
 from .stage_state_io import commit_stage, stamp_stage_status
 
@@ -33,6 +34,7 @@ PROFILE = (
 QUESTION = "Which source, load and cutoff requirement should the passive filter use?"
 CONFIRM = "I confirm these requirements and operating conditions"
 _OTHER_POINT = "Other operating point"
+_PROFILE_CHOICE = "Use the reviewed operating profile"
 
 
 class ElectricalAuthorityError(ValueError):
@@ -154,7 +156,7 @@ def _layout_digest(bom):
     return digest(physical)
 
 
-def _receipt(root, source, selection, result, brief, proposals):
+def _receipt(root, source, selection, result, brief, proposals, decisions):
     from . import composition, resolution
     from kicraft.design import requirements, stage_semantics
     spec = selection.draft.spec
@@ -181,6 +183,10 @@ def _receipt(root, source, selection, result, brief, proposals):
         stage_contracts, stage_work_units,
     ]
     implementations.extend((composition, resolution, requirements, stage_semantics, *selection.contracts))
+    if _autonomous_decision(decisions):
+        from . import question_policy
+
+        implementations.append(question_policy)
     rules = [hashlib.sha256(Path(m.__file__).read_bytes()).hexdigest() for m in implementations]
     from kicraft.design.recipes.registry import get_recipe
 
@@ -194,8 +200,7 @@ def _receipt(root, source, selection, result, brief, proposals):
         profile=selection.profile or 'Explicit source requirements only',
         proposals=proposals,
         holds=list(fabrication_holds(architecture)),
-        decisions=([dict(id=_decision_id(source, brief, selection, proposals), answer=CONFIRM)]
-                   if selection.profile else []),
+        decisions=decisions,
         requirements=digest(source.model_dump()),
         spec=digest(spec.model_dump()),
         architecture=digest(architecture.model_dump()),
@@ -302,21 +307,54 @@ def _evidence_text(brief, state):
                               for q in state.get(key, []) if q.get('stage') == 'intent' and q.get('answer'))])
 
 
+def _pending_stock_question(source, brief, result, requirements, retained_questions):
+    from kicraft.design.sourcing_policy import stock_questions
+
+    inventory = result.inventory or {}
+    for row in stock_questions(
+        BOM.model_validate_json(result.graph).parts, named_parts=source.named_parts, brief=brief,
+        observations=json.loads(result.stock), assembly_floor=inventory.get('assembly_floor'),
+        retail_floor=inventory.get('retail_floor'), catalog_age_days=inventory.get('age_days'),
+    ):
+        key = 'stock:' + digest([requirements, row])
+        if not any(q.get('decision_id') == key and q.get('answer') == row['options'][0]
+                   for q in retained_questions):
+            return Question(**row, decision_id=key).model_dump()
+    return None
+
+
 def verify_saved(root, state):
     """Verify current questions and brief, then rederive the graph from reviewed intent."""
     brief = _check_authority(root, state)
     try:
-        if state.electrical_plan.get('schema_version') == 2 and canonicalize_intent(
-            state.intent, _evidence_text(brief, state.model_dump())
-        ) != state.intent:
+        from .composition import resolve_composition
+
+        plan = state.electrical_plan
+        source = state.intent
+        snapshot = state.model_dump()
+        evidence = _evidence_text(brief, snapshot)
+        if plan.get('schema_version') == 2 and canonicalize_intent(source, evidence) != source:
             raise ElectricalAuthorityError('conflict', 'The interpretation evidence is stale.', stage='intent')
-        proposals = plan_proposals(state.electrical_plan)
-        selection = resolve_topology(state.intent, brief, proposals)
-        result = assess_reviewed(state.intent, root, selection=selection, proposals=proposals.get('units'))
+        proposals = plan_proposals(plan)
+        autonomous = _autonomous_decision(plan.get('decisions'))
+        selection = resolve_composition(source)
+        if autonomous and (missing := _uncovered_decisions(source, selection, autonomous=True)):
+            raise ElectricalAuthorityError('conflict', missing[0].text, stage='intent')
+        selection = resolve_topology(source, brief, proposals, selection=selection, autonomous=autonomous)
+        if autonomous:
+            validate_profile(source, selection, brief)
+        decisions = _profile_decisions(source, brief, selection, proposals, autonomous=autonomous)
+        if plan.get('decisions') != decisions or (
+            autonomous and (not decisions or _profile_note(selection) not in source.assumptions)
+        ):
+            raise ElectricalAuthorityError('conflict', 'The electrical operating decision is stale.')
+        result = assess_reviewed(source, root, selection=selection, proposals=proposals.get('units'))
         if result.errors:
             raise ElectricalAuthorityError(*_assessment_failure(result))
-        expected = _receipt(root, state.intent, selection, result, brief, proposals)
-        start = resume_scope(state.model_dump(), expected)
+        if question := _pending_stock_question(source, brief, result, plan['requirements'], snapshot['open_questions']):
+            raise ElectricalAuthorityError('unavailable', question['text'], stage='bom')
+        expected = _receipt(root, source, selection, result, brief, proposals, decisions)
+        start = resume_scope(snapshot, expected)
     except ElectricalAuthorityError:
         raise
     except (ValueError, LookupError, OSError) as exc:
@@ -356,10 +394,13 @@ def verify_promotion(state_path, state, config, *, do_fab):
             )
         return saved
 
-    verify_saved(root, current())
+    verified = current()
+    verify_saved(root, verified)
     # Supplier and compiler checks take time. Do not return authority if a
     # question, slot, or brief changed while they ran.
-    current()
+    latest = current()
+    if latest.open_questions != verified.open_questions or latest.intent_answers != verified.intent_answers:
+        raise ElectricalAuthorityError("conflict", "The electrical decision evidence changed while routing.")
 
 
 def _stop(path, kind, message, progress, *, stage="architecture", retry_action=None):
@@ -467,12 +508,77 @@ def plan_proposals(plan):
     return json.loads(json.dumps(proposals))
 
 
-def _decision_id(source, brief, selection, proposals):
-    return digest([brief, source.model_dump(), selection.question, selection.profile, proposals.get('topology')])
+def _decision_id(source, brief, selection, proposals, *, autonomous=False):
+    evidence = [brief, source.model_dump(), selection.question, selection.profile, proposals.get('topology')]
+    if autonomous:
+        evidence.append('autonomous-operating-profile-v1')
+    return digest(evidence)
+
+
+def _autonomous_decision(decisions):
+    return isinstance(decisions, list) and any(
+        isinstance(row, dict) and row.get('source') == 'autonomous' for row in decisions
+    )
+
+
+def _profile_note(selection):
+    return f"{selection.question} → {_PROFILE_CHOICE} (defaulted)"
+
+
+def _profile_decisions(source, brief, selection, proposals, *, autonomous=False):
+    if not selection.profile:
+        return []
+    key = _decision_id(source, brief, selection, proposals, autonomous=autonomous)
+    if not autonomous:
+        return [dict(id=key, answer=CONFIRM)]
+    scope = "the validated circuit proposal" if proposals.get('topology') else "the reviewed circuit"
+    return [dict(
+        id=key, answer=selection.profile, source='autonomous',
+        rationale=f"The project opted into bounded design defaults. These are the operating conditions for {scope}.",
+        implications="Verify these conditions for the intended setup before use. This is not authorization to manufacture.",
+    )]
+
+
+def _uncovered_decisions(source, selection, *, autonomous):
+    offered = {key for module in selection.contracts for key in getattr(module, 'PROFILE_DECISIONS', ())}
+
+    def covered(decision):
+        if decision.reason != 'missing':
+            return False
+        if decision.subject in offered:
+            return True
+        if not autonomous or selection.complete or not (choice := engineering_default(decision.subject)):
+            return False
+        return any(note.startswith(f"{decision.text} → {choice}. Reason: ") and note.endswith(" (defaulted)")
+                   for note in source.assumptions)
+
+    return [*source.evidence.contradictions, *(q for q in source.evidence.unknowns if not covered(q))]
+
+
+def _autonomous_partial_projection(state):
+    projection = {}
+    if spec := state.get('functional_spec'):
+        projection['spec'] = digest(FunctionalSpec.model_validate(spec).model_dump())
+    if architecture := state.get('architecture'):
+        projection['architecture'] = digest(Architecture.model_validate(architecture).model_dump())
+    if bom := state.get('bom'):
+        projection['layout'] = _layout_digest(BOM.model_validate(bom))
+    return projection
+
+
+def _autonomous_projection_current(state, plan):
+    try:
+        if plan.get('graph'):
+            return resume_scope(state, plan) is None
+        return _autonomous_partial_projection(state) == {
+            key: plan[key] for key in ('spec', 'architecture', 'layout') if key in plan
+        }
+    except (KeyError, ValueError):
+        return False
 
 
 def compile_plan(root, brief, state, answers=None, instruction=None, progress=None, *,
-                 original_state=None, runtime=None, target='wiring', recovery=None):
+                 original_state=None, runtime=None, target='wiring', recovery=None, autonomous=False):
     """Serialize reviewed writers, stage under the same asset root, publish state once."""
     path = root / ".kicraft" / "state.json"
 
@@ -509,6 +615,8 @@ def compile_plan(root, brief, state, answers=None, instruction=None, progress=No
         try:
             source = IntentSlot.model_validate(state.get("intent"))
             previous = state.get("electrical_plan") or {}
+            saved_decisions = previous.get("decisions")
+            saved_autonomous = _autonomous_decision(saved_decisions)
             bound = _bound_brief(root, source)
             brief_hash = digest(bound)
             if instruction or bound != brief or previous.get("brief", brief_hash) != brief_hash:
@@ -521,6 +629,8 @@ def compile_plan(root, brief, state, answers=None, instruction=None, progress=No
             ).startswith('stock:'):
                 question = earlier[0]
                 if not answers:
+                    if autonomous or saved_autonomous:
+                        return stop('unavailable', f"{question['text']} Review the exact order.", stage='bom')
                     return park(question, state)
                 if len(answers) != 1 or answers[0].get('text') != question['text'] or (
                     answers[0].get('decision_id', question['decision_id']) != question['decision_id']
@@ -541,23 +651,41 @@ def compile_plan(root, brief, state, answers=None, instruction=None, progress=No
                         f"An unresolved {question['stage']} question needs support: {question['text']}",
                         stage=question["stage"],
                     )
+                if autonomous or saved_autonomous:
+                    return stop('unsupported', question['text'], stage='intent', retry_action='new_from_brief')
                 return park(question, state)
             raw = source
             evidence = _evidence_text(brief, state)
             source = canonicalize_intent(source, evidence)
+            if autonomous or saved_autonomous:
+                facts = source.evidence
+                if blockers := [*facts.contradictions, *(q for q in facts.unknowns if q.reason != 'missing')]:
+                    return stop('unsupported', blockers[0].text, stage='intent', retry_action='new_from_brief')
             state = {**state, 'intent': source.model_dump(mode='json', exclude_none=True)}
+            requirements = digest(source.model_dump())
+            pending = previous.get("pending_requirements")
+            if not answers and saved_autonomous and pending is None and (
+                previous.get('requirements') != requirements or not _autonomous_projection_current(state, previous)
+            ):
+                return stop('conflict', 'The autonomous electrical decision is stale. Reopen or start a new design.')
+            if autonomous and not answers and 'pending_requirements' in previous and pending != requirements:
+                return stop('conflict', 'The electrical decision changed. Review it in a new design.',
+                            retry_action='new_from_brief')
             from .composition import resolve_composition
             selection = resolve_composition(source)
-            # A reviewed profile can propose (never infer) answers to missing
-            # parameters. Contradictions and unsafe inferences remain blocking.
-            offered = {key for module in selection.contracts for key in getattr(module, 'PROFILE_DECISIONS', ())}
-            covered = {q.decision_id for q in source.evidence.unknowns
-                       if q.reason == 'missing' and q.subject in offered}
-            missing = [q for q in requirement_questions(source, evidence) if q.decision_id not in covered]
+            saved_profile = bool(previous.get('profile') and (
+                previous.get('graph') or saved_decisions
+            ))
+            apply_defaults = not answers and (
+                saved_autonomous or autonomous and not saved_profile
+            )
+            missing = _uncovered_decisions(source, selection, autonomous=apply_defaults)
             if missing:
-                rows = [q.model_dump() for q in missing]
+                if autonomous or saved_autonomous:
+                    return stop('unsupported', missing[0].text, stage='intent', retry_action='new_from_brief')
+                rows = [Question(stage="intent", decision_id=q.decision_id, text=q.text, blocking=True).model_dump()
+                        for q in missing]
                 return park(rows[0], {**state, 'open_questions': [*state.get('open_questions', []), *rows]})
-            requirements = digest(source.model_dump())
             revision = state.get('pending_revision') or {}
             if revision.get('requirements') == requirements:
                 proposals = plan_proposals(revision)
@@ -566,7 +694,10 @@ def compile_plan(root, brief, state, answers=None, instruction=None, progress=No
             else:
                 proposals = {}
             saved_metrics = dict(revision.get('measurements', {})) if revision.get('requirements') == requirements else {}
-            selection = resolve_topology(source, brief, proposals, runtime, selection=selection)
+            selection = resolve_topology(source, brief, proposals, runtime, selection=selection,
+                                         autonomous=apply_defaults)
+            if apply_defaults:
+                validate_profile(source, selection, brief)
             draft = selection.draft
             profile = selection.profile
             decision_id = _decision_id(source, brief, selection, proposals)
@@ -577,22 +708,24 @@ def compile_plan(root, brief, state, answers=None, instruction=None, progress=No
             if getattr(exc, 'failure_kind', None):
                 return {**stop('proposal', str(exc)), 'failure_kind': exc.failure_kind}
             return stop("unsupported", f"{exc}. Review the conflicting requirement or exact order.")
-        pending = previous.get("pending_requirements")
-        retained_questions = [
-            q for q in state.get("open_questions", []) if not (pending and _compiler_question(q))
-        ]
-        confirmed = not profile or (
+        compiler_questions = [q for q in state.get("open_questions", []) if pending and _compiler_question(q)]
+        retained_questions = [q for q in state.get("open_questions", []) if q not in compiler_questions]
+        current_question = len(compiler_questions) == 1 and (
+            compiler_questions[0].get("text") == prompt and not compiler_questions[0].get("answer")
+            and compiler_questions[0].get("decision_id") == decision_id
+        )
+        decisions = _profile_decisions(source, brief, selection, proposals)
+        requirements_match = previous.get('requirements') == requirements or (
+            'schema_version' not in previous and previous.get('requirements') == digest(
+                raw.model_dump(exclude={'evidence'})
+            ) and raw.model_dump(exclude={'evidence'}) == source.model_dump(exclude={'evidence'})
+        )
+        confirmed = (
             "pending_requirements" not in previous
-            and previous.get("brief") == brief_hash
-            and (previous.get('requirements') == requirements or (
-                'schema_version' not in previous and previous.get('requirements') == digest(
-                    raw.model_dump(exclude={'evidence'})
-                ) and raw.model_dump(exclude={'evidence'}) == source.model_dump(exclude={'evidence'})
-            ))
-            and (previous.get('schema_version') is None or previous.get('decisions') == [
-                dict(id=decision_id, answer=CONFIRM)])
-            and previous.get("profile") == profile
-            and bool(previous.get("graph") or previous.get("decisions"))
+            and previous.get("brief") == brief_hash and requirements_match
+            and previous.get("profile") == (profile or 'Explicit source requirements only')
+            and saved_profile
+            and (previous.get('schema_version') is None or saved_decisions == decisions)
         )
         if answers:
             if (
@@ -601,11 +734,7 @@ def compile_plan(root, brief, state, answers=None, instruction=None, progress=No
                 or previous.get("brief") != brief_hash
                 or len(answers) != 1
                 or answers[0].get("text") != prompt
-                or not any(
-                    _compiler_question(q) and q.get("text") == prompt and not q.get("answer")
-                    and q.get("decision_id") == decision_id
-                    for q in state.get("open_questions", [])
-                )
+                or not current_question
             ):
                 return stop("conflict", "The electrical decision changed. Reopen before answering.")
             answer = answers[0].get("answer")
@@ -617,6 +746,32 @@ def compile_plan(root, brief, state, answers=None, instruction=None, progress=No
                     retry_action="new_from_brief",
                 )
             confirmed = True
+        elif saved_autonomous and pending is None:
+            decisions = _profile_decisions(source, brief, selection, proposals, autonomous=True)
+            if (
+                not profile or not requirements_match or previous.get('schema_version') != 2
+                or previous.get('profile') != profile or saved_decisions != decisions
+                or _profile_note(selection) not in source.assumptions
+            ):
+                return stop('conflict', 'The autonomous electrical decision is stale. Reopen or start a new design.')
+            confirmed = True
+        elif autonomous and not confirmed:
+            if saved_profile or (
+                'pending_requirements' in previous and (
+                    pending != requirements or not current_question
+                )
+            ):
+                return stop('conflict', 'The electrical decision changed. Review it in a new design.',
+                            retry_action='new_from_brief')
+            if profile:
+                note = _profile_note(selection)
+                if note not in source.assumptions:
+                    source = source.model_copy(update={'assumptions': [*source.assumptions, note]})
+                    state = {**state, 'intent': source.model_dump(mode='json', exclude_none=True)}
+                    requirements = digest(source.model_dump())
+                decisions = _profile_decisions(source, brief, selection, proposals, autonomous=True)
+            confirmed = True
+
         def pending_revision():
             metrics = dict(saved_metrics)
             if runtime:
@@ -626,9 +781,9 @@ def compile_plan(root, brief, state, answers=None, instruction=None, progress=No
         def partial_receipt():
             return dict(schema_version=2, brief=brief_hash, requirements=requirements, proposals=proposals,
                         profile=profile or 'Explicit source requirements only',
-                        decisions=[dict(id=decision_id, answer=CONFIRM)] if profile else [])
+                        decisions=decisions)
 
-        if not confirmed:
+        if profile and not confirmed:
             question = Question(
                 text=prompt, stage="architecture", blocking=True, decision_id=decision_id, options=[CONFIRM, _OTHER_POINT],
             ).model_dump()
@@ -648,19 +803,9 @@ def compile_plan(root, brief, state, answers=None, instruction=None, progress=No
                 if proposals.get('topology'):
                     resolve_proposals(source, selection, root, proposals, runtime, recovery=recovery)
                 result = assess()
-                from kicraft.design.sourcing_policy import stock_questions
-                inventory = result.inventory or {}
-                questions = stock_questions(
-                    BOM.model_validate_json(result.graph).parts, named_parts=source.named_parts, brief=brief,
-                    observations=json.loads(result.stock), assembly_floor=inventory.get('assembly_floor'),
-                    retail_floor=inventory.get('retail_floor'), catalog_age_days=inventory.get('age_days'),
-                )
-                for row in questions:
-                    key = 'stock:' + digest([requirements, row])
-                    if any(q.get('decision_id') == key and q.get('answer') == row['options'][0]
-                           for q in retained_questions):
-                        continue
-                    stock_question = Question(**row, decision_id=key).model_dump()
+                if stock_question := _pending_stock_question(source, brief, result, requirements, retained_questions):
+                    if autonomous or saved_autonomous:
+                        return stop('unavailable', f"{stock_question['text']} Review the exact order.", stage='bom')
                     return park(stock_question, {**state, 'electrical_plan': partial_receipt(),
                         'pending_revision': pending_revision(), 'open_questions': [*retained_questions, stock_question]})
             if result is not None and result.errors:
@@ -680,7 +825,7 @@ def compile_plan(root, brief, state, answers=None, instruction=None, progress=No
                 receipt = partial_receipt()
                 start = 'intent'
             else:
-                receipt = _receipt(root, source, selection, result, brief, proposals)
+                receipt = _receipt(root, source, selection, result, brief, proposals, decisions)
                 start = resume_scope(state, receipt)
                 projected = projections(result)
             if start is None:
@@ -776,15 +921,17 @@ def compile_plan(root, brief, state, answers=None, instruction=None, progress=No
                 candidate["open_questions"].extend(
                     q for q in retained_questions if q not in candidate["open_questions"]
                 )
+                if IntentSlot.model_validate(candidate["intent"]) != source:
+                    return stop("projection", "The interpreted requirements changed.", stage="intent")
                 if target != 'wiring':
+                    if _autonomous_decision(decisions):
+                        receipt.update(_autonomous_partial_projection(candidate))
                     candidate['pending_revision'] = pending_revision()
                     candidate['electrical_plan'] = receipt
                     publish(candidate)
                     return {**_success(path, None, committed, None), 'last_stage': target,
                             'results': [dict(stage=k, commit_ok=True, **candidate['stage_status'][k]) for k in committed]}
                 candidate["electrical_plan"] = receipt
-                if IntentSlot.model_validate(candidate["intent"]) != source:
-                    return stop("projection", "The interpreted requirements changed.", stage="intent")
                 if incomplete := resume_scope(candidate, receipt):
                     return stop("projection", "The projection is incomplete or changed.", stage=incomplete)
                 refreshed = assess()
@@ -792,7 +939,7 @@ def compile_plan(root, brief, state, answers=None, instruction=None, progress=No
                     path.read_bytes() != original
                     or _bound_brief(root, source) != brief
                     or refreshed.errors
-                    or _receipt(root, source, selection, refreshed, brief, proposals) != receipt
+                    or _receipt(root, source, selection, refreshed, brief, proposals, decisions) != receipt
                 ):
                     return stop("conflict", "Project or evidence changed. Reopen before continuing.")
                 publish(candidate)

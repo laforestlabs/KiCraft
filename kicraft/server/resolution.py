@@ -4,6 +4,8 @@ from __future__ import annotations
 from collections import defaultdict
 from dataclasses import replace
 import hashlib
+import math
+import re
 import json
 
 from pydantic import ValidationError
@@ -127,13 +129,27 @@ def _topology_fingerprint(raw, fragment):
     return _digest(value)
 
 
-def _merge(source, selection, fragment, brief):
+def _merge(source, selection, fragment, brief, *, autonomous=False):
     result = bind_fragment(source, selection, fragment)
     state = normalized_draft(source, result.draft)
     _check_topology(state, brief)
     # Caller approval applies to the actual proposal, including otherwise implicit
     # rail and operating choices. Recompute from the fragment, never trust a flag.
     conditions = [*fragment.operating_conditions]
+    if autonomous:
+        # Conditions describe proposed limits only. They cannot waive an
+        # acceptance gate, imply consent, or establish a customer measurement.
+        for condition in conditions:
+            if not condition.strip() or re.search(
+                r"\b(?:waive[ds]?|approved|certified|guaranteed|verified|confirmed|"
+                r"authorized|bypass|mains|ignore)\b", condition, re.I,
+            ):
+                raise ValueError("Use hypothetical bench limits only, without approvals or external claims.")
+        for name, rail in fragment.power.rails.items():
+            if not math.isfinite(rail.voltage) or abs(rail.voltage) > 24:
+                raise ValueError(f"{name}: proposed rail outside autonomous low-voltage scope (±24 V).")
+        conditions.extend(line for line in source.assumptions if line.endswith(" (defaulted)")
+                          and "Reason:" in line and "affects presentation only" not in line)
     for name, rail in sorted(fragment.power.rails.items()):
         conditions.append(f'{name}: {rail.voltage:g} V from {rail.from_ref or "external source"}')
     if conditions:
@@ -142,7 +158,7 @@ def _merge(source, selection, fragment, brief):
     return result
 
 
-def resolve_topology(source, brief, proposals, runtime=None, *, selection=None):
+def resolve_topology(source, brief, proposals, runtime=None, *, selection=None, autonomous=False):
     """Restore accepted proposals without a model; never regenerate a failed proof."""
     selection = selection or resolve_composition(source)
     if selection.complete:
@@ -150,7 +166,8 @@ def resolve_topology(source, brief, proposals, runtime=None, *, selection=None):
             raise ValueError('stale proposal overlaps compiler ownership')
         return selection
     if 'topology' in proposals:
-        return _merge(source, selection, Fragment.model_validate(proposals['topology']), brief)
+        return _merge(source, selection, Fragment.model_validate(proposals['topology']), brief,
+                      autonomous=autonomous)
     if runtime is None:
         raise ValueError('unresolved proposal boundary')
     data = source.model_dump(exclude_none=True)
@@ -169,6 +186,13 @@ def resolve_topology(source, brief, proposals, runtime=None, *, selection=None):
         ),
         'references': architecture_reference_extras(data),
     }
+    if autonomous:
+        scope["design_policy"] = (
+            "Apply intent.assumptions as conditional design targets, not measured facts. "
+            "Explicit requirements always win. Record concrete low-voltage bench limits and "
+            "reasons in operating_conditions. No mains, approvals, substitutions or waivers. "
+            "Rails must be within ±24 V. Retain all unowned obligations by exact ID."
+        )
     schema = _topology_schema(selection.remaining)
     feedback = None
     rejected = set()
@@ -178,7 +202,7 @@ def resolve_topology(source, brief, proposals, runtime=None, *, selection=None):
         fragment = None
         try:
             fragment = Fragment.model_validate(raw)
-            candidate = _merge(source, selection, fragment, brief)
+            candidate = _merge(source, selection, fragment, brief, autonomous=autonomous)
         except ValueError as exc:
             feedback = _topology_feedback(exc)
             if (feedback.get('requirement_id') in selection.protected
