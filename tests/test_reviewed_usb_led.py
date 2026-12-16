@@ -122,6 +122,7 @@ def test_required_labels_show_power_input_and_floating_led_polarity_only_when_pr
 
 
 @pytest.mark.parametrize(("input_kind", "output_kind", "behavior", "quantity"), [
+    ("USB-C input power", "LED drive current", "Regulate current to 1 A for one power LED.", "LED drive current"),
     ("USB-C input power", "constant-current power LED drive", "Drive a single power LED at constant current.",
      "LED drive current"),
     ("USB Type‑C input", "single high-power LED current",
@@ -185,6 +186,7 @@ def test_equivalent_led_drive_claims_use_the_constructed_current_loop(
 @pytest.mark.parametrize("behavior", [
     "provide constant voltage",
     "provide constant current at 2 A",
+    "Regulate current to 2 A for a power LED",
     "drive one LED at a constant current of 900 mA",
     "drive two power LEDs with constant current",
 ])

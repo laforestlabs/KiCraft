@@ -168,6 +168,7 @@ def test_refuses_unapproved_or_bypassed_lowering(constructed):
 @pytest.mark.parametrize(("input_kind", "behavior"), [
     ("logic control", "Logic-controlled high-side switching using a P-channel MOSFET"),
     ("logic control signal", "Logic-controlled P-channel MOSFET high-side switching"),
+    ("logic control signal", "Control a high-side P-channel MOSFET load switch."),
 ])
 def test_logic_input_does_not_waive_thermal_hold(reviewed_intent, input_kind, behavior, tmp_path):
     from kicraft.server.composition import resolve_composition, fabrication_holds

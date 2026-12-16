@@ -2044,7 +2044,11 @@ def _drive_intent(
             "No waiver, substitution, verified equipment fact or safety approval. Keep conflicts explicit. "
             "Represent a connector once by its physical class and applicable counts, not as a second "
             "protocol unless the brief specifies bus behavior. Use typed adjustment mechanisms, "
-            "quantities and conversions rather than encoding multiple constraints in one description."
+            "quantities and conversions rather than encoding multiple constraints in one description. "
+            "Name the stated topology and mechanism in conversion.behavior. Do not translate a verb "
+            "into an extra IC or logic family when a stated component performs that function. "
+            "Do not add an onboard part for an external load. For missing operating points offer "
+            "concrete bounded targets, not instructions to specify or confirm a value."
         )
     response_format = contract.response_format
 

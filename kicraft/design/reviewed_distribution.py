@@ -76,7 +76,7 @@ _PHYSICAL = {_INPUT_CLASS, "usb-a-connector", "status-led"}
 _BRANCH_QUANTITIES = {"usb-a-connector", "independent current-limiting channels", "status-led"}
 _CAPACITY = {_INPUT_CLASS: 1, **dict.fromkeys(_BRANCH_QUANTITIES, len(_OUTPUT_PORTS))}
 _ALIASES = {"led": "status-led", "usb-c-connector": _INPUT_CLASS}
-_OUTPUT_PROTOCOLS = ("usb-a-power-output", "usb-a-host-power", "usb-a-power")
+_OUTPUT_PROTOCOLS = ("usb-a-power-output", "usb-a-host-power", "usb-a-power", "usb-a-host-power-output")
 
 
 _USB_C = r"usb[- ](?:type[- ])?c"

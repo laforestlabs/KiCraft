@@ -139,6 +139,8 @@ def _fact_key(row: RequirementObligation) -> str | None:
     match row.kind:
         case "physical":
             features = canonical_physical_features(row.component_class)
+            if "jumper-header" in features:
+                return "jumper"
             for feature in (*_LINK_CLASSES, "pin-header"):
                 if feature in features:
                     return feature
@@ -148,7 +150,7 @@ def _fact_key(row: RequirementObligation) -> str | None:
             return "interface"
         case "quantity":
             features = canonical_physical_features(row.subject)
-            if "jumper" in features and row.minimum == 1:
+            if features & {"jumper", "jumper-header"} and row.minimum == 1:
                 return "jumper-count"
             # Screw terminals count the individual screw contacts, not terminal blocks.
             if class_key(row.subject) == "screw-terminal" and row.minimum <= _BUS_CONTACTS:

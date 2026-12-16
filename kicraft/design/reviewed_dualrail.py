@@ -79,7 +79,7 @@ _BIPOLAR = (
     rf"|±\s*{_RAIL_MAGNITUDE}{_V}"
     rf"|(?:positive and negative|negative and positive) {_RAIL_MAGNITUDE}{_V})"
 )
-_RAILS = rf"{_BIPOLAR}(?: (?:dc|dual[- ]rail|output))*(?: rails?| supply)?"
+_RAILS = rf"(?:dual |bipolar )?{_BIPOLAR}(?: (?:dc|dual[- ]rail|output))*(?: rails?| supply)?"
 _INPUT = rf'{_VOLTAGES["input"]}{_V}(?:\s*dc)?'
 _CONVERTER = r"(?:isolated )?dc\s*(?:-|/|to)\s*dc (?:converter|conversion)"
 _INPUT_DESCRIPTION = re.compile(rf"{_INPUT}(?: (?:input(?: supply)?|supply))?|power|voltage")
@@ -106,7 +106,10 @@ def _matches_conversion(row: ConversionObligation) -> bool:
     return bool(
         _INPUT_DESCRIPTION.fullmatch(_words(row.input_kind))
         and _OUTPUT_DESCRIPTION.fullmatch(_words(row.output_kind))
-        and _TRANSFER.fullmatch(_words(row.behavior))
+        and (_TRANSFER.fullmatch(_words(row.behavior)) or (
+            re.fullmatch(_CONVERTER, _words(row.behavior))
+            and re.fullmatch(_RAILS, _words(row.output_kind))
+        ))
     )
 
 

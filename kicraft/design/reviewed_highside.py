@@ -78,7 +78,8 @@ def matches_conversion(row: ConversionObligation) -> bool:
         and output == "switched load power"
         and re.fullmatch(
             r"logic[- ]controlled (?:high[- ]side switching (?:through|using) a p[- ]channel mosfet"
-            r"|p[- ]channel mosfet high[- ]side switching)",
+            r"|p[- ]channel mosfet high[- ]side switching)"
+            r"|control (?:a )?high[- ]side p[- ]channel mosfet (?:load )?switch",
             behavior,
         ) is not None
     )

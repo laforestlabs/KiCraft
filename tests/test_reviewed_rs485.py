@@ -134,6 +134,18 @@ def test_unqualified_terminal_width_requires_an_unambiguous_bus_connector(termin
         assert not resolve_composition(source).complete
 
 
+def test_direction_jumper_header_is_not_a_generic_host_connector(terminal_intent, tmp_path):
+    for row in terminal_intent.obligations:
+        if getattr(row, "component_class", "") == "jumper":
+            row.component_class = "jumper-header"
+        if getattr(row, "subject", "") == "jumper":
+            row.subject = "jumper-header"
+    selection = resolve_composition(terminal_intent)
+    raw, bom = _construct(terminal_intent, tmp_path, selection.draft)
+    verify(bom)
+    assert check_requirement_physical_realization(Architecture.model_validate(raw), bom).ok
+
+
 def test_uart_transceive_has_a_wired_isolated_profile(uart_intent, tmp_path):
     uart_intent.obligations.append(QuantityObligation(
         kind="quantity", original_obligation_id="bus-contacts", subject="screw terminals", minimum=3,
