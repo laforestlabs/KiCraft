@@ -21,6 +21,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -527,6 +528,79 @@ def _reviewed_stock_available(
         and assembly["stock"] >= max(inventory.assembly_floor, quantity)
         and retail["stock"] >= max(inventory.retail_floor, retail["min_buy"], quantity)
     )
+
+
+def material_stock(observations: dict) -> dict:
+    """Keep the entire observation except the separately verified sampling time."""
+    return {
+        code: (assembly, {k: v for k, v in retail.items() if k != "checked_at"} if retail else retail)
+        for code, (assembly, retail) in observations.items()
+    }
+
+
+def _sampling_time(value):
+    if not isinstance(value, str):
+        return None
+    try:
+        sample = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return sample if sample.tzinfo is not None else None
+
+
+def _same_or_renewed(before, after, timestamp):
+    if before == after:
+        return True
+    if not isinstance(before, dict) or not isinstance(after, dict) or before.keys() != after.keys():
+        return False
+    if any(value != after[key] for key, value in before.items() if key != timestamp):
+        return False
+    earlier, later = _sampling_time(before.get(timestamp)), _sampling_time(after.get(timestamp))
+    return earlier is not None and later is not None and earlier < later
+
+
+def _observation_renewed(old, assembly, retail):
+    return (
+        isinstance(old, list) and len(old) == 2 and old[0] == assembly
+        and _same_or_renewed(old[1], retail, "checked_at")
+    )
+
+
+def sourcing_renewed(before, after):
+    """Compare a previously accepted receipt to a freshly validated one.
+
+    Every field must match, except that supplier sampling times may advance.
+    Retain both copies of the timestamps as audit evidence; neither can regress.
+    """
+    if not isinstance(before, dict) or not isinstance(after, dict) or before.keys() != after.keys():
+        return False
+    if any(value != after[key] for key, value in before.items() if key not in ("parts", "observations")):
+        return False
+    parts, stock = before.get("parts"), before.get("observations")
+    return (
+        isinstance(parts, list) and len(parts) == len(after["parts"])
+        and all(_same_or_renewed(a, b, "retail_checked_at") for a, b in zip(parts, after["parts"], strict=True))
+        and isinstance(stock, dict) and stock.keys() == after["observations"].keys()
+        and all(
+            _observation_renewed(stock[code], assembly, retail)
+            for code, (assembly, retail) in after["observations"].items()
+        )
+    )
+
+
+def stock_regressed(before, after):
+    """Do not recommit an already approved design with a rolled-back reading."""
+    if not isinstance(before, dict):
+        return False
+    for code, (_, retail) in after.items():
+        old = before.get(code)
+        if not (retail and isinstance(old, list) and len(old) == 2 and isinstance(old[1], dict)):
+            continue
+        earlier = _sampling_time(old[1].get("checked_at"))
+        later = _sampling_time(retail.get("checked_at"))
+        if earlier is not None and later is not None and earlier > later:
+            return True
+    return False
 
 
 @dataclass(frozen=True)

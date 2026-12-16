@@ -24,13 +24,31 @@ def test_redundant_family_role_is_not_an_extra_order():
     assert canonicalize_intent(normalized, brief) == normalized
 
 
-def test_protocol_normalization_needs_grounded_load_and_preserves_owner():
-    protocol = "constant-current-power-led-output"
+@pytest.mark.parametrize("protocol", ["constant-current-power-led-output", "constant-current-led-power-output"])
+def test_protocol_normalization_needs_grounded_load_and_preserves_owner(protocol):
     source = _intent(obligations=[dict(kind="external_interface", original_obligation_id="sink", protocol=protocol)])
     normalized = canonicalize_intent(source, "Drive one power LED at constant current.")
     assert [(o.original_obligation_id, o.protocol) for o in normalized.obligations] == [
         ("sink", "constant-current-led-output")]
     assert canonicalize_intent(source, "Drive a load.").obligations[0].protocol == protocol
+
+
+def test_motor_terminal_direction_is_a_decision_not_a_measured_supply():
+    from kicraft.server.question_policy import autonomous_assumptions
+
+    source = _intent(obligations=[
+        dict(kind="physical", original_obligation_id="input", component_class="screw-terminal"),
+        dict(kind="quantitative", original_obligation_id="rail", quantity="input voltage",
+             relation="equal", value=18, unit="V"),
+    ])
+    brief = "Motor driver, separate controls, an 18 V screw terminal."
+    normalized = canonicalize_intent(source, brief)
+    assert {(q.subject, q.strength) for q in normalized.evidence.quantities if q.unit == "V"} == {
+        ("terminal-voltage", "required"), ("input-voltage", "inferred")}
+    assert any("18 V" in line and "current-limited DC" in line for line in autonomous_assumptions(normalized, []))
+    for alternative in ("24 V screw terminal", "18 V screw terminal rated for 2 A", "18 V screw terminal output"):
+        with pytest.raises(ValueError, match="input voltage"):
+            autonomous_assumptions(canonicalize_intent(source, brief.replace("18 V screw terminal", alternative)), [])
 
 
 def test_controller_usb_role_requires_real_evidence_not_a_connector():

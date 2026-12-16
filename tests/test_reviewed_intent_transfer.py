@@ -26,6 +26,30 @@ def _source(brief, names, *rows):
     return canonicalize_intent(IntentSlot(goal=brief, named_parts=names, obligations=rows), brief)
 
 
+def test_transceiver_module_role_requires_independent_package_evidence():
+    rows = [_physical("radio", "rf-transceiver-module"), _count("quantity", "rf-transceiver-module", 1)]
+    source = _source("Use one SX1276 module.", ["SX1276"], *rows)
+    assert source.obligations[0].component_class == source.obligations[1].subject == "radio-module"
+    for brief in ("Use an SX1276.", "Use an SX1276 with another module.", "Prefer an SX1276 module."):
+        unknown = _source(brief, ["SX1276"], *rows)
+        assert unknown.obligations[0].component_class == "rf-transceiver-module"
+
+
+def test_adjustment_inside_filter_conversion_still_requires_the_actual_trimmer(tmp_path):
+    source = _source("Adjustable passive low-pass filter.", ["BNC"],
+                     _physical("connectors", "bnc-connector"), _count("pair", "bnc-connector", 2),
+                     _physical("trim", "trim-potentiometer"),
+                     dict(kind="conversion", original_obligation_id="response", input_kind="analog signal",
+                          output_kind="analog signal", behavior="Passive RC low-pass filtering with trim-pot adjustable cutoff"))
+    selection = resolve_composition(source)
+    assert selection.complete and selection.passive == "filter"
+    _, bom = _construct(source, tmp_path, selection.draft)
+    from kicraft.design.reviewed_composition import verify_channel
+    verify_channel(bom)
+    source.obligations.pop(2)
+    assert not resolve_composition(source).complete
+
+
 def _beacon():
     return _source(
         "nRF52840 advertising beacon with one push-button, a coin-cell holder and a chip antenna.",

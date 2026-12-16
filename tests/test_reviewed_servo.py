@@ -50,6 +50,23 @@ def counted_bank(reviewed_intent):
     })
 
 
+def test_pwm_conversion_requires_the_reviewed_control_bus(counted_bank, tmp_path):
+    from kicraft.design.models import ConversionObligation
+
+    conversion = ConversionObligation(kind="conversion", original_obligation_id="command",
+                                      input_kind="I²C commands", output_kind="servo PWM signals",
+                                      behavior="Generate servo PWM")
+    counted_bank.obligations.append(conversion)
+    draft = prepare(counted_bank)
+    raw, bom = _construct(counted_bank, tmp_path, draft)
+    verify(bom)
+    assert check_requirement_physical_realization(Architecture.model_validate(raw), bom).ok
+    assert "command" in next(row for row in draft.architecture.requirements if row.id == "pca").obligation_ids
+    conversion.input_kind = "SPI"
+    with pytest.raises(ValueError, match="command"):
+        prepare(counted_bank)
+
+
 def test_header_role_is_preserved_by_an_independent_pwm_requirement(counted_bank, tmp_path):
     from kicraft.design.requirements import canonicalize_intent
     for row in counted_bank.obligations:

@@ -87,6 +87,16 @@ def prepare(source: IntentSlot) -> ReviewedDraft:
                             driver_count = row
             case "external_interface" if row.protocol in PWM_PROTOCOLS:
                 key = "pwm-interface"
+            case "conversion" if (
+                names & driver_names
+                and class_key(row.input_kind.replace("²", "2")) in {"i2c", "i2c-control", "i2c-command"}
+                and class_key(row.output_kind) in {"servo-pwm", "servo-pwm-signal", "servo-control-pwm"}
+                and class_key(row.behavior) in {
+                    "pca9685-based-generation-of-servo-control-pwm", "generate-servo-pwm",
+                    "generate-servo-pwm-signal", "convert-i2c-command-to-servo-pwm",
+                }
+            ):
+                key = "pwm-conversion"
             case "quantitative" if row.relation == "equal":
                 quantity, unit = class_key(row.quantity), class_key(row.unit)
                 if (quantity in {"pin-per-servo-header", "contact-per-servo-header",
@@ -113,7 +123,8 @@ def prepare(source: IntentSlot) -> ReviewedDraft:
         raise ValueError(f"{driver_count.original_obligation_id}: expected a matching physical PWM driver obligation")
 
     block_ids = {
-        "PWM": [owners[key] for key in ("pwm-driver", "driver-count", "channel-count", "pwm-interface") if key in owners],
+        "PWM": [owners[key] for key in ("pwm-driver", "driver-count", "channel-count", "pwm-interface",
+                                        "pwm-conversion") if key in owners],
         "SERVO POWER": [owners[key] for key in ("screw-terminal", "terminal-count") if key in owners],
         "HOST": [],
         "OUTPUTS": [owners[key] for key in ("pin-header", "header-count", "contact-count")],

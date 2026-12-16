@@ -163,6 +163,49 @@ def test_refuses_high_current_and_unreviewed_conversion(reviewed_intent):
         prepare(source)
 
 
+@pytest.mark.parametrize(("source_kind", "output_kind", "behavior", "component_class"), [
+    ("DC supply", "switched DC load supply", "High-side switching controlled by a logic signal", "p-channel-mosfet"),
+    ("dc-power", "switched-dc-power", "Logic-controlled high-side switching using a P-channel MOSFET", "mosfet"),
+    ("logic-level control signal", "switched load power",
+     "Logic control switches the high-side load path using a P-channel MOSFET.", "p-channel-mosfet"),
+    ("logic control", "switched load power", "Control the high-side P-channel MOSFET to switch load power", "p-channel-mosfet"),
+])
+def test_typed_pfet_count_and_switching_control_are_preserved(
+    reviewed_intent, source_kind, output_kind, behavior, component_class, tmp_path,
+):
+    data = reviewed_intent.model_dump()
+    transfer = next(row for row in data["obligations"] if row["kind"] == "conversion")
+    transfer.update(input_kind=source_kind, output_kind=output_kind, behavior=behavior)
+    fet = next(row for row in data["obligations"] if row.get("component_class") == "p-channel-mosfet")
+    fet["component_class"] = component_class
+    data["obligations"].append(dict(kind="quantity", original_obligation_id="fet-count", subject="P-channel MOSFETs", minimum=1))
+    source = IntentSlot.model_validate(data)
+    raw, bom = _construct(source, tmp_path, prepare(source))
+    verify(bom)
+    architecture = Architecture.model_validate(raw)
+    assert check_requirement_physical_realization(architecture, bom).ok
+    switch = next(row for row in architecture.requirements if row.id == "switch")
+    assert transfer["original_obligation_id"] in {row.original_obligation_id for row in switch.obligations}
+    assert next(row for row in architecture.obligations if row.original_obligation_id == "fet-count") == source.obligations[-1]
+    source.obligations[-1].minimum = 2
+    with pytest.raises(ValueError, match="fet-count"):
+        prepare(source)
+
+
+def test_separate_pfet_does_not_supply_missing_logic_control(reviewed_intent):
+    source = reviewed_intent.model_copy(deep=True)
+    transfer = next(row for row in source.obligations if row.kind == "conversion")
+    transfer.input_kind = "DC supply"
+    transfer.output_kind = "switched DC load supply"
+    transfer.behavior = "High-side switching"
+    with pytest.raises(ValueError, match=transfer.original_obligation_id):
+        prepare(source)
+    transfer.behavior = "High-side switching controlled by a logic signal"
+    next(row for row in source.obligations if getattr(row, "component_class", "") == "p-channel-mosfet").component_class = "mosfet"
+    with pytest.raises(ValueError, match="unreviewed high-side obligation"):
+        prepare(source)
+
+
 @pytest.mark.parametrize("behavior", [
     "Logic-controlled N-channel MOSFET high-side switching",
     "Logic-controlled P-channel MOSFET low-side switching",

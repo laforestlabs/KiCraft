@@ -115,6 +115,57 @@ def test_source_backed_controller_without_a_redundant_physical_row(without_contr
     }
 
 
+@pytest.mark.parametrize("shape,count,input_kind,output_kind,behavior", [
+    ("star", 5, "microcontroller-control", "visible-light",
+     "ATtiny402 drives five warm-white LEDs at the star points"),
+    ("star", 5, "microcontroller output signals", "visible light",
+     "ATtiny402 drives five warm-white LEDs"),
+    ("snowman", 3, "battery power", "visible light",
+     "ATtiny402 drives warm-white LEDs in three stacked sections"),
+    ("snowman", 3, "CR2032 DC power", "warm-white LED light",
+     "ATtiny402-controlled illumination"),
+    ("snowman", 3, "electrical energy from CR2032 coin cell", "warm-white light",
+     "ATtiny402-controlled LEDs in the three sections"),
+])
+def test_ornament_conversion_has_the_reviewed_circuit(tmp_path, shape, count, input_kind,
+                                                      output_kind, behavior):
+    source = _intent(shape, count)
+    obligations = source.model_dump()["obligations"][1:]
+    obligations[0]["component_class"] = obligations[1]["subject"] = "led"
+    source = canonicalize_intent(
+        IntentSlot.model_validate({**source.model_dump(), "obligations": obligations}),
+        f"A {shape} ornament with warm-white LEDs driven by an ATtiny402 and powered by a CR2032.",
+    )
+    _, baseline = _construct(source, tmp_path, prepare(source))
+    obligations.append(dict(kind="conversion", original_obligation_id="light",
+                            input_kind=input_kind, output_kind=output_kind, behavior=behavior))
+    variant = IntentSlot.model_validate({**source.model_dump(), "obligations": obligations})
+    raw, bom = _construct(variant, tmp_path, prepare(variant))
+    architecture = Architecture.model_validate(raw)
+    verify(bom)
+    assert [(req.id, row) for req in architecture.requirements for row in req.obligations
+            if row.kind == "conversion"] == [("emitters", variant.obligations[-1])]
+    assert bom.parts == baseline.parts
+    assert bom.connections == baseline.connections
+    assert bom.no_connect_pins == baseline.no_connect_pins
+
+
+@pytest.mark.parametrize("input_kind,output_kind,behavior", [
+    ("USB power", "visible light", "ATtiny402 drives five warm-white LEDs"),
+    ("battery power", "infrared light", "ATtiny402 drives five warm-white LEDs"),
+    ("battery power", "visible light", "ATtiny402 drives six warm-white LEDs"),
+    ("battery power", "visible light", "ATtiny402 drives five warm-white LEDs one at a time"),
+    ("battery power", "visible light", "ATtiny402 drives warm-white LEDs in three stacked sections"),
+])
+def test_ornament_conversion_cannot_claim_another_operating_mode(input_kind, output_kind, behavior):
+    source = _intent("star", 5)
+    data = source.model_dump()
+    data["obligations"].append(dict(kind="conversion", original_obligation_id="light",
+                                    input_kind=input_kind, output_kind=output_kind, behavior=behavior))
+    with pytest.raises(ValueError, match="light: unreviewed"):
+        prepare(IntentSlot.model_validate(data))
+
+
 def test_ornament_does_not_infer_a_controller_from_unbacked_names(without_controller_row):
     source = canonicalize_intent(without_controller_row, "A CR2032 decoration with warm-white LEDs.")
     with pytest.raises(ValueError, match="missing the reviewed ornament controller"):

@@ -153,6 +153,15 @@ def test_direction_jumper_header_is_not_a_generic_host_connector(terminal_intent
     ("UART logic signals", "differential RS-485 bus",
      "Bidirectional half-duplex logic-to-differential signaling"),
     ("logic-level serial signals", "RS-485 differential signals", "transceiver conversion"),
+    ("digital logic signals", "differential RS-485 signals",
+     "Bidirectional transceiver conversion between logic-side signals and the RS-485 bus"),
+    ("logic-level serial signals", "differential RS-485 signals",
+     "Transceiver operation between logic-level serial signals and the RS-485 A/B bus"),
+    ("logic-level transceiver signals", "RS-485 differential signaling",
+     "MAX485 transceiving with galvanic isolation between logic and bus sides"),
+    ("logic-level serial signaling", "RS-485 differential signaling", "Transceiver conversion using MAX485"),
+    ("logic-level transmit and receive signals", "RS-485 differential signaling",
+     "Transceive between the RS-485 bus and logic-level transmit and receive signals"),
 ])
 def test_uart_transceive_has_a_wired_isolated_profile(uart_intent, tmp_path, input_kind, output_kind, behavior):
     conversion = uart_intent.obligations[-1]
@@ -181,6 +190,9 @@ def test_uart_transceive_has_a_wired_isolated_profile(uart_intent, tmp_path, inp
         ("behavior", "Half-duplex logic-to-differential signaling with automatic direction"),
         ("behavior", "Transmit between UART logic signals and differential RS-485 signaling"),
         ("behavior", "Transceive between UART logic signals and differential RS-485 signaling with automatic direction"),
+        ("behavior", "Bidirectional transceiver conversion between logic-side signals and the RS-485 bus with automatic direction"),
+        ("behavior", "MAX485 transceiving with galvanic isolation between logic and bus sides with bonded grounds"),
+        ("behavior", "Transceiver conversion using MAX232"),
     ],
 )
 def test_does_not_infer_unsupported_conversion(uart_intent, attribute, value):

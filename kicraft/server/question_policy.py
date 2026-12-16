@@ -47,6 +47,7 @@ _ENGINEERING_DEFAULTS = {
     "load-voltage": "12 V regulated DC, resistive loads only; exclude inductive transients",
     "servo-supply-voltage": "Separate regulated 5 V servo supply; size for combined stall current",
     "motor-supply-source": "Separate current-limited motor power from logic; preserve specified supply voltage",
+    "terminal-supply-role": "Use the stated terminal voltage as the current-limited DC motor supply input, separate from logic",
     "relay-contact-voltage": "12 V DC resistive loads only; no mains switching",
     "relay-contact-current": "100 mA per contact maximum; fuse externally",
     "speaker-impedance": "8 ohm nominal resistive test loads; verify actual impedance before use",
@@ -79,8 +80,17 @@ def validate_profile(source, selection, brief: str) -> None:
         r"\b(?:continuous(?:ly)?|always[- ]on|inductive|PWM|motor|solenoid|inrush)\b", brief, re.I,
     ):
         raise ValueError("Reviewed high-side operation is intermittent and resistive only; no PWM or inrush.")
-    if reviewed_fanout in contracts:
+    requirements = selection.draft.architecture.requirements
+    if reviewed_fanout in contracts or any(r.family == "fpc-connector" for r in requirements):
         reviewed_fanout.check_constraints(brief)
+    if any(q.subject == "terminal-supply-role" for q in source.evidence.unknowns):
+        expected, = (q.values[0] for q in source.evidence.quantities
+                     if q.subject == "terminal-voltage" and q.strength == "required")
+        entries = {r.id for r in requirements if r.family == "screw-terminal" and r.role == "power_input"}
+        rails = selection.draft.architecture.power.rails
+        if not any(rail.voltage == expected and rail.from_ref and rail.from_ref.partition(".")[0] in entries
+                   for rail in rails.values()):
+            raise ValueError(f"Declare the {expected:g} V supply rail from the motor power input screw terminal.")
     if reviewed_dualrail in contracts:
         bonds = re.finditer(
             r"\b(?:non[- ]?isolated|(?:shared|common) input and output (?:ground|return)|"
@@ -122,7 +132,31 @@ def validate_profile(source, selection, brief: str) -> None:
         raise ValueError("The passive fanout proves contact continuity, not high-speed performance.")
 
 
-def autonomous_assumptions(source, questions: list[dict]) -> list[str]:
+def _header_target(source, question, brief):
+    """Offer a custom harness only for an unconstrained, new signal header."""
+    if not brief or not re.search(r"\bheader\b", brief, re.I):
+        return None
+    if re.search(r"\b(?:mate|mating|match|existing|compatible|keyed|standard|shrouded|"
+                 r"socket|female|pitch|footprint|pinout|pin order|cable|harness|adapter|"
+                 r"reserved|fixed|power|supply|battery|motor|load|shield|voltage)\b"
+                 r"|\d\s*(?:[- ]?pins?|mm|inch|V|A|[x×]\s*\d)", brief, re.I):
+        return None
+    if not re.search(r"\bheader\b", question["text"], re.I) or not re.search(
+        r"\b(?:pinout|pin order|pin assignment)\b", question["text"], re.I,
+    ):
+        return None
+    if not any(o.kind == "external_interface" and o.protocol.casefold() in {"spi", "uart", "i2c"}
+               for o in source.obligations):
+        return None
+    for option in question.get("options", ()):
+        if match := re.fullmatch(
+            r"1\s*[x×]\s*([2-9]|1[0-9]|20),\s*2\.54\s*mm(?: pitch)?[;,]\s*specify pin order\.?", option, re.I,
+        ):
+            return f"1×{match[1]} 2.54 mm signal header; assign pin order in the wiring map for a new harness"
+    return None
+
+
+def autonomous_assumptions(source, questions: list[dict], *, brief: str = "") -> list[str]:
     """Select design conditions, never supply answers to the evidence parser."""
     from .composition import resolve_composition, reviewed_question_offer
 
@@ -185,6 +219,10 @@ def autonomous_assumptions(source, questions: list[dict]) -> list[str]:
                 option, re.I,
             )), None)
         if not choice:
+            if target := _header_target(source, question, brief):
+                lines.append(design_assumption(question["text"], target,
+                    "no existing mating pattern requested", "check each pin before connecting; no host compatibility claim"))
+                continue
             raise ValueError(f"No bounded design value. {question['text']}")
         lines.append(design_assumption(question["text"], choice,
             "recommended interface target for the proposed circuit",

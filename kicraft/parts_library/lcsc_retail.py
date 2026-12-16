@@ -26,6 +26,7 @@ or corrupt file is treated as empty.
 from __future__ import annotations
 
 import datetime as _dt
+import fcntl
 import json
 import os
 import ssl
@@ -36,6 +37,8 @@ import urllib.request
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
+
+from kicraft.fsutil import atomic_write_text
 
 from .inventory import AS_OF_ENV, observation_time
 
@@ -65,7 +68,6 @@ _TIMEOUT_S = 10
 _RETAIL_FLOOR = 100
 
 _LOCK = threading.Lock()
-_MEM: dict[tuple[Path, str], dict] = {}
 _FROZEN: ContextVar[dict | None] = ContextVar("frozen_retail", default=None)
 _breaker_until = 0.0
 _last_hit = 0.0
@@ -140,18 +142,23 @@ def _load_disk() -> dict:
         return {}
 
 
-def _save_disk(cid: str, entry: dict) -> None:
+def _save_disk(cid: str, entry: dict) -> dict:
+    p = cache_path()
     try:
-        data = _load_disk()
-        data[cid] = entry
-        p = cache_path()
         p.parent.mkdir(parents=True, exist_ok=True)
-        tmp = p.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n",
-                       encoding="utf-8")
-        os.replace(tmp, p)
+        # The server and stage-commit subprocesses share this file. Lock
+        # the read/merge as well as the write so unrelated entries survive.
+        with p.with_name(f"{p.name}.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            data = _load_disk()
+            latest = _fresh(data.get(cid))
+            if latest is not None and float(latest["ts"]) >= entry["ts"]:
+                return latest
+            data[cid] = entry
+            atomic_write_text(p, json.dumps(data, indent=2, sort_keys=True) + "\n")
     except OSError:
         pass
+    return entry
 
 
 def _fresh(entry: dict | None, *, as_of: float | None = None) -> dict | None:
@@ -219,22 +226,18 @@ def _fetch(cid: str) -> dict:
 def stock(cid: str) -> dict:
     """Live retail stock and supplier identity evidence for one C#.
     Identity fields remain None when the storefront supplies none. TTL-cached
-    in memory and on disk; raises ``RetailUnavailable`` on transport/WAF trouble."""
+    on disk; raises ``RetailUnavailable`` on transport/WAF trouble."""
     cid = _norm(cid)
     if cache_only():
         info = cached_observation(cid)
         if info is None:
             raise RetailUnavailable(f"{cid}: no current offline retail evidence")
         return info
-    path = cache_path()
     with _LOCK:
-        key = (path, cid)
-        entry = _fresh(_MEM.get(key)) or _fresh(_load_disk().get(cid))
+        entry = _fresh(_load_disk().get(cid))
         if entry is None:
             got = _fetch(cid)
-            entry = {**got, "schema_version": 1, "ts": time.time()}
-            _save_disk(cid, entry)
-        _MEM[key] = entry
+            entry = _save_disk(cid, {**got, "schema_version": 1, "ts": time.time()})
     return _stock_record(cid, entry)
 
 
@@ -258,12 +261,9 @@ def read_cache() -> dict:
 def cached_observation(cid: str, *, as_of: float | None = None, entries=None) -> dict | None:
     """A valid cache record at the specified time, or None; never makes a request."""
     cid = _norm(cid)
-    with _LOCK:
-        if entries is None:
-            memory = None if cache_only() or as_of is not None else _MEM.get((cache_path(), cid))
-            entry = _fresh(memory, as_of=as_of) or _fresh(read_cache().get(cid), as_of=as_of)
-        else:
-            entry = _fresh(entries.get(cid), as_of=as_of)
+    if entries is None:
+        entries = read_cache()
+    entry = _fresh(entries.get(cid), as_of=as_of)
     if entry is not None:
         try:
             return _stock_record(cid, entry)
@@ -324,11 +324,9 @@ def in_stock(cid: str, *, picky: bool) -> tuple[bool, dict]:
 
 
 def clear_cache() -> None:
-    """Test isolation: drop in-process state (the disk cache is redirected
-    per-test via $KICRAFT_LCSC_RETAIL_CACHE)."""
+    """Reset process-local request throttling; leave shared observations intact."""
     global _breaker_until, _last_hit
     with _LOCK:
-        _MEM.clear()
         _breaker_until = 0.0
         _last_hit = 0.0
 

@@ -663,6 +663,98 @@ def test_native_authority_rechecks_questions_added_during_verification(
     assert refusal.value.failure_kind == "electrical_conflict"
 
 
+@pytest.mark.parametrize("change", ["renewal", "older", "stock", "minimum", "identity", "expired", "assembly"])
+def test_reviewed_publication_requires_current_materially_unchanged_inventory(
+    reviewed_workspace, in_process_commits, pilot, monkeypatch, change,
+):
+    import os
+    import sqlite3
+    import time
+    from datetime import datetime, timezone
+
+    from kicraft.design.models import ConversationState
+    from kicraft.fsutil import atomic_write_text
+    from kicraft.parts_library import lcsc_retail
+    from kicraft.parts_library.inventory import AS_OF_ENV
+    from kicraft.server import electrical_session as electrical
+
+    root, path = reviewed_workspace
+    now = time.time()
+    code = "C2837587"
+    retail = {
+        code: dict(lcsc_retail.stock(code), ts=now - 30, schema_version=1)
+        for code in ("C2837587", "C34846", "C76626", "C2167597")
+    }
+    cache = root / "retail.json"
+    monkeypatch.setenv("KICRAFT_LLM_MODE", "live")
+    monkeypatch.setenv(lcsc_retail.ENV_PATH, str(cache))
+    monkeypatch.delenv(AS_OF_ENV, raising=False)
+
+    def unavailable(code):
+        raise lcsc_retail.RetailUnavailable(code)
+
+    monkeypatch.setattr(lcsc_retail, "stock", unavailable)
+    atomic_write_text(cache, json.dumps(retail))
+    initial_observation = dict(retail[code])
+
+    def update_supplier(stage, payload, staged, *args, **kwargs):
+        ok, result = in_process_commits(stage, payload, staged, *args, **kwargs)
+        if stage == "wiring" and ok:
+            if change == "assembly":
+                with sqlite3.connect(os.environ["KICRAFT_JLCPARTS_DB"]) as db:
+                    db.execute("UPDATE jlc_components SET stock = 995 WHERE lcsc = 2837587")
+            else:
+                update = {
+                    "renewal": {"ts": now - 10},
+                    "older": {"ts": now - 40},
+                    "stock": {"ts": now - 10, "stock": 995},
+                    "minimum": {"ts": now - 10, "min_buy": 4},
+                    "identity": {"ts": now - 10, "manufacturer": "Different manufacturer"},
+                    "expired": {"ts": now - 901},
+                }[change]
+                retail[code].update(update)
+                atomic_write_text(cache, json.dumps(retail))
+        return ok, result
+
+    monkeypatch.setattr(electrical, "commit_stage", update_supplier)
+    parked = electrical.compile_plan(root, pilot.goal, json.loads(path.read_bytes()))
+    original = path.read_bytes()
+    result = electrical.compile_plan(
+        root, pilot.goal, json.loads(original),
+        answers=[{"text": parked["questions"][0]["text"], "answer": electrical.CONFIRM}],
+    )
+    if change != "renewal":
+        assert path.read_bytes() == original
+        if change in {"identity", "expired"}:
+            assert result["failure_kind"] == "electrical_inconclusive"
+        else:
+            assert result["failure_kind"] == "electrical_conflict"
+            assert "sourcing" in result["message"]
+        return
+
+    assert result["status"] == "ok", result.get("message")
+    approved = path.read_bytes()
+    state = ConversationState.model_validate_json(approved)
+    assert state.electrical_plan == result["receipt"]
+    proof = result["receipt"]["sourcing"]
+    expected = datetime.fromtimestamp(retail[code]["ts"], timezone.utc).isoformat()
+    assert proof["observations"][code][1]["checked_at"] == expected
+    assert next(row for row in proof["parts"] if row.get("exact_lcsc") == code)["retail_checked_at"] == expected
+
+    config = {"electrical_plan_sha256": electrical.digest(state.electrical_plan)}
+    retail[code]["ts"] = now - 5
+    atomic_write_text(cache, json.dumps(retail))
+    electrical.verify_promotion(path, state, config, do_fab=False)
+
+    retail[code] = initial_observation
+    atomic_write_text(cache, json.dumps(retail))
+    with pytest.raises(electrical.ElectricalAuthorityError, match="electrical plan is stale"):
+        electrical.verify_promotion(path, state, config, do_fab=False)
+    refused = electrical.compile_plan(root, pilot.goal, json.loads(approved))
+    assert refused["failure_kind"] == "electrical_conflict" and refused["last_stage"] == "bom"
+    assert path.read_bytes() == approved
+
+
 def test_final_wiring_projection_cannot_move_a_net_to_another_sheet(
     reviewed_workspace, in_process_commits, pilot, monkeypatch,
 ):

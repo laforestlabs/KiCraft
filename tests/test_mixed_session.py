@@ -74,6 +74,58 @@ def _fragment(requirement_id="continuity_source"):
     }
 
 
+def test_matching_array_owner_expands_without_broadcast_or_inventing_members():
+    from kicraft.server.composition import Fragment
+
+    raw = _fragment()
+    member = raw["requirements"].pop()
+    raw["requirement_arrays"] = [dict(template=member, start=2, end=4)]
+    signal = {"name": "PROBE{n}", "from": "continuity_source.pin{n}",
+              "to": ["continuity_return.probe"], "start": 2, "end": 4}
+    raw["signals"] = [signal]
+    expanded = Fragment.model_validate(raw)
+    assert [row.peers() for row in expanded.signals] == [
+        ["continuity_return2.probe"], ["continuity_return3.probe"], ["continuity_return4.probe"]]
+    assert signal["to"] == ["continuity_return.probe"]
+    signal["end"] = 5
+    with pytest.raises(ValueError, match="exactly one"):
+        Fragment.model_validate(raw)
+    signal["end"] = 4
+    raw["requirements"].append(member)
+    with pytest.raises(ValueError, match="exactly one"):
+        Fragment.model_validate(raw)
+
+
+def test_signal_source_proof_follows_only_the_unique_connector_in_the_claimed_block():
+    from kicraft.design.models import IntentSlot
+    from kicraft.server.composition import Fragment, bind_fragment, resolve_composition
+
+    source = IntentSlot(goal="Analog measurement", obligations=[
+        dict(kind="external_analog_source", original_obligation_id="field"),
+        dict(kind="physical", original_obligation_id="connector", component_class="screw-terminal")])
+    raw = _fragment()
+    raw["blocks"][0]["obligation_ids"] = ["field", "connector"]
+    adc, terminal = raw["requirements"]
+    adc.update(role="sensor", family="adc", obligation_ids=[])
+    terminal.update(role="connector", family="screw-terminal", functional_blocks=["PROBE SEND"])
+    proposal = Fragment.model_validate(raw)
+    result = bind_fragment(source, resolve_composition(source), proposal)
+    assert [r.obligation_ids for r in result.draft.architecture.requirements] == [[], ["field", "connector"]]
+    assert not proposal.requirements[1].obligation_ids
+
+
+def test_scope_error_identifies_each_bad_reference_and_available_names():
+    from kicraft.design.models import IntentSlot
+    from kicraft.server.composition import Fragment, bind_fragment, resolve_composition
+
+    source = IntentSlot.model_validate(_intent())
+    raw = _fragment()
+    raw["requirements"][0].update(sheet="MISSING", functional_blocks=["BAD BLOCK"], obligation_ids=["coax"])
+    with pytest.raises(ValueError) as caught:
+        bind_fragment(source, resolve_composition(source), Fragment.model_validate(raw))
+    assert all(name in str(caught.value) for name in ("coax", "coupon", "MISSING", "CONTINUITY", "BAD BLOCK", "PROBE SEND"))
+
+
 def _coupon_bom():
     return {"groups": [{
         "id": "probe", "reference_prefix": "TP", "quantity": 2, "value": "Continuity pad",

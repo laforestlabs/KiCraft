@@ -3,7 +3,7 @@
 import re
 from collections import Counter
 
-from .models import BOM, FunctionalSpec, IntentSlot
+from .models import BOM, ConversionObligation, FunctionalSpec, IntentSlot
 from .part_identity import canonical_physical_features, class_key, reviewed_part
 
 FAMILY = "coin-cell-pulsed-emitter-array"
@@ -56,6 +56,35 @@ _HOLE = "kicad-mounting-hole-3.2mm-m3"
 _CELL_DATA = "https://energy.panasonic.com/dam/master/pdf/en/datasheet/lithium/CR2032_Datasheet_EN.pdf"
 
 
+def _matches_conversion(row: ConversionObligation, shape: str) -> bool:
+    source = class_key(row.input_kind)
+    battery_power = source in {
+        "battery-power", "cr2032-dc-power", "electrical-energy-from-cr2032-coin-cell",
+    }
+    if not battery_power and source not in {"microcontroller-control", "microcontroller-output-signal"}:
+        return False
+    output = class_key(row.output_kind)
+    if output not in {"visible-light", "warm-white-light", "warm-white-led-light"}:
+        return False
+
+    # These describe the reviewed source, controller and optical load only.
+    # Full-match the behavior so a duty, brightness or animation demand cannot
+    # be absorbed by an otherwise compatible conversion.
+    behavior = " ".join(row.behavior.casefold().split()).removesuffix(".")
+    count, layout = (
+        ("5|five", r"at (?:the )?star points") if shape == "star"
+        else ("3|three", r"in (?:3|three) stacked sections")
+    )
+    return bool(re.fullmatch(
+        rf"attiny402 drives (?:(?:{count}) )?warm[- ]white leds(?: {layout})?", behavior,
+    )) or (battery_power and (
+        (output != "visible-light" and behavior == "attiny402-controlled illumination")
+        or (shape == "snowman" and re.fullmatch(
+            r"attiny402-controlled leds in (?:the )?(?:3|three) sections", behavior,
+        ) is not None)
+    ))
+
+
 def prepare(source: IntentSlot):
     from .architecture_intent import ArchitectureIntent
     from .reviewed_composition import ReviewedDraft
@@ -98,6 +127,8 @@ def prepare(source: IntentSlot):
             key, valid = "emitters", row.minimum == _COUNTS[form.shape]
         elif row.kind == "quantity" and "coin-cell-holder" in canonical_physical_features(row.subject):
             key, valid = "holder-count", row.minimum == 1
+        elif row.kind == "conversion":
+            key, valid = "conversion", _matches_conversion(row, form.shape)
         elif (form.shape == "snowman" and row.kind == "quantitative" and row.relation == "equal"
               and _SECTIONS.fullmatch(class_key(row.quantity)) and class_key(row.unit) == "section"):
             key, valid = "sections", row.value == _COUNTS[form.shape]
@@ -172,6 +203,9 @@ def _build(req):
     if (set(req.parameters) != {"shape"} or shape not in _COUNTS or req.exact_part != _CONTROLLER
             or set(req.ports) != {"gnd", "vdd"} or req.ports["gnd"] != "GND"):
         return None
+    for row in req.obligations:
+        if row.kind == "conversion" and not _matches_conversion(row, shape):
+            raise ValueError(f"{row.original_obligation_id}: unreviewed ornament conversion")
     count = _COUNTS[shape]
     cell, boost, sw, pa6, pa7, clock, updi = (
         f"__KICRAFT_{req.id.upper()}__{name}" for name in

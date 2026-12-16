@@ -50,7 +50,7 @@ _CORE = ("microcontroller", "lora-radio-module", "sma-connector")
 
 
 INTERFACE_NAMES = ("SX1276", "SX1276 module", "STM32L0", "STM32L0 MCU",
-                   "SMA", "SMA antenna connector", "SMA connector")
+                   "SMA", "SMA antenna connector", "SMA connector", "screw-terminal sensor input")
 
 
 def prepare(source: IntentSlot):

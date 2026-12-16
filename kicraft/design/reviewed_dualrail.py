@@ -6,7 +6,7 @@ import re
 from typing import TYPE_CHECKING
 
 from kicraft.design.models import BOM, CircuitRequirement, ConversionObligation, FunctionalSpec, IntentSlot
-from kicraft.design.part_identity import reviewed_part
+from kicraft.design.part_identity import class_key, quantity_subject_binds, reviewed_part
 from kicraft.design.requirements import _obligation_quantity, _signed_rail_label_voltage
 
 if TYPE_CHECKING:
@@ -79,16 +79,21 @@ _BIPOLAR = (
     rf"|(?:±|\+/\s*-|plus\s*/?\s*minus)\s*{_RAIL_MAGNITUDE}{_V}"
     rf"|(?:positive and negative|negative and positive) {_RAIL_MAGNITUDE}{_V})"
 )
-_RAILS = rf"(?:dual |bipolar )?{_BIPOLAR}(?: (?:dc|dual[- ]rail|outputs?))*(?: rails?| supply)?"
-_INPUT = rf'{_VOLTAGES["input-voltage"]}{_V}(?:\s*dc)?'
-_CONVERTER = r"(?:isolated )?dc\s*(?:-|/|to)\s*dc (?:converter|conversion)"
-_INPUT_DESCRIPTION = re.compile(rf"{_INPUT}(?: (?:input(?: supply)?|supply))?|(?:dc )?(?:power|voltage)")
-_OUTPUT_DESCRIPTION = re.compile(
-    rf"{_RAILS}|power|voltage|(?:dual )?positive(?: and |/)negative dc rails"
-    rf"|(?:bipolar|dual(?:[- ]rail)?) dc(?: (?:voltage|power|supply|outputs?|(?:output )?rails?))?"
+_RAILS = (
+    rf"(?:dual |bipolar |(?:dual|bipolar) (?:dc )?(?:output )?rails at )?{_BIPOLAR}"
+    r"(?: dc)?(?: dual[- ]rails?)?(?: outputs?)?(?: (?:supply )?rails?)?(?: supply)?"
 )
-_SOURCE_REFERENCE = rf"(?:(?:the )?(?:same )?input|(?:(?:a|the) )?{_INPUT}(?: (?:input|supply))?)"
-_RAIL_REFERENCE = rf"(?:{_RAILS}|both (?:dc )?(?:output )?rails)"
+_INPUT = rf'{_VOLTAGES["input-voltage"]}{_V}(?:\s*dc)?'
+_RATED_INPUT = rf"{_INPUT}(?: (?:input(?: supply)?|supply))?"
+_CONVERTER = r"(?:isolated )?dc\s*(?:-|/|to)\s*dc (?:converter|conversion)"
+_INPUT_DESCRIPTION = re.compile(rf"{_RATED_INPUT}|(?:dc )?(?:power|voltage)")
+_POLAR_RAILS = r"(?:dual )?(?:positive(?: and |/)negative|negative(?: and |/)positive)(?: dc)?(?: output| supply)? rails"
+_BIPOLAR_OUTPUT = re.compile(
+    rf"{_RAILS}|{_POLAR_RAILS}"
+    r"|(?:bipolar|dual(?:[- ]rail)?) dc(?: (?:voltage|power|supply|outputs?|(?:output )?rails?))?"
+)
+_SOURCE_REFERENCE = rf"(?:(?:the )?(?:same )?input|(?:(?:a|the) )?{_RATED_INPUT})"
+_RAIL_REFERENCE = rf"(?:{_RAILS}|{_POLAR_RAILS}|both (?:dc )?(?:output )?rails)"
 _TRANSFER = re.compile(
     rf"(?:(?:convert|step down) (?:{_SOURCE_REFERENCE} )?(?:to|into) {_RAIL_REFERENCE}"
     rf"|(?:produce|provide|generate) {_RAIL_REFERENCE} from {_SOURCE_REFERENCE})"
@@ -103,15 +108,15 @@ def _words(text: str) -> str:
 
 def _matches_conversion(row: ConversionObligation) -> bool:
     """Bind the source and both outputs of DC conversion without requiring a part claim."""
-    # A reference to the input or both output rails need not repeat the
-    # voltages: the original 24 V and signed 12 V obligations are required.
+    if not _INPUT_DESCRIPTION.fullmatch(_words(row.input_kind)):
+        return False
+    output, behavior = _words(row.output_kind), _words(row.behavior)
+    bipolar = _BIPOLAR_OUTPUT.fullmatch(output)
+    # Concrete values in prose must agree; generic port descriptions can rely
+    # on the separately required nominal input and signed output obligations.
     return bool(
-        _INPUT_DESCRIPTION.fullmatch(_words(row.input_kind))
-        and _OUTPUT_DESCRIPTION.fullmatch(_words(row.output_kind))
-        and (_TRANSFER.fullmatch(_words(row.behavior)) or (
-            re.fullmatch(_CONVERTER, _words(row.behavior))
-            and re.fullmatch(_RAILS, _words(row.output_kind))
-        ))
+        (bipolar or output in {"power", "voltage"})
+        and (_TRANSFER.fullmatch(behavior) or (bipolar and re.fullmatch(_CONVERTER, behavior)))
     )
 
 
@@ -151,26 +156,35 @@ def prepare(source: IntentSlot) -> ReviewedDraft:
                 key = "conversion"
             case "quantitative":
                 key, relation, values, unit = _obligation_quantity(row)
-                labeled = _signed_rail_label_voltage(row.quantity)
-                if (key not in _VOLTAGES or (relation, values, unit) != ("equal", (_VOLTAGES[key],), "V")
-                        or (labeled is not None and values != (labeled,))):
-                    raise ValueError(f"{row.original_obligation_id}: unreviewed dual-rail obligation or limit")
+                if (re.fullmatch(r"(?:dc-)?output-rail(?:-count)?", key)
+                        and (relation, values, class_key(unit)) == ("equal", (2,), "rail")):
+                    key = "output-rail-count"
+                else:
+                    labeled = _signed_rail_label_voltage(row.quantity)
+                    if (key not in _VOLTAGES or (relation, values, unit) != ("equal", (_VOLTAGES[key],), "V")
+                            or (labeled is not None and values != (labeled,))):
+                        raise ValueError(f"{row.original_obligation_id}: unreviewed dual-rail obligation or limit")
             case "physical" if row.component_class in {_FAMILY, "dc-dc-converter", "isolated-dc-dc-converter"}:
                 key = "converter"
             case "physical" if row.component_class == "screw-terminal":
                 key = "screw-terminal"
+            case "quantity" if (quantity_subject_binds(row.subject, "screw-terminal")
+                                and row.minimum <= len(_OUTPUT_CONTACTS)):
+                key = "terminal-count"
             case "external_interface" if row.protocol == _OUTPUT_PROTOCOL:
                 key = "power-output"
             case _:
                 raise ValueError(f"{row.original_obligation_id}: unreviewed dual-rail obligation or limit")
-        if key in owners:
+        if key in owners and key not in _VOLTAGES:
             raise ValueError(f"{row.original_obligation_id}: repeated dual-rail obligation")
-        owners[key] = row.original_obligation_id
+        # Spelling aliases of the same independently checked voltage can
+        # coexist; preserve every original obligation identity on its owner.
+        owners.setdefault(key, []).append(row.original_obligation_id)
     required = {"conversion", "screw-terminal", *_VOLTAGES}
     # A typed port voltage and the original source span together suffice.
     # Do not require a duplicate scalar or infer a rail from the profile.
     if (source.evidence and any(row.kind == "conversion" and re.fullmatch(
-            _INPUT, _words(row.input_kind)) for row in source.obligations)
+            _RATED_INPUT, _words(row.input_kind)) for row in source.obligations)
             and any(q.subject == "input-voltage" and q.source and q.strength == "required"
                     and q.relation == "equal" and q.unit == "V" and q.values == (_VOLTAGES["input-voltage"],)
                     for q in source.evidence.quantities)):
@@ -181,8 +195,10 @@ def prepare(source: IntentSlot) -> ReviewedDraft:
     sheet = "DUAL RAIL"
     block_ids = {
         "DC INPUT": [],
-        "CONVERTER": [owners[key] for key in ("conversion", *_VOLTAGES, "converter") if key in owners],
-        "DC OUTPUT": [owners[key] for key in ("screw-terminal", "power-output") if key in owners],
+        "CONVERTER": [id_ for key in ("conversion", *_VOLTAGES, "output-rail-count", "converter")
+                      for id_ in owners.get(key, ())],
+        "DC OUTPUT": [id_ for key in ("screw-terminal", "terminal-count", "power-output")
+                      for id_ in owners.get(key, ())],
     }
     spec = FunctionalSpec(
         blocks=[

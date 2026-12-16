@@ -157,6 +157,9 @@ def test_module_rating_does_not_widen_the_compiled_board_profile(constructed):
     ("24 V input", "negative and positive 12 V output rails", "Generate ±12 V from 24 VDC.", False),
     ("24 V DC supply", "-12 volts & +12 volts DC rails",
      "Provide both output rails from the 24 V input using an isolated DC/DC converter.", False),
+    ("24 V DC", "dual +12 V/-12 V DC rails", "Convert the input to positive and negative supply rails", False),
+    ("24 V input", "dual rails at +12 V and −12 V", "DC-DC conversion", False),
+    ("24 V input", "+12 V and −12 V dual rails", "Convert the input to positive and negative 12 V supply rails.", True),
 ])
 def test_bipolar_interface_is_proven_by_its_three_contact_terminal(
     reviewed_intent, input_kind, output_kind, behavior, physical_converter, tmp_path,
@@ -201,6 +204,31 @@ def test_bipolar_interface_is_proven_by_its_three_contact_terminal(
     net.endpoints = [ep for ep in net.endpoints if ep.ref != terminal.ref]
     assert any(f"E_EXTERNAL_INTERFACE {output.id!r}" in row
                for row in check_requirement_physical_realization(architecture, bom).offenders)
+
+
+def test_equivalent_rail_quantities_and_terminal_contacts_keep_their_owners(reviewed_intent, tmp_path):
+    source = reviewed_intent.model_dump()
+    source["obligations"].extend([
+        dict(kind="quantitative", original_obligation_id="nominal", quantity="nominal input voltage",
+             relation="equal", value=24_000, unit="mV"),
+        dict(kind="quantitative", original_obligation_id="rails", quantity="output rails",
+             relation="equal", value=2, unit="rails"),
+        dict(kind="quantity", original_obligation_id="contacts", subject="screw terminals", minimum=2),
+    ])
+    source = IntentSlot.model_validate(source)
+    raw, bom = _construct(source, tmp_path, prepare(source))
+    verify(bom)
+    architecture = Architecture.model_validate(raw)
+    assert check_requirement_physical_realization(architecture, bom).ok
+    owners = {req.id: {row.original_obligation_id for row in req.obligations} for req in architecture.requirements}
+    assert {"nominal", "rails"} <= owners["converter"]
+    assert "contacts" in owners["output_terminal"]
+
+    for id_, attribute, wrong in (("nominal", "value", 12000), ("rails", "value", 3), ("contacts", "minimum", 4)):
+        incompatible = source.model_copy(deep=True)
+        setattr(next(row for row in incompatible.obligations if row.original_obligation_id == id_), attribute, wrong)
+        with pytest.raises(ValueError, match=id_):
+            prepare(incompatible)
 
 
 @pytest.mark.parametrize(("output_kind", "negative"), [

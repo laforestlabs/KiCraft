@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import replace
+from itertools import islice, zip_longest
 import hashlib
 import math
 import re
@@ -10,8 +11,18 @@ import json
 
 from pydantic import ValidationError
 
+from kicraft.design.architecture_intent import (
+    _APPLICATION_PREFIXES, _application_direction, _reference_port_name, _supply_port_name,
+)
+from kicraft.design.lowering import lowerer_port_direction, registered_lowerers
 from kicraft.design.models import SHEET_NAME_RE, SHEET_STEM_RE
-from kicraft.design.stage_reference import architecture_reference_extras
+from kicraft.design.recipes import registered_recipes
+from kicraft.design.recipes.pin_allocator import FIXED_INTERFACES, allocatable_capability_counts
+from kicraft.design.recipes.resolver import converter_recipe_facts
+from kicraft.design.stage_reference import (
+    _principal_part_assembly_snapshot, architecture_lowerer_summaries, reviewed_class_options_block,
+    standard_form_factor_block,
+)
 from kicraft.design.stage_semantics import diagnose_stage
 from .composition import Fragment, bind_fragment, resolve_composition
 from .proposal_runtime import ProposalFailure
@@ -50,11 +61,21 @@ def _topology_schema(open_ids):
         minItems=1, description='Exact name(s) of the local blocks implemented by this requirement.',
     )
     requirements['parameters']['description'] = (
-        'Use the selected contract’s parameter_keys, parameter_choices and parameter_constraints in references.'
+        'Use the selected contract’s parameter_keys, required_parameter_keys, '
+        'parameter_choices, defaults and constraints in references.'
     )
+    requirements['ties']['description'] = 'Port key to an existing signal or rail name, or GND; not another port.'
+    requirements['supply_bindings']['description'] = 'Published supply input port key to an existing rail name.'
+    requirements['reference_bindings']['description'] = 'Published return port key to GND or a declared 0 V rail.'
     definitions = defs['IntentSignal']['properties']
-    definitions['from']['description'] = 'Local source as requirement_id.port_key.'
-    definitions['to']['description'] = 'Local peer(s) as requirement_id.port_key; not a net or protected endpoint.'
+    definitions['from']['description'] = 'Local source as requirement_id.port_key (use the contract’s exact port key).'
+    definitions['to']['description'] = (
+        'Local peer(s) as requirement_id.port_key; never a block, net or protected endpoint. '
+        'On a range, each peer and the source and name must contain exactly one {n}.'
+    )
+    defs['RequirementArray']['properties']['template']['description'] = (
+        'Complete requirement template. Appends the decimal index to template.id; do not include {n} in id.'
+    )
     defs['FunctionalBlock']['properties']['count']['minimum'] = 1
     for model in ('IntentRequirement', 'FunctionalBlock'):
         obligations = defs[model]['properties']['obligation_ids']
@@ -165,16 +186,150 @@ def _merge(source, selection, fragment, brief, *, autonomous=False):
     return result
 
 
+def _recipe_topology_contract(definition):
+    # A null (or otherwise disallowed) default is not a usable choice. The
+    # resolver tests the effective default against the enum after applying
+    # explicit overrides, so expose those overrides as required inputs.
+    defaults = definition.parameter_defaults
+    choices = definition.allowed_parameters
+    required = [key for key in defaults if key in choices and defaults[key] not in choices[key]]
+    ports = definition.ports
+    row = {
+        'recipe': definition.recipe,
+        'family': definition.family,
+        'exact_part': definition.exact_part,
+        'default_for_family': definition.default_for_family,
+        'required_sheet_roles': definition.required_sheet_roles,
+        'parameter_keys': list(defaults),
+        'required_parameter_keys': required,
+        'parameter_choices': choices,
+        'parameter_defaults': {key: value for key, value in defaults.items() if key not in required},
+        'required_parameter_example': {key: choices[key][0] for key in required if len(choices[key]) == 1},
+        'port_directions': {port.name: port.direction for port in ports},
+        'required_port_keys': [port.name for port in ports if port.required],
+        'port_defaults': {port.name: port.default_tie for port in ports if port.default_tie is not None},
+        'groundable_ports': [port.name for port in ports if port.allow_ground],
+        'externally_biased_ports': {port.name: port.reset_control for port in ports if port.reset_control},
+        'supply_voltage_ranges_v': {
+            port.name: port.supply_voltage_range_v for port in ports if port.supply_voltage_range_v is not None
+        },
+        'rated_output_current_a': definition.rated_output_current_a,
+        'supply_current_reservations_a': definition.supply_current_reservations_a,
+        'conversion_operating_contract': converter_recipe_facts(definition),
+        'external_interface_protocols': definition.external_interface_protocols,
+        'recipe_owned_reset_aliases': definition.local_reset_aliases,
+        'allocatable_capabilities': allocatable_capability_counts(definition.allocatable_pins),
+        'allocatable_gpios': sorted({
+            pin.gpio for pin in definition.allocatable_pins if pin.gpio is not None and not pin.reserved
+        }),
+        'principal_part_assembly_snapshot': _principal_part_assembly_snapshot(definition),
+    }
+    return {key: value for key, value in row.items() if value is not None and value}
+
+
+def _lowerer_topology_contract(lowerer, summary):
+    # port_keys can include descriptive text (not a legal endpoint). Keep its
+    # guidance distinct from the exact keys and regex accepted by the compiler.
+    names = dict.fromkeys((
+        *lowerer.port_keys, *lowerer.required_port_keys, *(key for key, _ in lowerer.port_directions),
+    ))
+    ports = {
+        name: direction for name in names
+        if name.isidentifier() and (direction := lowerer_port_direction(lowerer, name)) is not None
+    }
+    row = {key: value for key, value in summary.items() if key not in {'port_keys', 'port_patterns'}}
+    row['port_directions'] = ports
+    if guidance := [key for key in lowerer.port_keys if key not in ports]:
+        row['port_guidance'] = guidance
+    if lowerer.port_patterns:
+        row['port_patterns'] = dict(lowerer.port_patterns)
+    choices = dict(lowerer.parameter_choices)
+    if example := {
+        key: choices[key][0] for key in lowerer.required_parameter_keys if len(choices.get(key, ())) == 1
+    }:
+        row['required_parameter_example'] = example
+    if supplies := lowerer.supply_port_keys or tuple(key for key in ports if _supply_port_name(key)):
+        row['supply_port_keys'] = supplies
+    if references := lowerer.reference_port_keys or tuple(key for key in ports if _reference_port_name(key)):
+        row['reference_port_keys'] = references
+    return row
+
+
 def _topology_references(data):
-    """Show all selectable recipes and ports, not the compiler's internal pad allocation."""
-    extras = architecture_reference_extras(data)
-    # Physical pins and BOM groups are compiler-owned. At the topology boundary
-    # use capacity, port requirements and the principal part, not individual pads.
-    extras["circuit_recipes"] = [
-        {key: value for key, value in recipe.items() if key not in {"allocatable_pins", "owned_parts"}}
-        for recipe in extras["circuit_recipes"]
-    ]
+    """Project the live registry, not versioned board publications or physical pads."""
+    lowerers = {row.lowerer_id: row for row in registered_lowerers()}
+    extras = {
+        'circuit_lowerers': [
+            _lowerer_topology_contract(lowerers[summary['lowerer']], summary)
+            for summary in architecture_lowerer_summaries()
+        ],
+        'circuit_recipes': [
+            _recipe_topology_contract(registration.definition)
+            for registration in registered_recipes() if registration.definition.maturity == 'production'
+        ],
+        'allocatable_application_ports': {
+            'patterns': {
+                f'{prefix}_<id>': direction for prefix in _APPLICATION_PREFIXES
+                if (direction := _application_direction(prefix)) is not None
+            },
+            'fixed_interfaces': {
+                name: {keys[0]: capability for keys, capability in ports}
+                for name, ports in FIXED_INTERFACES.items()
+            },
+        },
+    }
+    if standard := standard_form_factor_block(data):
+        extras['standard_form_factor'] = standard
+    if classes := reviewed_class_options_block(data):
+        extras['reviewed_class_options'] = classes
     return extras
+
+
+def _topology_repair_feedback(feedback, raw, fragment):
+    """Focus feedback on repairable source rows, not expanded copies or wrapper prose."""
+    origins = {}
+    if fragment is not None:
+        origins.update(
+            (row['id'], f'requirements.{index}') for index, row in enumerate(raw['requirements'])
+        )
+        for index, item in enumerate(raw.get('requirement_arrays', ())):
+            for number in range(int(item['start']), int(item['end']) + 1):
+                origins[f"{item['template']['id']}{number}"] = f'requirement_arrays.{index}.template'
+
+    rows = list(_findings(feedback))
+    # Interleave distinct defect codes before reporting more of the same code.
+    # A long invalid range must not bury missing parameters or supply defects.
+    groups = defaultdict(lambda: defaultdict(list))
+    for row in rows:
+        owner = row.get('requirement_id')
+        groups[row.get('code')][origins.get(owner, owner)].append(row)
+
+    def interleave(groups):
+        return (row for batch in zip_longest(*groups) for row in batch if row is not None)
+
+    ordered = interleave(interleave(group.values()) for group in groups.values())
+    findings = []
+    for row in islice(ordered, 12):
+        finding = {key: row[key] for key in ('code', 'requirement_id', 'sheet', 'recipe', 'severity') if key in row}
+        if message := row.get('message'):
+            finding['message'] = message[:600]
+        if evidence := row.get('evidence'):
+            if not isinstance(evidence, (list, tuple)):
+                evidence = [evidence]
+            details = []
+            for item in evidence[:6]:
+                encoded = item if isinstance(item, str) else json.dumps(item, separators=(',', ':'))
+                details.append(item if len(encoded) <= 320 else encoded[:320])
+            finding['evidence'] = details
+        if target := origins.get(row.get('requirement_id')):
+            finding['owner_path'] = target
+        findings.append(finding)
+    if 'findings' not in feedback:
+        return findings[0]
+    result = {'code': feedback['code'], 'findings': findings}
+    if len(rows) > len(findings):
+        result['additional_findings'] = len(rows) - len(findings)
+    return result
 
 
 def resolve_topology(source, brief, proposals, runtime=None, *, selection=None, autonomous=False):
@@ -193,6 +348,16 @@ def resolve_topology(source, brief, proposals, runtime=None, *, selection=None, 
     from kicraft.design.models import obligation_requires_requirement_owner
 
     open_ids = set(selection.remaining)
+    protected = None
+    if base := selection.draft:
+        # Names help avoid collisions; the sealed endpoints and implementation
+        # of accepted work are not choices at this proposal boundary.
+        protected = {
+            'sheet_names': [sheet.name for sheet in base.architecture.sheets],
+            'block_names': [block.name for block in base.spec.blocks],
+            'signal_names': [signal.name for signal in base.architecture.signals],
+            'rail_names': list(base.architecture.power.rails),
+        }
     scope = {
         'must_bind_to_requirement': [
             row.original_obligation_id for row in source.obligations
@@ -205,10 +370,7 @@ def resolve_topology(source, brief, proposals, runtime=None, *, selection=None, 
             if row['original_obligation_id'] not in open_ids
         ],
         'reserved_requirements': selection.protected,
-        'protected': (
-            selection.draft.architecture.model_dump(by_alias=True, exclude_none=True)
-            if selection.draft else None
-        ),
+        'protected': protected,
         'references': _topology_references(data),
     }
     if autonomous:
@@ -220,6 +382,7 @@ def resolve_topology(source, brief, proposals, runtime=None, *, selection=None, 
         )
     schema = _topology_schema(selection.remaining)
     feedback = None
+    base_feedback = None
     rejected = set()
     while True:
         raw = _request(runtime, 'architecture', scope='topology', schema=schema,
@@ -238,6 +401,7 @@ def resolve_topology(source, brief, proposals, runtime=None, *, selection=None, 
                 raise ProposalFailure('proposal_no_progress', 'No progress on rejected topology.',
                                       feedback=feedback) from exc
             rejected.add(key)
+            feedback = _topology_repair_feedback(feedback, raw, fragment)
             if fragment is not None and len({
                 r.id for r in fragment.requirements if r.id not in selection.protected
             }) == len(fragment.requirements):
@@ -249,6 +413,16 @@ def resolve_topology(source, brief, proposals, runtime=None, *, selection=None, 
                     'remove_requirement_ids': {'type': 'array', 'uniqueItems': True,
                         'items': {'type': 'string', 'enum': [row['id'] for row in raw['requirements']]}},
                 }}
+                base_feedback = feedback
+            elif base_feedback is not None:
+                # A malformed edit never becomes the repair base. Preserve the
+                # independent defects still present in the draft being patched.
+                feedback = {
+                    'code': 'topology_edit_not_applied',
+                    'message': 'The last edit was invalid and not applied. Repair rejected_fragment, '
+                               'including the prior defects; resend all intended changes.',
+                    'findings': [feedback, base_feedback],
+                }
             continue
         proposals['topology'] = raw
         return candidate

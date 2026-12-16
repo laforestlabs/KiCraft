@@ -67,6 +67,79 @@ def test_frozen_pass_never_switches_assembly_dump_or_refreshes_retail(tmp_path, 
         assert inventory.lookup("C12") is None
 
 
+def test_new_live_pass_observes_cache_updates_without_mixing_existing_readings(tmp_path, monkeypatch):
+    monkeypatch.setenv("KICRAFT_LLM_MODE", "live")
+    monkeypatch.setenv("KICRAFT_LCSC_RETAIL", "1")
+    monkeypatch.setenv("KICRAFT_JLCPARTS_DB", str(tmp_path / "unused.sqlite"))
+    monkeypatch.setenv(lcsc_retail.ENV_PATH, str(tmp_path / "retail.json"))
+    monkeypatch.delenv(AS_OF_ENV, raising=False)
+    monkeypatch.setattr(lcsc_retail, "_fetch", lambda code: pytest.fail(f"network read: {code}"))
+    now = time.time()
+    records = {code: _reading(code, code, "A", now - 30) for code in ("C12", "C13")}
+    lcsc_retail.cache_path().write_text(json.dumps(records))
+    # The ordinary storefront client previously warmed a process cache that
+    # would continue to shadow the newer record in the shared file.
+    assert lcsc_retail.stock("C12")["stock"] == 1_000
+    inventory = InventoryContext()
+    with inventory.session():
+        assert inventory.retail("C12")["stock"] == 1_000
+        for code, old in records.items():
+            lcsc_retail._save_disk(code, {**old, "ts": now - 10, "stock": 1_200})
+        assert inventory.retail("C12")["stock"] == inventory.retail("C13")["stock"] == 1_000
+    with inventory.session():
+        assert inventory.retail("C12")["stock"] == inventory.retail("C13")["stock"] == 1_200
+    assert lcsc_retail.stock("C12")["stock"] == 1_200
+
+
+def test_retail_cache_serializes_read_merge_write_and_keeps_newer_observation(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event, current_thread
+
+    monkeypatch.setenv(lcsc_retail.ENV_PATH, str(tmp_path / "retail.json"))
+    monkeypatch.delenv(AS_OF_ENV, raising=False)
+    first_read = Event()
+    second_at_lock_or_done = Event()
+    load = lcsc_retail._load_disk
+    flock = lcsc_retail.fcntl.flock
+
+    def load_then_pause_first_writer():
+        data = load()
+        if current_thread().name.endswith("_0"):
+            first_read.set()
+            assert second_at_lock_or_done.wait(5)
+        return data
+
+    def notify_and_lock(fd, operation):
+        if current_thread().name.endswith("_1"):
+            second_at_lock_or_done.set()
+        return flock(fd, operation)
+
+    monkeypatch.setattr(lcsc_retail, "_load_disk", load_then_pause_first_writer)
+    monkeypatch.setattr(lcsc_retail.fcntl, "flock", notify_and_lock)
+    now = time.time()
+    first = _reading("C12", "A", "A", now - 20)
+    second = _reading("C13", "B", "B", now - 10)
+
+    def save_second():
+        try:
+            lcsc_retail._save_disk("C13", second)
+        finally:
+            # On the old unlocked path, writer two completed while writer
+            # one was holding its stale copy of the cache.
+            second_at_lock_or_done.set()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        a = pool.submit(lcsc_retail._save_disk, "C12", first)
+        assert first_read.wait(5)
+        b = pool.submit(save_second)
+        a.result(timeout=5)
+        b.result(timeout=5)
+
+    older = {**second, "ts": now - 30, "stock": 600}
+    lcsc_retail._save_disk("C13", older)
+    assert lcsc_retail.read_cache() == {"C12": first, "C13": second}
+
+
 def _parts():
     return BOM(parts=[
         BomPart(ref="R1", sheet="A", value="22R", symbol="Device:R",

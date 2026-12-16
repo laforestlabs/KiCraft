@@ -621,6 +621,23 @@ def test_broad_topic_cannot_replace_a_bounded_operating_point(tmp_path):
     assert not any("5 V DC" in line for line in notes)
 
 
+@pytest.mark.parametrize("existing", [False, True])
+def test_header_choice_does_not_claim_existing_mate_compatibility(tmp_path, existing):
+    brief = "Expose UART on a header." + (" Must fit the existing cable." if existing else "")
+    draft = dict(goal=brief, project_stem="BREAKOUT",
+                 obligations=[dict(kind="external_interface", original_obligation_id="serial", protocol="uart")],
+                 questions=[dict(text="Which header pinout?", stage="intent", material=True,
+                                 options=["1x4, 2.54 mm pitch; specify pin order", "Other"])])
+    result = run_session(tmp_path, brief, ["intent"], auto_default_questions=True,
+                         client=_FakeClient([json.dumps(draft)]))
+    if existing:
+        assert result["status"] == "failed" and not read_state(tmp_path).get("intent")
+    else:
+        assert result["status"] == "ok", result
+        assert any("1×4" in line and "no host compatibility claim" in line
+                   for line in read_state(tmp_path)["intent"]["assumptions"])
+
+
 def test_auto_cannot_turn_a_waiver_into_a_material_default(tmp_path):
     draft = dict(goal="Switch", project_stem="SWITCH", questions=[
         dict(text="Waive creepage clearance?", stage="intent", options=["Yes", "No"]),

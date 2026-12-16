@@ -83,19 +83,31 @@ def test_radio_does_not_share_regulators_or_substitute_bands(circuit, source):
 
 def test_one_radio_per_explicit_role_preserves_both_claims(source, tmp_path):
     data = source.model_dump(mode="json")
-    data["named_parts"] = ["SX1276 module", "SMA antenna connector", "STM32L0 MCU", "screw terminal"]
+    data["named_parts"] = ["SX1276 module", "SMA antenna connector", "STM32L0 MCU",
+                           "screw-terminal sensor input"]
     data["obligations"][-1]["component_class"] = "radio-module"
     data["obligations"] += [dict(kind="quantity", subject=o["component_class"], minimum=1,
                                   original_obligation_id="count-" + o["original_obligation_id"])
                             for o in data["obligations"]]
+    from kicraft.server.composition import resolve_composition
+
     intent = IntentSlot.model_validate(data)
-    draft = prepare(intent)
+    composition = resolve_composition(intent)
+    assert composition.complete
+    draft = composition.draft
     _, bom = _construct(intent, tmp_path, draft)
     verify(bom)
     from kicraft.design.synthesis.validation import check_named_part_substitutions
     assert check_named_part_substitutions(intent, bom).ok
-    broken = bom.model_copy(update={"connections": []})
-    assert not check_named_part_substitutions(intent, broken).ok
+    broken = bom.model_copy(deep=True)
+    sensor = next(p.ref for p in broken.parts if p.lowering_requirement_id == "sensor")
+    for net in broken.connections:
+        for ep in net.endpoints:
+            if ep.ref == sensor:
+                ep.pin = {"3": "4", "4": "3"}.get(ep.pin, ep.pin)
+    result = check_named_part_substitutions(intent, broken)
+    assert not result.ok
+    assert any("screw-terminal sensor input" in item for item in result.offenders)
     assert {i for block in draft.spec.blocks for i in block.obligation_ids} == {
         fact.original_obligation_id for fact in intent.obligations}
     intent.obligations[-1].minimum = 2

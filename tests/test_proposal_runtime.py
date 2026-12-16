@@ -280,6 +280,122 @@ def test_topology_corrects_shape_and_wire_format_within_same_scope(tmp_path, hea
     assert runtime.measurements("architecture")["repair_attempts"] == 3
 
 
+def _topology_prompt(call):
+    scope, _, feedback = call["messages"][1]["content"].partition(
+        "\n\nDEFECTS TO REPAIR IN THIS PROPOSAL (JSON):\n"
+    )
+    return json.loads(scope.split("\n\nPROPOSAL CONTEXT (JSON):\n", 1)[1]), (
+        json.loads(feedback) if feedback else None
+    )
+
+
+def test_topology_references_include_active_recipe_profiles_and_typed_contact_contracts(tmp_path, header_source):
+    provider = _Provider(json.dumps(_header_fragment(4)))
+    resolve_topology(header_source, header_source.goal, {}, _runtime(tmp_path, lambda: provider))
+    context, _ = _topology_prompt(provider.calls[0])
+    refs = context["references"]
+    recipes = {row["recipe"]: row for row in refs["circuit_recipes"]}
+    # The active external-LED recipe is not a published standalone board.
+    profile = recipes["al8860-external-led-current@2"]
+    assert profile["required_parameter_keys"] == ["operating_profile"]
+    assert profile["required_parameter_example"] == {"operating_profile": "external-single-led-low-vf-1a"}
+    assert "operating_profile" not in profile.get("parameter_defaults", {})
+    assert set(profile["required_port_keys"]) == {"vin", "gnd", "enable", "led_anode", "led_cathode"}
+    assert profile["supply_voltage_ranges_v"]["vin"] == [4.8, 5.25]
+    assert "mcp1700-3v3@3" not in recipes and "mcp1700-3v3@4" in recipes
+    assert not any({"allocatable_pins", "owned_parts", "fixed_port_pins"}.intersection(row)
+                   for row in recipes.values())
+    lowerers = {row["lowerer"]: row for row in refs["circuit_lowerers"]}
+    rs485 = lowerers["isolated-half-duplex-rs485@1"]
+    assert rs485["supply_port_keys"] == ["host_vdd", "field_vdd"]
+    assert rs485["reference_port_keys"] == ["host_gnd", "field_gnd"]
+    assert rs485["port_directions"]["tx"] == "input" and rs485["port_directions"]["rx"] == "output"
+    pin_pattern, = lowerers["pin-header@1"]["port_patterns"]
+    assert re.fullmatch(pin_pattern, "pin4") and not re.fullmatch(pin_pattern, "pin0")
+
+
+def test_array_repair_fixes_range_and_lowerer_contract_at_origin(tmp_path, header_source):
+    bad = _header_fragment(4)
+    template = {
+        "id": "led", "sheet": "TEST HEADER", "role": "driver", "family": "status-led",
+        "functional_blocks": ["Test access"], "parameters": {"rail_voltage": 3.3, "led_vf": 2.0},
+    }
+    bad["requirement_arrays"] = [{"template": template, "start": 2, "end": 3}]
+    signal = {"name": "LIGHT{n}", "from": "header.pin{n}", "to": "led{n}.drive", "start": 2, "end": 3}
+    bad["signals"] = [{**signal, "to": "undeclared.drive"}]
+    invalid_ports = {**bad, "signals": [{**signal, "to": "led{n}.anode"}]}
+    corrected = {
+        "requirement_arrays": [{**bad["requirement_arrays"][0], "template": {
+            **template, "parameters": {**template["parameters"], "target_current_ma": 2.0},
+        }}],
+        "signals": [signal],
+    }
+    provider = _Provider(*(json.dumps(row) for row in (
+        bad, invalid_ports, {"signals": [signal]}, {"requirement_arrays": corrected["requirement_arrays"]},
+    )))
+    proposals = {}
+    result = resolve_topology(header_source, header_source.goal, proposals, _runtime(tmp_path, lambda: provider))
+    assert result.complete
+    assert [(row.name, row.peers()) for row in result.draft.architecture.signals] == [
+        ("LIGHT2", ["led2.drive"]), ("LIGHT3", ["led3.drive"]),
+    ]
+    assert proposals["topology"] == {**bad, **corrected}
+    assert resolve_topology(header_source, header_source.goal, proposals) == result
+    _, shape = _topology_prompt(provider.calls[1])
+    assert "signals.0" in shape["findings"][0]["message"] and "{n}" in shape["findings"][0]["message"]
+    _, electrical = _topology_prompt(provider.calls[2])
+    assert any(row.get("owner_path") == "requirement_arrays.0.template" and "anode" in row["message"]
+               for row in electrical["findings"])
+    context, parameters = _topology_prompt(provider.calls[3])
+    assert context["rejected_fragment"]["signals"] == [signal]
+    assert any(row.get("owner_path") == "requirement_arrays.0.template"
+               and "target_current_ma=<missing>" in row["message"] for row in parameters["findings"])
+
+
+def test_repeated_array_faults_do_not_crowd_out_independent_contact_feedback(tmp_path, header_source):
+    bad = _header_fragment(5)
+    bad["requirement_arrays"] = [{
+        "template": {
+            "id": "led", "sheet": "TEST HEADER", "role": "driver", "family": "status-led",
+            "functional_blocks": ["Test access"],
+            "parameters": {"rail_voltage": 3.3, "led_vf": 2.0, "target_current_ma": 2.0},
+        },
+        "start": 1, "end": 16,
+    }]
+    bad["signals"] = [{
+        "name": "LIGHT", "from": "header.pin2", "to": [f"led{n}.anode" for n in range(1, 17)],
+    }]
+    corrected = {
+        "requirements": _header_fragment(4)["requirements"],
+        "signals": [{**bad["signals"][0], "to": [f"led{n}.drive" for n in range(1, 17)]}],
+    }
+    provider = _Provider(json.dumps(bad), json.dumps(corrected))
+    proposals = {}
+    result = resolve_topology(header_source, header_source.goal, proposals, _runtime(tmp_path, lambda: provider))
+    assert result.complete and proposals["topology"] == {**bad, **corrected}
+    _, feedback = _topology_prompt(provider.calls[1])
+    assert feedback["additional_findings"] > 0
+    assert any("pin5 exceeds the retained 4-contact header limit" in row["message"]
+               for row in feedback["findings"])
+    assert any(row.get("owner_path") == "requirement_arrays.0.template" and "anode" in row["message"]
+               for row in feedback["findings"])
+
+
+def test_malformed_edit_preserves_prior_electrical_feedback_and_repair_base(tmp_path, header_source):
+    bad = _header_fragment(5)
+    fixed = _header_fragment(4)
+    provider = _Provider(*(json.dumps(row) for row in (
+        bad, {"sheets": []}, {"requirements": fixed["requirements"]},
+    )))
+    proposals = {}
+    result = resolve_topology(header_source, header_source.goal, proposals, _runtime(tmp_path, lambda: provider))
+    assert result.complete and proposals["topology"] == fixed
+    context, feedback = _topology_prompt(provider.calls[2])
+    assert context["rejected_fragment"] == bad
+    assert feedback["code"] == "topology_edit_not_applied"
+    assert "sheets" in json.dumps(feedback) and "pin5 exceeds the retained 4-contact header limit" in json.dumps(feedback)
+
+
 def test_structured_power_diagnostics_retain_the_failure_instead_of_raising_type_error():
     exc = ProposalFailure("reasoning_loop", feedback={
         "message": "Power path requires separate contacts",

@@ -70,7 +70,8 @@ def prepare_filter(source: IntentSlot, *, capacitor: str | None = None) -> Revie
                 behavior = normalize(fact.behavior).removesuffix(".")
                 control = re.search(
                     r" with (?:a )?cutoff(?: frequency)? (?:set|adjusted|controlled) by "
-                    r"(?:a |the )?trim (?:pot|potentiometer)$", behavior,
+                    r"(?:a |the )?trim (?:pot|potentiometer)$"
+                    r"| with (?:a )?trim (?:pot|potentiometer) adjustable cutoff(?: frequency)?$", behavior,
                 )
                 if control:
                     behavior = behavior[:control.start()]
@@ -392,13 +393,8 @@ def is_fabricated_edge_contact(part, edge_refs):
 def assess_reviewed(source: IntentSlot, root: Path, *, selection=None, proposals=None,
                     inventory=None) -> FilterAssessment:
     """Run the BOM's orderability and accessory gates before any stage writes."""
-    import json
-    from kicraft.design.sourcing_policy import verify_bom_sourcing
-    from . import reviewed_can
-    from kicraft.design import reviewed_ornament
-
+    from kicraft.parts_library.inventory import InventoryContext
     from .composition import resolve_composition
-    from kicraft.design.reviewed_composition import verify_channel, verify_breakout
 
     selection = selection or resolve_composition(source)
     first = selection.draft
@@ -415,6 +411,19 @@ def assess_reviewed(source: IntentSlot, root: Path, *, selection=None, proposals
         named = {name.casefold() for name in source.named_parts}
         # Never relax a named order when considering another variant.
         options = [o for o in orders if o.casefold() in named] or orders
+    with (inventory or InventoryContext()).session() as inventory:
+        return _assess_orders(source, root, selection, proposals, inventory, strict, options)
+
+
+def _assess_orders(source, root, selection, proposals, inventory, strict, options):
+    import json
+    from kicraft.design import reviewed_ornament
+    from kicraft.design.models import Architecture
+    from kicraft.design.reviewed_composition import verify_channel, verify_breakout
+    from kicraft.design.sourcing_policy import verify_bom_sourcing
+    from . import reviewed_can
+
+    first = selection.draft
     eliminated = []
     for index, order in enumerate(options):
         # Build alternatives with the same explicit inputs as composition.
@@ -422,8 +431,6 @@ def assess_reviewed(source: IntentSlot, root: Path, *, selection=None, proposals
             'assumptions': [a for a in source.assumptions if not a.rstrip().casefold().endswith('(defaulted)')],
         }), capacitor=order)
         architecture, bom = _construct(source, root, draft, proposals=proposals)
-        from kicraft.design.models import Architecture
-
         resolved = Architecture.model_validate(architecture)
         verify_crossings(resolved, bom)
         if selection.protected:

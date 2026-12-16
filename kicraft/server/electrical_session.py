@@ -168,7 +168,7 @@ def _receipt(root, source, selection, result, brief, proposals, decisions):
     from kicraft.design import cli_app, lowering, sourcing_policy, part_identity
     from kicraft.design.reviewed_beacon import board_geometry
     from kicraft.design.synthesis.ornament_geometry import approved_geometry
-    from kicraft.parts_library import lcsc_retail
+    from kicraft.parts_library import inventory, lcsc_retail
 
     bom = BOM.model_validate_json(result.graph)
     architecture = Architecture.model_validate_json(result.architecture)
@@ -183,7 +183,7 @@ def _receipt(root, source, selection, result, brief, proposals, decisions):
     from kicraft.design import architecture_intent, reviewed_composition
 
     implementations = [
-        lowering, part_identity, sourcing_policy, cli_app, lcsc_retail,
+        lowering, part_identity, sourcing_policy, cli_app, inventory, lcsc_retail,
         validation, reviewed_filter, architecture_intent, reviewed_composition,
         stage_contracts, stage_work_units,
     ]
@@ -199,6 +199,10 @@ def _receipt(root, source, selection, result, brief, proposals, decisions):
         digest(get_recipe(recipe).model_dump(mode="json"))
         for recipe in sorted({m.recipe for m in bom.recipe_ownership})
     )
+    provenance = result.inventory
+    observations = json.loads(result.stock)
+    jlc_floor = provenance["assembly_floor"]
+    retail_floor = provenance["retail_floor"]
     return dict(
         brief=digest(brief),
         schema_version=2,
@@ -213,8 +217,11 @@ def _receipt(root, source, selection, result, brief, proposals, decisions):
         layout=_layout_digest(bom),
         versions=versions,
         assets=assets(root, bom, strict=not proposals.get("topology")),
-        policy=digest([rules, cli_app._bom_stock_floor(), lcsc_retail.retail_floor()]),
-        inventory=digest([{k: (result.inventory or {}).get(k) for k in ('mtime_ns', 'size')}, result.stock]),
+        policy=digest([rules, jlc_floor, retail_floor]),
+        inventory=digest([
+            {k: provenance.get(k) for k in ('mtime_ns', 'size')},
+            sourcing_policy.material_stock(observations),
+        ]),
         **({"fixed_board": digest(geometry)} if geometry else {}),
         sourcing=dict(
             schema_version=1,
@@ -225,11 +232,22 @@ def _receipt(root, source, selection, result, brief, proposals, decisions):
             ).hexdigest(),
             parts=json.loads(result.receipts),
             policy=dict(
-                jlc_floor=cli_app._bom_stock_floor(),
-                retail_automatic_floor=lcsc_retail.retail_floor(),
+                jlc_floor=jlc_floor,
+                retail_automatic_floor=retail_floor,
             ),
-            observations=json.loads(result.stock),
+            observations=observations,
         ),
+    )
+
+
+def _receipt_changes(previous, current):
+    from kicraft.design.sourcing_policy import sourcing_renewed
+
+    missing = object()
+    return sorted(
+        key for key in previous.keys() | current.keys()
+        if previous.get(key, missing) != current.get(key, missing)
+        and not (key == "sourcing" and sourcing_renewed(previous.get(key), current.get(key)))
     )
 
 
@@ -266,7 +284,7 @@ def resume_scope(state, expected):
     saved = BOM.model_validate(state["bom"])
     if old.get("graph") != expected["graph"] or graph_digest(saved.model_dump()) != expected["graph"]:
         return "architecture"
-    if migration == "bom" or old != expected or _layout_digest(saved) != expected["layout"]:
+    if migration == "bom" or _receipt_changes(old, expected) or _layout_digest(saved) != expected["layout"]:
         return "bom"
     return None if stage_done("wiring", state) else "wiring"
 
@@ -830,13 +848,21 @@ def compile_plan(root, brief, state, answers=None, instruction=None, progress=No
                 receipt = partial_receipt()
                 start = 'intent'
             else:
+                from kicraft.design.sourcing_policy import stock_regressed
+
                 receipt = _receipt(root, source, selection, result, brief, proposals, decisions)
+                old_sourcing = previous.get("sourcing")
+                if isinstance(old_sourcing, dict) and stock_regressed(
+                    old_sourcing.get("observations"), receipt["sourcing"]["observations"],
+                ):
+                    return stop("conflict", "Retail evidence predates the saved design. Refresh supplier records.",
+                                stage="bom")
                 start = resume_scope(state, receipt)
                 projected = projections(result)
             if start is None:
                 if path.read_bytes() != original or _bound_brief(root, source) != brief:
                     return stop("conflict", "Project or evidence changed. Reopen before continuing.")
-                return _success(path, receipt, [], result)
+                return _success(path, previous, [], result)
             candidate = {
                 **state,
                 "open_questions": retained_questions,
@@ -945,11 +971,12 @@ def compile_plan(root, brief, state, answers=None, instruction=None, progress=No
                 if refreshed.errors:
                     return stop(*_assessment_failure(refreshed), stage="bom")
                 current = _receipt(root, source, selection, refreshed, brief, proposals, decisions)
-                if current != receipt:
-                    changed = sorted(key for key in current.keys() | receipt.keys()
-                                     if current.get(key) != receipt.get(key))
+                if changed := _receipt_changes(receipt, current):
                     return stop("conflict", f"Electrical evidence changed ({', '.join(changed)}). "
                                 "Reopen before continuing.")
+                # The fence accepts only material equality and nonregressing
+                # supplier readings. Publish the complete, freshly checked proof.
+                receipt = candidate["electrical_plan"] = current
                 publish(candidate)
             if progress:
                 for stage in committed:

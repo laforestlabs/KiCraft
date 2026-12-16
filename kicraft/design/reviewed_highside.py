@@ -6,8 +6,8 @@ from collections import defaultdict
 import re
 from typing import TYPE_CHECKING
 
-from .models import BOM, ConversionObligation, FunctionalSpec, IntentSlot, QuantitativeObligation
-from .part_identity import reviewed_part
+from .models import BOM, ConversionObligation, FunctionalSpec, IntentSlot, QuantitativeObligation, QuantityObligation
+from .part_identity import quantity_subject_binds, reviewed_part
 from .requirements import _obligation_quantity
 
 if TYPE_CHECKING:
@@ -67,29 +67,61 @@ _SWITCH_PARTS = (
 _TERMINALS = ("supply", "logic", "load")
 _OUTPUT_PROTOCOL = "screw-terminal-dc-power-output"
 _SWITCH_CLASSES = frozenset({"p-channel-mosfet", "thermal-pad", "npn-transistor", "zener-diode"})
+_LOGIC_SIGNAL = r"logic(?: level)? (?:control(?: signal)?|signal)"
+_HIGH_SIDE = r"high side (?:load )?"
+_PFET = r"p channel mosfet"
+_WITH_PFET = rf"(?:using|through|with) (?:an? |the )?{_PFET}"
+_LOAD_POWER = r"(?:load power|power to (?:the )?load)"
+_CONTROL_INPUT = re.compile(rf"{_LOGIC_SIGNAL}(?: and (?:load supply|supply power))?")
+_SWITCHED_OUTPUT = re.compile(r"switched (?:dc )?(?P<high_side>high side )?(?:load )?(?:power|supply)")
+_CONTROLLED_PATH = re.compile(
+    rf"(?P<prefix>logic(?: level)? controlled )?(?P<path>.+?)"
+    rf"(?P<suffix>,? controlled by (?:an? |the )?{_LOGIC_SIGNAL})?"
+)
+_PFET_SWITCHING = re.compile(
+    rf"{_HIGH_SIDE}switching {_WITH_PFET}|{_PFET} {_HIGH_SIDE}switching"
+    rf"|control (?:an? |the )?high side {_PFET} (?:(?:load )?switch|to switch {_LOAD_POWER})"
+    rf"|use (?:an? |the )?{_PFET} in (?:an? |the )?{_HIGH_SIDE}switch topology"
+)
+_CONTROL_SWITCHING = re.compile(
+    rf"logic(?: level)? control switches (?:the )?{_HIGH_SIDE}path {_WITH_PFET}"
+)
+
+
+def _matches_conversion(row: ConversionObligation, *, p_channel: bool) -> bool:
+    source, output, behavior = (
+        " ".join(re.sub(r"[-‐‑–]", " ", field.casefold()).split()).removesuffix(".")
+        for field in (row.input_kind, row.output_kind, row.behavior)
+    )
+    if not (out := _SWITCHED_OUTPUT.fullmatch(output)):
+        return False
+    control = _CONTROLLED_PATH.fullmatch(behavior)
+    if not control:
+        return False
+    path = control["path"]
+    logic_switching = _CONTROL_SWITCHING.fullmatch(path)
+    if not (_CONTROL_INPUT.fullmatch(source) or (
+        source in {"dc power", "dc supply"} and (control["prefix"] or control["suffix"] or logic_switching)
+    )):
+        return False
+    return bool(
+        logic_switching or _PFET_SWITCHING.fullmatch(path)
+        or (p_channel and re.fullmatch(rf"{_HIGH_SIDE}switching", path))
+        or (out["high_side"] and re.fullmatch(rf"switch (?:the )?load {_WITH_PFET}", path))
+    )
 
 
 def matches_conversion(row: ConversionObligation) -> bool:
-    """Do not claim unrelated converters or generic unspecified load switches."""
-    source, output, behavior = (
-        " ".join(field.casefold().replace("‑", "-").split()).removesuffix(".")
-        for field in (row.input_kind, row.output_kind, row.behavior)
-    )
-    return (
-        (re.fullmatch(r"logic (?:control(?: signal)?|signal)(?: and (?:load supply|supply power))?", source) is not None
-         or (source == "dc power" and behavior.startswith(("logic-controlled ", "logic controlled "))))
-        and output in {"switched load power", "switched dc power", "switched dc load power", "switched high-side load power"}
-        and (re.fullmatch(
-            r"(?:logic[- ]controlled )?(?:high[- ]side (?:load )?switching (?:through|using|with) a p[- ]channel mosfet"
-            r"|p[- ]channel mosfet high[- ]side switching)"
-            r"|control (?:a )?high[- ]side p[- ]channel mosfet (?:load )?switch"
-            r"|use a p[- ]channel mosfet in a high[- ]side load[- ]switch topology, controlled by a logic signal",
-            behavior,
-        ) is not None or (
-            output == "switched high-side load power"
-            and re.fullmatch(r"switch (?:the )?load using a p[- ]channel mosfet", behavior) is not None
-        ))
-    )
+    """Match high-side P-channel switching without an independent physical selector."""
+    return _matches_conversion(row, p_channel=False)
+
+
+def _has_p_channel(obligations) -> bool:
+    return any(row.kind == "physical" and row.component_class == "p-channel-mosfet" for row in obligations)
+
+
+def claims_conversion(row: ConversionObligation, source: IntentSlot) -> bool:
+    return _matches_conversion(row, p_channel=_has_p_channel(source.obligations))
 
 
 def _matches_current(row: QuantitativeObligation, source: IntentSlot | None = None) -> bool:
@@ -116,6 +148,10 @@ def _qualified_switch_class(row, obligations):
     ):
         return "p-channel-mosfet"
     return None
+
+
+def _matches_fet_count(row: QuantityObligation) -> bool:
+    return row.minimum == 1 and quantity_subject_binds(row.subject, "p-channel-mosfet")
 
 
 def prepare(source: IntentSlot) -> ReviewedDraft:
@@ -153,8 +189,10 @@ def prepare(source: IntentSlot) -> ReviewedDraft:
                 # Board-side obligation, not a claim discharged by the MOSFET.
                 # Retained in the spec and covered by the current-path hold.
                 key = "board-thermal-pad"
-            case "conversion" if matches_conversion(row):
+            case "conversion" if claims_conversion(row, source):
                 key = "conversion"
+            case "quantity" if _matches_fet_count(row):
+                key = "mosfet-count"
             case "quantitative" if _matches_current(row, source):
                 key = "load-current"
             case "external_interface" if row.protocol == _OUTPUT_PROTOCOL:
@@ -174,7 +212,7 @@ def prepare(source: IntentSlot) -> ReviewedDraft:
         ("LOAD", "interface", "Switched output and return for a purely resistive load", "load"),
     )
     owned = {
-        "SWITCH": [owners[key] for key in sorted(_SWITCH_CLASSES | {"conversion", "load-current"})
+        "SWITCH": [owners[key] for key in sorted(_SWITCH_CLASSES | {"conversion", "load-current", "mosfet-count"})
                    if key in owners],
         "SUPPLY": [],
         "CONTROL": [],
@@ -232,9 +270,10 @@ def _build(requirement: CircuitRequirement) -> LoweringArtifact | None:
     ):
         return None
 
+    p_channel = _has_p_channel(requirement.obligations)
     for row in requirement.obligations:
         if (
-            (row.kind == "conversion" and matches_conversion(row))
+            (row.kind == "conversion" and _matches_conversion(row, p_channel=p_channel))
             or (row.kind == "quantitative" and _matches_current(row))
             or (row.kind == "physical" and _qualified_switch_class(row, requirement.obligations))
         ):

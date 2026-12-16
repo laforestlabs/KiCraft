@@ -45,7 +45,11 @@ def prepare(source):
         elif (row.kind == 'conversion'
               and re.fullmatch(r'(?:fpc-ffc|ffc|fpc)-connector-(?:pin|contact)', class_key(row.input_kind))
               and re.fullmatch(r'(?:pin-)?header-(?:pin|position|contact)', class_key(row.output_kind))
-              and re.fullmatch(r'(?:direct-)?one-to-one-(?:pin-)?(?:breakout|mapping)', class_key(row.behavior))):
+              and re.fullmatch(
+                  r'(?:(?:passive|direct)-)?(?:one-to-one|pin-for-pin)-(?:pin-|signal-)?'
+                  r'(?:breakout|mapping)(?:-preserving-pin-order)?'
+                  r'|break-out-connector-(?:contact|pin)-to-corresponding-header-(?:position|pin)-in-order',
+                  class_key(row.behavior))):
             # The complete contact graph, not the connector name, proves this claim.
             side, field = 'flex', 'mapping'
         elif row.kind == 'quantitative' and row.relation == 'equal':

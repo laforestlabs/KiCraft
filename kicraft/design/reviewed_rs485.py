@@ -95,20 +95,35 @@ _DIRECTION = re.compile(
     rf"driver(?:[ -]enable)?(?: and |\s*/\s*)receiver[ -]enables?"
     rf"(?: control)?(?: configuration)?(?: \({_DE_RE}\))?)"
 )
-_UART_SIGNALS = frozenset({"host-side-logic", "host-logic-signal", "uart", "uart-logic", "uart-logic-signal",
-                          "uart-signal", "logic-level-serial-signal", "logic-level-transmit-and-receive-signal"})
+_UART_SIGNALS = re.compile(
+    r"host(?:-side)?-logic(?:-signal(?:ing)?)?|uart(?:-logic)?(?:-signal(?:ing)?)?"
+    r"|(?:digital-)?logic(?:-side)?-signal(?:ing)?"
+    r"|logic-level-(?:serial|transceiver|transmit-and-receive)-signal(?:ing)?"
+)
 _BUS_SIGNAL = re.compile(
     r"rs-485-a-b-signaling|(?:differential-rs-485|rs-485-differential)"
     r"(?:-a-b)?(?:-bus)?(?:-signal(?:ing)?)?"
 )
+_OPERATION = (
+    r"(?:bidirectional )?(?:half[- ]duplex )?(?:max485 )?"
+    r"(?:transceiv(?:e|ing)|transceiver (?:conversion|operation))"
+)
 _TRANSCEIVER_BEHAVIOR = re.compile(
-    r"(?:bidirectional )?half[- ]duplex (?:logic[- ]to[- ]differential signaling"
-    r"|transceiver operation using (?:the )?max485)"
-    r"|transceiver conversion|bidirectional transceiver operation"
+    rf"{_OPERATION}(?: (?:using|with) (?:the )?max485)?"
+    r"|(?:bidirectional )?half[- ]duplex logic[- ]to[- ]differential signaling"
     r"|transceive signals through the rs-?485 transceiver"
     r"|max485 transceiver converts uart logic signaling to differential rs-?485 signaling;"
     r" de/re jumper configures driver and receiver control"
 )
+_ISOLATED_DOMAINS = re.compile(
+    r"(?:the )?(?:host(?: logic)?|logic)(?: (?:side|domain))? and "
+    r"(?:the )?(?:rs-?485(?: bus)?|bus|field)(?: (?:reference )?domains?| sides?)"
+)
+_PLAIN_BUS = r"rs-485(?:-a-b)?-bus"
+_TRANSFER_BUS = rf"(?:{_BUS_SIGNAL.pattern}|{_PLAIN_BUS})"
+_UART_ENDPOINT = rf"(?:the-)?(?:{_UART_SIGNALS.pattern})"
+_BUS_ENDPOINT = rf"(?:the-)?{_TRANSFER_BUS}"
+_TRANSFER_ENDPOINTS = re.compile(rf"{_UART_ENDPOINT}-and-{_BUS_ENDPOINT}|{_BUS_ENDPOINT}-and-{_UART_ENDPOINT}")
 # Role, reference prefix, exact MPN and schematic value.
 _COMPONENTS = (
     ("transceiver", "U", _MAX485, _MAX485),
@@ -133,22 +148,19 @@ def _signal_key(text: str) -> str:
 
 
 def matches_conversion(row: ConversionObligation) -> bool:
-    if _signal_key(row.input_kind) not in _UART_SIGNALS or not _BUS_SIGNAL.fullmatch(_signal_key(row.output_kind)):
+    if not (_UART_SIGNALS.fullmatch(_signal_key(row.input_kind))
+            and _BUS_SIGNAL.fullmatch(_signal_key(row.output_kind))):
         return False
     behavior = _normalized(row.behavior).removesuffix(".")
-    if _TRANSCEIVER_BEHAVIOR.fullmatch(behavior):
-        return True
-    operation, _, endpoints = behavior.partition(" between ")
-    if operation == "bidirectional transceiving with galvanic isolation":
-        return endpoints == "the host and rs-485 reference domains"
-    if operation not in {"transceive", "bidirectional transceiving"}:
+    operation, separator, endpoints = behavior.partition(" between ")
+    if not separator:
+        return bool(_TRANSCEIVER_BEHAVIOR.fullmatch(operation))
+    operation, _, isolation = operation.partition(" with ")
+    if not re.fullmatch(_OPERATION, operation):
         return False
-    left, _, right = endpoints.partition(" and ")
-    left, right = _signal_key(left), _signal_key(right)
-    return bool(
-        (left in _UART_SIGNALS and _BUS_SIGNAL.fullmatch(right))
-        or (right in _UART_SIGNALS and _BUS_SIGNAL.fullmatch(left))
-    )
+    if isolation:
+        return isolation == "galvanic isolation" and bool(_ISOLATED_DOMAINS.fullmatch(endpoints))
+    return bool(_TRANSFER_ENDPOINTS.fullmatch(_signal_key(endpoints)))
 
 
 def _fact_key(row: RequirementObligation) -> str | None:

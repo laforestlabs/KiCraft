@@ -11,7 +11,7 @@ from collections import Counter
 from itertools import combinations, islice
 import re
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from kicraft.design import (
     reviewed_beacon, reviewed_dac, reviewed_distribution, reviewed_dualrail,
@@ -89,6 +89,44 @@ class Fragment(BaseModel):
     power: IntentPower = Field(default_factory=IntentPower)
     comms_protocols: list[str] = Field(default_factory=list, max_length=32)
     operating_conditions: list[str] = Field(default_factory=list, max_length=32)
+
+    @field_validator('signals', mode='before')
+    @classmethod
+    def _array_references(cls, signals, info):
+        """A whole-array reference in a matching range names its corresponding member.
+
+        A scalar endpoint is never broadcast over different nets. Require an
+        unambiguous array, identical bounds and an explicitly indexed net.
+        """
+        arrays = info.data.get('requirement_arrays')
+        if not arrays or not isinstance(signals, list) or len(signals) > 512:
+            return signals
+        names = Counter(group.template.id for group in arrays)
+        names.update(row.id for row in info.data.get('requirements', ()))
+        bounds = {group.template.id: (group.start, group.end)
+                  for group in arrays if names[group.template.id] == 1}
+        normalized = []
+        for signal in signals:
+            if not isinstance(signal, dict) or '{n}' not in str(signal.get('name', '')):
+                normalized.append(signal)
+                continue
+            span = signal.get('start'), signal.get('end')
+
+            def index(endpoint):
+                if not isinstance(endpoint, str) or '{n}' in endpoint:
+                    return endpoint
+                owner, dot, port = endpoint.partition('.')
+                if dot and bounds.get(owner) == span:
+                    return f'{owner}{{n}}.{port}'
+                return endpoint
+
+            row = dict(signal)
+            for key in ('from', 'from_ref', 'to'):
+                if key in row:
+                    value = row[key]
+                    row[key] = [index(item) for item in value] if isinstance(value, list) else index(value)
+            normalized.append(row)
+        return normalized
 
     @model_validator(mode='after')
     def _expand(self):
@@ -198,7 +236,10 @@ def resolve_composition(source: IntentSlot) -> Composition:
                 and any(o.component_class == 'bnc-connector' for o in physical)):
             raise ValueError(failures[prepare_filter])
         if fact.kind == 'conversion':
-            for module in (reviewed_highside, reviewed_rs485, reviewed_usb_led, reviewed_dac):
+            for module in (reviewed_highside, reviewed_usb_led):
+                if module.claims_conversion(fact, inputs):
+                    raise ValueError(failures[module.prepare])
+            for module in (reviewed_rs485, reviewed_dac):
                 if module.matches_conversion(fact):
                     raise ValueError(failures[module.prepare])
     if any(o.kind == 'quantitative' and class_key(o.quantity) in {'header-pitch', 'header-pin-pitch', 'pin-header-pitch'}
@@ -315,7 +356,7 @@ def _implementation_owners(source, proposal):
 
     rows = proposal.requirements
     claimed = {key for row in rows for key in row.obligation_ids}
-    missing = {fact.original_obligation_id for fact in source.obligations
+    missing = {fact.original_obligation_id: fact for fact in source.obligations
                if fact.original_obligation_id not in claimed and obligation_requires_requirement_owner(fact)}
     if not missing:
         return rows
@@ -329,6 +370,14 @@ def _implementation_owners(source, proposal):
         if len(functions) != 1:
             continue
         owners = [r for r in rows if functions.intersection(r.functional_blocks)]
+        fact = missing[key]
+        if fact.kind == "external_analog_source":
+            # Only a connector can own the external source, never the ADC.
+            owners = [r for r in owners if r.role == "connector"]
+        elif len(owners) > 1 and fact.kind == "physical":
+            from kicraft.design.part_identity import class_key
+            feature = class_key(fact.component_class)
+            owners = [r for r in owners if class_key(r.family) == feature]
         if len(owners) == 1:
             additions.setdefault(owners[0].id, []).append(key)
     if not additions:
@@ -344,14 +393,27 @@ def bind_fragment(source: IntentSlot, selection: Composition, proposal: Fragment
     owned = set(selection.remaining)
     blocks = {b.name for b in proposal.blocks}
     sheets = {s.name for s in proposal.sheets}
-    requirements = {r.id for r in proposal.requirements}
-    if len(requirements) != len(proposal.requirements) or requirements.intersection(selection.protected):
-        raise ValueError('duplicate or compiler-owned requirement')
-    if any(set(b.obligation_ids) - owned for b in proposal.blocks):
-        raise ValueError('proposed block claims a protected fact')
+    counts = Counter(r.id for r in proposal.requirements)
+    requirements = set(counts)
+    collisions = sorted(key for key, count in counts.items() if count > 1 or key in selection.protected)
+    if collisions:
+        raise ValueError(f'duplicate or compiler-owned requirement: {collisions}; '
+                         'do not repeat a template member in requirements')
+    for block in proposal.blocks:
+        if invalid := set(block.obligation_ids) - owned:
+            raise ValueError(f'{block.name}: proposed block claims a protected fact or unknown ID: {sorted(invalid)}')
+    issues = []
     for r in proposal.requirements:
-        if set(r.obligation_ids) - owned or r.sheet not in sheets or not r.functional_blocks or not set(r.functional_blocks) <= blocks:
-            raise ValueError(f'{r.id}: implementation outside the proposal scope')
+        if invalid := set(r.obligation_ids) - owned:
+            issues.append(f'{r.id}: unknown or protected obligation IDs {sorted(invalid)}; open IDs: {sorted(owned)}')
+        if r.sheet not in sheets:
+            issues.append(f'{r.id}: unknown sheet {r.sheet!r}; sheet names: {sorted(sheets)}')
+        if not r.functional_blocks or not set(r.functional_blocks) <= blocks:
+            issues.append(f'{r.id}: invalid functional_blocks {r.functional_blocks}; block names: {sorted(blocks)}')
+        if len(issues) >= 6:
+            break
+    if issues:
+        raise ValueError('implementation outside the proposal scope: ' + '; '.join(issues))
     base = selection.draft
     spec = base.spec if base else FunctionalSpec(blocks=[])
     arch = base.architecture if base else ArchitectureIntent(sheets=[], requirements=[])

@@ -2134,7 +2134,7 @@ def _drive_intent(
             deferred.update(pending)
             source = canonicalize_intent(models.IntentSlot.model_validate(candidate), brief)
             try:
-                decisions = autonomous_assumptions(source, list(pending.values()))
+                decisions = autonomous_assumptions(source, list(pending.values()), brief=brief)
             except ValueError as exc:
                 refusal = str(exc)
                 return AttemptOutcome("questions", {**outcome.payload, "candidate": {

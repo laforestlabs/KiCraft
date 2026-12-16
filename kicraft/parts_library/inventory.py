@@ -74,13 +74,15 @@ class InventoryContext:
 
         self.catalog = jlcparts if catalog is None else catalog
         self.storefront = lcsc_retail if storefront is None else storefront
+        self._fixed_as_of = as_of
         self.as_of = observation_time() if as_of is None else as_of
         self.assembly_floor = assembly_floor()
         self.retail_floor = self.storefront.retail_floor()
         self.retail_enabled = self.storefront.enabled() or cached_retail is not None
         self._provided_retail = cached_retail
         self._cached_retail = cached_retail
-        self._cache_only = self.storefront is lcsc_retail and (
+        self._shared_cache = self.storefront is lcsc_retail
+        self._cache_only = self._shared_cache and (
             as_of is not None or lcsc_retail.configured_cache_only()
         )
         self._snapshot = None
@@ -98,7 +100,9 @@ class InventoryContext:
         self._assembly.clear()
         self._retail.clear()
         self._searched.clear()
-        if self._provided_retail is None and self._cache_only and self.retail_enabled:
+        if self._fixed_as_of is None:
+            self.as_of = observation_time()
+        if self._provided_retail is None and self._shared_cache and self.retail_enabled:
             self._cached_retail = self.storefront.read_cache()
         open_snapshot = getattr(self.catalog, "read_snapshot", None)
         with open_snapshot(as_of=self.as_of) if open_snapshot else nullcontext() as snapshot:
@@ -142,14 +146,15 @@ class InventoryContext:
     def retail(self, code: str) -> dict | None:
         if self.retail_enabled and code not in self._retail:
             try:
-                if self._cache_only or self._cached_retail is not None:
-                    if self._cached_retail is None:
-                        self._cached_retail = self.storefront.read_cache()
-                    self._retail[code] = self.storefront.cached_observation(
-                        code, as_of=self.as_of, entries=self._cached_retail
-                    )
-                else:
-                    self._retail[code] = self.storefront.stock(code)
+                if self._cached_retail is None and self._cache_only:
+                    self._cached_retail = self.storefront.read_cache()
+                reading = (
+                    self.storefront.cached_observation(code, as_of=self.as_of, entries=self._cached_retail)
+                    if self._cached_retail is not None else None
+                )
+                if reading is None and not (self._cache_only or self._provided_retail is not None):
+                    reading = self.storefront.stock(code)
+                self._retail[code] = reading
             except self.storefront.RetailUnavailable:
                 self._retail[code] = None
         return self._retail.get(code)

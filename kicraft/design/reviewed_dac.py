@@ -33,8 +33,9 @@ _ORDERS = {_LOGIC: 1, _IO: 1, _R: _BITS - 1, _2R: _BITS + 1, _AMP: 1, _BYPASS: 1
 ANALOG_OUTPUT_PROTOCOL = "analog-voltage-output"
 _LADDER_FAMILY = "r2r-ladder"
 
+_WIDTH = rf"(?:{_BITS}|eight)"
 _INPUTS = re.compile(
-    r"(?:(?P<width>8|eight)(?: bit)? )?"
+    rf"(?:(?P<width>{_WIDTH})(?: bit)? )?"
     r"(?:(?:digital )?logic (?:inputs?(?: bits?)?|bits?)|digital inputs?|digital logic(?: signals?)?)"
 )
 _OP_AMP = r"(?:op amp|operational amplifier)"
@@ -44,17 +45,22 @@ _BUFFER = (
     r"(?:unity gain )?(?:(?:output |voltage )?buffer(?:ing)?|voltage follower))"
 )
 _OUTPUT = re.compile(
-    rf"(?:(?P<buffer>{_OP_AMP} buffered) )?{_ANALOG}(?: output)?"
+    rf"(?:(?P<buffer>{_OP_AMP} buffered) )?(?:{_ANALOG}(?: output)?|analog output)"
     rf"(?P<buffered_by> buffered (?:by|with) (?:an? )?{_OP_AMP})?"
 )
 _LADDER = r"r ?2 ?r (?:resistor )?ladder"
 _DAC = r"(?:dac|digital to analog (?:converter|conversion))"
-_BEHAVIOR = re.compile(
-    rf"(?:{_LADDER}(?: {_DAC}| conversion)?|"
-    rf"convert (?:the )?(?:digital )?(?:logic inputs|input code) to (?:an? )?{_ANALOG} using (?:an? )?{_LADDER}|"
-    rf"(?:{_DAC}|convert (?:eight|8) (?:digital )?logic inputs) (?:using|via) (?:an? )?{_LADDER})"
-    rf"(?P<buffer> (?:with|followed by) (?:an? )?{_BUFFER}|"
-    rf"(?: and|, then) buffer (?:(?:the )?(?:analog )?output|it) (?:using|with) (?:an? )?{_OP_AMP})?\.?"
+_LADDER_METHOD = rf"(?:using|via|through) (?:an? )?{_LADDER}"
+_LADDER_TOPOLOGY = re.compile(
+    rf"(?:{_WIDTH} bits? )?(?:{_LADDER}(?: {_DAC}| conversion)?|{_DAC} {_LADDER_METHOD})"
+)
+_LADDER_TRANSFER = re.compile(
+    rf"convert (?:the )?(?:{_WIDTH} )?(?:digital )?(?:logic inputs?(?: state)?|input code) "
+    rf"(?:to (?:an? )?(?P<direct>.+) {_LADDER_METHOD}|{_LADDER_METHOD}(?: to (?:an? )?(?P<after>.+))?)"
+)
+_BUFFER_STAGE = re.compile(
+    rf"(?: (?:with|followed by|and) (?:an? )?{_BUFFER}|"
+    rf"(?: and|, then) buffer (?:(?:the )?(?:analog )?output|it) (?:using|with) (?:an? )?{_OP_AMP})$"
 )
 _CONTACT_COUNT = re.compile(
     r"(?:(?:logic input )?(?:pin )?header (?:pin|contact|position)s?(?: count)?|"
@@ -69,11 +75,21 @@ def _phrase(value: str) -> str:
 def matches_conversion(row: ConversionObligation) -> bool:
     """Match the reviewed passive ladder with a voltage follower, not DACs in general."""
     output = _OUTPUT.fullmatch(_phrase(row.output_kind))
-    behavior = _BEHAVIOR.fullmatch(_phrase(row.behavior))
-    return bool(
-        _INPUTS.fullmatch(_phrase(row.input_kind)) and output and behavior
-        and (output["buffer"] or output["buffered_by"] or behavior["buffer"])
-    )
+    if not output or not _INPUTS.fullmatch(_phrase(row.input_kind)):
+        return False
+    core = _phrase(row.behavior).removesuffix(".")
+    buffer = _BUFFER_STAGE.search(core)
+    if buffer:
+        core = core[:buffer.start()]
+    buffered = bool(buffer or output["buffer"] or output["buffered_by"])
+    if _LADDER_TOPOLOGY.fullmatch(core):
+        return buffered
+    if not (transfer := _LADDER_TRANSFER.fullmatch(core)):
+        return False
+    if target := transfer["direct"] or transfer["after"]:
+        target_output = _OUTPUT.fullmatch(target)
+        return bool(target_output and (buffered or target_output["buffer"] or target_output["buffered_by"]))
+    return buffered
 
 
 def _physical_key(component_class: str) -> str | None:

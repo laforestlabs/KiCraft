@@ -29,28 +29,40 @@ PROFILE = (
 
 
 _USB_CONNECTORS = frozenset({"usb-c-receptacle", "usb-c-connector"})
-_USB_POWER = re.compile(r"usb[- ](?:type[- ])?c (?:electrical )?(?:input(?: power)?|power(?: input)?)", re.I)
+_USB_POWER = re.compile(
+    r"usb[- ](?:type[- ])?c (?:(?:electrical |dc )?(?:input(?: power)?|power(?: input)?)|dc)",
+    re.I,
+)
+_USB_DC = re.compile(r"usb dc (?:input )?power", re.I)
 _LED_LOAD = r"(?:(?:1|one|a(?: single)?|single) )?(?:external )?(?:(?:high[- ])?power[- ])?led"
 _CC = r"constant[- ]current"
 _LED_OUTPUT = re.compile(
     rf"{_CC}(?: (?:drive|output))? (?:for|to) {_LED_LOAD}"
     rf"|{_CC} {_LED_LOAD} output"
-    rf"|(?:{_CC} )?{_LED_LOAD} (?:drive(?: current)?|current|{_CC} (?:drive|output))",
+    rf"|(?:{_CC} )?{_LED_LOAD} (?:drive(?: current)?|(?:load )?current|{_CC} (?:drive|output))",
     re.I,
 )
 _LED_DRIVE = re.compile(
-    rf"(?:provide|deliver|supply|regulate) {_CC}(?: drive)?(?: (?:for|to|through) {_LED_LOAD})?"
+    rf"(?:provide|deliver|supply|regulate) (?:a )?{_CC}(?: drive| output)?"
+    rf"(?: (?:for|to|through) {_LED_LOAD})?"
     rf"|{_CC} drive(?: for {_LED_LOAD})?"
-    rf"|regulate output to {_CC} for {_LED_LOAD}"
+    rf"|regulate (?:the )?(?:output|input power) to (?:a )?{_CC}(?: for {_LED_LOAD})?"
     rf"|regulate (?:the )?(?:{_LED_LOAD} current|current through {_LED_LOAD})"
     rf"|drive {_LED_LOAD} (?:at|with) (?:a )?(?:regulated )?{_CC}",
     re.I,
 )
+_CURRENT_TARGET = r"(?P<value>\d+(?:\.\d+)?)\s*(?P<unit>mA|A)"
 _PROSE_CURRENT = re.compile(
-    r"(?P<drive>.+)(?i: at|(?<=current) of) (?P<value>\d+(?:\.\d+)?)\s*(?P<unit>mA|A)"
+    rf"(?P<drive>.+)(?i: at|(?<=current) of|(?<=output) of) {_CURRENT_TARGET}"
+    rf"(?P<load>(?i: (?:for|to|through) {_LED_LOAD}))?"
+)
+_REGULATE_TO_CURRENT = re.compile(
+    rf"(?i:regulate (?:the )?(?:(?:(?:output|{_LED_LOAD}(?: drive| load)?) )?current to(?: a constant)?"
+    rf"|output to (?:a )?constant)) {_CURRENT_TARGET}(?i: for {_LED_LOAD})?"
 )
 _CURRENT_SUBJECT = re.compile(
-    rf"(?:constant(?: current)? )?(?:output|{_LED_LOAD}(?: drive| output| constant)?) current(?: setpoint)?", re.I,
+    rf"(?:constant(?: current)? )?(?:output|{_LED_LOAD}(?: drive| load| output| constant)?) current(?: setpoint)?",
+    re.I,
 )
 _SETPOINTS = {"A": 1, "mA": 1000}
 
@@ -59,27 +71,30 @@ def _words(text: str) -> str:
     return " ".join(text.replace("‑", "-").replace("–", "-").split()).rstrip(".")
 
 
-def matches_conversion(row: ConversionObligation) -> bool:
-    """Prove Type-C power, a single LED output, and constant-current drive."""
-    if not (_USB_POWER.fullmatch(_words(row.input_kind)) and _LED_OUTPUT.fullmatch(_words(row.output_kind))):
+def matches_conversion(row: ConversionObligation, *, type_c_input: bool = False) -> bool:
+    """Prove USB power and LED regulation; a typed inlet can supply the connector type."""
+    source = _words(row.input_kind)
+    if not (_USB_POWER.fullmatch(source) or (type_c_input and _USB_DC.fullmatch(source))):
+        return False
+    if not _LED_OUTPUT.fullmatch(_words(row.output_kind)):
         return False
     drive = _words(row.behavior)
-    # If the conversion repeats the setpoint, it must agree with the
-    # reviewed nominal current, not just mention constant-current drive.
-    if target := re.fullmatch(
-        rf"(?i:(?:regulate input power to )?drive {_LED_LOAD} at) (\d+(?:\.\d+)?)\s*(mA|A) (?i:{_CC})", drive,
+    # Any setpoint repeated by conversion prose must agree with the independent current.
+    if target := _REGULATE_TO_CURRENT.fullmatch(drive) or re.fullmatch(
+        rf"(?i:(?:regulate input power to )?drive {_LED_LOAD} at) {_CURRENT_TARGET} (?i:{_CC})", drive,
     ):
-        return Decimal(target[1]) == _SETPOINTS[target[2]]
-    if target := re.fullmatch(
-        rf"(?i:regulate (?:(?:the )?(?:led )?current to(?: a constant)?|output to constant)) "
-        rf"(\d+(?:\.\d+)?)\s*(mA|A)(?i: for {_LED_LOAD})?", drive,
-    ):
-        return Decimal(target[1]) == _SETPOINTS[target[2]]
+        return Decimal(target["value"]) == _SETPOINTS[target["unit"]]
     if setting := _PROSE_CURRENT.fullmatch(drive):
         if Decimal(setting["value"]) != _SETPOINTS[setting["unit"]]:
             return False
-        drive = setting["drive"]
+        drive = setting["drive"] + (setting["load"] or "")
     return _LED_DRIVE.fullmatch(drive) is not None
+
+
+def claims_conversion(row: ConversionObligation, source: IntentSlot) -> bool:
+    return matches_conversion(row, type_c_input=any(
+        fact.kind == "physical" and fact.component_class in _USB_CONNECTORS for fact in source.obligations
+    ))
 
 
 def prepare(source: IntentSlot):
@@ -105,7 +120,7 @@ def prepare(source: IntentSlot):
                 input_class is not None and row.minimum == 1 and quantity_subject_binds(row.subject, input_class)
             ):
                 key = "connector_count"
-            case "conversion" if matches_conversion(row):
+            case "conversion" if claims_conversion(row, source):
                 key = "conversion"
             # The required single-output conversion supplies the load context
             # when the current is typed as "output current" without a load name.

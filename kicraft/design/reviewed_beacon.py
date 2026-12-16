@@ -46,6 +46,7 @@ _CAP100N = "CL05B104KO5NNNC"
 _CAP1U = "CL10B105KA8NNNC"
 _MODE = {"power_mode": "normal-ldo", "lf_clock": "lfxo", "antenna": _ANTENNA}
 _CLASSES = frozenset({"bluetooth-le-soc", "chip-antenna", "coin-cell-holder", "pushbutton"})
+_ADVERTISING_PROTOCOL = "ble"
 _ORDERS = {
     _MCU: "C190794", _ANTENNA: "C127629", _HOLDER: "C2979167", _BUTTON: "C2886894",
     _SWD: "C178289", _BIAS: "C25804", _HFXO: "C2636238", _LFXO: "C519280",
@@ -93,6 +94,8 @@ def prepare(source: IntentSlot):
                 and fact.relation == "equal" and fact.value == 1
                 and class_key(fact.unit) in {"item", "button"}
             )
+        elif fact.kind == "external_interface":
+            key, valid = _ADVERTISING_PROTOCOL, fact.protocol == _ADVERTISING_PROTOCOL
         else:
             key, valid = "", False
         claim = (fact.kind, key)
@@ -236,6 +239,7 @@ def lowerer():
         port_keys=("vdd", "gnd"), required_port_keys=("vdd", "gnd"),
         port_directions=(("vdd", "input"), ("gnd", "bidirectional")),
         supply_port_keys=("vdd",), reference_port_keys=("gnd",),
+        external_interface_protocols=(_ADVERTISING_PROTOCOL,),
     )
 
 

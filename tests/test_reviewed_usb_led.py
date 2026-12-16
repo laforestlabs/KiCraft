@@ -132,6 +132,10 @@ def test_required_labels_show_power_input_and_floating_led_polarity_only_when_pr
     ("USB-C electrical input", "LED current", "Regulate current to a constant 1 A for one power LED", "LED output current"),
     ("USB-C power", "constant current to one external LED",
      "Drive one external LED with a constant current of 1 A.", "output current"),
+    ("USB-C DC power", "LED current", "Regulate the output to constant current.", "LED current"),
+    ("USB-C DC", "LED current", "Provide a constant-current output of 1 A for a single power LED.", "LED current"),
+    ("USB DC power", "LED load current", "Regulate input power to constant current for one power LED.", "LED load current"),
+    ("USB-C input power", "LED current", "Regulate the output current to 1 A.", "output current"),
 ])
 def test_equivalent_led_drive_claims_use_the_constructed_current_loop(
     request_slot, input_kind, output_kind, behavior, quantity, tmp_path,
@@ -192,6 +196,8 @@ def test_equivalent_led_drive_claims_use_the_constructed_current_loop(
     "Regulate current to 2 A for a power LED",
     "drive one LED at a constant current of 900 mA",
     "drive two power LEDs with constant current",
+    "Provide a constant-current output of 900 mA for a single power LED.",
+    "Regulate the output to constant current for an onboard power LED.",
 ])
 def test_led_drive_conversion_rejects_incompatible_behavior(request_slot, behavior):
     source = request_slot.model_copy(deep=True)
@@ -213,6 +219,14 @@ def test_unproven_connector_count_or_output_is_refused(request_slot, kind, field
                         dict(kind=kind, original_obligation_id="unproven", **fields)],
     })
     with pytest.raises(ValueError, match="unproven: unsupported"):
+        prepare(source)
+
+
+@pytest.mark.parametrize("input_kind", ["USB-C data", "USB-A DC power", "USB-C PD power"])
+def test_led_conversion_requires_compatible_power_input(request_slot, input_kind):
+    source = request_slot.model_copy(deep=True)
+    next(row for row in source.obligations if row.kind == "conversion").input_kind = input_kind
+    with pytest.raises(ValueError, match="loop: unsupported"):
         prepare(source)
 
 

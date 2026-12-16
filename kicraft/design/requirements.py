@@ -27,6 +27,7 @@ from .models import (
 )
 from .part_identity import (
     accepted_part_identities,
+    canonical_physical_features,
     class_key,
     is_part_family,
     non_part_obligation_row,
@@ -393,6 +394,8 @@ def _subject(unit: str, clause: str, start: int, end: int):
         r"\b(?:maximum|max|rated|up to|adjustable|input|vin)\b", left,
     ) and not re.search(r"\b(?:rated|rating|maximum|max|adjustable)\b", right):
         return "output-voltage"
+    if unit == "V" and re.match(r"\s*(?:dc\s+)?screw[- ]terminal\b", right):
+        return "terminal-voltage"
     if re.search(r"\brelay (?:contacts?|outputs?)\b", near):
         return f"relay-contact-{what}"
     if what == "current" and re.search(r"\b(?:output|load|per rail|each rail)\b", near):
@@ -559,7 +562,7 @@ _SUBJECT_ALIASES = {
     "power-input-voltage": "input-voltage", "power-supply-voltage": "input-voltage",
     "continuous-output-current": "output-current", "maximum-output-current": "output-current",
     "switched-load-current": "load-current", "load-current-capability": "load-current",
-    "switched-load-current-capability": "load-current",
+    "switched-load-current-capability": "load-current", "load-current-capacity": "load-current",
     "dc-input-voltage": "input-voltage", "dc-input-rail-voltage": "input-voltage",
     "input-rail-voltage": "input-voltage", "nominal-input-voltage": "input-voltage",
     "positive-output-voltage": "positive-rail-voltage",
@@ -819,6 +822,17 @@ def canonicalize_intent(source: IntentSlot, brief: str) -> IntentSlot:
     switched_load = (loads and not (explicit.get(("output-current", "A")) or preferred.get(("output-current", "A")))
                      and _switched_load_current(brief, loads))
 
+    # A connector rating is not an input direction. On a motor controller
+    # with a single unnamed terminal rail, expose the choice of using it as
+    # the dedicated motor supply. Do not promote a proposal to source evidence.
+    terminal = explicit.get(("terminal-voltage", "V"), ())
+    motor_entry = (
+        len(terminal) == 1 and terminal[0].relation == "equal" and 0 < terminal[0].values[0] <= 24
+        and "intent.motor-supply-source" in unknowns
+        and sum(q.unit == "V" for q in quantities) == 1
+        and not re.search(r"\b(?:output|rated|max(?:imum)?|limit|AC|signal|battery|not|without)\b", brief, re.I)
+        and sum(o.kind == "physical" and _role(o.component_class) == "screw-terminal" for o in source.obligations) == 1
+    )
     # A controller and Type-C socket do not establish a USB data path
     # or a board supply. Require a role before requesting a topology.
     usb = re.search(r"\bUSB[- ]?(?:type[- ]?)?C\b", brief, re.I)
@@ -859,7 +873,7 @@ def canonicalize_intent(source: IntentSlot, brief: str) -> IntentSlot:
     # Compare like quantities only, not numbers from different electrical roles
     # or unnamed components. Equality for switch selections is not a single setpoint.
     for (subject, _), rows in explicit.items():
-        if subject in {"length", "voltage", "current", "resistance", "frequency", "pitch", "object-width",
+        if subject in {"length", "voltage", "terminal-voltage", "current", "resistance", "frequency", "pitch", "object-width",
                        "object-height", "package-width", "package-height"} or rows[0].unit == "items":
             continue
         for first, second in combinations(rows, 2):
@@ -953,6 +967,16 @@ def canonicalize_intent(source: IntentSlot, brief: str) -> IntentSlot:
     device_roles = {class_key(p.name): p.physical_class for p in parts if p.source
                     and p.strength == "required" and p.kind in {"device", "exact_order"}
                     and p.physical_class and p.name.casefold() in requested}
+    # Only narrow a generic transceiver if a single explicit reviewed
+    # transceiver module is named. Never reinterpret a bare RF chip as a module.
+    radio_module = (
+        any(part.kind in {"device", "exact_order"} and part.strength == "required" and part.source
+            and part.physical_class in canonical_physical_features("radio-module")
+            and re.match(r"\s+module\b", brief[part.source.end:], re.I) for part in parts)
+        and sum(o.kind == "physical" and "module" in class_key(o.component_class).split("-")
+                for o in source.obligations) == 1
+        and not re.search(r"\b(?:other|second|another|additional|separate|without|no)\b[^.;]*\bmodule\b", brief, re.I)
+    )
     packages = re.findall(r"\b(QFN|LQFP)[- ]?(\d{1,4})\b", brief, re.I)
     obligations = []
     for obligation in source.obligations:
@@ -973,6 +997,8 @@ def canonicalize_intent(source: IntentSlot, brief: str) -> IntentSlot:
                         "How should the coin cell connect to the board: an onboard coin-cell holder, "
                         "a wired connection, or a specified connector?", _span(brief, *cell.span()))
                     unknowns[item.decision_id] = item
+            elif radio_module and key == "rf-transceiver-module":
+                obligation = obligation.model_copy(update={"component_class": "radio-module"})
             elif key in device_roles and device_roles[key] != key:
                 obligation = obligation.model_copy(update={"component_class": device_roles[key]})
             elif qwiic_header and key == "pin-header":
@@ -994,7 +1020,9 @@ def canonicalize_intent(source: IntentSlot, brief: str) -> IntentSlot:
             field = "subject" if obligation.kind == "quantity" else "absent_class"
             value = getattr(obligation, field)
             key = _role(value)
-            if obligation.kind == "quantity" and qwiic_header and key == "pin-header":
+            if obligation.kind == "quantity" and radio_module and key == "rf-transceiver-module":
+                obligation = obligation.model_copy(update={field: "radio-module"})
+            elif obligation.kind == "quantity" and qwiic_header and key == "pin-header":
                 obligation = obligation.model_copy(update={field: "qwiic-connector"})
             elif obligation.kind == "quantity" and servo_bank and key == "servo-header":
                 obligation = obligation.model_copy(update={field: "pin-header"})
@@ -1002,7 +1030,9 @@ def canonicalize_intent(source: IntentSlot, brief: str) -> IntentSlot:
                 obligation = obligation.model_copy(update={field: "led-0805"})
             elif key in _ROLE.values() and key != value:
                 obligation = obligation.model_copy(update={field: key})
-        elif obligation.kind == "external_interface" and obligation.protocol == "constant-current-power-led-output":
+        elif obligation.kind == "external_interface" and obligation.protocol in {
+            "constant-current-power-led-output", "constant-current-led-power-output",
+        }:
             # "Power LED" describes the load, not a different contact protocol.
             # Require independent evidence for the load type before canonicalizing.
             if re.search(r"\bpower[- ]led\b", brief, re.I):
@@ -1038,8 +1068,14 @@ def canonicalize_intent(source: IntentSlot, brief: str) -> IntentSlot:
                     subject != "output-current" or not re.search(r"\bper[- ]port current limit", brief, re.I)
                 ):
                     label = subject.replace("-", " ")
-                    item = _decision(subject, "unsafe_inference",
-                        f"What {label} should the design support? The interpreted value was not established by the brief.")
+                    if (motor_entry and subject in {"input-voltage", "motor-supply-voltage"}
+                            and relation == "equal" and unit == "V" and values == terminal[0].values):
+                        item = _decision("terminal-supply-role", "missing",
+                            f"Should the {_number_label(terminal[0])} screw terminal feed the motor supply?",
+                            terminal[0].source)
+                    else:
+                        item = _decision(subject, "unsafe_inference",
+                            f"What {label} should the design support? The interpreted value was not established by the brief.")
                     unknowns.setdefault(item.decision_id, item)
         obligations.append(obligation)
 

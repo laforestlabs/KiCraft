@@ -96,6 +96,9 @@ def _contact(bom, mpn, pad):
     ("output", "behavior"),
     [
         ("analog voltage", "R-2R resistor-ladder digital-to-analog conversion with op-amp buffering"),
+        ("analog voltage", "Eight-bit R-2R resistor-ladder digital-to-analog conversion with op-amp buffering"),
+        ("analog voltage", "Convert the logic inputs using an R-2R resistor ladder and buffer the analog output with an op-amp."),
+        ("analog voltage", "Convert the logic-input state through an R-2R resistor ladder to an op-amp-buffered analog output."),
         ("analog voltage", "R-2R resistor ladder followed by op-amp buffering"),
         ("analog voltage", "Convert the logic inputs to an analog voltage using an R-2R resistor ladder, "
                            "then buffer the output with an op-amp."),
@@ -189,6 +192,9 @@ def test_header_contact_width_owns_eight_inputs_and_buffered_egress(contact_coun
         ("conversion", {"input_kind": "four digital logic inputs"}, "unsupported DAC obligation"),
         ("conversion", {"output_kind": "analog current"}, "unsupported DAC obligation"),
         ("conversion", {"behavior": "R-2R ladder DAC with op-amp gain of two"}, "unsupported DAC obligation"),
+        ("conversion", {"behavior": "Six-bit R-2R ladder DAC with op-amp buffering"}, "unsupported DAC obligation"),
+        ("conversion", {"behavior": "Convert the logic input state through an R-2R ladder to an op-amp-buffered analog current"},
+         "unsupported DAC obligation"),
         ("conversion", {"behavior": "R-2R resistor ladder analog-to-digital conversion with op-amp buffering"},
          "unsupported DAC obligation"),
         ("conversion", {"behavior": "R-2R resistor ladder DAC with op-amp buffering at gain of two"},
@@ -216,6 +222,15 @@ def test_header_quantity_is_separate_from_its_width(contact_count_intent, tmp_pa
     source.obligations[-1].minimum = 3
     with pytest.raises(ValueError, match="header-count"):
         prepare(source)
+
+
+def test_requested_hct_input_buffer_is_not_covered_by_the_op_amp(contact_count_intent):
+    raw = contact_count_intent.model_dump()
+    raw["obligations"].append(dict(kind="physical", original_obligation_id="logic-buffer",
+                                    component_class="hct-buffer"))
+    selection = resolve_composition(IntentSlot.model_validate(raw))
+    assert not selection.complete
+    assert "logic-buffer" in selection.remaining
 
 
 def test_dac_does_not_infer_input_width_from_an_interface(contact_count_intent):
