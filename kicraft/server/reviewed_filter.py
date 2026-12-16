@@ -114,7 +114,7 @@ def prepare_filter(source: IntentSlot, *, capacitor: str | None = None) -> Revie
         network.reviewed_exact_part,
         parameters["capacitor_exact_part"],
     }
-    allowed = {"bnc", *(p.casefold() for p in exact)}
+    allowed = {"bnc", "bnc connector", "trim potentiometer", "trim pot", *(p.casefold() for p in exact)}
     if any(name.casefold() not in allowed for name in source.named_parts):
         raise ValueError("no reviewed implementation for the exact order")
     connectors = [owners[key] for key in ('bnc-connector', 'count', 'exact_count', 'analog_source') if key in owners]

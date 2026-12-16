@@ -73,7 +73,8 @@ def prepare(source: IntentSlot):
         else:
             raise ValueError(f"{row.original_obligation_id}: incompatible radio requirement")
         features = canonical_physical_features(name)
-        matches = [role for role in roles if features == canonical_physical_features(role)]
+        matches = [role for role in roles if features == canonical_physical_features(role)
+                   or (role == "lora-radio-module" and name == "lora-module")]
         if len(matches) != 1 or (row.kind, matches[0]) in claims:
             raise ValueError(f"{row.original_obligation_id}: incompatible or repeated radio requirement")
         claims[row.kind, matches[0]] = row.original_obligation_id

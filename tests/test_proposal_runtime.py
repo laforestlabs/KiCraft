@@ -190,6 +190,29 @@ def header_source():
     ])
 
 
+def test_array_expansion_precedes_sealed_ownership_and_range_limits(header_source):
+    from kicraft.server.composition import Fragment, bind_fragment, resolve_composition
+    from dataclasses import replace
+
+    raw = _header_fragment(4)
+    raw['requirement_arrays'] = [dict(template={**raw['requirements'][0], 'id': 'probe', 'obligation_ids': []},
+                                      start=2, end=4)]
+    raw['signals'] = [{'name': 'LINK{n}', 'from': 'header.pin{n}', 'to': 'probe{n}.pin2', 'start': 2, 'end': 4}]
+    fragment = Fragment.model_validate(raw)
+    selection = resolve_composition(header_source)
+    graph = bind_fragment(header_source, selection, fragment).draft.architecture
+    assert [r.id for r in graph.requirements] == ['header', 'probe2', 'probe3', 'probe4']
+    assert [s.peers() for s in graph.signals] == [['probe2.pin2'], ['probe3.pin2'], ['probe4.pin2']]
+    with pytest.raises(ValueError, match='compiler-owned'):
+        bind_fragment(header_source, replace(selection, protected=('probe3',)), fragment)
+    raw['signals'][0]['end'] = 5
+    with pytest.raises(ValueError, match='protected internal pins'):
+        bind_fragment(header_source, selection, Fragment.model_validate(raw))
+    raw['requirement_arrays'][0]['end'] = 300
+    with pytest.raises(ValueError, match='256'):
+        Fragment.model_validate(raw)
+
+
 def test_topology_corrects_shape_and_wire_format_within_same_scope(tmp_path, header_source):
     fixed = _header_fragment(4)
     provider = _Provider(

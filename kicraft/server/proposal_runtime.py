@@ -74,10 +74,14 @@ _TOPOLOGY_INSTRUCTIONS = (
     "declare only ports used by the design, with a short function and the actual pin selector from "
     "the part's pinout when known. Use a signal start/end range and {n} "
     "only for genuinely consecutive endpoints with uniform port naming; preserve all required "
-    "individual connections. Record unconfirmed electrical choices in operating_conditions, "
+    "individual connections. For repeated identical channels, put ONE template in requirement_arrays "
+    "instead of copying requirements: {\"template\":{\"id\":\"ch\",...},\"start\":1,\"end\":4} creates ch1 through ch4. "
+    "Keep the controller in requirements. Connect the channels with a single signal range: "
+    "name OUT{n}, from controller.output_{n}, to ch{n}.input, start 1, end 4, using actual published port names. "
+    "Supply and return pins use supply, reference_bindings or ties, not duplicate signals. "
+    "Record unconfirmed electrical choices in operating_conditions, "
     "not as user facts or approvals."
 )
-
 
 @dataclass
 class _Scope:

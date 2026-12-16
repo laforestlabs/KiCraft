@@ -38,11 +38,11 @@ _INPUTS = re.compile(
     r"(?:(?:digital )?logic (?:inputs?(?: bits?)?|bits?)|digital inputs?)"
 )
 _OP_AMP = r"(?:op amp|operational amplifier)"
-_BUFFER = rf"(?:{_OP_AMP} buffered (?:analog )?output|(?:an? )?{_OP_AMP} (?:output )?buffer)"
+_BUFFER = rf"(?:(?:an? )?{_OP_AMP} buffered (?:analog )?output|(?:an? )?{_OP_AMP} (?:output )?buffer)"
 _OUTPUT = re.compile(rf"(?:(?P<buffer>{_OP_AMP} buffered) )?analog (?:voltage|signal)(?: output)?")
 _LADDER = r"r ?2r (?:resistor )?ladder"
 _BEHAVIOR = re.compile(
-    rf"(?:{_LADDER} (?:dac|digital to analog conversion)|"
+    rf"(?:{_LADDER}(?: dac| digital to analog conversion)?|"
     rf"digital to analog conversion (?:using|via) (?:an? )?{_LADDER})"
     rf"(?: with (?P<buffer>{_BUFFER}))?"
 )
@@ -98,6 +98,13 @@ def prepare(source: IntentSlot) -> ReviewedDraft:
                 eight_inputs |= row.minimum == _BITS
                 key = "inputs"
             case "quantitative" if (
+                _phrase(row.quantity) in {"logic inputs", "digital logic inputs"}
+                and row.relation == "equal" and row.value == _BITS
+                and class_key(row.unit) in {"input", "bit", "pin"}
+            ):
+                eight_inputs = True
+                key = "inputs"
+            case "quantitative" if (
                 _CONTACT_COUNT.fullmatch(_phrase(row.quantity))
                 and class_key(row.unit) in {"pin", "contact", "position"}
             ):
@@ -127,16 +134,17 @@ def prepare(source: IntentSlot) -> ReviewedDraft:
         if key in owners:
             raise ValueError(f"{row.original_obligation_id}: ambiguous DAC obligation {key!r}")
         owners[key] = row.original_obligation_id
-    required = {"pin-header", "resistor-network", "op-amp", "conversion"}
+    # A typed R-2R ladder conversion already demands the resistor network.
+    required = {"pin-header", "op-amp", "conversion"}
     if missing := required - owners.keys():
         raise ValueError(f"missing DAC obligations: {sorted(missing)}")
     if not eight_inputs or not ({"inputs", "header-width"} & owners.keys()):
         raise ValueError("missing DAC input count")
-    if any(p.casefold() not in orders and _physical_key(p) not in required for p in source.named_parts):
+    if any(p.casefold() not in orders and _physical_key(p) not in (required | {"resistor-network"}) for p in source.named_parts):
         raise ValueError("no reviewed DAC implementation for the exact order")
 
     logic_ids = [owners[key] for key in ("pin-header", "inputs", "header-width") if key in owners]
-    ladder_ids = [owners["resistor-network"], owners["conversion"]]
+    ladder_ids = [owners[key] for key in ("resistor-network", "conversion") if key in owners]
     buffer_ids = [owners["op-amp"], owners["conversion"]]
     io_ids = [owners["output-interface"]] if "output-interface" in owners else []
     spec = FunctionalSpec(

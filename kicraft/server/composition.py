@@ -10,7 +10,7 @@ from types import ModuleType
 from collections import Counter
 from itertools import combinations, islice
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from kicraft.design import (
     reviewed_beacon, reviewed_dac, reviewed_distribution, reviewed_dualrail,
@@ -67,6 +67,14 @@ class Composition:
         return self.draft is not None and not self.remaining
 
 
+class RequirementArray(BaseModel):
+    """Identical local parts with explicitly indexed identities, never inferred wiring."""
+    model_config = ConfigDict(extra='forbid')
+    template: IntentRequirement
+    start: int = Field(ge=0, le=9999)
+    end: int = Field(ge=0, le=9999)
+
+
 class Fragment(BaseModel):
     """Provider surface: additive topology, no provenance or acceptance fields."""
     model_config = ConfigDict(extra='forbid')
@@ -74,10 +82,30 @@ class Fragment(BaseModel):
     connections: list[BlockConnection] = Field(default_factory=list, max_length=256)
     sheets: list[IntentSheet] = Field(min_length=1, max_length=64)
     requirements: list[IntentRequirement] = Field(min_length=1, max_length=256)
+    requirement_arrays: list[RequirementArray] = Field(default_factory=list, max_length=64)
     signals: list[IntentSignal] = Field(default_factory=list, max_length=512)
     power: IntentPower = Field(default_factory=IntentPower)
     comms_protocols: list[str] = Field(default_factory=list, max_length=32)
     operating_conditions: list[str] = Field(default_factory=list, max_length=32)
+
+    @model_validator(mode='after')
+    def _expand(self):
+        # Check physical size before allocating. Every concrete ID, ownership
+        # claim and expanded net then goes through the ordinary sealed boundary.
+        requirements = list(self.requirements)
+        for group in self.requirement_arrays:
+            if group.end < group.start or len(requirements) + group.end - group.start + 1 > 256:
+                raise ValueError('invalid requirement array range or more than 256 requirements')
+            fields = group.template.model_dump(exclude_none=True)
+            for number in range(group.start, group.end + 1):
+                fields['id'] = f'{group.template.id}{number}'
+                requirements.append(IntentRequirement.model_validate(fields))
+        if sum(1 if sig.start is None else sig.end - sig.start + 1 for sig in self.signals) > 512:
+            raise ValueError('more than 512 expanded signals')
+        self.requirements = requirements
+        self.requirement_arrays = []
+        self.signals = [row for sig in self.signals for row in sig.expanded()]
+        return self
 
 
 def _closed_fragment(source, draft, contract=None, passive=None):

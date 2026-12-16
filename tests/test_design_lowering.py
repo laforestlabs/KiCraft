@@ -3353,6 +3353,26 @@ def test_jst_repair_identifies_missing_real_contacts_without_changing_part(exact
     }
 
 
+@pytest.mark.parametrize('dimension,unit', [('positions per row', 'positions'), ('columns', 'columns')])
+def test_header_dimensions_intersect_as_grid(dimension, unit):
+    def count(label, value, units, key):
+        return dict(kind='quantitative', original_obligation_id=key, quantity='connector ' + label,
+                    relation='equal', value=value, unit=units)
+
+    header = CircuitRequirement(id='out', sheet='OUT', role='connector', family='pin-header',
+        parameters={'rows': 2}, ports={'pin1': 'A', 'pin14': 'GND'}, obligations=[
+            count('rows', 2, 'rows', 'rows'), count(dimension, 7, unit, 'columns'),
+            count('pin count', 14, 'pins', 'total')])
+    graph = lower_requirement(header)
+    assert graph.groups[0].symbol == 'Connector_Generic:Conn_02x07_Odd_Even'
+    assert len(graph.no_connects) == 12
+    header.parameters['rows'] = 1
+    assert 'row count' in lowerer_contract_diagnostic(header).message
+    header.parameters['rows'] = 2
+    header.obligations[1].value = 8
+    assert 'common whole width' in lowerer_contract_diagnostic(header).message
+
+
 def test_fixed_jst_carrier_preserves_declared_wires_and_marks_spare_contact_nc():
     request = _requirement(
         "jst-xh-connector", ports={"pin1": "A", "pin2": "B", "pin3": "+5V"},

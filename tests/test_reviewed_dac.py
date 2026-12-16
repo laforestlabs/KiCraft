@@ -45,6 +45,21 @@ def contact_count_intent(intent):
     return IntentSlot.model_validate(raw)
 
 
+def test_typed_ladder_proves_network_and_exact_logic_width(contact_count_intent, tmp_path):
+    data = contact_count_intent.model_dump()
+    data['obligations'] = [row for row in data['obligations'] if row.get('component_class') != 'resistor']
+    data['obligations'].append(dict(kind='quantitative', quantity='logic inputs', unit='inputs', value=8,
+                                    relation='equal', original_obligation_id='width'))
+    conversion = next(row for row in data['obligations'] if row['kind'] == 'conversion')
+    conversion.update(behavior='R-2R resistor ladder with an op-amp-buffered output')
+    source = IntentSlot.model_validate(data)
+    _, bom = _construct(source, tmp_path, prepare(source))
+    verify(bom)
+    source.obligations[-1].value = 7
+    with pytest.raises(ValueError):
+        prepare(source)
+
+
 def _part(bom, mpn):
     return next(part for part in bom.parts if part.mpn.casefold() == mpn.casefold())
 

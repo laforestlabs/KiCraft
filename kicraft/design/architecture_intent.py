@@ -4867,8 +4867,12 @@ def derive_architecture(
         if len(references) != 1 or references <= nets:
             continue
         ground = next(iter(references))
-        _, maximum = _header_contact_bounds(requirement.obligations)
+        from .part_identity import reviewed_header_geometry
+
         record = reviewed_part(requirement.exact_part) if requirement.exact_part else None
+        geometry = reviewed_header_geometry(record) if record else None
+        rows = int(requirement.parameters.get("rows", geometry[0] if geometry else 1))
+        _, maximum = _header_contact_bounds(requirement.obligations, rows=rows)
         if record is not None and record.contacts:
             width = len(record.contacts)
             maximum = width if maximum is None else min(maximum, width)

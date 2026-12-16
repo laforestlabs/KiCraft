@@ -17,6 +17,14 @@ def pilot():
     )
 
 
+def test_component_descriptors_are_not_exact_orders(pilot, tmp_path):
+    pilot.named_parts = ['BNC connector', 'trim potentiometer']
+    verify_channel(preflight_filter(pilot, tmp_path))
+    pilot.named_parts.append('BNC connector 75 ohm')
+    with pytest.raises(ValueError, match='exact order'):
+        prepare_filter(pilot)
+
+
 def test_neighbor_and_envelope(pilot):
     source = deepcopy(pilot)
     source.named_parts.append("3296W-1-103LF")
