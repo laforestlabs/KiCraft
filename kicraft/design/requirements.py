@@ -1022,8 +1022,12 @@ def canonicalize_intent(source: IntentSlot, brief: str) -> IntentSlot:
                 part.physical_class == "usb-c-receptacle" and part.strength == "required" for part in parts
             ) and not any(part.physical_class in {"usb-c-connector", "usb-c-plug"} for part in parts):
                 obligation = obligation.model_copy(update={"component_class": "usb-c-receptacle"})
-        elif (obligation.kind == "quantitative" and class_key(obligation.quantity) in {"package-pin", "package-pin-count"}
-              and len(packages) == 1 and obligation.relation == "equal" and obligation.value == int(packages[0][1])):
+        elif (obligation.kind == "quantitative" and len(packages) == 1
+              and class_key(obligation.quantity) in {
+                  "package-pin", "package-pin-count", f"{packages[0][0].casefold()}-package-pin",
+                  f"{packages[0][0].casefold()}-package-pin-count",
+              }
+              and obligation.relation == "equal" and obligation.value == int(packages[0][1])):
             obligation = obligation.model_copy(update={"quantity": "-".join(packages[0]) + " package pins"})
         elif obligation.kind in {"quantity", "negative"}:
             field = "subject" if obligation.kind == "quantity" else "absent_class"
@@ -1106,6 +1110,21 @@ def canonicalize_intent(source: IntentSlot, brief: str) -> IntentSlot:
             counter += 1
         ids.add(candidate)
         return candidate
+
+    # Project an explicit dimension even if the interpreter kept only the
+    # connector. Do not attribute a pitch to several unrelated banks.
+    pitches = explicit.get(("header-pitch", "mm"), ())
+    if (len(pitches) == 1 and pitches[0].relation == "equal"
+            and sum(row.kind == "physical" and "header" in class_key(row.component_class)
+                    for row in obligations) == 1
+            and any(row.kind == "physical" and class_key(row.component_class) == "pin-header"
+                    for row in obligations)
+            and not any(row.kind == "quantitative" and "pitch" in class_key(row.quantity)
+                        and "header" in class_key(row.quantity) for row in obligations)):
+        obligations.append(QuantitativeObligation(
+            kind="quantitative", original_obligation_id=new_id("header-pitch"), quantity="header pitch",
+            relation="equal", value=pitches[0].values[0], unit="mm",
+        ))
 
     # Restore a stated inlet omitted by the interpreter, without guessing
     # receptacle gender, PD negotiation or an available source current.

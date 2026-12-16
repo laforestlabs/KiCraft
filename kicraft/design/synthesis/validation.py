@@ -7400,8 +7400,8 @@ def check_named_part_substitutions(intent, bom) -> CheckResult:
                 pass
             else:
                 continue
-        if key in {"fpc-ffc-connector", "ffc-connector", "fpc-connector"}:
-            from kicraft.design import reviewed_fanout
+        from kicraft.design import reviewed_fanout
+        if key in {"fpc-ffc-connector", "ffc-connector", "fpc-connector"} or reviewed_fanout.flex_descriptor(np):
             try:
                 reviewed_fanout.verify(bom)
             except ValueError:
@@ -7409,7 +7409,6 @@ def check_named_part_substitutions(intent, bom) -> CheckResult:
             else:
                 continue
         if breakout_header_descriptor(np):
-            from kicraft.design import reviewed_fanout
             try:
                 if any(p.resolution_id == "fpc-connector@1" for p in bom.parts):
                     reviewed_fanout.verify(bom)

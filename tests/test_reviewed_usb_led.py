@@ -138,6 +138,7 @@ def test_required_labels_show_power_input_and_floating_led_polarity_only_when_pr
     ("USB-C input power", "LED current", "Regulate the output current to 1 A.", "output current"),
     ("USB-C DC", "constant-current LED drive", "Drive one power LED at 1 A", "LED current"),
     ("USB-C DC power", "constant-current power-LED drive", "Regulate LED drive current", "LED drive current"),
+    ("USB power", "LED current", "constant-current regulation", "LED output current"),
     ("USB-C electrical power", "LED current", "Regulate current to drive one power LED at 1 A.", "output current"),
 ])
 def test_equivalent_led_drive_claims_use_the_constructed_current_loop(

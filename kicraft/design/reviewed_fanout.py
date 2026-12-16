@@ -18,6 +18,20 @@ _FLEX = {'fpc-connector', 'ffc-connector', 'fpc-ffc-connector'}
 _HEADER = {'pin-header', 'header'}
 
 
+def flex_descriptor(name):
+    """A dimensional description is not an order. Check both dimensions against the actual jack."""
+    match = re.fullmatch(
+        r'(\d+)[- ](?:pin|contact) (\d+(?:\.\d+)?)\s*mm[- ]pitch (?:FPC/FFC|FPC|FFC) connector',
+        name, re.I,
+    )
+    if not match:
+        return False
+    jack = next(item for item in registered_lowerers() if 'fpc-connector' in item.families)
+    record = reviewed_part(jack.reviewed_exact_part)
+    pitch = re.search(r'(\d+(?:\.\d+)?) mm-pitch', record.package)
+    return bool(pitch and int(match[1]) == len(record.contacts) and float(match[2]) == float(pitch[1]))
+
+
 def check_constraints(text):
     if re.search(r'\b(?:top[- ]?(?:side|contact)|dual[- ]contact|female|socket|right[- ]angle|'
                  r'horizontal|double[- ]row|two[- ]row|mirror\w*|swap\w*|reverse\w*|remap\w*|'
@@ -30,7 +44,7 @@ def prepare(source):
     if source.assumptions or source.form_factor or not re.search(r'\b(?:break[- ]?out|fan[- ]?out)\b', source.goal, re.I):
         raise ValueError('Requires passive breakout intent without additional operating or mechanical assumptions')
     check_constraints(' '.join([source.goal, *source.constraints]))
-    if any(class_key(name) not in _FLEX | _HEADER and not breakout_header_descriptor(name)
+    if any(class_key(name) not in _FLEX | _HEADER and not breakout_header_descriptor(name) and not flex_descriptor(name)
            for name in source.named_parts):
         raise ValueError('A specified order requires independent mating review')
     ids = {'flex': [], 'header': []}

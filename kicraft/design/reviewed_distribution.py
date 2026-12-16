@@ -82,7 +82,7 @@ _OUTPUT_PROTOCOLS = ("usb-a-power-output", "usb-a-host-power", "usb-a-power", "u
 _USB_C = r"usb[- ](?:type[- ])?c"
 _USB_A = r"usb[- ](?:type[- ])?a"
 _TWO = r"(?:2|two|dual|a pair of)"
-_POWER_INPUT = re.compile(rf"{_USB_C} (?:power(?: input| source)?|input(?: power)?)")
+_POWER_INPUT = re.compile(rf"{_USB_C} (?:(?:dc )?power(?: input| source)?|input(?: power)?)")
 _POWER_OUTPUT = re.compile(
     rf"{_TWO} (?:{_USB_A} (?:host[- ])?power(?:[- ]only)?|power[- ]only {_USB_A}) "
     rf"(?:outputs?|ports?|receptacles?)"
@@ -117,6 +117,10 @@ def _limited_split(row):
     """Prove the source, two power destinations, transfer, and limiting separately."""
     if row.kind != "conversion":
         return False
+    if (re.fullmatch(rf"{_USB_A} (?:dc )?power", _words(row.output_kind))
+            and re.fullmatch(rf"(?:split|distribute)(?: power)? (?:to|into) {_TWO} "
+                             rf"independently current[- ]limited {_BRANCH}s", _words(row.behavior))):
+        return bool(_POWER_INPUT.fullmatch(_words(row.input_kind)))
     return bool(
         _POWER_INPUT.fullmatch(_words(row.input_kind))
         and (_POWER_OUTPUT.fullmatch(_words(row.output_kind)) or (

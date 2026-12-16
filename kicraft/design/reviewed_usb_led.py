@@ -33,7 +33,7 @@ _USB_POWER = re.compile(
     r"usb[- ](?:type[- ])?c (?:(?:electrical |dc )?(?:input(?: power)?|power(?: input)?)|dc)",
     re.I,
 )
-_USB_DC = re.compile(r"usb dc (?:input )?power", re.I)
+_USB_DC = re.compile(r"usb (?:dc )?(?:input )?power", re.I)
 _LED_LOAD = r"(?:(?:1|one|a(?: single)?|single) )?(?:external )?(?:(?:high[- ])?power[- ])?led"
 _CC = r"constant[- ]current"
 _LED_OUTPUT = re.compile(
@@ -45,7 +45,7 @@ _LED_OUTPUT = re.compile(
 _LED_DRIVE = re.compile(
     rf"(?:provide|deliver|supply|regulate) (?:a )?{_CC}(?: drive| output)?"
     rf"(?: (?:for|to|through) {_LED_LOAD})?"
-    rf"|{_CC} drive(?: for {_LED_LOAD})?"
+    rf"|{_CC} (?:drive|regulation)(?: for {_LED_LOAD})?"
     rf"|regulate (?:the )?(?:output|input power) to (?:a )?{_CC}(?: for {_LED_LOAD})?"
     rf"|regulate (?:the )?(?:{_LED_LOAD} (?:drive )?current|current (?:through|to) {_LED_LOAD})"
     rf"|(?:regulate input power to )?drive {_LED_LOAD} (?:at|with) (?:a )?(?:regulated )?{_CC}",

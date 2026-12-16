@@ -300,6 +300,23 @@ def test_preferred_order_stays_evidence_and_strict_quantity_is_not_inclusive():
     assert _questions(brief, normalized) == {"intent.board-width"}
 
 
+def test_omitted_header_pitch_uses_only_the_single_stated_dimension():
+    source = _intent(obligations=[dict(kind="physical", original_obligation_id="host", component_class="pin-header")])
+    normalized = canonicalize_intent(source, "Route the signals to 0.1-inch headers.")
+    pitch = normalized.obligations[-1]
+    assert (pitch.quantity, pitch.value, pitch.unit) == ("header pitch", 2.54, "mm")
+    assert canonicalize_intent(normalized, "Route the signals to 0.1-inch headers.") == normalized
+    assert canonicalize_intent(source, "Use pin headers.").obligations == source.obligations
+
+
+def test_package_family_cannot_be_overwritten_by_a_lead_count():
+    source = _intent(obligations=[dict(kind="quantitative", original_obligation_id="package",
+                     quantity="QFN package pins", relation="equal", unit="pins", value=48)])
+    assert canonicalize_intent(source, "QFN-48").obligations[0].quantity == "QFN-48 package pins"
+    for brief in ("LQFP-48", "QFN-32", "QFN-48 and QFN-32"):
+        assert canonicalize_intent(source, brief).obligations == source.obligations
+
+
 def test_device_package_and_connector_dimensions_keep_separate_roles():
     brief = "Use STM32F103 (LQFP-48) on a 60 x 45 mm PCB; break out the signals to a 2x10 0.1-inch GPIO header."
     normalized = canonicalize_intent(_intent(), brief)
