@@ -53,6 +53,7 @@ def counted_bank(reviewed_intent):
 @pytest.mark.parametrize("behavior", [
     "Generate servo PWM", "Generate 16-channel PWM control signals for servos",
     "PCA9685 generates servo-control PWM", "Generate servo-control PWM across 16 channels using the PCA9685",
+    "PCA9685 generates servo-control PWM outputs",
 ])
 def test_pwm_conversion_requires_the_reviewed_control_bus(counted_bank, tmp_path, behavior):
     from kicraft.design.models import ConversionObligation

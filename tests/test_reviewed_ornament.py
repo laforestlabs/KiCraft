@@ -124,6 +124,7 @@ def test_source_backed_controller_without_a_redundant_physical_row(without_contr
      "ATtiny402 drives five warm-white LEDs"),
     ("snowman", 3, "battery power", "visible light",
      "ATtiny402 drives warm-white LEDs in three stacked sections"),
+    ("snowman", 3, "battery electrical energy", "warm-white light", "ATtiny402-driven LED illumination"),
     ("snowman", 3, "CR2032 DC power", "warm-white LED light",
      "ATtiny402-controlled illumination"),
     ("snowman", 3, "electrical energy from CR2032 coin cell", "warm-white light",

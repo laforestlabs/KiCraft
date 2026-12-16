@@ -155,6 +155,8 @@ def test_direction_jumper_header_is_not_a_generic_host_connector(terminal_intent
      "Bidirectional half-duplex logic-to-differential signaling"),
     ("logic-level serial signals", "RS-485 differential signals", "transceiver conversion"),
     ("logic serial", "RS-485 differential", "Transceive between logic serial and RS-485 with galvanic isolation."),
+    ("UART logic", "RS-485 differential", "Bidirectional transceiving with galvanic isolation"),
+    ("UART logic signals", "RS-485 differential signals", "bidirectional transmit/receive"),
     ("logic-level serial", "differential RS-485",
      "Transmit and receive serial data between logic-side signals and the RS-485 bus."),
     ("digital logic signals", "differential RS-485 signals",

@@ -109,7 +109,8 @@ _OPERATION = (
     r"(?:transceiv(?:e|ing)|transmit and receive serial data|transceiver (?:conversion|operation))"
 )
 _TRANSCEIVER_BEHAVIOR = re.compile(
-    rf"{_OPERATION}(?: (?:using|with) (?:the )?max485)?"
+    rf"{_OPERATION}(?:(?: (?:using|with) (?:the )?max485)| with galvanic isolation)?"
+    r"|(?:bidirectional )?transmit/receive"
     r"|(?:bidirectional )?half[- ]duplex logic[- ]to[- ]differential signaling"
     r"|transceive signals through the rs-?485 transceiver"
     r"|max485 transceiver converts uart logic signaling to differential rs-?485 signaling;"
@@ -240,7 +241,7 @@ def prepare(source: IntentSlot) -> ReviewedDraft:
     required = {'rs485-transceiver', 'conversion', 'direction'}
     # An explicit interface and device provide a second proof of the requested
     # function. Isolation and manual selection are proposed, not inferred ratings.
-    if ('interface' in owners and 'jumper' in owners and 'screw-terminal' in owners
+    if ('interface' in owners and ('jumper' in owners or 'direction' in owners) and 'screw-terminal' in owners
             and named & {'max485', _MAX485.casefold()}):
         required = set()
     if missing := required - owners.keys():

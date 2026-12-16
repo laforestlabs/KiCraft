@@ -80,6 +80,8 @@ def test_can_port_and_termination_count_own_their_actual_circuits(source, tmp_pa
         "obligations": [
             *facts,
             dict(kind="external_interface", original_obligation_id="external-bus", protocol=protocol),
+            dict(kind="conversion", original_obligation_id="transmission", input_kind="MCU logic",
+                 output_kind="CAN differential signals", behavior="Transceiver-mediated CAN signaling"),
             dict(kind="quantity", original_obligation_id="port-count", subject="db9-connector", minimum=1),
             dict(kind="physical", original_obligation_id="resistor", component_class="termination-resistor"),
             dict(kind="quantity", original_obligation_id="resistor-count", subject="termination-resistor", minimum=1),
@@ -95,6 +97,7 @@ def test_can_port_and_termination_count_own_their_actual_circuits(source, tmp_pa
     owned = {row.original_obligation_id: req.id for req in architecture.requirements for row in req.obligations}
     assert owned["external-bus"] == "socket"
     assert owned["control"] == owned["resistor"] == "phy"
+    assert owned["transmission"] == "phy"
     assert check_requirement_physical_realization(architecture, bom).ok
 
     # The correctly pinned socket alone is not enough: break the controller's

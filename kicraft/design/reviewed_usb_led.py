@@ -47,7 +47,7 @@ _LED_DRIVE = re.compile(
     rf"(?: (?:for|to|through) {_LED_LOAD})?"
     rf"|{_CC} drive(?: for {_LED_LOAD})?"
     rf"|regulate (?:the )?(?:output|input power) to (?:a )?{_CC}(?: for {_LED_LOAD})?"
-    rf"|regulate (?:the )?(?:{_LED_LOAD} current|current (?:through|to) {_LED_LOAD})"
+    rf"|regulate (?:the )?(?:{_LED_LOAD} (?:drive )?current|current (?:through|to) {_LED_LOAD})"
     rf"|(?:regulate input power to )?drive {_LED_LOAD} (?:at|with) (?:a )?(?:regulated )?{_CC}",
     re.I,
 )

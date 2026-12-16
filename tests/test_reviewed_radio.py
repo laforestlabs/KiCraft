@@ -81,6 +81,24 @@ def test_radio_does_not_share_regulators_or_substitute_bands(circuit, source):
         prepare(source.model_copy(update={"named_parts": ["DL-RFM95-915M"]}))
 
 
+def test_lora_physical_interface_needs_the_actual_rf_path(source, tmp_path):
+    from kicraft.design.synthesis.validation import check_requirement_physical_realization
+    data = source.model_dump()
+    data["obligations"].append(dict(kind="external_interface", original_obligation_id="air", protocol="lora"))
+    intent = IntentSlot.model_validate(data)
+    raw, bom = _construct(intent, tmp_path, prepare(intent))
+    architecture = Architecture.model_validate(raw)
+    verify(bom)
+    assert check_requirement_physical_realization(architecture, bom).ok
+    radio = next(p for p in bom.parts if p.lowering_role == "radio")
+    pin = next(ep for n in bom.connections for ep in n.endpoints if ep.ref == radio.ref and ep.pin == "13")
+    pin.pin = "1"
+    assert not check_requirement_physical_realization(architecture, bom).ok
+    intent.obligations[-1].protocol = "lorawan"
+    with pytest.raises(ValueError, match="incompatible"):
+        prepare(intent)
+
+
 def test_one_radio_per_explicit_role_preserves_both_claims(source, tmp_path):
     data = source.model_dump(mode="json")
     data["named_parts"] = ["SX1276 module", "SMA antenna connector", "STM32L0 MCU",

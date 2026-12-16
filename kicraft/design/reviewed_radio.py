@@ -69,6 +69,11 @@ def prepare(source: IntentSlot):
     claims = {}
     roles = (*_CORE, "screw-terminal")
     for row in source.obligations:
+        if row.kind == "external_interface" and row.protocol == "lora":
+            if ("external_interface", "lora-radio-module") in claims:
+                raise ValueError(f"{row.original_obligation_id}: repeated radio interface")
+            claims["external_interface", "lora-radio-module"] = row.original_obligation_id
+            continue
         if row.kind == "physical":
             name = row.component_class
         elif row.kind == "quantity" and row.minimum == 1:
@@ -83,7 +88,7 @@ def prepare(source: IntentSlot):
         claims[row.kind, matches[0]] = row.original_obligation_id
     if any(("physical", role) not in claims for role in roles):
         raise ValueError("missing typed radio, controller or sensor connector requirement")
-    ids = {name: [claims[kind, role] for role in group for kind in ("physical", "quantity")
+    ids = {name: [claims[kind, role] for role in group for kind in ("physical", "quantity", "external_interface")
                   if (kind, role) in claims]
            for name, group in (("RADIO", _CORE), ("SENSOR", ("screw-terminal",)))}
     spec = FunctionalSpec(
@@ -349,6 +354,7 @@ def lowerer():
         parameter_choices=tuple((k, (v,)) for k, v in _MODE.items()),
         port_keys=_PORTS,
         required_port_keys=_PORTS,
+        external_interface_protocols=("lora",),
         port_directions=tuple(
             (key, "input" if key in ("vdd", "radio_vdd") else "bidirectional") for key in _PORTS
         ),

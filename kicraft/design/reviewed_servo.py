@@ -89,7 +89,7 @@ def prepare(source: IntentSlot) -> ReviewedDraft:
                 key = "pwm-interface"
             case "conversion" if (
                 names & driver_names
-                and class_key(row.input_kind.replace("²", "2")) in {"i2c", "i2c-control", "i2c-command"}
+                and class_key(row.input_kind.replace("²", "2")) in {"i2c", "i2c-control", "i2c-command", "control-data"}
                 and class_key(row.output_kind) in {"servo-pwm", "servo-pwm-signal", "servo-pwm-pulse", "servo-control-pwm"}
                 and class_key(row.behavior) in {
                     "pca9685-based-generation-of-servo-control-pwm", "generate-servo-pwm",
@@ -97,6 +97,7 @@ def prepare(source: IntentSlot) -> ReviewedDraft:
                     f"generate-{_CHANNELS}-channel-pwm-control-signal-for-servo",
                     "generate-pwm-control-signal-for-servo",
                     "pca9685-generate-servo-control-pwm",
+                    "pca9685-generate-servo-control-pwm-output",
                     f"generate-servo-control-pwm-across-{_CHANNELS}-channel-using-the-pca9685",
                 }
             ):
@@ -105,7 +106,8 @@ def prepare(source: IntentSlot) -> ReviewedDraft:
                 quantity, unit = class_key(row.quantity), class_key(row.unit)
                 if (quantity in {"pin-per-servo-header", "contact-per-servo-header",
                                  "servo-header-pin-per-header", "servo-header-pin", "header-pin", "header-contact"}
-                        and unit in {"pin", "contact"} and row.value == 3):
+                        and unit in {"pin", "contact", "pin-header", "contact-header"} and row.value == 3
+                        and (unit in {"pin", "contact"} or "/" in row.unit)):
                     key = "contact-count"
                 elif (quantity in {"driver-channel", "servo-channel", "servo-control-channel", "pwm-channel",
                                    "servo-driver-channel", "pwm-driver-channel"}

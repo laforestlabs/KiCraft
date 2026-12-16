@@ -56,7 +56,7 @@ def prepare(source: IntentSlot) -> ReviewedDraft:
         "termination-resistor": resistor.physical_features,
     }
     blocks = {"microcontroller": "CORE", "can-transceiver": "PHY", "db9-connector": "BUS",
-              "termination-resistor": "PHY", "termination": "PHY", "interface": "BUS"}
+              "termination-resistor": "PHY", "termination": "PHY", "conversion": "PHY", "interface": "BUS"}
     claims = {}
     for fact in source.obligations:
         if fact.kind in {"physical", "quantity"}:
@@ -80,6 +80,13 @@ def prepare(source: IntentSlot) -> ReviewedDraft:
                  or _MANUAL_TERMINATION.fullmatch(mechanism))
         ):
             key = "termination"
+        elif (fact.kind == "conversion"
+              and class_key(fact.input_kind) in {"mcu-logic", "microcontroller-logic", "can-logic-signal"}
+              and class_key(fact.output_kind) in {"can-differential-signal", "differential-can-signal"}
+              and class_key(fact.behavior) in {
+                  "transceiver-mediated-can-signaling", "can-transceiver-operation", "can-transceiving",
+              }):
+            key = "conversion"
         elif fact.kind == "external_interface" and class_key(fact.protocol) in CAN_INTERFACE_PROTOCOLS:
             key = "interface"
         else:
