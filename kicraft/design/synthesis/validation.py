@@ -7361,7 +7361,7 @@ def check_named_part_substitutions(intent, bom) -> CheckResult:
     for np in named:
         np_lower = np.lower()
         key = class_key(np)
-        if key in {"op-amp", "operational-amplifier", "resistor", "pin-header", "p-channel-mosfet",
+        if key in {"op-amp", "operational-amplifier", "resistor", "pin-header", "screw-terminal", "p-channel-mosfet",
                    "n-channel-mosfet"} and any(
             reviewed_record_realizes_class(
                 physical_inventory_record(mpn=p.mpn, symbol=p.symbol, footprint=p.footprint), key,

@@ -67,6 +67,7 @@ def terminal_intent():
     ("quantity", "parameter", "mechanism", "named_field_terminal"),
     [
         ("terminal positions", "DE/RE control configuration", "jumper", False),
+        ("terminal positions", "transceiver direction control", "jumper", False),
         ("contacts on the RS485 bus screw terminal", "DE and /RE direction selection", "removable jumper", True),
     ],
 )

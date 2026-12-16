@@ -343,6 +343,13 @@ def _subject(unit: str, clause: str, start: int, end: int):
         candidates.extend((match.start(), index, label) for match in re.finditer(pattern, right))
     if candidates:
         return f"{min(candidates)[2]}-{what}"
+    # A voltage directly modifying a fixed regulator is the target rail,
+    # not evidence for the input rating. Never infer direction from a bare
+    # connector, or treat a maximum rating as a setpoint.
+    if unit == "V" and re.match(r"\s+(?:linear |buck |ldo )?(?:voltage )?regulator\b", right) and not re.search(
+        r"\b(?:maximum|max|rated|up to|adjustable|input|vin)\b", left,
+    ) and not re.search(r"\b(?:rated|rating|maximum|max|adjustable)\b", right):
+        return "output-voltage"
     if re.search(r"\brelay (?:contacts?|outputs?)\b", near):
         return f"relay-contact-{what}"
     if what == "current" and re.search(r"\b(?:output|load|per rail|each rail)\b", near):

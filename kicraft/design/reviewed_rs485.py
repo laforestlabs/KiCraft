@@ -90,7 +90,8 @@ _TERMINAL_WIDTH = re.compile(
 )
 _DE_RE = r"de(?:\s*[/&]\s*| and )[/!~]?re"
 _DIRECTION = re.compile(
-    rf"(?:{_DE_RE}(?: (?:(?:enable|direction) )?control| (?:direction|mode) selection)?(?: configuration)?|"
+    rf"(?:(?:transceiver )?direction control|"
+    rf"{_DE_RE}(?: (?:(?:enable|direction) )?control| (?:direction|mode) selection)?(?: configuration)?|"
     rf"driver(?:[ -]enable)?(?: and |\s*/\s*)receiver[ -]enables?"
     rf"(?: control)?(?: configuration)?(?: \({_DE_RE}\))?)"
 )

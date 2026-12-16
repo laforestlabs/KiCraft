@@ -92,7 +92,8 @@ def prepare(source: IntentSlot):
         elif row.kind == "quantity" and "coin-cell-holder" in canonical_physical_features(row.subject):
             key, valid = "holder-count", row.minimum == 1
         elif (form.shape == "snowman" and row.kind == "quantitative" and row.relation == "equal"
-              and class_key(row.quantity) == "stacked-section" and class_key(row.unit) == "section"):
+              and class_key(row.quantity) in {"stacked-section", "ornament-section", "snowman-section"}
+              and class_key(row.unit) == "section"):
             key, valid = "sections", row.value == _COUNTS[form.shape]
         elif row.kind == "quantitative" and row.relation == "equal":
             key = "exact-emitters"

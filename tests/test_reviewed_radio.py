@@ -83,7 +83,7 @@ def test_radio_does_not_share_regulators_or_substitute_bands(circuit, source):
 
 def test_one_radio_per_explicit_role_preserves_both_claims(source, tmp_path):
     data = source.model_dump(mode="json")
-    data["named_parts"] = ["SX1276 module", "SMA antenna connector", "STM32L0 MCU"]
+    data["named_parts"] = ["SX1276 module", "SMA antenna connector", "STM32L0 MCU", "screw terminal"]
     data["obligations"][-1]["component_class"] = "radio-module"
     data["obligations"] += [dict(kind="quantity", subject=o["component_class"], minimum=1,
                                   original_obligation_id="count-" + o["original_obligation_id"])

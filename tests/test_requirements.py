@@ -143,6 +143,14 @@ def test_clarification_only_when_a_material_fact_is_missing(brief, missing):
     assert _questions(brief) == missing
 
 
+def test_fixed_regulator_target_does_not_turn_connector_or_rating_into_output():
+    slot = _intent(obligations=[dict(kind="quantitative", original_obligation_id="target",
+                                     quantity="output voltage", relation="equal", value=3.3, unit="V")])
+    assert not _questions("Board with an onboard SMT 3.3 V regulator.", slot)
+    for label in ("3.3 V screw terminal", "maximum 3.3 V regulator", "3.3 V regulator input"):
+        assert "intent.output-voltage" in _questions(label, slot)
+
+
 def test_distinct_supply_roles_and_switch_choices_do_not_conflict():
     brief = "USB-C PD trigger with 5 V logic supply and switch-selectable 9 V, 12 V, or 20 V output. Output current is at least 0.5 A."
     evidence = canonicalize_intent(_intent(), brief).evidence

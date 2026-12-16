@@ -221,6 +221,17 @@ def test_array_expansion_precedes_sealed_ownership_and_range_limits(header_sourc
         Fragment.model_validate(raw)
 
 
+def test_topology_repairs_orphan_block_before_accepting_proposal(tmp_path, header_source):
+    invalid = _header_fragment(4)
+    invalid["blocks"].append(dict(name="Unowned", category="interface", purpose="Extra access"))
+    fixed = _header_fragment(4)
+    provider = _Provider(json.dumps(invalid), json.dumps(fixed))
+    proposals = {}
+    result = resolve_topology(header_source, header_source.goal, proposals, _runtime(tmp_path, lambda: provider))
+    assert result.complete and proposals["topology"] == fixed
+    assert "Unowned" in provider.calls[1]["messages"][1]["content"]
+
+
 def test_topology_corrects_shape_and_wire_format_within_same_scope(tmp_path, header_source):
     fixed = _header_fragment(4)
     provider = _Provider(

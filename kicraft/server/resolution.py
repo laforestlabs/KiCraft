@@ -133,6 +133,13 @@ def _merge(source, selection, fragment, brief, *, autonomous=False):
     result = bind_fragment(source, selection, fragment)
     state = normalized_draft(source, result.draft)
     _check_topology(state, brief)
+    # Reject an unowned block while the topology proposer can still repair
+    # it. A later sheet-local BOM proposal has no authority to add owners.
+    from kicraft.design.models import Architecture
+    from kicraft.design.synthesis.validation import check_every_block_has_sheet
+    ownership = check_every_block_has_sheet(result.draft.spec, Architecture.model_validate(state["architecture"]))
+    if not ownership.ok:
+        raise ValueError("; ".join(ownership.offenders or [ownership.message]))
     # Caller approval applies to the actual proposal, including otherwise implicit
     # rail and operating choices. Recompute from the fragment, never trust a flag.
     conditions = [*fragment.operating_conditions]
