@@ -91,7 +91,7 @@ _BRANCH = rf"(?:{_USB_A} )?(?:power )?(?:output(?: port)?|port)"
 _BOTH_BRANCHES = rf"(?:both |(?:the )?(?:{_TWO} )?){_BRANCH}s"
 _EACH_BRANCH = rf"(?:each|every) {_BRANCH}"
 _SPLIT_ACTION = (
-    rf"(?:split|distribute|route|feed) (?:(?:the )?input |{_USB_C} )?power "
+    rf"(?:split|distribute|route|feed) (?:(?:(?:the )?input |{_USB_C} )?power )?"
     rf"(?:between|to|across|into) (?:{_BOTH_BRANCHES}|{_EACH_BRANCH})"
 )
 _CURRENT_LIMIT = r"current[- ]limit(?:ing|s)?"

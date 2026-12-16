@@ -309,6 +309,16 @@ def test_omitted_header_pitch_uses_only_the_single_stated_dimension():
     assert canonicalize_intent(source, "Use pin headers.").obligations == source.obligations
 
 
+def test_generic_usb_protocol_requires_an_unambiguous_connector():
+    source = _intent(obligations=[
+        dict(kind="physical", original_obligation_id="jack", component_class="usb-c-connector"),
+        dict(kind="external_interface", original_obligation_id="port", protocol="usb"),
+    ])
+    assert canonicalize_intent(source, "Use USB-C.").obligations[-1].protocol == "usb-c"
+    for brief in ("USB-C and USB-A", "USB-C host", "USB-C PD", "USB-C for data"):
+        assert canonicalize_intent(source, brief).obligations[-1].protocol == "usb"
+
+
 def test_package_family_cannot_be_overwritten_by_a_lead_count():
     source = _intent(obligations=[dict(kind="quantitative", original_obligation_id="package",
                      quantity="QFN package pins", relation="equal", unit="pins", value=48)])

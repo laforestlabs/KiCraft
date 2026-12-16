@@ -147,6 +147,7 @@ def test_module_rating_does_not_widen_the_compiled_board_profile(constructed):
 @pytest.mark.parametrize(("input_kind", "output_kind", "behavior", "physical_converter"), [
     ("24 V DC input", "dual +12 V and -12 V DC rails", "DC-DC conversion", False),
     ("24 V DC input", "dual DC rails", "DC-DC conversion to +12 V and -12 V", False),
+    ("24 V DC", "dual DC voltage rails", "DC-DC conversion to +12 V and -12 V", False),
     ("24 V input", "dual positive/negative DC rails", "DC-DC conversion to +12 V and -12 V rails", True),
     ("24 V input", "dual-rail DC voltage",
      "Convert the input to +12 V and -12 V output rails using a DC-DC converter.", False),

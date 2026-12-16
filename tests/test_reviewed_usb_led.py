@@ -139,6 +139,7 @@ def test_required_labels_show_power_input_and_floating_led_polarity_only_when_pr
     ("USB-C DC", "constant-current LED drive", "Drive one power LED at 1 A", "LED current"),
     ("USB-C DC power", "constant-current power-LED drive", "Regulate LED drive current", "LED drive current"),
     ("USB power", "LED current", "constant-current regulation", "LED output current"),
+    ("USB-C DC power", "LED current", "Regulate output as constant current for a power LED", "LED output current"),
     ("USB-C electrical power", "LED current", "Regulate current to drive one power LED at 1 A.", "output current"),
 ])
 def test_equivalent_led_drive_claims_use_the_constructed_current_loop(
@@ -243,12 +244,13 @@ def test_led_conversion_refuses_wrong_output(request_slot, output_kind):
         prepare(source)
 
 
-def test_constant_current_interface_and_explicit_load_prove_the_function(request_slot, tmp_path):
+@pytest.mark.parametrize("count_name", ["LED count", "power LEDs"])
+def test_constant_current_interface_and_explicit_load_prove_the_function(request_slot, tmp_path, count_name):
     data = request_slot.model_dump()
     data["obligations"] = [o for o in data["obligations"] if o["kind"] != "conversion"]
     data["obligations"].extend([
         dict(kind="external_interface", original_obligation_id="load", protocol="constant-current-led-output"),
-        dict(kind="quantitative", quantity="LED count", relation="equal", value=1, unit="LEDs",
+        dict(kind="quantitative", quantity=count_name, relation="equal", value=1, unit="LEDs",
              original_obligation_id="count"),
     ])
     from kicraft.design.requirements import canonicalize_intent

@@ -98,7 +98,7 @@ _DIRECTION = re.compile(
 _UART_SIGNALS = re.compile(
     r"host(?:-side)?-logic(?:-signal(?:ing)?)?|uart(?:-logic)?(?:-signal(?:ing)?)?"
     r"|(?:digital-)?logic(?:-side)?-signal(?:ing)?"
-    r"|logic-(?:level-)?serial|logic-level-(?:serial|transceiver|transmit-and-receive)-signal(?:ing)?"
+    r"|logic-(?:level-)?serial|logic-level-data|logic-level-(?:serial|transceiver|transmit-and-receive)-signal(?:ing)?"
 )
 _BUS_SIGNAL = re.compile(
     r"rs-485-a-b-signaling|(?:differential-rs-485|rs-485-differential)"
@@ -111,6 +111,7 @@ _OPERATION = (
 _TRANSCEIVER_BEHAVIOR = re.compile(
     rf"{_OPERATION}(?:(?: (?:using|with) (?:the )?max485)| with galvanic isolation)?"
     r"|(?:bidirectional )?transmit/receive"
+    rf"|galvanically isolated {_OPERATION}"
     r"|(?:bidirectional )?half[- ]duplex logic[- ]to[- ]differential signaling"
     r"|transceive signals through the rs-?485 transceiver"
     r"|max485 transceiver converts uart logic signaling to differential rs-?485 signaling;"

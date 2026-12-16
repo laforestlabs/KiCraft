@@ -987,6 +987,11 @@ def canonicalize_intent(source: IntentSlot, brief: str) -> IntentSlot:
         and not re.search(r"\b(?:other|second|another|additional|separate|without|no)\b[^.;]*\bmodule\b", brief, re.I)
     )
     packages = re.findall(r"\b(QFN|LQFP)[- ]?(\d{1,4})\b", brief, re.I)
+    package_subjects = {"package-pin", "package-pin-count"}
+    if len(packages) == 1:
+        qualifiers = {packages[0][0].casefold()}
+        qualifiers.update(key for key, role in device_roles.items() if role == "microcontroller")
+        package_subjects.update(f"{key}-package-{unit}" for key in qualifiers for unit in ("pin", "pin-count"))
     obligations = []
     for obligation in source.obligations:
         if obligation.kind == "physical":
@@ -1023,10 +1028,7 @@ def canonicalize_intent(source: IntentSlot, brief: str) -> IntentSlot:
             ) and not any(part.physical_class in {"usb-c-connector", "usb-c-plug"} for part in parts):
                 obligation = obligation.model_copy(update={"component_class": "usb-c-receptacle"})
         elif (obligation.kind == "quantitative" and len(packages) == 1
-              and class_key(obligation.quantity) in {
-                  "package-pin", "package-pin-count", f"{packages[0][0].casefold()}-package-pin",
-                  f"{packages[0][0].casefold()}-package-pin-count",
-              }
+              and class_key(obligation.quantity) in package_subjects
               and obligation.relation == "equal" and obligation.value == int(packages[0][1])):
             obligation = obligation.model_copy(update={"quantity": "-".join(packages[0]) + " package pins"})
         elif obligation.kind in {"quantity", "negative"}:
@@ -1043,6 +1045,15 @@ def canonicalize_intent(source: IntentSlot, brief: str) -> IntentSlot:
                 obligation = obligation.model_copy(update={field: "led-0805"})
             elif key in _ROLE.values() and key != value:
                 obligation = obligation.model_copy(update={field: key})
+        elif (obligation.kind == "external_interface" and obligation.protocol == "usb"
+              and len(re.findall(r"\busb\b", brief, re.I)) == 1
+              and re.search(r"\busb[- ](?:type[- ])?c\b", brief, re.I)
+              and not re.search(r"\b(?:host|PD|OTG|data|charging|power[- ]only|superspeed)\b", brief, re.I)
+              and sum(row.kind == "physical" and class_key(row.component_class).startswith("usb-")
+                      for row in source.obligations) == 1
+              and any(row.kind == "physical" and class_key(row.component_class) in {"usb-c-connector", "usb-c-receptacle"}
+                      for row in source.obligations)):
+            obligation = obligation.model_copy(update={"protocol": "usb-c"})
         elif (obligation.kind == "external_interface" and obligation.protocol in {"i2c-qwiic", "qwiic-i2c"}
               and any(o.kind == "physical" and class_key(o.component_class) in {"qwiic-connector", "qwiic-header"}
                       for o in source.obligations)

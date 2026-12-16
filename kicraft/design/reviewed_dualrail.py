@@ -90,7 +90,7 @@ _INPUT_DESCRIPTION = re.compile(rf"{_RATED_INPUT}|(?:dc )?(?:power|voltage)")
 _POLAR_RAILS = r"(?:dual )?(?:positive(?: and |/)negative|negative(?: and |/)positive)(?: dc)?(?: output| supply)? rails"
 _BIPOLAR_OUTPUT = re.compile(
     rf"{_RAILS}|{_POLAR_RAILS}"
-    r"|(?:bipolar|dual(?:[- ]rail)?) dc(?: (?:voltage|power|supply|outputs?|(?:output )?rails?))?"
+    r"|(?:bipolar|dual(?:[- ]rail)?) dc(?: (?:voltage|power|supply|outputs?|(?:output |voltage )?rails?))?"
 )
 _SOURCE_REFERENCE = rf"(?:(?:the )?(?:same )?input|(?:(?:a|the) )?{_RATED_INPUT})"
 _RAIL_REFERENCE = rf"(?:{_RAILS}|{_POLAR_RAILS}|both (?:dc )?(?:output )?rails)"
