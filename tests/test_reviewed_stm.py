@@ -101,6 +101,18 @@ def test_equivalent_reviewed_input_has_same_witnesses(intent, tmp_path):
     verify(bom)
 
 
+def test_named_clock_requires_the_actual_frequency_and_crystal_graph(intent, tmp_path):
+    from kicraft.design.synthesis.validation import check_named_part_substitutions
+
+    intent.named_parts = ["STM32F103", "8 MHz crystal"]
+    _, bom = _construct(intent, tmp_path, prepare(intent))
+    assert check_named_part_substitutions(intent, bom).ok
+    for wrong in ("8 mHz crystal", "12 MHz crystal", "8 MHz crystal XYZ"):
+        intent.named_parts = ["STM32F103", wrong]
+        with pytest.raises(ValueError, match="exact order"):
+            prepare(intent)
+
+
 @pytest.mark.parametrize("button_class", ["push-button", "tactile-switch"])
 def test_stm_live_connector_and_button_classes_construct_with_usb_decision(intent, tmp_path, button_class):
     intent.named_parts = ["STM32F103", "USB-C"]

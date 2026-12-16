@@ -76,7 +76,8 @@ def matches_conversion(row: ConversionObligation) -> bool:
         for field in (row.input_kind, row.output_kind, row.behavior)
     )
     return (
-        re.fullmatch(r"logic (?:control(?: signal)?|signal)(?: and (?:load supply|supply power))?", source) is not None
+        (re.fullmatch(r"logic (?:control(?: signal)?|signal)(?: and (?:load supply|supply power))?", source) is not None
+         or (source == "dc power" and behavior.startswith(("logic-controlled ", "logic controlled "))))
         and output in {"switched load power", "switched dc power", "switched high-side load power"}
         and (re.fullmatch(
             r"(?:logic[- ]controlled )?(?:high[- ]side (?:load )?switching (?:through|using|with) a p[- ]channel mosfet"
@@ -136,6 +137,8 @@ def prepare(source: IntentSlot) -> ReviewedDraft:
             ):
                 raise ValueError("the stated load current exceeds the reviewed high-side limit")
     parts = {"p-channel mosfet", _TERMINAL.casefold(), *(mpn.casefold() for _, _, mpn, _, _ in _SWITCH_PARTS)}
+    if any(row.kind == "physical" and row.component_class == "screw-terminal" for row in source.obligations):
+        parts.update(("screw terminal", "screw terminals"))
     if any(part.casefold() not in parts for part in source.named_parts):
         raise ValueError("no reviewed high-side implementation for the exact named part")
 

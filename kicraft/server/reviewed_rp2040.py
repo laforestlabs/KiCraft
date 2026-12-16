@@ -36,14 +36,15 @@ _OPERATING_LIMITS = (
 )
 
 
-_CLOCK_MAGNITUDES = {"Hz": 12_000_000, "kHz": 12_000, "MHz": 12}
+_CLOCK_SCALE = {"Hz": 1_000_000, "kHz": 1000, "MHz": 1}
+_CLOCK_MAGNITUDES = {unit: factor * 12 for unit, factor in _CLOCK_SCALE.items()}
 
 
-def _matches_crystal_descriptor(name: str) -> bool:
+def _matches_crystal_descriptor(name: str, mhz: int = 12) -> bool:
     # Only a generic crystal description at the very same frequency is not an order code.
     # Keep SI prefix case: 12 mHz is not 12 MHz.
     match = re.fullmatch(r"([0-9]+(?:\.[0-9]+)?)\s*(Hz|kHz|MHz)\s+(?i:crystal)", name)
-    return match is not None and Decimal(match[1]) == _CLOCK_MAGNITUDES[match[2]]
+    return match is not None and Decimal(match[1]) == mhz * _CLOCK_SCALE[match[2]]
 
 
 def prepare(source: IntentSlot) -> ReviewedDraft:

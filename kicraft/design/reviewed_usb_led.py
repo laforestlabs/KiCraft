@@ -71,7 +71,7 @@ def matches_conversion(row: ConversionObligation) -> bool:
     ):
         return Decimal(target[1]) == _SETPOINTS[target[2]]
     if target := re.fullmatch(
-        rf"(?i:regulate (?:the )?(?:led )?current to) (\d+(?:\.\d+)?)\s*(mA|A)(?i: for {_LED_LOAD})?", drive,
+        rf"(?i:regulate (?:(?:the )?(?:led )?current to|output to constant)) (\d+(?:\.\d+)?)\s*(mA|A)(?i: for {_LED_LOAD})?", drive,
     ):
         return Decimal(target[1]) == _SETPOINTS[target[2]]
     if setting := _PROSE_CURRENT.fullmatch(drive):

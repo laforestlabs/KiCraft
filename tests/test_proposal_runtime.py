@@ -299,6 +299,19 @@ def test_repeated_envelope_defect_retains_cause_without_exhaustion(tmp_path, hea
     assert len(provider.calls) == 2
 
 
+def test_row_repair_retains_untouched_siblings_and_rejects_duplicate_edits():
+    from kicraft.server.proposal_runtime import _repair_fragment
+
+    base = {"requirements": [{"id": "source"}, {"id": "load"}, {"id": "obsolete"}]}
+    edit = {"requirements": [{"id": "load", "supply": "VDD"}], "remove_requirement_ids": ["obsolete"]}
+    assert _repair_fragment(base, edit) == {"requirements": [{"id": "source"}, {"id": "load", "supply": "VDD"}]}
+    assert base["requirements"] == [{"id": "source"}, {"id": "load"}, {"id": "obsolete"}]
+    with pytest.raises(ValueError, match="unique"):
+        _repair_fragment(base, {"requirements": [{"id": "load"}, {"id": "load"}]})
+    with pytest.raises(ValueError, match="existing"):
+        _repair_fragment(base, {"remove_requirement_ids": ["protected"]})
+
+
 def test_section_repair_preserves_unaffected_fields_and_replays_full_trial(tmp_path, header_source):
     bad = _header_fragment(5)
     fixed = _header_fragment(4)

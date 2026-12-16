@@ -362,8 +362,14 @@ def bind_fragment(source: IntentSlot, selection: Composition, proposal: Fragment
         raise ValueError('proposed rail redefines a protected supply')
     for signal in proposal.signals:
         endpoints = [signal.from_ref, *signal.peers()]
-        if any(p.partition('.')[0] not in requirements for p in endpoints):
-            raise ValueError('proposal cannot bind protected internal pins')
+        for endpoint in endpoints:
+            owner = endpoint.partition('.')[0]
+            if owner in selection.protected:
+                raise ValueError(f'{signal.name}: proposal cannot bind protected internal pins of {owner}')
+            if owner not in requirements:
+                raise ValueError(f'{signal.name}: unknown endpoint {endpoint!r}. Use a declared requirement ID '
+                                 f'or expanded array member, never protected internal pins, blocks or nets. '
+                                 f'Local IDs: {sorted(requirements)}')
     if base:
         if any(c.from_block not in blocks or c.to_block not in blocks for c in proposal.connections):
             raise ValueError('proposed logical connection to a sealed function')

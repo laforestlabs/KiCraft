@@ -238,11 +238,17 @@ def resolve_topology(source, brief, proposals, runtime=None, *, selection=None, 
                 raise ProposalFailure('proposal_no_progress', 'No progress on rejected topology.',
                                       feedback=feedback) from exc
             rejected.add(key)
-            if fragment is not None:
+            if fragment is not None and len({
+                r.id for r in fragment.requirements if r.id not in selection.protected
+            }) == len(fragment.requirements):
                 # Only a shape-valid trial can serve as a repair base. Keep
                 # arrays unexpanded; never persist a trial until _merge passes.
                 scope = {**scope, 'rejected_fragment': raw}
-                schema = {**schema, 'required': [], 'minProperties': 1}
+                schema = {**schema, 'required': [], 'minProperties': 1, 'properties': {
+                    **schema['properties'],
+                    'remove_requirement_ids': {'type': 'array', 'uniqueItems': True,
+                        'items': {'type': 'string', 'enum': [row['id'] for row in raw['requirements']]}},
+                }}
             continue
         proposals['topology'] = raw
         return candidate

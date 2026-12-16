@@ -79,12 +79,12 @@ _BIPOLAR = (
     rf"|(?:±|\+/\s*-|plus\s*/?\s*minus)\s*{_RAIL_MAGNITUDE}{_V}"
     rf"|(?:positive and negative|negative and positive) {_RAIL_MAGNITUDE}{_V})"
 )
-_RAILS = rf"(?:dual |bipolar )?{_BIPOLAR}(?: (?:dc|dual[- ]rail|output))*(?: rails?| supply)?"
+_RAILS = rf"(?:dual |bipolar )?{_BIPOLAR}(?: (?:dc|dual[- ]rail|outputs?))*(?: rails?| supply)?"
 _INPUT = rf'{_VOLTAGES["input-voltage"]}{_V}(?:\s*dc)?'
 _CONVERTER = r"(?:isolated )?dc\s*(?:-|/|to)\s*dc (?:converter|conversion)"
 _INPUT_DESCRIPTION = re.compile(rf"{_INPUT}(?: (?:input(?: supply)?|supply))?|(?:dc )?(?:power|voltage)")
 _OUTPUT_DESCRIPTION = re.compile(
-    rf"{_RAILS}|power|voltage|(?:bipolar|dual[- ]rail) dc(?: (?:voltage|power|supply|outputs?|output rails?))?"
+    rf"{_RAILS}|power|voltage|positive and negative dc rails|(?:bipolar|dual[- ]rail) dc(?: (?:voltage|power|supply|outputs?|output rails?))?"
 )
 _SOURCE_REFERENCE = rf"(?:(?:the )?(?:same )?input|(?:(?:a|the) )?{_INPUT}(?: (?:input|supply))?)"
 _RAIL_REFERENCE = rf"(?:{_RAILS}|both (?:dc )?(?:output )?rails)"

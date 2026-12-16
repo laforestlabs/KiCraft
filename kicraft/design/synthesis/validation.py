@@ -7407,7 +7407,7 @@ def check_named_part_substitutions(intent, bom) -> CheckResult:
         if key == "swd-header" or flash_descriptor or key.endswith("crystal"):
             from kicraft.server import reviewed_rp2040, reviewed_stm
 
-            if key == "swd-header":
+            if key == "swd-header" or reviewed_rp2040._matches_crystal_descriptor(np, 8):
                 proof = reviewed_stm.verify
             elif flash_descriptor or reviewed_rp2040._matches_crystal_descriptor(np):
                 proof = reviewed_rp2040.verify
@@ -7430,6 +7430,14 @@ def check_named_part_substitutions(intent, bom) -> CheckResult:
                 else:
                     dac_verified = True
             if dac_verified:
+                continue
+        if np_lower == "stm32 mcu":
+            from kicraft.server import reviewed_can
+            try:
+                reviewed_can.verify(bom)
+            except ValueError:
+                pass
+            else:
                 continue
         if np_lower in {"dc-dc converter", "screw terminals"}:
             if converter_verified is None:

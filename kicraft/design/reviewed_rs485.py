@@ -104,7 +104,7 @@ _BUS_SIGNAL = re.compile(
 _TRANSCEIVER_BEHAVIOR = re.compile(
     r"(?:bidirectional )?half[- ]duplex (?:logic[- ]to[- ]differential signaling"
     r"|transceiver operation using (?:the )?max485)"
-    r"|transceiver conversion"
+    r"|transceiver conversion|bidirectional transceiver operation"
     r"|transceive signals through the rs-?485 transceiver"
     r"|max485 transceiver converts uart logic signaling to differential rs-?485 signaling;"
     r" de/re jumper configures driver and receiver control"

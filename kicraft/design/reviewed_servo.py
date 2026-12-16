@@ -44,7 +44,7 @@ _CHANNELS = 16
 _SERVO_RAIL = "+5V_SERVO"
 _LOGIC_RAIL = "+3V3"
 _RECIPE = "pca9685-servo-bank@2"
-PWM_PROTOCOLS = frozenset({"servo-pwm", "servo-control"})
+PWM_PROTOCOLS = frozenset({"servo-pwm", "hobby-servo-pwm", "servo-control"})
 
 
 def prepare(source: IntentSlot) -> ReviewedDraft:

@@ -98,7 +98,9 @@ def prepare(source: IntentSlot) -> ReviewedDraft:
     if "swd" in owners:
         descriptors.add("swd-header")
     names = {name.strip().casefold() for name in source.named_parts}
-    if any(name not in allowed and class_key(name) not in descriptors for name in names):
+    from .reviewed_rp2040 import _matches_crystal_descriptor
+    if any(name.strip().casefold() not in allowed and class_key(name) not in descriptors
+           and not _matches_crystal_descriptor(name.strip(), 8) for name in source.named_parts):
         raise ValueError("no reviewed STM32 implementation for the requested exact order")
     if not names & mcu_names:
         raise ValueError("the reviewed STM32 profile requires an STM32F103")

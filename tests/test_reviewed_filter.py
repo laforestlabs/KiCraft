@@ -166,6 +166,10 @@ def test_straight_numbered_fanout_requires_matching_geometry_and_every_contact(t
                                    inventory=InventoryContext(as_of=at, cached_retail=stock)).errors
 
     assert not source_errors()
+    from kicraft.server.electrical_session import assets
+    purchased = verify_bom_sourcing(bom, None, tmp_path, strict=True,
+                                    inventory=InventoryContext(as_of=at, cached_retail=stock)).bom
+    assert assets(tmp_path, purchased, strict=True)
     stock['C2797213']['manufacturer'] = 'unconfirmed'
     assert any('unverified supplier identity' in error for error in source_errors())
     first, second = [net.endpoints[0] for net in bom.connections[:2]]
