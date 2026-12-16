@@ -76,16 +76,13 @@ def _topology_schema(open_ids):
         'Only an actual local requirement_id.port supplying this voltage. Never the rail name, GND or edge:. '
         'Omit for a reference; tie each inlet contact to its rail explicitly.'
     )
-    definitions = defs['IntentSignal']['properties']
-    definitions['from']['description'] = 'Local source as requirement_id.port_key (use the contract’s exact port key).'
-    definitions['to']['description'] = (
-        'Local peer(s) as requirement_id.port_key; never a block, net or protected endpoint. '
-        'On a range, each peer and the source and name must contain exactly one {n}.'
-    )
+    # The provider describes interfaces, not either of the two derived graphs.
+    for field, definition in [('signals', 'IntentSignal'), ('connections', 'BlockConnection')]:
+        del schema['properties'][field], defs[definition]
     defs['RequirementArray']['properties']['template']['description'] = (
         'Complete requirement template. Appends the decimal index to template.id; do not include {n} in id. '
         'Do not also declare the unindexed part in requirements. For one multi-pin terminal use a single '
-        'requirement and index pin{n}, not a separate terminal for every contact.'
+        'requirement with a contact vector such as pin1..pin8, not a separate terminal for every contact.'
     )
     defs['FunctionalBlock']['properties']['count']['minimum'] = 1
     for model in ('ProposedPart', 'FunctionalBlock'):
@@ -482,7 +479,7 @@ def _requirement_origins(raw):
     return origins
 
 
-def _topology_repair_graph(raw, fragment, findings, origins, ports):
+def _topology_repair_graph(fragment, findings, origins, ports):
     """Show rejected graph claims against the compiler's selected port catalogs.
 
     These are authored assignments, not inferred wiring or permission to bind
@@ -505,15 +502,11 @@ def _topology_repair_graph(raw, fragment, findings, origins, ports):
         key, direction = resolved if resolved else (port, None)
         contacts[owner][key].append({**claim, 'direction': direction})
 
-    expanded = iter(fragment.signals)
-    for index, authored in enumerate(raw.get('signals', ())):
-        start = authored.get('start')
-        count = 1 if start is None else int(authored['end']) - int(start) + 1
-        for row in islice(expanded, count):
-            for field, endpoints in (('from', [row.from_ref]), ('to', row.peers())):
-                for endpoint in endpoints:
-                    owner, _, port = endpoint.partition('.')
-                    bind(owner, port, field, row.name, f'signals.{index}')
+    for row, path in zip(fragment.signals, fragment._signal_origins, strict=True):
+        for field, endpoints in (('from', [row.from_ref]), ('to', row.peers())):
+            for endpoint in endpoints:
+                owner, _, port = endpoint.partition('.')
+                bind(owner, port, field, row.name, path)
     for net, row in fragment.power.rails.items():
         if row.from_ref:
             owner, _, port = row.from_ref.partition('.')
@@ -698,12 +691,12 @@ def resolve_topology(source, brief, proposals, runtime=None, *, selection=None, 
                 # arrays unexpanded; never persist a trial until _merge passes.
                 scope = {
                     **scope, 'rejected_fragment': raw,
-                    'repair_graph': _topology_repair_graph(raw, fragment, _findings(feedback), origins, ports),
+                    'repair_graph': _topology_repair_graph(fragment, _findings(feedback), origins, ports),
                 }
-                properties = {**schema['properties'], 'signals': {**schema['properties']['signals'], 'minItems': 1}}
+                properties = {**schema['properties'], 'links': {**schema['properties']['links'], 'minItems': 1}}
                 for field, values in (
                     ('remove_requirement_ids', [row['id'] for row in raw['requirements']]),
-                    ('remove_signal_names', [row['name'] for row in raw.get('signals', ())]),
+                    ('remove_link_ids', [row['id'] for row in raw.get('links', ())]),
                 ):
                     if values:
                         properties[field] = {'type': 'array', 'uniqueItems': True,

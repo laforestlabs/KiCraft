@@ -473,6 +473,76 @@ def _indicator_trial():
     return draft
 
 
+def _linked_bank():
+    draft = _indicator_trial()
+    del draft["signals"]
+    draft["links"] = [{
+        "id": "INDICATION", "signal_type": "digital",
+        "source": {"owner": "header", "ports": ["pin2..pin3"]},
+        "targets": [{"owner": "lamp", "ports": ["drive"]}],
+    }]
+    return draft
+
+
+def test_interface_bank_generates_graph_repairs_and_replays(tmp_path, header_source):
+    draft = _linked_bank()
+    link = draft["links"][0]
+    bad = {**draft, "links": [{**link, "source": {"owner": "header", "ports": ["pin4..pin5"]}}]}
+    provider = _Provider(json.dumps(bad), json.dumps({"links": [link]}))
+    proposals = {}
+    result = resolve_topology(header_source, header_source.goal, proposals, _runtime(tmp_path, lambda: provider))
+    assert result.complete and proposals["topology"] == draft
+    assert [(row.from_ref, row.peers()) for row in result.draft.architecture.signals] == [
+        ("header.pin2", ["lamp1.drive"]), ("header.pin3", ["lamp2.drive"]),
+    ]
+    context, _ = _topology_prompt(provider.calls[1])
+    header = next(r for r in context["repair_graph"]["requirements"] if r["requirement_id"] == "header")
+    assert header["authored_bindings"]["pin5"][0]["signal_path"] == "links.0"
+    assert resolve_topology(header_source, header_source.goal, proposals) == result
+
+
+def test_shared_interface_preserves_separate_lanes_and_projects_power():
+    from kicraft.server.composition import Fragment
+    draft = _linked_bank()
+    draft["blocks"].append(dict(name="Remote", category="interface", purpose="External peers"))
+    draft["requirement_arrays"][0]["template"] = {
+        **draft["requirements"][0], "id": "remote", "functional_blocks": ["Remote"],
+        "ties": {"pin1": "GND", "pin4": "VDD"},
+    }
+    draft["links"][0].update(mode="shared", targets=[{"owner": "remote"}])
+    draft["power"] = {"rails": {"VDD": {"from": "header.pin4", "voltage": 3.3}}}
+    compiled = Fragment.model_validate(draft)
+    assert [s.peers() for s in compiled.signals] == [
+        ["remote1.pin2", "remote2.pin2"], ["remote1.pin3", "remote2.pin3"],
+    ]
+    assert [(c.from_block, c.to_block, c.signal_type) for c in compiled.connections] == [
+        ("Test access", "Remote", "digital"), ("Test access", "Remote", "power"),
+    ]
+
+
+@pytest.mark.parametrize(("ports", "reason"), [
+    (["pin2"], "channel mismatch"), (["pin2..pin1"], "invalid inclusive"),
+    (["pin2..pin5130"], "invalid inclusive"), (["pin2", "pin2"], "already bound"),
+    (["pin2", "pin0"], "no such contact"),
+])
+def test_interface_graph_rejects_ambiguous_or_overlapping_channels(ports, reason):
+    from kicraft.server.composition import Fragment
+    draft = _linked_bank()
+    draft["links"][0]["source"]["ports"] = ports
+    with pytest.raises(ValueError, match=reason):
+        Fragment.model_validate(draft)
+
+
+def test_links_cannot_override_a_compiled_graph_or_bridge_a_sealed_region():
+    from kicraft.server.composition import Fragment
+    draft = _linked_bank()
+    with pytest.raises(ValueError, match="links own"):
+        Fragment.model_validate({**draft, "signals": _indicator_trial()["signals"]})
+    draft["links"][0]["source"]["owner"] = "nonlocal"
+    with pytest.raises(ValueError, match="local owner"):
+        Fragment.model_validate(draft)
+
+
 def test_topology_stops_reordered_and_renamed_invalid_graph_after_array_expansion(tmp_path, header_source):
     draft = _indicator_trial()
     renamed = _header_fragment(1, name="ACCESS", stem="ACCESS")

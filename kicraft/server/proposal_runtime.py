@@ -71,8 +71,9 @@ _TOPOLOGY_INSTRUCTIONS = (
     "For external analog sources include the signal connector as owner. Every block needs an "
     "implementing requirement in functional_blocks; logical grouping alone is not a circuit. "
     "Use the reviewed external_interface_protocols of a physically wired part, not a matching label. "
-    "Board-level fabrication facts do not require invented electrical components. A functional "
-    "connection describes intent; actual electrical connectivity requires signals and rail bindings.\n"
+    "Board-level fabrication facts do not require invented electrical components. The compiler "
+    "constructs nets and functional connections from links and supply bindings. Never output signals "
+    "or connections. Assign each linked requirement to one functional block.\n"
     "Put a versioned recipe ID or a single-family lowerer ID in family. The compiler binds "
     "its published identity, not a guessed MPN. Omit exact_part unless a specific order must "
     "be preserved. Never recreate the constructor's internal parts. For other hardware "
@@ -96,15 +97,16 @@ _TOPOLOGY_INSTRUCTIONS = (
     "Keep JSON compact enough to close the object within the output limit: omit optional fields you "
     "do not use and do not repeat published pinout entries in declared_ports. For uncurated devices "
     "declare only ports used by the design, with a short function and the actual pin selector from "
-    "the part's pinout when known. Each endpoint is a local requirement ID and its exact port key "
-    "(not a block, undeclared part, template ID or net name). An array template with id 'ch' and "
-    "start 1, end 4 creates ch1 through ch4, not ch. Use one requirement_array for identical "
-    "instances, not for several contacts of one device. In a signal range, put exactly one {n} "
-    "in name, from, and EACH to entry. Use ch{n}.<published_port> for an array member; for a single "
-    "part the index can instead be in its port key if that port pattern is published. Check every "
-    "expanded endpoint against the IDs, contact count and exact port keys. "
-    "If any endpoint must stay fixed on a single net, use a list of peers in one unranged signal "
-    "for fanout; if nonconsecutive ports carry distinct nets, list those signals explicitly.\n"
+    "the part's pinout when known. Use links for relationships between interfaces. Each end names "
+    "one local owner (requirement ID or whole array template ID) and an ordered list of ports. "
+    "Use a single requirement_array for identical parts. No placeholders, expanded member lists or "
+    "net endpoints. Parallel mode pairs equal-width banks in member then port order, e.g. "
+    "{\"id\":\"CHANNEL\",\"signal_type\":\"analog\",\"source\":{\"owner\":\"bank\",\"ports\":[\"pin1..pin8\"]},"
+    "\"targets\":[{\"owner\":\"loads\",\"ports\":[\"input\"]}]} for eight loads. "
+    "Shared mode distributes one source's ordered ports to every target member on the SAME nets; "
+    "use only for intentional fanout. For a shared bus list the source's keys once and omit target "
+    "ports when identical. Include all peers on the same link. Never short distinct outputs. "
+    "Power and ground are not signal links.\n"
     "One contact carries one net. Put the physical source contact in power.rails.<rail>.from; "
     "use supply for a single conventional load input or supply_bindings for named or multiple "
     "load inputs. For a separate reference domain declare its 0 V rail and bind the published "
@@ -120,6 +122,7 @@ def _repair_fragment(base, edit):
     trial = {**base, **edit}
     for field, key, remove in (
         ("requirements", "id", "remove_requirement_ids"),
+        ("links", "id", "remove_link_ids"),
         ("signals", "name", "remove_signal_names"),
     ):
         removed = trial.pop(remove, [])
@@ -138,8 +141,8 @@ def _repair_fragment(base, edit):
         for row in changed:
             if not isinstance(row, dict) or not isinstance(name := row.get(key), str) or name in deleted:
                 raise ValueError(f"Each edited {field} row needs a {key} not marked for removal.")
-            if field == "requirements" and name in replacements:
-                raise ValueError("Each edited requirement must have a unique ID.")
+            if field != "signals" and name in replacements:
+                raise ValueError(f"Each edited {field[:-1]} must have a unique ID.")
             replacements.setdefault(name, []).append(row)
         # Multiple authored range rows may use the same signal template name.
         # Replace all rows for an explicitly edited name, not just the last.
@@ -331,10 +334,9 @@ class ProposalRuntime:
                 if "rejected_fragment" in context:
                     system += (
                         "\nRepair rejected_fragment by returning only changed top-level fields. "
-                        "Return complete changed requirements by id and changed signals by name; "
-                        "omitted rows stay. Replace all ranges of an edited signal template name. "
-                        "Delete standalone requirements or signals with remove_requirement_ids or "
-                        "remove_signal_names. If changing a name, remove the old row explicitly. "
+                        "Return complete changed requirements and links by id; omitted rows stay. "
+                        "Delete standalone requirements or links with remove_requirement_ids or "
+                        "remove_link_ids. If changing an ID, remove the old row explicitly. "
                         "Other fields replace their entire value, including requirement_arrays; "
                         "retain unaffected entries in those sections. repair_graph shows selected "
                         "port contracts and authored bindings; use owner_path to edit the originating "

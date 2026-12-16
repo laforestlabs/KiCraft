@@ -23,6 +23,7 @@ from kicraft.design.architecture_intent import (
     ArchitectureIntent, IntentPower, IntentRequirement, IntentSheet, IntentSignal,
     _catalog, _reference_port_name, _resolve_port, _supply_port_name,
 )
+from kicraft.design.interface_graph import InterfaceLink, compile_links
 from kicraft.design.lowering import registered_lowerers
 from kicraft.design.models import (
     BlockConnection, FunctionalBlock, FunctionalSpec, IntentSlot, is_power_or_ground_name,
@@ -114,6 +115,8 @@ class Fragment(BaseModel):
     )
     requirement_arrays: list[RequirementArray] = Field(default_factory=list, max_length=64)
     signals: list[IntentSignal] = Field(default_factory=list, max_length=512)
+    links: list[InterfaceLink] = Field(default_factory=list, max_length=512)
+    _signal_origins: list[str] = PrivateAttr(default_factory=list)
     power: IntentPower = Field(default_factory=IntentPower)
     comms_protocols: list[str] = Field(default_factory=list, max_length=32)
     operating_conditions: list[str] = Field(default_factory=list, max_length=32)
@@ -211,9 +214,22 @@ class Fragment(BaseModel):
             requirements[i] = row.model_copy(update={
                 'family': family, 'exact_part': selector or row.exact_part,
             })
+        if self.links or (not self.signals and not self.connections and self.power.rails):
+            if self.signals or self.connections:
+                raise ValueError('links own both physical signals and functional connections; do not also author either')
+            self.signals, self.connections, self._signal_origins = compile_links(
+                requirements, self.requirement_arrays, self.links, self.power,
+            )
+            self.links = []
+        else:
+            expanded = []
+            for index, signal in enumerate(self.signals):
+                rows = signal.expanded()
+                expanded.extend(rows)
+                self._signal_origins.extend([f'signals.{index}'] * len(rows))
+            self.signals = expanded
         self.requirements = requirements
         self.requirement_arrays = []
-        self.signals = [row for sig in self.signals for row in sig.expanded()]
         return self
 
 
