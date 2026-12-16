@@ -104,7 +104,9 @@ _INDEPENDENT_LIMIT = (
     rf"|limit (?:the )?current (?:independently )?{_LIMIT_SCOPE}"
     rf"|current[- ]limit {_EACH_BRANCH})"
 )
-_POWER_TRANSFER = re.compile(rf"{_SPLIT_ACTION}(?:,? (?:with|and) |; ?){_INDEPENDENT_LIMIT}")
+_POWER_TRANSFER = re.compile(
+    rf"{_SPLIT_ACTION}(?:(?:,? (?:with|and) |; ?){_INDEPENDENT_LIMIT}|,? each with {_CURRENT_LIMIT})"
+)
 
 
 def _words(text: str) -> str:

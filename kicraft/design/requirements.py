@@ -767,6 +767,15 @@ def canonicalize_intent(source: IntentSlot, brief: str) -> IntentSlot:
     cell_holder = re.search(r"\b(?:CR\d{4}|coin[- ]cell)(?:\s+coin[- ]cell)?\s+holder\b", brief, re.I)
     if cell_holder and _NEGATION.search(brief[max(0, cell_holder.start()-25):cell_holder.start()]):
         cell_holder = None
+    # Separate connector construction from its electrical role only when
+    # PWM ownership is explicit and no other header bank can absorb the count.
+    servo_bank = (
+        any(row.kind == "external_interface" and row.protocol == "servo-pwm" for row in source.obligations)
+        and any(row.kind == "physical" and class_key(row.component_class) == "servo-header"
+                for row in source.obligations)
+        and not any(row.kind == "physical" and "header" in class_key(row.component_class)
+                    and class_key(row.component_class) != "servo-header" for row in source.obligations)
+    )
     obligations = []
     for obligation in source.obligations:
         if obligation.kind == "physical":
@@ -786,6 +795,8 @@ def canonicalize_intent(source: IntentSlot, brief: str) -> IntentSlot:
                         "How should the coin cell connect to the board: an onboard coin-cell holder, "
                         "a wired connection, or a specified connector?", _span(brief, *cell.span()))
                     unknowns[item.decision_id] = item
+            elif servo_bank and key == "servo-header":
+                obligation = obligation.model_copy(update={"component_class": "pin-header"})
             elif key == "led" and led_package:
                 obligation = obligation.model_copy(update={"component_class": "led-0805"})
             elif key in _ROLE.values() and key != obligation.component_class:
@@ -798,7 +809,9 @@ def canonicalize_intent(source: IntentSlot, brief: str) -> IntentSlot:
             field = "subject" if obligation.kind == "quantity" else "absent_class"
             value = getattr(obligation, field)
             key = _role(value)
-            if obligation.kind == "quantity" and key == "led" and led_package:
+            if obligation.kind == "quantity" and servo_bank and key == "servo-header":
+                obligation = obligation.model_copy(update={field: "pin-header"})
+            elif obligation.kind == "quantity" and key == "led" and led_package:
                 obligation = obligation.model_copy(update={field: "led-0805"})
             elif key in _ROLE.values() and key != value:
                 obligation = obligation.model_copy(update={field: key})

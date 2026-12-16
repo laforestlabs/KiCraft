@@ -62,11 +62,14 @@ def test_rejects_permanently_terminated_bus(graph):
         verify(bom)
 
 
-@pytest.mark.parametrize("protocol", ["can", "classical-can"])
-def test_can_port_and_termination_count_own_their_actual_circuits(source, tmp_path, protocol):
+@pytest.mark.parametrize(("protocol", "mechanism"), [
+    ("can", "user-switchable control"), ("classical-can", "switch"),
+    ("can", "switchable; mechanism unspecified"),
+])
+def test_can_port_and_termination_count_own_their_actual_circuits(source, tmp_path, protocol, mechanism):
     facts = source.model_dump()["obligations"]
     if protocol == "can":
-        facts[-1].update(parameter="bus-termination-enabled-state", mechanism="user-switchable control")
+        facts[-1].update(parameter="bus-termination-enabled-state", mechanism=mechanism)
     else:
         facts[-1]["parameter"] = "bus-termination-enabled"
     variant = IntentSlot.model_validate({

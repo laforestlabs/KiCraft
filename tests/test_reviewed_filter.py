@@ -57,6 +57,7 @@ def test_neighbor_and_envelope(pilot):
 @pytest.mark.parametrize("behavior", [
     "passively low-pass filter the input signal",
     "Passive lowpass filtering of the analog input",
+    "Passive RC low-pass filtering with cutoff frequency set by the trim potentiometer.",
 ])
 def test_passive_filter_equivalence_constructs_the_same_channel(pilot, tmp_path, behavior):
     pilot.goal = "A passive adjustable analog channel"

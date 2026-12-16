@@ -67,7 +67,7 @@ def prepare_filter(source: IntentSlot, *, capacitor: str | None = None) -> Revie
                 def normalize(text: str) -> str:
                     return " ".join(re.sub(r"[-‐‑–]", " ", text.casefold()).split())
 
-                behavior = normalize(fact.behavior)
+                behavior = normalize(fact.behavior).removesuffix(".")
                 control = re.search(
                     r" with (?:a )?cutoff(?: frequency)? (?:set|adjusted|controlled) by "
                     r"(?:a |the )?trim (?:pot|potentiometer)$", behavior,

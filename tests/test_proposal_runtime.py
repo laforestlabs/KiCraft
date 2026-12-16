@@ -253,6 +253,7 @@ def test_structured_power_diagnostics_retain_the_failure_instead_of_raising_type
         "evidence": [{"requirement_id": "regulator", "ports": ["input", "output"]}, "missing source"],
     })
     assert exc.failure_kind == "reasoning_loop"
+    assert "reasoning limit" in str(exc)
     assert "regulator" in str(exc) and "missing source" in str(exc)
 
 

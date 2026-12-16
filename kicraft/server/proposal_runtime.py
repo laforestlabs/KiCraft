@@ -32,6 +32,12 @@ class ProposalFailure(ValueError):
 
     def __init__(self, failure_kind: str, message: str | None = None, *,
                  correction: dict | None = None, feedback: dict | None = None):
+        if not message and failure_kind == "reasoning_loop":
+            message = ("The provider did not finish a design proposal within the reasoning limit. "
+                       "Specify the intended interfaces and operating points or narrow the open circuit.")
+        if not message and failure_kind == "truncated_json":
+            message = ("The design proposal exceeded the output limit before it was complete. "
+                       "Specify a circuit topology or reduce the number of independent functions.")
         message = message or stage_runtime._FAILURE_KIND_ERROR.get(failure_kind, failure_kind)
         if feedback:
             reason = _feedback_reason(feedback)

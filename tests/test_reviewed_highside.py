@@ -169,6 +169,7 @@ def test_refuses_unapproved_or_bypassed_lowering(constructed):
     ("logic control", "Logic-controlled high-side switching using a P-channel MOSFET"),
     ("logic control signal", "Logic-controlled P-channel MOSFET high-side switching"),
     ("logic control signal", "Control a high-side P-channel MOSFET load switch."),
+    ("logic control signal", "High-side switching using a P-channel MOSFET"),
 ])
 def test_logic_input_does_not_waive_thermal_hold(reviewed_intent, input_kind, behavior, tmp_path):
     from kicraft.server.composition import resolve_composition, fabrication_holds
@@ -192,6 +193,11 @@ def test_logic_input_does_not_waive_thermal_hold(reviewed_intent, input_kind, be
     verify(bom)
     architecture = Architecture.model_validate(raw)
     assert FABRICATION_HOLD in fabrication_holds(architecture)
+    from kicraft.design.synthesis.validation import check_named_part_substitutions
+    assert check_named_part_substitutions(intent, bom).ok
+    assert not check_named_part_substitutions(
+        intent.model_copy(update={"named_parts": ["N-channel MOSFET"]}), bom
+    ).ok
     assert {row.original_obligation_id: row for row in architecture.obligations} == {
         row.original_obligation_id: row for row in intent.obligations
     }

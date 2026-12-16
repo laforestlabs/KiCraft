@@ -2047,7 +2047,9 @@ def _drive_intent(
             "quantities and conversions rather than encoding multiple constraints in one description. "
             "Name the stated topology and mechanism in conversion.behavior. Do not translate a verb "
             "into an extra IC or logic family when a stated component performs that function. "
-            "Do not add an onboard part for an external load. For missing operating points offer "
+            "Do not add an onboard part for an external load. Do not multiply plural nouns into "
+            "unstated quantities. For items in each of N locations the implied minimum is N unless "
+            "a larger count is stated. For missing operating points offer "
             "concrete bounded targets, not instructions to specify or confirm a value."
         )
     response_format = contract.response_format

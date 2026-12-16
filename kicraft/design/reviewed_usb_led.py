@@ -30,7 +30,7 @@ PROFILE = (
 
 _USB_CONNECTORS = frozenset({"usb-c-receptacle", "usb-c-connector"})
 _USB_POWER = re.compile(r"usb[- ](?:type[- ])?c (?:input(?: power)?|power(?: input)?)", re.I)
-_LED_LOAD = r"(?:(?:1|one|a(?: single)?|single) )?(?:external )?(?:(?:high[- ])?power )?led"
+_LED_LOAD = r"(?:(?:1|one|a(?: single)?|single) )?(?:external )?(?:(?:high[- ])?power[- ])?led"
 _CC = r"constant[- ]current"
 _LED_OUTPUT = re.compile(
     rf"{_CC}(?: (?:drive|output))? (?:for|to) {_LED_LOAD}"
@@ -62,6 +62,10 @@ def matches_conversion(row: ConversionObligation) -> bool:
     drive = _words(row.behavior)
     # If the conversion repeats the setpoint, it must agree with the
     # reviewed nominal current, not just mention constant-current drive.
+    if target := re.fullmatch(
+        rf"(?i:(?:regulate input power to )?drive {_LED_LOAD} at) (\d+(?:\.\d+)?)\s*(mA|A) (?i:{_CC})", drive,
+    ):
+        return Decimal(target[1]) == _SETPOINTS[target[2]]
     if target := re.fullmatch(
         rf"(?i:regulate (?:the )?current to) (\d+(?:\.\d+)?)\s*(mA|A) (?i:for {_LED_LOAD})", drive,
     ):
@@ -106,7 +110,9 @@ def prepare(source: IntentSlot):
                 and row.value == _SETPOINTS.get(row.unit.strip())
             ):
                 key = "setpoint"
-            case 'quantitative' if (row.quantity.casefold() in {'power led count', 'power leds driven', 'power led loads'}
+            case 'quantitative' if (row.quantity.casefold() in {
+                                        'power led count', 'power leds driven', 'power led loads', 'led load count',
+                                    }
                                     and row.relation == 'equal' and row.value == 1
                                     and row.unit.casefold() in {'led', 'items'}):
                 key = 'load_count'
