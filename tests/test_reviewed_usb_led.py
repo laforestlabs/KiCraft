@@ -298,6 +298,20 @@ def test_stated_inlet_and_power_conversion_do_not_authorize_a_cable_substitution
             prepare(canonicalize_intent(source, brief))
 
 
+def test_output_count_is_not_a_substitute_for_load_count(request_slot, tmp_path):
+    data = request_slot.model_dump()
+    data["obligations"].extend([
+        dict(kind="quantitative", original_obligation_id="loads", quantity="LED loads", relation="equal", value=1, unit="LED"),
+        dict(kind="quantitative", original_obligation_id="outputs", quantity="power LED outputs", relation="equal", value=1, unit="outputs"),
+    ])
+    source = IntentSlot.model_validate(data)
+    _, bom = _construct(source, tmp_path, prepare(source))
+    verify(bom)
+    source.obligations[-1].value = 2
+    with pytest.raises(ValueError, match="outputs"):
+        prepare(source)
+
+
 def test_lookalike_inductor_is_refused(compiled):
     _, source = compiled
     bom = source.model_copy(deep=True)

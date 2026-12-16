@@ -8,6 +8,7 @@ from .part_identity import canonical_physical_features, class_key, reviewed_part
 
 FAMILY = "coin-cell-pulsed-emitter-array"
 PROFILE_DECISIONS = ("emitter-duty",)
+REMOVABLE_CELLS = frozenset({"cr2032"})
 ID = FAMILY + "@1"
 QUESTION = (
     "Is a dim, simultaneous flash (not continuous illumination) acceptable, with a fresh "
@@ -65,6 +66,8 @@ def _matches_conversion(row: ConversionObligation, shape: str) -> bool:
     if not battery_power and source not in {"microcontroller-control", "microcontroller-output-signal", "digital-control"}:
         return False
     output = class_key(row.output_kind)
+    if output in {"light", "visible-light"} and battery_power and class_key(row.behavior) == "attiny402-controlled-warm-white-led-illumination":
+        return True
     if output not in {"visible-light", "warm-white-light", "warm-white-led-light", "led-current"}:
         return False
 

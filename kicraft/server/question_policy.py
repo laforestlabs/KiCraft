@@ -156,6 +156,39 @@ def _header_target(source, question, brief):
     return None
 
 
+def autonomous_cell_mate(source, brief):
+    """Assign a board-side mate, not an installed battery or a charging circuit."""
+    from kicraft.design.requirements import canonicalize_intent
+
+    decision = next((q for q in source.evidence.unknowns if q.subject == "cell-interface"), None)
+    if not decision or re.search(
+        r"\b(?:without|no|not|external|off[- ]board|wired|charging|rechargeable|soldered|tabs?|wires?|holder|socket)\b",
+        brief, re.I,
+    ):
+        return source, []
+    cells = [row for row in source.obligations if row.kind == "physical"
+             and row.component_class in {"battery", "cell", "coin-cell", "coin-cell-battery"}]
+    orders = re.findall(r"\bCR\d{4}\b", brief, re.I)
+    if len(cells) != 1 or len(orders) != 1:
+        return source, []
+    replacement = cells[0].model_copy(update={"component_class": "coin-cell-holder"})
+    trial = source.model_copy(update={"obligations": [
+        replacement if row is cells[0] else row for row in source.obligations
+    ]})
+    from .composition import resolve_composition
+
+    trial = canonicalize_intent(trial, brief)
+    selection = resolve_composition(trial)
+    if not selection.complete or not any(
+        orders[0].casefold() in getattr(contract, "REMOVABLE_CELLS", ()) for contract in selection.contracts
+    ):
+        return source, []
+    return trial, [design_assumption(
+        decision.text, engineering_default(decision.subject), "the reviewed supply includes a matching holder",
+        "fit the cell separately and verify polarity before use",
+    )]
+
+
 def autonomous_assumptions(source, questions: list[dict], *, brief: str = "") -> list[str]:
     """Select design conditions, never supply answers to the evidence parser."""
     from .composition import resolve_composition, reviewed_question_offer

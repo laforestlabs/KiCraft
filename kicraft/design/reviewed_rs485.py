@@ -112,6 +112,7 @@ _TRANSCEIVER_BEHAVIOR = re.compile(
     rf"{_OPERATION}(?:(?: (?:using|with) (?:the )?max485)| with galvanic isolation)?"
     r"|(?:bidirectional )?transmit/receive"
     rf"|galvanically isolated {_OPERATION}"
+    rf"|{_OPERATION}; galvanic isolation required"
     r"|(?:bidirectional )?half[- ]duplex logic[- ]to[- ]differential signaling"
     r"|transceive signals through the rs-?485 transceiver"
     r"|max485 transceiver converts uart logic signaling to differential rs-?485 signaling;"
@@ -200,7 +201,7 @@ def _fact_key(row: RequirementObligation) -> str | None:
         case "conversion" if matches_conversion(row):
             return "conversion"
         case "adjustability" if (
-            _DIRECTION.fullmatch(_normalized(row.parameter).replace("-", " ").replace("rs 485", "rs485"))
+            _DIRECTION.fullmatch(re.sub(r"[-_]+", " ", _normalized(row.parameter)).replace("rs 485", "rs485"))
             and ("jumper" in canonical_physical_features(row.mechanism)
                  or re.fullmatch(rf"{_DE_RE} jumper", _normalized(row.mechanism))
                  or class_key(row.mechanism) == "removable-shunt")

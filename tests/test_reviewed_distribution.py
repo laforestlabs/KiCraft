@@ -162,6 +162,8 @@ def _host_power_intent(reviewed_intent, protocol):
 @pytest.mark.parametrize(("protocol", "input_kind", "output_kind", "behavior"), [
     ("usb-a-power-output", "USB-C power", "USB-A power",
      "Split to two ports with independent per-port current limiting"),
+    ("usb-a-host-power", "USB-C power", "USB-A host power",
+     "Distribute input power to two independently current-limited outputs."),
     ("usb-a-power-output", "USB-C DC power", "USB-A DC power",
      "Split to two independently current-limited outputs"),
     ("usb-a-host-power", "USB-C power", "USB-A host power",

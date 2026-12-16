@@ -137,6 +137,10 @@ def prepare(source: IntentSlot):
                                     and row.relation == 'equal' and row.value == 1
                                     and row.unit.casefold() in {'led', 'leds', 'items', 'load', 'loads'}):
                 key = 'load_count'
+            case 'quantitative' if (re.fullmatch(r"(?:power )?led outputs?(?: count)?", row.quantity, re.I)
+                                    and row.relation == 'equal' and row.value == 1
+                                    and row.unit.casefold() in {'output', 'outputs', 'channel', 'channels'}):
+                key = 'output_count'
             case 'external_interface' if row.protocol == 'constant-current-led-output':
                 key = 'output'
             case 'fabrication' if row.feature in {'heatsink-copper-area', 'copper-area'} and row.minimum is None:
@@ -153,7 +157,7 @@ def prepare(source: IntentSlot):
 
     source_block, led_block, connector_block = "USB C SOURCE", "LED DRIVE", "LED TERMINAL"
     owned_source = [claims[key] for key in ("connector", "connector_count") if key in claims]
-    owned_led = [claims[key] for key in ('conversion', 'setpoint', 'load_count', 'output') if key in claims]
+    owned_led = [claims[key] for key in ('conversion', 'setpoint', 'load_count', 'output_count', 'output') if key in claims]
     return ReviewedDraft(
         FunctionalSpec(
             blocks=[

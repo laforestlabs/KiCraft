@@ -117,8 +117,8 @@ def _limited_split(row):
     """Prove the source, two power destinations, transfer, and limiting separately."""
     if row.kind != "conversion":
         return False
-    if (re.fullmatch(rf"{_USB_A} (?:dc )?power", _words(row.output_kind))
-            and re.fullmatch(rf"(?:split|distribute)(?: power)? (?:to|into) {_TWO} "
+    if (re.fullmatch(rf"{_USB_A} (?:(?:dc|host) )?power", _words(row.output_kind))
+            and re.fullmatch(rf"(?:split|distribute)(?: (?:input )?power)? (?:to|into) {_TWO} "
                              rf"independently current[- ]limited {_BRANCH}s", _words(row.behavior))):
         return bool(_POWER_INPUT.fullmatch(_words(row.input_kind)))
     return bool(

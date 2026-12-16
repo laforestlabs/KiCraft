@@ -5267,6 +5267,14 @@ def _external_interface_has_construction_witness(architecture, requirement, bom,
     from kicraft.design.recipes.usb_c_constant_current import EXTERNAL_LED_CURRENT
     from kicraft.design.usb_identity import DEVICE_RECIPE
 
+    if protocol == "sensor-input-unspecified":
+        from kicraft.design import reviewed_radio
+        if requirement.id != "core" or not lowerer_supports_external_interface(requirement.family, protocol):
+            return False
+        try:
+            reviewed_radio.verify(bom)
+        except ValueError:
+            return False
     if protocol == "analog-signal":
         signal, shield = (requirement.ports.get(port) for port in ("signal", "gnd"))
         if (not signal or shield != "GND" or signal in architecture.power_nets

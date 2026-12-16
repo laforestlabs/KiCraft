@@ -135,6 +135,13 @@ def test_power_source_is_not_an_extra_component_around_a_protected_cell_supply(t
     assert "cell-interface" in {q.subject for q in unresolved.evidence.unknowns}
     assert unresolved.obligations[-1].component_class == "battery"
     assert resolve_composition(unresolved).remaining == ("supply",)
+    from kicraft.server.question_policy import autonomous_cell_mate
+    automatic, log = autonomous_cell_mate(unresolved, source.goal)
+    assert automatic.obligations[-1].original_obligation_id == "supply"
+    assert automatic.obligations[-1].component_class == "coin-cell-holder"
+    assert "fit the cell separately" in log[0]
+    assert unresolved.obligations[-1].component_class == "battery"
+    assert autonomous_cell_mate(unresolved, source.goal + " Wired external power only.") == (unresolved, [])
     answered = canonicalize_intent(source, source.goal + "\nFit an onboard coin-cell holder.")
     assert answered.obligations[-1].component_class == "coin-cell-holder"
     assert answered.obligations[-1].original_obligation_id == "supply"

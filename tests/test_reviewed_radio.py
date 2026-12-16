@@ -81,6 +81,20 @@ def test_radio_does_not_share_regulators_or_substitute_bands(circuit, source):
         prepare(source.model_copy(update={"named_parts": ["DL-RFM95-915M"]}))
 
 
+def test_unspecified_sensor_requires_the_reviewed_cable_contacts(source, tmp_path):
+    from kicraft.design.synthesis.validation import check_requirement_physical_realization
+    data = source.model_dump()
+    data["obligations"].append(dict(kind="external_interface", original_obligation_id="field",
+                                    protocol="sensor-input-unspecified"))
+    intent = IntentSlot.model_validate(data)
+    raw, bom = _construct(intent, tmp_path, prepare(intent))
+    arch = Architecture.model_validate(raw)
+    assert check_requirement_physical_realization(arch, bom).ok
+    connector = next(p for p in bom.parts if p.lowering_requirement_id == "sensor")
+    next(ep for n in bom.connections for ep in n.endpoints if ep.ref == connector.ref and ep.pin == "4").pin = "3"
+    assert not check_requirement_physical_realization(arch, bom).ok
+
+
 def test_lora_physical_interface_needs_the_actual_rf_path(source, tmp_path):
     from kicraft.design.synthesis.validation import check_requirement_physical_realization
     data = source.model_dump()

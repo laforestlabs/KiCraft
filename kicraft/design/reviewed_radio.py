@@ -69,10 +69,10 @@ def prepare(source: IntentSlot):
     claims = {}
     roles = (*_CORE, "screw-terminal")
     for row in source.obligations:
-        if row.kind == "external_interface" and row.protocol == "lora":
-            if ("external_interface", "lora-radio-module") in claims:
+        if row.kind == "external_interface" and row.protocol in {"lora", "sensor-input-unspecified"}:
+            if ("external_interface", row.protocol) in claims:
                 raise ValueError(f"{row.original_obligation_id}: repeated radio interface")
-            claims["external_interface", "lora-radio-module"] = row.original_obligation_id
+            claims["external_interface", row.protocol] = row.original_obligation_id
             continue
         if row.kind == "physical":
             name = row.component_class
@@ -88,9 +88,10 @@ def prepare(source: IntentSlot):
         claims[row.kind, matches[0]] = row.original_obligation_id
     if any(("physical", role) not in claims for role in roles):
         raise ValueError("missing typed radio, controller or sensor connector requirement")
-    ids = {name: [claims[kind, role] for role in group for kind in ("physical", "quantity", "external_interface")
+    ids = {name: [claims[kind, role] for role in group for kind in ("physical", "quantity")
                   if (kind, role) in claims]
            for name, group in (("RADIO", _CORE), ("SENSOR", ("screw-terminal",)))}
+    ids["RADIO"].extend(value for (kind, _), value in claims.items() if kind == "external_interface")
     spec = FunctionalSpec(
         blocks=[
             dict(name=name, category=category, purpose=purpose, obligation_ids=ids.get(name, []))
@@ -354,7 +355,7 @@ def lowerer():
         parameter_choices=tuple((k, (v,)) for k, v in _MODE.items()),
         port_keys=_PORTS,
         required_port_keys=_PORTS,
-        external_interface_protocols=("lora",),
+        external_interface_protocols=("lora", "sensor-input-unspecified"),
         port_directions=tuple(
             (key, "input" if key in ("vdd", "radio_vdd") else "bidirectional") for key in _PORTS
         ),

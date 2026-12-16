@@ -40,7 +40,7 @@ from .config import (
     StageResponsePolicy,
 )
 from .client import classify_provider_exception
-from .question_policy import autonomous_assumptions, design_assumption, normalize_question_options, preference_default
+from .question_policy import autonomous_assumptions, autonomous_cell_mate, design_assumption, normalize_question_options, preference_default
 from .stage_contracts import (
     StageResponseContract,
     StageSchemaError,
@@ -2140,7 +2140,10 @@ def _drive_intent(
             deferred.update(pending)
             source = canonicalize_intent(models.IntentSlot.model_validate(candidate), brief)
             try:
-                decisions = autonomous_assumptions(source, list(pending.values()), brief=brief)
+                source, decisions = autonomous_cell_mate(source, brief)
+                if decisions:
+                    candidate["obligations"] = [row.model_dump(mode="json", exclude_none=True) for row in source.obligations]
+                decisions.extend(autonomous_assumptions(source, list(pending.values()), brief=brief))
             except ValueError as exc:
                 refusal = str(exc)
                 return AttemptOutcome("questions", {**outcome.payload, "candidate": {

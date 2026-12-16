@@ -165,6 +165,7 @@ def test_refuses_high_current_and_unreviewed_conversion(reviewed_intent):
 
 @pytest.mark.parametrize(("source_kind", "output_kind", "behavior", "component_class"), [
     ("DC supply", "switched DC load supply", "High-side switching controlled by a logic signal", "p-channel-mosfet"),
+    ("DC power", "switched DC power", "High-side switching with a logic-controlled P-channel MOSFET", "p-channel-mosfet"),
     ("dc-power", "switched-dc-power", "Logic-controlled high-side switching using a P-channel MOSFET", "mosfet"),
     ("logic-level control signal", "switched load power",
      "Logic control switches the high-side load path using a P-channel MOSFET.", "p-channel-mosfet"),
