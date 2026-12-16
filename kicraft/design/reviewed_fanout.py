@@ -7,7 +7,7 @@ from .architecture_intent import ArchitectureIntent
 from .lowering import registered_lowerers
 from .models import FunctionalSpec
 from .part_identity import class_key, physical_inventory_record, reviewed_header_geometry, reviewed_part
-from .reviewed_composition import ReviewedDraft
+from .reviewed_composition import ReviewedDraft, breakout_header_descriptor
 
 QUESTION = 'Which contact side, header style and passive pin mapping should the breakout use?'
 PROFILE = ('Bottom-contact flip-lock flex connector, one straight male 2.54 mm header row. '
@@ -30,7 +30,8 @@ def prepare(source):
     if source.assumptions or source.form_factor or not re.search(r'\b(?:break[- ]?out|fan[- ]?out)\b', source.goal, re.I):
         raise ValueError('Requires passive breakout intent without additional operating or mechanical assumptions')
     check_constraints(' '.join([source.goal, *source.constraints]))
-    if any(class_key(name) not in _FLEX | _HEADER for name in source.named_parts):
+    if any(class_key(name) not in _FLEX | _HEADER and not breakout_header_descriptor(name)
+           for name in source.named_parts):
         raise ValueError('A specified order requires independent mating review')
     ids = {'flex': [], 'header': []}
     seen = set()

@@ -29,7 +29,7 @@ PROFILE = (
 )
 _LED = "CT-1005UNWC-P4-D"
 _COUNTS = {"star": 5, "snowman": 3}
-_SECTIONS = re.compile(r"(?:stacked(?:-led)?|ornament|snowman)-section")
+_SECTIONS = re.compile(r"(?:stacked(?:-led|-ornament|-snowman)?|ornament|snowman)-section")
 _CONTROLLER = "ATTINY402-SSNR"
 _HOLDER = "BS-07-A1BJ001"
 _HEADER = "B-2100S03P-A110"

@@ -7409,8 +7409,12 @@ def check_named_part_substitutions(intent, bom) -> CheckResult:
             else:
                 continue
         if breakout_header_descriptor(np):
+            from kicraft.design import reviewed_fanout
             try:
-                verify_breakout(bom)
+                if any(p.resolution_id == "fpc-connector@1" for p in bom.parts):
+                    reviewed_fanout.verify(bom)
+                else:
+                    verify_breakout(bom)
             except ValueError:
                 pass
             else:

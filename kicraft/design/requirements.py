@@ -838,6 +838,10 @@ def canonicalize_intent(source: IntentSlot, brief: str) -> IntentSlot:
         and not re.search(r"\b(?:output|rated|max(?:imum)?|limit|AC|signal|battery|not|without)\b", brief, re.I)
         and sum(o.kind == "physical" and _role(o.component_class) == "screw-terminal" for o in source.obligations) == 1
     )
+    if motor_entry:
+        item = _decision("terminal-supply-role", "missing",
+            f"Should the {_number_label(terminal[0])} screw terminal feed the motor supply?", terminal[0].source)
+        unknowns[item.decision_id] = item
     # A controller and Type-C socket do not establish a USB data path
     # or a board supply. Require a role before requesting a topology.
     usb = re.search(r"\bUSB[- ]?(?:type[- ]?)?C\b", brief, re.I)
@@ -1035,7 +1039,13 @@ def canonicalize_intent(source: IntentSlot, brief: str) -> IntentSlot:
                 obligation = obligation.model_copy(update={field: "led-0805"})
             elif key in _ROLE.values() and key != value:
                 obligation = obligation.model_copy(update={field: key})
-        elif (obligation.kind == "external_interface" and obligation.protocol == "stepper-motor-power-output"
+        elif (obligation.kind == "external_interface" and obligation.protocol in {"i2c-qwiic", "qwiic-i2c"}
+              and any(o.kind == "physical" and class_key(o.component_class) in {"qwiic-connector", "qwiic-header"}
+                      for o in source.obligations)
+              and re.search(r"\bqwiic\b", brief, re.I)):
+            obligation = obligation.model_copy(update={"protocol": "i2c"})
+        elif (obligation.kind == "external_interface" and obligation.protocol in {
+                "stepper-motor-power-output", "stepper-motor-phase-output"}
               and re.search(r"\bstepper[- ]motor\b", brief, re.I)):
             obligation = obligation.model_copy(update={"protocol": "stepper-motor-output"})
         elif obligation.kind == "external_interface" and obligation.protocol in {
@@ -1078,9 +1088,7 @@ def canonicalize_intent(source: IntentSlot, brief: str) -> IntentSlot:
                     label = subject.replace("-", " ")
                     if (motor_entry and subject in {"input-voltage", "motor-supply-voltage"}
                             and relation == "equal" and unit == "V" and values == terminal[0].values):
-                        item = _decision("terminal-supply-role", "missing",
-                            f"Should the {_number_label(terminal[0])} screw terminal feed the motor supply?",
-                            terminal[0].source)
+                        item = unknowns["intent.terminal-supply-role"]
                     else:
                         item = _decision(subject, "unsafe_inference",
                             f"What {label} should the design support? The interpreted value was not established by the brief.")

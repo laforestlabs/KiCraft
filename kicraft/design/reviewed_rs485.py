@@ -98,7 +98,7 @@ _DIRECTION = re.compile(
 _UART_SIGNALS = re.compile(
     r"host(?:-side)?-logic(?:-signal(?:ing)?)?|uart(?:-logic)?(?:-signal(?:ing)?)?"
     r"|(?:digital-)?logic(?:-side)?-signal(?:ing)?"
-    r"|logic-level-serial|logic-level-(?:serial|transceiver|transmit-and-receive)-signal(?:ing)?"
+    r"|logic-(?:level-)?serial|logic-level-(?:serial|transceiver|transmit-and-receive)-signal(?:ing)?"
 )
 _BUS_SIGNAL = re.compile(
     r"rs-485-a-b-signaling|(?:differential-rs-485|rs-485-differential)"
@@ -119,7 +119,7 @@ _ISOLATED_DOMAINS = re.compile(
     r"(?:the )?(?:host(?: logic)?|logic)(?: (?:side|domain))? and "
     r"(?:the )?(?:rs-?485(?: bus)?|bus|field)(?: (?:reference )?domains?| sides?)"
 )
-_PLAIN_BUS = r"rs-485(?:-a-b)?-bus"
+_PLAIN_BUS = r"rs-485(?:(?:-a-b)?-bus)?"
 _TRANSFER_BUS = rf"(?:{_BUS_SIGNAL.pattern}|{_PLAIN_BUS})"
 _UART_ENDPOINT = rf"(?:the-)?(?:{_UART_SIGNALS.pattern})"
 _BUS_ENDPOINT = rf"(?:the-)?{_TRANSFER_BUS}"
@@ -160,7 +160,7 @@ def matches_conversion(row: ConversionObligation) -> bool:
         return False
     if isolation:
         return isolation == "galvanic isolation" and bool(_ISOLATED_DOMAINS.fullmatch(endpoints))
-    return bool(_TRANSFER_ENDPOINTS.fullmatch(_signal_key(endpoints)))
+    return bool(_TRANSFER_ENDPOINTS.fullmatch(_signal_key(endpoints.removesuffix(" with galvanic isolation"))))
 
 
 def _fact_key(row: RequirementObligation) -> str | None:

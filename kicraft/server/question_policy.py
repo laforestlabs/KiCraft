@@ -202,6 +202,17 @@ def autonomous_assumptions(source, questions: list[dict], *, brief: str = "") ->
             raise ValueError(f"No usable design recommendation. {question['text']}")
         # The compiler's bounded target takes precedence over competing suggestions.
         topics = set(question.get("topics") or ())
+        if "supply" in topics and any(q.subject == "terminal-supply-role" for q in evidence.unknowns):
+            # Reuse only a question about that same terminal and voltage.
+            # A logic supply or phase-current question is a different decision.
+            voltage, = (q.values[0] for q in evidence.quantities
+                        if q.subject == "terminal-voltage" and q.strength == "required")
+            text = question["text"]
+            if (re.search(r"\bscrew[- ]terminal\b", text, re.I)
+                    and re.search(r"\bmotor[- ](?:power|supply)\b", text, re.I)
+                    and not re.search(r"\b(?:logic|current|AC|output|battery)\b", text, re.I)
+                    and {float(v) for v in re.findall(r"(?<![-.\d])(\d+(?:\.\d+)?)\s*V\b", text, re.I)} == {voltage}):
+                topics.add("terminal-supply-role")
         matches = [q for q in evidence.unknowns if q.subject in topics and q.subject not in covered]
         if matches:
             # A generic category such as "load" must not let the model replace

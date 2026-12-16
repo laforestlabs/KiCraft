@@ -90,12 +90,14 @@ def prepare(source: IntentSlot) -> ReviewedDraft:
             case "conversion" if (
                 names & driver_names
                 and class_key(row.input_kind.replace("²", "2")) in {"i2c", "i2c-control", "i2c-command"}
-                and class_key(row.output_kind) in {"servo-pwm", "servo-pwm-signal", "servo-control-pwm"}
+                and class_key(row.output_kind) in {"servo-pwm", "servo-pwm-signal", "servo-pwm-pulse", "servo-control-pwm"}
                 and class_key(row.behavior) in {
                     "pca9685-based-generation-of-servo-control-pwm", "generate-servo-pwm",
                     "generate-servo-pwm-signal", "convert-i2c-command-to-servo-pwm",
                     f"generate-{_CHANNELS}-channel-pwm-control-signal-for-servo",
                     "generate-pwm-control-signal-for-servo",
+                    "pca9685-generate-servo-control-pwm",
+                    f"generate-servo-control-pwm-across-{_CHANNELS}-channel-using-the-pca9685",
                 }
             ):
                 key = "pwm-conversion"

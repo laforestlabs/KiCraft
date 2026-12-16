@@ -58,6 +58,27 @@ def test_motor_terminal_direction_is_a_decision_not_a_measured_supply():
             autonomous_assumptions(canonicalize_intent(source, brief.replace("18 V screw terminal", alternative)), [])
 
 
+def test_terminal_role_reuses_the_explicit_voltage_not_a_provider_yes():
+    from kicraft.server.question_policy import autonomous_assumptions
+    source = _intent(obligations=[dict(kind="physical", original_obligation_id="terminal", component_class="screw-terminal")])
+    normalized = canonicalize_intent(source, "Stepper motor driver with an 18 V screw terminal.")
+    question = {"text": "Is the 18 V screw terminal a motor supply input?", "topics": ["supply"],
+                "options": ["Yes", "No"]}
+    lines = autonomous_assumptions(normalized, [question])
+    assert "current-limited DC" in lines[-1] and "Yes" not in lines[-1]
+    with pytest.raises(ValueError, match="No bounded"):
+        autonomous_assumptions(normalized, [{**question, "text": "Is the 24 V screw terminal a motor supply input?"}])
+
+
+def test_qwiic_alias_preserves_the_required_connector():
+    source = _intent(obligations=[dict(kind="external_interface", original_obligation_id="bus", protocol="i2c-qwiic")])
+    assert canonicalize_intent(source, "Qwiic header").obligations == source.obligations
+    raw = source.model_dump()
+    raw["obligations"].append(dict(kind="physical", original_obligation_id="device", component_class="qwiic-connector"))
+    normalized = canonicalize_intent(IntentSlot.model_validate(raw), "Qwiic header")
+    assert normalized.obligations[0].protocol == "i2c" and normalized.obligations[1].component_class == "qwiic-connector"
+
+
 def test_controller_usb_role_requires_real_evidence_not_a_connector():
     source = _intent(obligations=[dict(kind="physical", component_class="mcu", original_obligation_id="main")])
     brief = "A controller board with USB Type-C and expansion headers."

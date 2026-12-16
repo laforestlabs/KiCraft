@@ -169,6 +169,7 @@ def test_refuses_high_current_and_unreviewed_conversion(reviewed_intent):
     ("logic-level control signal", "switched load power",
      "Logic control switches the high-side load path using a P-channel MOSFET.", "p-channel-mosfet"),
     ("logic control", "switched load power", "Control the high-side P-channel MOSFET to switch load power", "p-channel-mosfet"),
+    ("logic signal", "switched load power", "Switch load power on the high side using a logic-controlled P-channel MOSFET.", "p-channel-mosfet"),
 ])
 def test_typed_pfet_count_and_switching_control_are_preserved(
     reviewed_intent, source_kind, output_kind, behavior, component_class, tmp_path,

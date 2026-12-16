@@ -155,7 +155,7 @@ def test_straight_numbered_fanout_requires_matching_geometry_and_every_contact(t
     from kicraft.server.reviewed_filter import _construct
     from kicraft.server.composition import resolve_composition
 
-    source = IntentSlot(goal="Passive breakout for a flex cable", named_parts=["FPC/FFC connector"],
+    source = IntentSlot(goal="Passive breakout for a flex cable", named_parts=["FPC/FFC connector", "0.1-inch header"],
         obligations=[
             dict(kind="conversion", original_obligation_id="routing", input_kind="FPC/FFC connector pins",
                  output_kind="header positions", behavior="Direct one-to-one pin breakout"),

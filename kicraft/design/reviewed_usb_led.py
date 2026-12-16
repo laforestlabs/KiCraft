@@ -88,6 +88,8 @@ def matches_conversion(row: ConversionObligation, *, type_c_input: bool = False)
         if Decimal(setting["value"]) != _SETPOINTS[setting["unit"]]:
             return False
         drive = setting["drive"] + (setting["load"] or "")
+        if re.fullmatch(rf"(?:regulate current to )?drive {_LED_LOAD}", drive, re.I):
+            return bool(re.search(_CC, row.output_kind, re.I) or re.match("regulate current", drive, re.I))
     return _LED_DRIVE.fullmatch(drive) is not None
 
 

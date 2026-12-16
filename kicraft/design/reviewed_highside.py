@@ -85,6 +85,7 @@ _PFET_SWITCHING = re.compile(
 )
 _CONTROL_SWITCHING = re.compile(
     rf"logic(?: level)? control switches (?:the )?{_HIGH_SIDE}path {_WITH_PFET}"
+    rf"|switch {_LOAD_POWER} on (?:the )?high side using (?:an? |the )?logic controlled {_PFET}"
 )
 
 

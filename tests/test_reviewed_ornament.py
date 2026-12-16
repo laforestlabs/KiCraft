@@ -78,7 +78,7 @@ def test_layout_cannot_claim_more_emitters_or_substitute_exact_controller():
         prepare(source)
 
 
-@pytest.mark.parametrize("quantity", ["stacked sections", "stacked LED sections"])
+@pytest.mark.parametrize("quantity", ["stacked sections", "stacked LED sections", "stacked ornament sections"])
 def test_sections_are_not_an_extra_emitter_count(tmp_path, quantity):
     source = _intent("snowman", 3)
     source.obligations[3].feature = "snowman-outline"
