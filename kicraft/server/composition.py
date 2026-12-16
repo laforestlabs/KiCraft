@@ -9,6 +9,7 @@ from dataclasses import dataclass, replace
 from types import ModuleType
 from collections import Counter
 from itertools import combinations, islice
+import re
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -214,6 +215,60 @@ def resolve_composition(source: IntentSlot) -> Composition:
                            profile='; '.join(draft.spec.assumptions) or 'Use the stated power and signal constraints.',
                            protected=tuple(r.id for r in draft.architecture.requirements))
     return Composition(None, ids)
+
+
+# A question can move to the explicit operating-point review only if
+# a complete reviewed construction offers a value for that decision.
+# These describe topics, never values: the profile is the sole proposal.
+_PROFILE_TOPICS = {
+    "usb-role": r"usb[- ]?(?:type[- ]?)?c (?:port|connector|connection|interface|role|function)|role .{0,20}usb[- ]?c",
+    "cutoff": r"cut[- ]?off[- ](?:frequency|range)",
+    "supply": r"(?:supply|input|power[- ]source) voltage|voltage (?:range )?(?:must|should|will) (?:power|the board)",
+    "output-current": r"(?:output|continuous|maximum|load) current|current .{0,30}(?:rail|output)",
+    "load-voltage": r"(?:load|supply) voltage",
+    "servo-supply-voltage": r"servo[- ](?:power[- ])?supply voltage",
+    "emitter-duty": r"(?:led|lighting|flash).{0,40}(?:duty|pattern|behavio[u]?r|simultaneous|continuously)",
+    "cell": r"coin[- ]cell (?:type|size|model)",
+    "span": r"analog output voltage",
+    "mapping": r"(?:contact|pin) mapping|duplicated usb[- ]?c contacts",
+}
+
+
+def reviewed_question_offer(source: IntentSlot, questions: list[dict]) -> bool:
+    """Group covered questions into consent. Never treat a match as approval."""
+    if not questions or not source.evidence or source.evidence.contradictions:
+        return False
+    try:
+        selection = resolve_composition(source)
+    except ValueError:
+        return False  # Keep the original questions; never repair around a refusal.
+    if not selection.complete or not selection.profile or not selection.question:
+        return False
+    offered = {key for module in selection.contracts for key in getattr(module, "PROFILE_DECISIONS", ())}
+    if any(q.reason != "missing" or q.subject not in offered for q in source.evidence.unknowns):
+        return False
+    if selection.passive == "filter":
+        offered.add("cutoff")
+    if selection.passive == "breakout":
+        offered.add("mapping")
+    for module in selection.contracts:
+        if module in (reviewed_environment, reviewed_dualrail, reviewed_dac, reviewed_distribution):
+            offered.add("supply")
+        if module is reviewed_beacon:
+            offered.add("cell")
+        if module is reviewed_dac:
+            offered.add("span")
+    for question in questions:
+        text = question["text"].casefold()
+        if question.get("reconcile_target") or question.get("decision_id"):
+            return False
+        # Do not collapse compound questions, incompatibilities or demands
+        # for a specific external interface into an unrelated recommendation.
+        if (text.count("?") > 1 or re.search(
+            r"\b(?:and|conflict|incompatible|instead|replace|substitute|pinout|enclosure|waive|approve)\b", text
+        ) or not any(re.search(pattern, text) for key, pattern in _PROFILE_TOPICS.items() if key in offered)):
+            return False
+    return True
 
 
 def bind_fragment(source: IntentSlot, selection: Composition, proposal: Fragment) -> Composition:

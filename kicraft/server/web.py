@@ -53,7 +53,7 @@ from .accounts import (
 )
 from .config import LEGAL_VERSION, Settings, default_legal_dir
 from .examples import BRIEF_SEED_MODULO, EXAMPLE_PROMPTS, generate_brief
-from .question_policy import normalize_question_options
+from .question_policy import question_options, suggested_answer
 from .work_admission import ProductionDraining, active_project_worker
 from .kicanvas import KICANVAS_ASSET, KiCanvasSource, KiCanvasView
 from .layout_panel import (
@@ -8414,7 +8414,9 @@ def index(prompt: str = "", project: str = ""):
             .props("rows=4 stack-label").classes("w-full kc-brief")
         auto_default_chk = ui.checkbox("Auto default questions?", value=True) \
             .props("dense size=xs").classes("text-xs").style("color:#94a3b8") \
-            .tooltip("Use recommended defaults for ambiguity. Uncheck to answer clarification questions yourself.")
+            .tooltip("Pick recommended preferences and propose reviewed engineering defaults. "
+                     "You still confirm operating conditions, physical facts and substitutions. "
+                     "Uncheck to answer each question yourself.")
 
 
         # One-click inspiration: "Surprise me" composes a fresh random brief
@@ -8729,6 +8731,7 @@ def index(prompt: str = "", project: str = ""):
                         if stage:
                             ui.label(stage).classes("text-xs kc-stage-pill")
                     widgets = []
+                    proposed = []
                     for q in qs:
                         with ui.row().classes("w-full"):
                             with ui.element("div").classes("kc-bubble") \
@@ -8738,39 +8741,58 @@ def index(prompt: str = "", project: str = ""):
                         ans = ui.input(placeholder="Type your answer…") \
                             .props("outlined dense") \
                             .classes("w-full").style("max-width:640px")
-                        try:
-                            opts = normalize_question_options(q.get("options"))
-                        except ValueError:
-                            opts = []
+                        opts = question_options(q)
+                        from .electrical_session import CONFIRM
+
+                        suggestion = suggested_answer(q)
+                        if CONFIRM in opts:
+                            guidance = "Default: keep on hold. Review the proposed conditions before confirming."
+                        elif q.get("stage") == "bom":
+                            guidance = "Default: keep on hold. No part change or stock exception is approved."
+                        elif suggestion and q.get("material", True):
+                            guidance = "Proposed default only. Verify or edit it before continuing."
+                            if state.get("auto_default_questions") and not re.search(
+                                r"\b(?:unknown|unsure|not sure|check|verify|specify|other)\b", suggestion, re.I
+                            ):
+                                ans.set_value(suggestion)
+                                proposed.append(ans)
+                        elif suggestion:
+                            guidance = "Select the recommended default or enter a different answer."
+                        else:
+                            guidance = "Default: keep on hold until the required information is verified."
+                        ui.label(guidance).classes("text-xs").style("color:var(--kc-dim)")
                         if opts:
                             with ui.row().classes("items-center gap-2 flex-wrap"):
                                 ui.label("Quick pick").classes("text-xs") \
                                     .style("color:var(--kc-dim)")
-                                from .electrical_session import CONFIRM
-
-                                for index, opt in enumerate(opts):
-                                    recommended = index == 0 and opt != CONFIRM and not q.get("material")
+                                for opt in opts:
+                                    recommended = opt == suggestion and CONFIRM not in opts
+                                    suffix = " (Proposed default)" if q.get("material") else " (Recommended default)"
                                     ui.button(
-                                        f"{opt} (Recommended default)" if recommended else opt,
+                                        f"{opt}{suffix}" if recommended else opt,
                                         on_click=lambda o=opt, a=ans: (
                                             a.set_value(o), a.run_method("focus"))) \
                                         .props("flat dense no-caps") \
                                         .classes("kc-qchip text-xs" + (
                                             " kc-qchip-recommended" if recommended else ""))
-                        else:
-                            ui.label("No recommendation was recorded for this older question.") \
-                                .classes("text-xs").style("color:var(--kc-dim)")
                         widgets.append((q, ans))
                     view["question_inputs"] = [a for _q, a in widgets]
+                    verified = None
+                    if proposed:
+                        verified = ui.checkbox("I verified the proposed answers against my requirements.", value=False)
+                        for field in proposed:
+                            field.on_value_change(lambda _: verified.set_value(False))
 
                     def submit_answers():
                         answers = [{"text": q.get("text", ""),
                                     "answer": (a.value or "").strip()}
                                    for q, a in widgets if (a.value or "").strip()]
-                        if any(q.get("blocking", True) and not (a.value or "").strip()
-                               for q, a in widgets) or not answers:
+                        if len(answers) != len(widgets) or not answers:
                             ui.notify("Answer each required question before continuing.",
                                       color="warning")
+                            return
+                        if verified is not None and not verified.value:
+                            ui.notify("Verify the proposed answers before continuing.", color="warning")
                             return
                         _answer_and_resume(stage, answers)
 

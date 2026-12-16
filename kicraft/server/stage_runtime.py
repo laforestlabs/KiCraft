@@ -40,7 +40,7 @@ from .config import (
     StageResponsePolicy,
 )
 from .client import classify_provider_exception
-from .question_policy import normalize_question_options
+from .question_policy import normalize_question_options, preference_default
 from .stage_contracts import (
     StageResponseContract,
     StageSchemaError,
@@ -733,8 +733,6 @@ def _questions_need_input(
     """Only ordinary questions are eligible for automatic defaults."""
     if any(question.get("material") is True for question in questions):
         return True
-    if not any(question["blocking"] for question in questions):
-        return False
     # BOM reconciliation is pipeline control, never an ordinary user decision.
     if any(question.get("reconcile_target") for question in questions):
         return True
@@ -742,6 +740,8 @@ def _questions_need_input(
         return False
     if auto_default_questions is False:
         return True
+    if not any(question["blocking"] for question in questions):
+        return False
     # Prior answers and redrive instructions do not answer a new question.
     return not auto_default
 
@@ -2078,6 +2078,66 @@ def _drive_intent(
             },
         }
 
+    defaults = {}
+    deferred = {}
+    retained = (prompt_state.get("partial_intent") or {}).get("assumptions", []) if answers else []
+
+    def decode_intent(facts):
+        """Resolve proposals before normal validation, including repair and serialization."""
+        outcome = decode_stage_response(prepared, facts)
+        if outcome.kind not in {"questions", "candidate"}:
+            return outcome
+        candidate = outcome.payload["candidate"]
+        questions = candidate.get("questions", [])
+        if auto_default_questions is False:
+            for q in questions:
+                q["blocking"] = True
+            return outcome
+        if not auto_default or any(q.get("reconcile_target") for q in questions):
+            return outcome
+        # Re-evaluate deferred topics on every replacement draft. A repair
+        # that loses the reviewed profile must reopen them, not inherit it.
+        pending = dict(deferred)
+        for q in questions:
+            choice = preference_default(q)
+            if choice and q["text"] not in pending:
+                defaults.setdefault(q["text"], choice)
+            else:
+                if auto_default_questions is True:
+                    q["material"] = True
+                pending[q["text"]] = q
+        if pending and "goal" in candidate and auto_default_questions is True and not review_before_commit:
+            from .composition import reviewed_question_offer
+
+            source = canonicalize_intent(models.IntentSlot.model_validate(candidate), brief)
+            if reviewed_question_offer(source, list(pending.values())):
+                deferred.update(pending)
+                pending.clear()
+        if pending:
+            candidate["questions"] = list(pending.values())
+            outcome = AttemptOutcome("questions", outcome.payload)
+        elif "goal" in candidate and questions:
+            candidate.pop("questions")
+            outcome = AttemptOutcome("candidate", outcome.payload)
+        if "goal" not in candidate:
+            return outcome
+        if deferred and not pending:
+            assumptions = candidate.setdefault("assumptions", [])
+            for text in deferred:
+                line = f"{text} → Review the proposed operating conditions; confirmation required (defaulted)"
+                if line not in assumptions:
+                    assumptions.append(line)
+        if defaults or retained:
+            assumptions = candidate.setdefault("assumptions", [])
+            for line in retained:
+                if line.endswith(" (defaulted)") and " → " in line and line not in assumptions:
+                    assumptions.append(line)
+            for text, choice in defaults.items():
+                line = f"{text} → {choice} (defaulted)"
+                if line not in assumptions:
+                    assumptions.append(line)
+        return outcome
+
     def park_for_questions(candidate: dict, raw_response: str, *, include_debug: bool) -> dict:
         questions = candidate["questions"]
         partial_intent = (
@@ -2495,7 +2555,7 @@ def _drive_intent(
             messages = _lean_retry(None, _REASONING_LOOP_RETRY_MSG)
             continue
 
-        outcome = decode_stage_response(prepared, facts)
+        outcome = decode_intent(facts)
         if facts.draft_ordinal == 1 and facts.finish not in {"reasoning_loop", "collection_limit"}:
             reader_contract_clean = outcome.kind in {"candidate", "questions"}
         emit_candidate_decoded(
@@ -2737,7 +2797,7 @@ def _drive_intent(
                 break
             sraw = sfacts.raw
             scollection_limit = sfacts.collection_limit
-            serialization_outcome = decode_stage_response(prepared, sfacts)
+            serialization_outcome = decode_intent(sfacts)
             emit_candidate_decoded(
                 serialization_outcome,
                 provider_attempt=current_attempt_number,
@@ -2881,7 +2941,9 @@ def _drive_intent(
                 return park_for_questions(obj, raw, include_debug=review_before_commit)
             messages = _lean_retry(
                 json.dumps(obj) if "goal" in obj else None,
-                "Do not ask more ordinary questions. Preserve stated requirements from the "
+                "Selected preferences (not user requirements or consent): "
+                + json.dumps(defaults, ensure_ascii=False)
+                + ". Do not ask more ordinary questions. Preserve stated requirements from the "
                 "brief and the previous interpretation. Keep unspecified electrical and "
                 "physical facts unknown rather than inferring values or parts. Still flag "
                 "missing material user constraints. Output only the intent JSON now.",
@@ -2960,7 +3022,7 @@ def _drive_intent(
                     },
                 )
                 total_cost += repair_facts.cost_usd
-                repair_outcome = decode_stage_response(prepared, repair_facts)
+                repair_outcome = decode_intent(repair_facts)
                 if repair_outcome.kind == "candidate":
                     repaired = _bind_intent_evidence(repair_outcome.payload["candidate"], brief)
                     repaired_diagnostics = _diagnose_stage_locally(

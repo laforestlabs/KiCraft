@@ -388,6 +388,7 @@ async def test_reviewed_operating_point_requires_explicit_approval_on_reopen(har
     await _login(u)
     await u.should_see(PROFILE)
     await u.should_not_see(f"{CONFIRM} (Recommended default)")
+    await u.should_see("Default: keep on hold.")
     u.find("Submit & continue").click()
     await u.should_see("Answer each required question before continuing.")
     u.find(CONFIRM).click()
@@ -424,8 +425,35 @@ async def test_reopen_shows_earlier_intent_question_before_compiler_consent(harn
     store.finish_project(pid, "awaiting_input", stem="FILTER", dir_path=str(root))
     await _login(u)
     await u.should_see("What voltage is present?")
+    await u.should_see("Default: keep on hold until the required information is verified.")
     await u.should_not_see("What temperature range is needed?")
     await u.should_not_see(CONFIRM)
+
+
+async def test_checked_defaults_propose_but_do_not_submit_material_answers(harness, monkeypatch):
+    from nicegui import ui
+    from kicraft.server.stage_state_io import attach_questions
+
+    u, web, store, acct = harness
+    pid = seed_project(store, acct.id, "Controller board", auto_default_questions=True)
+    root = store.projects_dir / str(acct.id) / str(pid)
+    path = root / ".kicraft/state.json"
+    attach_questions(path, "intent", [
+        dict(stage="intent", text="Choose a USB role", decision_id="intent.usb-role",
+             blocking=True, material=True, options=[]),
+    ])
+    store.finish_project(pid, "awaiting_input", stem="CONTROLLER", dir_path=str(root))
+    before = path.read_bytes()
+    await _login(u)
+    await u.should_see("USB-C for power only (Proposed default)")
+    assert any(e.value == "USB-C for power only" for e in u.find(ui.input).elements)
+    u.find("Submit & continue").click()
+    await u.should_see("Verify the proposed answers before continuing.")
+    check = u.find("I verified the proposed answers")
+    check.click()
+    u.find("USB-C for data only").click()
+    assert not next(iter(check.elements)).value
+    assert path.read_bytes() == before
 
 
 async def test_interactive_policy_reopens_and_requires_every_blocker(harness, monkeypatch):

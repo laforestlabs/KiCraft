@@ -474,6 +474,90 @@ def test_full_session_parks_after_interpretation_before_any_circuit_draft(tmp_pa
     assert read_state(tmp_path) == state
 
 
+@pytest.mark.parametrize("enabled", [True, False])
+def test_automatic_preference_keeps_choice_without_claiming_user_approval(tmp_path, enabled):
+    question = dict(text="Which legend style?", stage="intent", material=False,
+                    blocking=False, options=["Compact", "Verbose"])
+    draft = dict(goal="Indicator", project_stem="INDICATOR", questions=[question])
+    result = run_session(tmp_path, draft["goal"], ["intent"], auto_default_questions=enabled,
+                         client=_FakeClient([json.dumps(draft)]))
+    state = read_state(tmp_path)
+    if enabled:
+        assert result["status"] == "ok"
+        assert "Which legend style? → Compact (defaulted)" in state["intent"]["assumptions"]
+        assert not state["open_questions"] and not state.get("intent_answers")
+    else:
+        assert result["status"] == "awaiting_input"
+        reopened = run_session(tmp_path, draft["goal"], ["intent"], auto_default_questions=False,
+                               client_factory=lambda: pytest.fail("unexpected provider call"))
+        assert reopened["questions"][0]["text"] == question["text"]
+        assert not state.get("intent")
+
+
+def test_provider_cannot_mark_a_supply_decision_cosmetic(tmp_path):
+    draft = dict(goal="A panel", project_stem="PANEL", questions=[
+        dict(text="What supply voltage goes on the legend?", stage="intent",
+             material=False, blocking=False, options=["5 V", "12 V"]),
+    ])
+    result = run_session(tmp_path, draft["goal"], ["intent"], auto_default_questions=True,
+                         client=_FakeClient([json.dumps(draft)]))
+    assert result["status"] == "awaiting_input"
+    assert result["questions"][0]["material"] and not read_state(tmp_path).get("intent")
+
+
+def test_mixed_preferences_preserve_an_unresolved_fact_and_default_across_resume(tmp_path):
+    draft = dict(goal="A sensor", project_stem="SENSOR")
+    questions = [
+        dict(text="Which legend style?", stage="intent", material=False, options=["Compact", "Verbose"]),
+        dict(text="Host voltage?", stage="intent", material=True, options=["3 V", "5 V"]),
+    ]
+    result = run_session(tmp_path, draft["goal"], ["intent"], auto_default_questions=True,
+                         client=_FakeClient([json.dumps({**draft, "questions": questions})]))
+    pending, = result["questions"]
+    assert pending["text"] == "Host voltage?" and not pending["answer"]
+    assert not read_state(tmp_path).get("intent")
+    result = run_session(tmp_path, draft["goal"], ["intent"], auto_default_questions=True,
+                         answers=[{"text": pending["text"], "answer": "3 V"}],
+                         client=_FakeClient([json.dumps(draft)]))
+    state = read_state(tmp_path)
+    assert result["status"] == "ok"
+    assert state["intent"]["assumptions"] == ["Which legend style? → Compact (defaulted)"]
+    assert [q["answer"] for q in state["intent_answers"]] == ["3 V"]
+
+
+@pytest.mark.parametrize("enabled,extra", [(True, False), (False, False), (True, True)])
+def test_only_covered_questions_advance_to_bound_profile_consent(tmp_path, enabled, extra):
+    from kicraft.eval.electrical_baseline import inventory
+    from kicraft.server.electrical_session import CONFIRM, PROFILE
+    from kicraft.design.stage_state import DESIGN_STAGES
+
+    _, brief, facts, _, _ = next(inventory())
+    slot = {k: facts[k] for k in ("constraints", "named_parts", "obligations")}
+    questions = [dict(stage="intent", text="What cutoff-frequency range is required?",
+                      options=["1 Hz to 10 Hz", "Other"], blocking=True, material=True)]
+    if extra:
+        questions.append(dict(stage="intent", text="What connector pinout is required?",
+                              options=["A", "B"], blocking=True, material=True))
+    slot.update(goal=brief, project_stem="NETWORK", questions=questions)
+    result = run_session(tmp_path, brief, DESIGN_STAGES, auto_default_questions=enabled,
+                         client=_FakeClient([json.dumps(slot)]))
+    state = read_state(tmp_path)
+    assert result["status"] == "awaiting_input"
+    assert not state.get("architecture") and not state.get("intent_answers")
+    if not enabled or extra:
+        assert [q["text"] for q in result["questions"]] == [q["text"] for q in questions]
+        assert not state.get("intent")
+        return
+    review, = result["questions"]
+    assert review["stage"] == "architecture" and CONFIRM in review["options"]
+    assert PROFILE in review["text"] and questions[0]["text"] in review["text"]
+    assert "1 Hz to 10 Hz" not in review["text"]
+    assert not review["answer"] and not review["default_applied"]
+    again = run_session(tmp_path, brief, DESIGN_STAGES[1:], auto_default_questions=True,
+                        client_factory=lambda: pytest.fail("review redispatched"))
+    assert again["questions"] == [review] and read_state(tmp_path) == state
+
+
 def test_run_session_preserves_explicit_interactive_question_policy(tmp_path):
     question = json.dumps(
         {
