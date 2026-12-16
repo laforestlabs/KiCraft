@@ -120,7 +120,8 @@ def compile_links(parts, arrays, links, power):
             for key in keys:
                 resolved = catalog and _resolve_port(part, catalog, key)
                 if not resolved:
-                    raise ValueError(f'{owner}.{key}: no such contact on selected interface')
+                    choices = sorted(catalog.directions) if catalog else []
+                    raise ValueError(f'{owner}.{key}: no such contact; fixed ports: {choices}')
                 port, _ = resolved
                 endpoint = f'{owner}.{port}'
                 if endpoint in occupied:

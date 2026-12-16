@@ -25,7 +25,7 @@ from kicraft.design.stage_reference import (
     standard_form_factor_block,
 )
 from kicraft.design.stage_semantics import diagnose_stage
-from .composition import Fragment, bind_fragment, resolve_composition
+from .composition import Fragment, LinkBindingError, bind_fragment, resolve_composition
 from .proposal_runtime import ProposalFailure
 from .reviewed_filter import normalized_draft
 from .stage_contracts import StageSchemaError, _validate_constructed_architecture
@@ -82,6 +82,10 @@ def _topology_schema(open_ids):
     for field, definition in [('signals', 'IntentSignal'), ('connections', 'BlockConnection')]:
         del schema['properties'][field], defs[definition]
     del schema['properties']['requirement_arrays'], defs['RequirementArray']
+    schema['required'].append('links')
+    schema['properties']['links']['description'] = (
+        'Describe all external relationships between local circuits. Use [] only if no signal links are needed.'
+    )
     defs['FunctionalBlock']['properties']['count']['minimum'] = 1
     for model in ('ProposedPart', 'FunctionalBlock'):
         obligations = defs[model]['properties']['obligation_ids']
@@ -687,16 +691,25 @@ def resolve_topology(source, brief, proposals, runtime=None, *, selection=None, 
             if repeated:
                 raise ProposalFailure('proposal_no_progress', 'No progress on rejected topology.',
                                       feedback=feedback) from exc
-            origins = _requirement_origins(raw) if fragment is not None else {}
+            diagnostic = fragment
+            if fragment is None and isinstance(exc, ValidationError) and raw.get('links'):
+                # Preserve the whole typed edit base, not a partial graph. A
+                # failed link has no nets to commit or compare for isomorphism.
+                error = exc.errors(include_input=False)[0].get('ctx', {}).get('error')
+                if (isinstance(error, LinkBindingError)
+                        and len({link['id'] for link in raw['links']}) == len(raw['links'])):
+                    diagnostic = error
+                    ports = _TopologyPorts(diagnostic)
+            origins = _requirement_origins(raw) if diagnostic is not None else {}
             feedback = _topology_repair_feedback(feedback, origins)
-            if fragment is not None and len({
-                r.id for r in fragment.requirements if r.id not in selection.protected
-            }) == len(fragment.requirements):
+            if diagnostic is not None and len({
+                r.id for r in diagnostic.requirements if r.id not in selection.protected
+            }) == len(diagnostic.requirements):
                 # Only a shape-valid trial can serve as a repair base. Keep
                 # arrays unexpanded; never persist a trial until _merge passes.
                 scope = {
                     **scope, 'rejected_fragment': raw,
-                    'repair_graph': _topology_repair_graph(fragment, _findings(feedback), origins, ports),
+                    'repair_graph': _topology_repair_graph(diagnostic, _findings(feedback), origins, ports),
                 }
                 properties = {**schema['properties'], 'links': {**schema['properties']['links'], 'minItems': 1}}
                 for field, values in (

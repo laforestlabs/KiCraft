@@ -550,6 +550,27 @@ def _allocated_bank():
     return draft
 
 
+def test_contact_failure_preserves_sibling_links_and_cannot_publish_diagnostic_view(tmp_path, header_source):
+    draft = _indicator_trial()
+    del draft["signals"]
+    draft["links"] = [
+        dict(id=f"LINK{i}", signal_type="digital", source=dict(owner="header", ports=[f"pin{i+1}"]),
+             targets=[dict(owner=f"lamp{i}", ports=["drive"])]) for i in (1, 2)
+    ]
+    first, second = draft["links"]
+    wrong = {**second, "targets": [dict(owner="lamp2", ports=["bogus"])]}
+    bad = {**draft, "links": [first, wrong]}
+    provider = _Provider(json.dumps(bad), json.dumps({"links": [second]}))
+    proposals = {}
+    result = resolve_topology(header_source, header_source.goal, proposals, _runtime(tmp_path, lambda: provider))
+    assert proposals == {"topology": draft}
+    assert [s.peers() for s in result.draft.architecture.signals] == [["lamp1.drive"], ["lamp2.drive"]]
+    context, _ = _topology_prompt(provider.calls[1])
+    assert context["rejected_fragment"]["links"] == [first, wrong]
+    with pytest.raises(ValueError, match="bogus"):
+        resolve_topology(header_source, header_source.goal, {"topology": bad})
+
+
 def test_allocator_derives_channel_demand_without_named_pads():
     from kicraft.server.composition import Fragment
     draft = _allocated_bank()

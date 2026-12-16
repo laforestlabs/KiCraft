@@ -97,6 +97,17 @@ class RequirementArray(BaseModel):
     end: int = Field(ge=0, le=9999)
 
 
+class LinkBindingError(ValueError):
+    """Typed parts available for diagnostics, never a publishable circuit."""
+
+    def __init__(self, message, requirements, power):
+        super().__init__(message)
+        self.requirements = requirements
+        self.power = power
+        self.signals = ()
+        self._signal_origins = ()
+
+
 class Fragment(BaseModel):
     """Additive topology; obligation labels need not repeat a uniquely derivable owner."""
     model_config = ConfigDict(extra='forbid')
@@ -248,9 +259,12 @@ class Fragment(BaseModel):
         if self.links or (not self.signals and not self.connections and self.power.rails):
             if self.signals or self.connections:
                 raise ValueError('links own both physical signals and functional connections; do not also author either')
-            self.signals, self.connections, self._signal_origins = compile_links(
-                requirements, groups, self.links, self.power,
-            )
+            try:
+                self.signals, self.connections, self._signal_origins = compile_links(
+                    requirements, groups, self.links, self.power,
+                )
+            except ValueError as exc:
+                raise LinkBindingError(str(exc), requirements, self.power) from exc
             self.links = []
         else:
             expanded = []
