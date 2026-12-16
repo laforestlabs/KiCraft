@@ -70,6 +70,7 @@ def prepare(source: IntentSlot) -> ReviewedDraft:
             and class_key(fact.mechanism) in {
                 "switch", "solder-link", "solder-jumper", "switchable-control", "user-switchable-control",
                 "switchable", "switchable-mechanism-unspecified", "switchable-termination-control",
+                "switchable-control-mechanism-unspecified",
             }
             and class_key(fact.parameter) in {
                 "bus-termination", "bus-termination-enabled", "bus-termination-enabled-state",

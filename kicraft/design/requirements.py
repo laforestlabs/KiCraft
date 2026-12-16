@@ -791,6 +791,13 @@ def canonicalize_intent(source: IntentSlot, brief: str) -> IntentSlot:
         and not any(row.kind == "physical" and "header" in class_key(row.component_class)
                     and class_key(row.component_class) != "servo-header" for row in source.obligations)
     )
+    # A device name used as a component class is still retained as an order
+    # constraint. Resolve its role only from required, span-backed evidence.
+    requested = {n.casefold() for n in names}
+    device_roles = {class_key(p.name): p.physical_class for p in parts if p.source
+                    and p.strength == "required" and p.kind in {"device", "exact_order"}
+                    and p.physical_class and p.name.casefold() in requested}
+    packages = re.findall(r"\b(QFN|LQFP)[- ]?(\d{1,4})\b", brief, re.I)
     obligations = []
     for obligation in source.obligations:
         if obligation.kind == "physical":
@@ -810,6 +817,8 @@ def canonicalize_intent(source: IntentSlot, brief: str) -> IntentSlot:
                         "How should the coin cell connect to the board: an onboard coin-cell holder, "
                         "a wired connection, or a specified connector?", _span(brief, *cell.span()))
                     unknowns[item.decision_id] = item
+            elif key in device_roles and device_roles[key] != key:
+                obligation = obligation.model_copy(update={"component_class": device_roles[key]})
             elif qwiic_header and key == "pin-header":
                 obligation = obligation.model_copy(update={"component_class": "qwiic-connector"})
             elif servo_bank and key == "servo-header":
@@ -822,6 +831,9 @@ def canonicalize_intent(source: IntentSlot, brief: str) -> IntentSlot:
                 part.physical_class == "usb-c-receptacle" and part.strength == "required" for part in parts
             ) and not any(part.physical_class in {"usb-c-connector", "usb-c-plug"} for part in parts):
                 obligation = obligation.model_copy(update={"component_class": "usb-c-receptacle"})
+        elif (obligation.kind == "quantitative" and class_key(obligation.quantity) in {"package-pin", "package-pin-count"}
+              and len(packages) == 1 and obligation.relation == "equal" and obligation.value == int(packages[0][1])):
+            obligation = obligation.model_copy(update={"quantity": "-".join(packages[0]) + " package pins"})
         elif obligation.kind in {"quantity", "negative"}:
             field = "subject" if obligation.kind == "quantity" else "absent_class"
             value = getattr(obligation, field)

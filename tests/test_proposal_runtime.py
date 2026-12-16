@@ -118,13 +118,14 @@ def test_scoped_bom_and_wiring_use_unit_schema_limits_and_tools(tmp_path):
     assert runtime.request(
         "bom", scope=bom.unit_id, schema={}, context={}, unit=bom,
         prompt_state=prompt_state, unit_count=3,
-    ) == {"groups": [], "questions": []}
+    ) == {"groups": []}
     assert runtime.request(
         "wiring", scope=wiring.unit_id, schema={}, context={}, unit=wiring,
         prompt_state=prompt_state, extras={"symbol_pinouts": {"R1": {"1": "PASSIVE"}}},
     ) == {"pins": []}
     bom_call, wiring_call = provider.calls
     bom_schema = bom_call["response_format"]["json_schema"]["schema"]
+    assert "questions" not in bom_schema["properties"]
     groups = bom_schema["properties"]["groups"]
     assert groups["minItems"] == 1
     group_bound = next(bound for bound in bom_call["collection_bounds"] if bound.field == "groups")
@@ -136,6 +137,7 @@ def test_scoped_bom_and_wiring_use_unit_schema_limits_and_tools(tmp_path):
     assert runtime.measurements("bom")["tool_calls"] == 1
     assert "tools" not in wiring_call
     wiring_schema = wiring_call["response_format"]["json_schema"]["schema"]
+    assert "questions" not in wiring_schema["properties"]
     assert wiring_schema["properties"]["pins"]["maxItems"] == 2
     assert wiring_schema["$defs"]["ConnectedPinAssignment"]["properties"]["ref"]["enum"] == ["R1"]
     assert "unrelated resistor" not in wiring_call["messages"][1]["content"]

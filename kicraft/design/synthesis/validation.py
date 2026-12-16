@@ -7357,7 +7357,7 @@ def check_named_part_substitutions(intent, bom) -> CheckResult:
     converter_verified = None
     dac_verified = None
     from kicraft.design import reviewed_radio
-    from kicraft.design.reviewed_composition import breakout_header_descriptor, verify_breakout
+    from kicraft.design.reviewed_composition import breakout_header_descriptor, verify_breakout, verify_channel
     for np in named:
         np_lower = np.lower()
         key = class_key(np)
@@ -7371,6 +7371,13 @@ def check_named_part_substitutions(intent, bom) -> CheckResult:
             continue
         # An order code alone cannot establish the interface. Require the
         # reviewed contact graph before treating a role as a named part.
+        if key in {"trim-pot", "trim-potentiometer", "bnc", "bnc-connector"}:
+            try:
+                verify_channel(bom)
+            except ValueError:
+                pass
+            else:
+                continue
         if breakout_header_descriptor(np):
             try:
                 verify_breakout(bom)

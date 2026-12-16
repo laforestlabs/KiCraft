@@ -79,7 +79,7 @@ def prepare(source: IntentSlot) -> ReviewedDraft:
                                  "servo-header-pin-per-header", "servo-header-pin"}
                         and unit in {"pin", "contact"} and row.value == 3):
                     key = "contact-count"
-                elif (quantity in {"driver-channel", "servo-channel", "servo-control-channel",
+                elif (quantity in {"driver-channel", "servo-channel", "servo-control-channel", "pwm-channel",
                                    "servo-driver-channel", "pwm-driver-channel"}
                       and unit == "channel" and row.value == _CHANNELS):
                     key = "channel-count"

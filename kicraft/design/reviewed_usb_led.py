@@ -34,12 +34,13 @@ _LED_LOAD = r"(?:(?:1|one|a(?: single)?|single) )?(?:external )?(?:(?:high[- ])?
 _CC = r"constant[- ]current"
 _LED_OUTPUT = re.compile(
     rf"{_CC}(?: (?:drive|output))? (?:for|to) {_LED_LOAD}"
+    rf"|{_CC} {_LED_LOAD} output"
     rf"|(?:{_CC} )?{_LED_LOAD} (?:drive(?: current)?|current|{_CC} (?:drive|output))",
     re.I,
 )
 _LED_DRIVE = re.compile(
     rf"(?:provide|deliver|supply|regulate) {_CC}(?: drive)?(?: (?:for|to|through) {_LED_LOAD})?"
-    rf"|{_CC} drive for {_LED_LOAD}"
+    rf"|{_CC} drive(?: for {_LED_LOAD})?"
     rf"|regulate output to {_CC} for {_LED_LOAD}"
     rf"|regulate (?:the )?(?:{_LED_LOAD} current|current through {_LED_LOAD})"
     rf"|drive {_LED_LOAD} (?:at|with) (?:a )?(?:regulated )?{_CC}",
@@ -113,7 +114,7 @@ def prepare(source: IntentSlot):
                 and row.value == _SETPOINTS.get(row.unit.strip())
             ):
                 key = "setpoint"
-            case 'quantitative' if (re.fullmatch(r"(?:power )?led (?:loads|(?:load )?count|driven)|power leds driven",
+            case 'quantitative' if (re.fullmatch(r"(?:external )?(?:power )?led (?:loads|(?:load )?count|driven)|power leds driven",
                                                  row.quantity.casefold())
                                     and row.relation == 'equal' and row.value == 1
                                     and row.unit.casefold() in {'led', 'leds', 'items'}):

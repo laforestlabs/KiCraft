@@ -4273,6 +4273,7 @@ def test_a_declared_interface_that_names_no_contact_is_refused_at_architecture()
 
 @pytest.mark.parametrize("behavior", [
     "Signal conditioning with op-amp buffering", "Convert, then buffer the output with an op-amp.",
+    "Convert the code, then buffer it with an op-amp.",
 ])
 def test_analog_buffering_requires_both_the_amplifier_and_its_function(behavior):
     obligations = [{"kind": "physical", "component_class": "op-amp"},

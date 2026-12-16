@@ -276,7 +276,7 @@ class ProposalRuntime:
             policy = _unit_policy(policy, unit, unit_count)
             try:
                 contract = build_stage_response_contract(
-                    stage, prompt_state,
+                    stage, prompt_state, allow_questions=False,
                     bom_sheet=unit.sheet if stage == "bom" else None,
                     wiring_refs=unit.refs if stage == "wiring" else None,
                 )
@@ -400,6 +400,10 @@ class ProposalRuntime:
                 )
                 raise ProposalFailure(kind, correction={"code": kind, "message": f"{message}. {guidance}"}) from exc
 
+            if unit is not None and proposal.get("questions") == []:
+                # Empty transport metadata is not a BOM group or a wiring pin.
+                # Non-empty questions remain invalid at this sealed boundary.
+                del proposal["questions"]
             # A correction that returns an equivalent object did not address
             # its feedback. Ignore whitespace/member order and detect cycles.
             identity = hashlib.sha256(json.dumps(proposal, sort_keys=True).encode()).digest()

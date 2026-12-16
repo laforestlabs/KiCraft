@@ -28,8 +28,14 @@ def test_control_in_conversion_proves_trim_but_not_an_unstated_mechanism(pilot, 
 
 
 def test_component_descriptors_are_not_exact_orders(pilot, tmp_path):
+    from kicraft.design.synthesis.validation import check_named_part_substitutions
     pilot.named_parts = ['BNC connector', 'trim potentiometer']
-    verify_channel(preflight_filter(pilot, tmp_path))
+    bom = preflight_filter(pilot, tmp_path)
+    verify_channel(bom)
+    pilot.named_parts.append("trim pot")
+    assert check_named_part_substitutions(pilot, bom).ok
+    bom.connections.clear()
+    assert not check_named_part_substitutions(pilot, bom).ok
     pilot.named_parts.append('BNC connector 75 ohm')
     with pytest.raises(ValueError, match='exact order'):
         prepare_filter(pilot)

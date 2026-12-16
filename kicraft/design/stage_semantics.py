@@ -800,7 +800,7 @@ def _omitted_demanded_classes(brief: str, candidate: dict) -> list[StageDiagnost
         isinstance(row, dict) and row.get('kind') == 'conversion'
         and re.search(
             r'\b(?:(?:op[- ]amp|operational amplifier)[- ](?:output[- ])?buffer(?:ed|ing)?'
-            r'|buffer(?:ed|ing)? (?:the )?(?:(?:analog )?output )?(?:with|using|by) (?:an? )?'
+            r'|buffer(?:ed|ing)? (?:(?:the )?(?:analog )?output |it )?(?:with|using|by) (?:an? )?'
             r'(?:op[- ]amp|operational amplifier))\b',
             _text([row.get('output_kind'), row.get('behavior')]), re.I,
         )
