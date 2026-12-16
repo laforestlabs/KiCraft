@@ -110,6 +110,32 @@ def test_filter_does_not_erase_distinct_requirements(pilot, field, incompatible)
         prepare_filter(pilot)
 
 
+def test_passive_interface_proof_requires_every_exposed_contact(tmp_path):
+    from kicraft.design.models import Architecture
+    from kicraft.design.synthesis.validation import check_requirement_physical_realization
+    from kicraft.server.composition import resolve_composition
+    from kicraft.server.reviewed_filter import _construct
+
+    source = IntentSlot(goal="Expose contacts", obligations=[
+        dict(kind="physical", original_obligation_id="inlet", component_class="usb-c-receptacle"),
+        dict(kind="physical", original_obligation_id="bank", component_class="pin-header"),
+        dict(kind="quantitative", original_obligation_id="pitch", quantity="header pitch",
+             relation="equal", value=2.54, unit="mm"),
+        dict(kind="external_interface", original_obligation_id="port", protocol="usb-c"),
+    ])
+    choice = resolve_composition(source)
+    assert choice.complete
+    raw, bom = _construct(source, tmp_path, choice.draft)
+    arch = Architecture.model_validate(raw)
+    assert check_requirement_physical_realization(arch, bom).ok
+    next(ep for net in bom.connections for ep in net.endpoints if ep.pin == "B7").pin = "A7"
+    assert any("E_EXTERNAL_INTERFACE 'receptacle'" in row
+               for row in check_requirement_physical_realization(arch, bom).offenders)
+    source.obligations[-1].protocol = "usb-pd"
+    with pytest.raises(ValueError, match="port"):
+        resolve_composition(source)
+
+
 def test_direct_contact_map_and_substitution(tmp_path):
     from kicraft.server.reviewed_filter import prepare_passive, _construct
     from kicraft.design.reviewed_composition import verify_breakout

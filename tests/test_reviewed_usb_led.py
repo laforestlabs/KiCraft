@@ -53,6 +53,26 @@ def _observed(bom):
     return parts, names, nets
 
 
+def test_interface_projection_requires_real_current_grant_contacts(request_slot, tmp_path):
+    data = request_slot.model_dump()
+    data["obligations"].append(dict(kind="external_interface", original_obligation_id="inlet", protocol="usb-c"))
+    source = IntentSlot.model_validate(data)
+    selection = resolve_composition(source)
+    assert selection.complete
+    raw, bom = _construct(source, tmp_path, selection.draft)
+    arch = Architecture.model_validate(raw)
+    assert [row.id for row in arch.requirements for claim in row.obligations
+            if claim.original_obligation_id == "inlet"] == ["input"]
+    assert check_requirement_physical_realization(arch, bom).ok
+    detector = _ref(bom, "detector")
+    next(ep for n in bom.connections for ep in n.endpoints if ep.ref == detector and ep.pin == "1").pin = "5"
+    assert any("E_EXTERNAL_INTERFACE 'input'" in row
+               for row in check_requirement_physical_realization(arch, bom).offenders)
+    source.obligations[-1].protocol = "usb-pd"
+    with pytest.raises(ValueError, match="inlet"):
+        resolve_composition(source)
+
+
 def test_nominal_current_and_heatsink_survive_owned_sheet_isolation(compiled):
     arch, bom = (item.model_copy(deep=True) for item in compiled)
     assert isolate_owned_blocks(bom, arch) == []

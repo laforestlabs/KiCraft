@@ -185,7 +185,10 @@ class Fragment(BaseModel):
                 lowerers = {r.lowerer_id: r for r in registered_lowerers()}
             definition = recipes.get(row.family)
             lowerer = lowerers.get(row.family)
-            if definition and lowerer:
+            if definition and lowerer and not (
+                definition.family in lowerer.families and definition.exact_part
+                and definition.exact_part == (lowerer.required_exact_part or lowerer.reviewed_exact_part)
+            ):
                 raise ValueError(f"{row.id}: ambiguous constructor ID; specify its family instead")
             if definition:
                 family = definition.family
@@ -252,6 +255,54 @@ def _closed_fragment(source, draft, contract=None, passive=None):
                        tuple(r.id for r in draft.architecture.requirements), passive)
 
 
+def _bind_port(draft, scope, port):
+    """Attach a port only to a unique, already implemented physical owner.
+
+    The normal architecture, wiring and final physical checks still have to
+    accept the claim. Never guess which connector or block the author meant.
+    """
+    from kicraft.design.reviewed_composition import composite_port
+
+    arch = draft.architecture
+    lowerers = {family: item for item in registered_lowerers() for family in item.families}
+    recipes = registered_recipes()
+    owners = []
+    for row in arch.requirements:
+        authority = _catalog(row, recipes, lowerers)
+        if not authority:
+            continue
+        if composite_port(arch, row, port.protocol):
+            owners.append(row)
+        elif authority.recipe:
+            definition = authority.recipe.definition
+            required = {p.name for p in definition.ports if p.required}
+            if (port.protocol in definition.external_interface_protocols
+                    and required and required <= {pin.net for pin in definition.pins}):
+                owners.append(row)
+        elif authority.lowerer and port.protocol in authority.lowerer.external_interface_protocols:
+            owners.append(row)
+    if len(owners) != 1 or len(owners[0].functional_blocks) != 1:
+        return None
+    owner, = owners
+    block, = owner.functional_blocks
+    if sum(b.name == block for b in draft.spec.blocks) != 1:
+        return None
+
+    def attach(row):
+        return row.model_copy(update={"obligation_ids": [*row.obligation_ids, port.original_obligation_id]})
+
+    return ReviewedDraft(
+        draft.spec.model_copy(update={
+            "blocks": [attach(b) if b.name == block else b for b in draft.spec.blocks],
+            "obligations": scope.obligations,
+        }),
+        arch.model_copy(update={
+            "requirements": [attach(r) if r is owner else r for r in arch.requirements],
+            "obligations": scope.obligations,
+        }),
+    )
+
+
 def resolve_composition(source: IntentSlot) -> Composition:
     """Enumerate qualified expansions; reserve their actual obligation ownership.
 
@@ -299,6 +350,7 @@ def resolve_composition(source: IntentSlot) -> Composition:
     for scope, uncovered in projections():
         if candidates and len(candidates[0].remaining) < uncovered:
             break
+        before = len(candidates)
         for build, contract, passive in builders:
             try:
                 draft = build(scope)
@@ -306,6 +358,22 @@ def resolve_composition(source: IntentSlot) -> Composition:
                 failures.setdefault(build, str(exc))
                 continue
             candidates.append(_closed_fragment(source, draft, contract, passive))
+        if len(candidates) != before:
+            continue
+        # Interface claims can be independent of the core constructor. Keep
+        # numerical limits, topology, exact parts and exclusions in the core.
+        protocols = Counter(o.protocol for o in scope.obligations if o.kind == "external_interface")
+        for port in scope.obligations:
+            if port.kind != "external_interface" or protocols[port.protocol] != 1:
+                continue
+            core = scope.model_copy(update={"obligations": [o for o in scope.obligations if o is not port]})
+            for build, contract, passive in builders:
+                try:
+                    draft = build(core)
+                except ValueError:
+                    continue
+                if bound := _bind_port(draft, scope, port):
+                    candidates.append(_closed_fragment(source, bound, contract, passive))
     if candidates:
         if len(candidates) != 1:
             raise ValueError('ambiguous electrical assignment: competing ownership of source obligations')

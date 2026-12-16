@@ -5275,6 +5275,35 @@ def _external_interface_has_construction_witness(architecture, requirement, bom,
             reviewed_radio.verify(bom)
         except ValueError:
             return False
+    from kicraft.design.usb_identity import USB_C_PORT_PROTOCOL
+    if protocol == USB_C_PORT_PROTOCOL:
+        from kicraft.design import reviewed_usb_led
+        from kicraft.design.reviewed_composition import verify_breakout
+        from kicraft.design.recipes.usb_c_constant_current import CURRENT_GRANTED_USB_C
+
+        if requirement.family == "usb-c-breakout":
+            if not _canonical_lowerer_refs(requirement, bom):
+                return False
+            try:
+                verify_breakout(bom)
+            except ValueError:
+                return False
+            return True
+        if requirement.family == CURRENT_GRANTED_USB_C.family:
+            if not any(manifest.recipe == CURRENT_GRANTED_USB_C.recipe
+                       and requirement.id in manifest.requirement_ids
+                       and _has_trusted_recipe_topology_witness(requirement, bom, None, manifest=manifest)
+                       for manifest in bom.recipe_ownership):
+                return False
+            try:
+                reviewed_usb_led.verify(bom)
+            except ValueError:
+                return False
+            return True
+    if protocol == "analog-signal" and requirement.family == "pin-header":
+        return bool(_canonical_lowerer_refs(requirement, bom)) and reviewed_dac.verifies_output_port(
+            architecture, requirement, bom,
+        )
     if protocol == "analog-signal":
         signal, shield = (requirement.ports.get(port) for port in ("signal", "gnd"))
         if (not signal or shield != "GND" or signal in architecture.power_nets

@@ -2990,12 +2990,10 @@ def derive_architecture(
             )
             # A buffered voltage output spans its follower and off-board connector;
             # the header alone has no analog-output capability.
-            from kicraft.design import reviewed_dac, reviewed_servo
+            from kicraft.design import reviewed_servo
+            from kicraft.design.reviewed_composition import composite_port
 
-            dac_witness = (
-                obligation.protocol == reviewed_dac.ANALOG_OUTPUT_PROTOCOL
-                and reviewed_dac.claims_output_port(intent, row)
-            )
+            composite_witness = composite_port(intent, row, obligation.protocol)
             pwm_witness = (
                 obligation.protocol in reviewed_servo.PWM_PROTOCOLS
                 and reviewed_servo.claims_pwm_output(intent, row)
@@ -3010,7 +3008,7 @@ def derive_architecture(
             )
             # Lowerer contacts are checked after binding, then the delivered BOM
             # must witness the complete reviewed graph at the same physical gate.
-            if not (recipe_witness or lowerer_witness or dac_witness or pwm_witness or can_witness):
+            if not (recipe_witness or lowerer_witness or composite_witness or pwm_witness or can_witness):
                 _fail(
                     "external_interface_unrealized",
                     f"requirement {row.id!r} must select a reviewed construction for "

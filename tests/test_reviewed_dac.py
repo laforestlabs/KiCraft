@@ -46,6 +46,21 @@ def contact_count_intent(intent):
     return IntentSlot.model_validate(raw)
 
 
+def test_external_port_ownership_is_derived_from_the_complete_output_path(contact_count_intent, tmp_path):
+    from kicraft.design.synthesis.validation import check_requirement_physical_realization
+
+    contact_count_intent.obligations[-1].protocol = "analog-signal"
+    selection = resolve_composition(contact_count_intent)
+    assert selection.complete
+    raw, bom = _construct(contact_count_intent, tmp_path, selection.draft)
+    arch = Architecture.model_validate(raw)
+    assert check_requirement_physical_realization(arch, bom).ok
+    io = next(r for r in arch.requirements if r.id == "io")
+    assert any(claim.original_obligation_id == "analog-output" for claim in io.obligations)
+    io.ports["pin3"] = io.ports["pin1"]
+    assert any("E_EXTERNAL_INTERFACE 'io'" in row for row in check_requirement_physical_realization(arch, bom).offenders)
+
+
 @pytest.mark.parametrize("quantity,unit", [("logic inputs", "inputs"), ("logic input channels", "channels")])
 def test_typed_ladder_proves_network_and_exact_logic_width(contact_count_intent, tmp_path, quantity, unit):
     data = contact_count_intent.model_dump()

@@ -123,7 +123,10 @@ def _intent_operands(schema, operands):
     from kicraft.design.lowering import registered_lowerers
     from kicraft.design.recipes import registered_recipes
 
-    protocols = {protocol for lowerer in registered_lowerers() for protocol in lowerer.external_interface_protocols}
+    from kicraft.design import reviewed_dac, reviewed_servo
+
+    protocols = {reviewed_dac.ANALOG_OUTPUT_PROTOCOL, *reviewed_servo.PWM_PROTOCOLS}
+    protocols.update(protocol for lowerer in registered_lowerers() for protocol in lowerer.external_interface_protocols)
     protocols.update(protocol for registered in registered_recipes()
                      if registered.definition.maturity == "production"
                      for protocol in registered.definition.external_interface_protocols)

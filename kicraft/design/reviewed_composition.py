@@ -14,6 +14,22 @@ class ReviewedDraft:
     architecture: ArchitectureIntent
 
 
+def composite_port(intent, row, protocol):
+    """A candidate graph owner, not authorization. Each proof runs on the actual BOM."""
+    from . import reviewed_dac
+    from .recipes.usb_c_constant_current import CURRENT_GRANTED_USB_C
+    from .usb_identity import USB_C_PORT_PROTOCOL
+
+    if protocol == USB_C_PORT_PROTOCOL:
+        if row.family == CURRENT_GRANTED_USB_C.family and row.exact_part == CURRENT_GRANTED_USB_C.exact_part:
+            return "current-granted-inlet"
+        if row.family == "usb-c-breakout" and row.role == "connector":
+            return "passive-fanout"
+    if protocol in {reviewed_dac.ANALOG_OUTPUT_PROTOCOL, "analog-signal"} and reviewed_dac.claims_output_port(intent, row):
+        return "buffered-output"
+    return None
+
+
 def package_pin_quantity(quantity: str, package: str, count: int) -> bool:
     """Recognize only MCU or matching package lead counts, never connector widths."""
     text = re.sub(r"[-_ ]+", " ", quantity.casefold())

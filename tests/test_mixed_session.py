@@ -120,6 +120,18 @@ def test_constructors_without_exact_selector_retain_identity_and_check_expansion
         parts.check_selections(state)
 
 
+def test_shared_registry_identity_resolves_once_and_still_requires_selection():
+    from kicraft.server.composition import Fragment
+
+    raw = _fragment()
+    raw["requirements"][0].update(family="a4988-carrier-socket@2", role="driver")
+    proposal = Fragment.model_validate(raw)
+    driver = proposal.requirements[0]
+    assert (driver.family, driver.exact_part) == ("a4988-driver-socket", "a4988-carrier-socket")
+    with pytest.raises(ValueError, match="did not resolve"):
+        proposal.check_selections({"recipe_selections": []})
+
+
 def test_matching_array_owner_expands_without_broadcast_or_inventing_members():
     from kicraft.server.composition import Fragment
 
