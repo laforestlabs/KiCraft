@@ -213,6 +213,9 @@ def prepare_passive(source: IntentSlot) -> ReviewedDraft:
     for fact in source.obligations:
         if fact.kind == "physical" and fact.component_class in {"usb-c-receptacle", "pin-header"}:
             key = fact.component_class
+        elif (fact.kind == "quantity" and class_key(fact.subject) == "usb-c-receptacle"
+              and fact.minimum == 1):
+            key = "receptacle-count"
         elif (
             fact.kind == "quantitative"
             and _words(fact.quantity) == ["header", "pitch"]
@@ -225,7 +228,7 @@ def prepare_passive(source: IntentSlot) -> ReviewedDraft:
         if key in owners:
             raise ValueError(f"{fact.original_obligation_id}: ambiguous connector multiplicity")
         owners[key] = fact.original_obligation_id
-    if set(owners) != {"usb-c-receptacle", "pin-header", "pitch"}:
+    if not {"usb-c-receptacle", "pin-header", "pitch"} <= owners.keys():
         raise ValueError("missing reviewed header carrier and pitch")
     usb = next(item for item in registered_lowerers() if "usb-c-breakout" in item.families)
     header = "B-2100S04P-A110"
@@ -241,7 +244,7 @@ def prepare_passive(source: IntentSlot) -> ReviewedDraft:
         ("tx1p", "tx1n", "rx1p", "rx1n"),
         ("tx2p", "tx2n", "rx2p", "rx2n"),
     )
-    jack_ids = [owners["usb-c-receptacle"]]
+    jack_ids = [owners[key] for key in ("usb-c-receptacle", "receptacle-count") if key in owners]
     header_ids = [owners["pin-header"], owners["pitch"]]
     spec = FunctionalSpec(
         blocks=[

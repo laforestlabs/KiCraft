@@ -94,7 +94,15 @@ def test_direct_contact_map_and_substitution(tmp_path):
     )
     source.goal = "Passive test adapter"
     source.obligations.reverse()
-    _, bom = _construct(source, tmp_path, prepare_passive(source))
+    count = QuantityObligation(kind="quantity", subject="usb-c-receptacle",
+                               minimum=2, original_obligation_id="ports")
+    source.obligations.append(count)
+    with pytest.raises(ValueError, match="no passive breakout witness"):
+        prepare_passive(source)
+    count.minimum = 1
+    draft = prepare_passive(source)
+    assert count in draft.architecture.obligations
+    _, bom = _construct(source, tmp_path, draft)
     verify_breakout(bom)
     assert check_named_part_substitutions(source, bom).ok
     jack = next(p for p in bom.parts if p.mpn == "12401610E4#2A")
