@@ -112,7 +112,7 @@ def prepare(source: IntentSlot) -> ReviewedDraft:
             case "quantitative" if (
                 _phrase(row.quantity) in {"logic inputs", "digital logic inputs", "logic input channels"}
                 and row.relation == "equal" and row.value == _BITS
-                and class_key(row.unit) in {"input", "bit", "pin"}
+                and class_key(row.unit) in {"input", "bit", "pin", "channel"}
             ):
                 eight_inputs = True
                 key = "inputs"

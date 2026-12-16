@@ -1041,7 +1041,7 @@ class CappedOpenRouterClient:
                 payload["model"] == DESIGN_PROFILES["luna"]["model"]
                 and payload.get("reasoning") == {"enabled": False}
             ):
-                if meta_ctx.get("stage") == "architecture":
+                if meta_ctx.get("stage") in {"architecture", "bom", "wiring"}:
                     # Omission selects the provider's default reasoning effort,
                     # consuming the same output allowance as the fragment.
                     payload["reasoning"] = {"effort": "none"}

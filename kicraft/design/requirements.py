@@ -293,6 +293,10 @@ _CONTACT_COUNT = re.compile(r"\b(\d{1,4})\s*[- ]\s*(?:pin|position|contact)\b(?=
 
 
 def _unit_scale(unit):
+    # Keep the original unit on the obligation. A DC qualifier changes
+    # neither the SI prefix nor magnitude; never collapse RMS or AC to DC.
+    if direct := re.fullmatch(r"([muµkM]?[VA])\s*(?i:DC)", unit.strip()):
+        unit = direct[1]
     # SI prefixes are case-sensitive even when the base unit isn't.
     if unit[:1] in _PREFIX and unit[1:].casefold() in {"v", "a", "hz"}:
         return _UNITS[unit[1:].casefold()][0], _PREFIX[unit[0]]
@@ -1035,7 +1039,9 @@ def canonicalize_intent(source: IntentSlot, brief: str) -> IntentSlot:
     # The typed output establishes regulation, not the input source. Require
     # explicit input wording as well; a receptacle alone could carry data.
     if (not any(row.kind == "conversion" for row in obligations)
-            and any(row.kind == "external_interface" and row.protocol == "constant-current-led-output"
+            and any((row.kind == "external_interface" and row.protocol == "constant-current-led-output")
+                    or (row.kind == "quantitative" and class_key(row.quantity) in {"led-current", "led-drive-current"}
+                        and row.relation == "equal" and row.unit in {"A", "mA"})
                     for row in obligations)
             and re.search(r"\busb[- ]c (?:power )?input\b", brief, re.I)
             and re.search(r"\bconstant[- ]current (?:driver|drive) for (?:a single|one) (?:power )?led\b",

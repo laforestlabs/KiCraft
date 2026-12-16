@@ -143,6 +143,16 @@ def test_clarification_only_when_a_material_fact_is_missing(brief, missing):
     assert _questions(brief) == missing
 
 
+@pytest.mark.parametrize("value,unit,grounded", [
+    (18, "V DC", True), (18000, "mVDC", True), (18, "VAC", False), (18, "V RMS", False),
+])
+def test_voltage_qualifiers_do_not_conflate_dc_with_ac(value, unit, grounded):
+    source = _intent(obligations=[dict(kind="quantitative", original_obligation_id="supply",
+                                       quantity="input voltage", relation="equal", value=value, unit=unit)])
+    evidence = canonicalize_intent(source, "Use an 18 V input.").evidence
+    assert bool(evidence.unknowns) is not grounded
+
+
 def test_fixed_regulator_target_does_not_turn_connector_or_rating_into_output():
     slot = _intent(obligations=[dict(kind="quantitative", original_obligation_id="target",
                                      quantity="output voltage", relation="equal", value=3.3, unit="V")])

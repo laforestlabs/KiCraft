@@ -126,7 +126,11 @@ def test_direct_contact_map_and_substitution(tmp_path):
         prepare_passive(source)
 
 
-def test_straight_numbered_fanout_requires_matching_geometry_and_every_contact(tmp_path):
+def test_straight_numbered_fanout_requires_matching_geometry_and_every_contact(tmp_path, monkeypatch):
+    from test_inventory import _catalog, _reading
+    from kicraft.design.sourcing_policy import verify_bom_sourcing
+    from kicraft.parts_library.inventory import InventoryContext
+    import time
     from kicraft.design import reviewed_fanout
     from kicraft.design.synthesis.validation import check_named_part_substitutions
     from kicraft.server.reviewed_filter import _construct
@@ -134,6 +138,8 @@ def test_straight_numbered_fanout_requires_matching_geometry_and_every_contact(t
 
     source = IntentSlot(goal="Passive breakout for a flex cable", named_parts=["FPC/FFC connector"],
         obligations=[
+            dict(kind="conversion", original_obligation_id="routing", input_kind="FPC/FFC connector pins",
+                 output_kind="header positions", behavior="Direct one-to-one pin breakout"),
             dict(kind="physical", component_class="ffc-connector", original_obligation_id="flex"),
             dict(kind="physical", component_class="pin-header", original_obligation_id="carrier"),
             *[dict(kind="quantitative", original_obligation_id=key, quantity=name, relation="equal",
@@ -147,6 +153,21 @@ def test_straight_numbered_fanout_requires_matching_geometry_and_every_contact(t
     _, bom = _construct(source, tmp_path, selection.draft)
     reviewed_fanout.verify(bom)
     assert check_named_part_substitutions(source, bom).ok
+    at = time.time() - 60
+    database = tmp_path / 'contacts.sqlite'
+    monkeypatch.setenv('KICRAFT_JLCPARTS_DB', str(database))
+    orders = [(2797213, 'KH-FG0.5-H2.0-24PIN', 'Shenzhen Kinghelm Elec', 'kinghelm'),
+              (7430380, 'DS1021-1x24SF11-B', 'CONNFLY Elec', 'CONNFLY Elec')]
+    _catalog(database, [(cid, mpn, 'connector', brand, 400, mpn, 24) for cid, mpn, brand, _ in orders], at)
+    stock = {f'C{cid}': _reading(f'C{cid}', mpn, retail, at) for cid, mpn, _, retail in orders}
+
+    def source_errors():
+        return verify_bom_sourcing(bom, None, tmp_path, strict=True,
+                                   inventory=InventoryContext(as_of=at, cached_retail=stock)).errors
+
+    assert not source_errors()
+    stock['C2797213']['manufacturer'] = 'unconfirmed'
+    assert any('unverified supplier identity' in error for error in source_errors())
     first, second = [net.endpoints[0] for net in bom.connections[:2]]
     first.pin, second.pin = second.pin, first.pin
     with pytest.raises(ValueError, match="swapped"):

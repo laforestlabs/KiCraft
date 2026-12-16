@@ -66,6 +66,7 @@ def test_rejects_permanently_terminated_bus(graph):
     ("can", "user-switchable control"), ("classical-can", "switch"),
     ("can", "switchable; mechanism unspecified"),
     ("can", "user-selectable on/off control"),
+    ("can", "user-selectable enable/disable"),
 ])
 def test_can_port_and_termination_count_own_their_actual_circuits(source, tmp_path, protocol, mechanism):
     facts = source.model_dump()["obligations"]

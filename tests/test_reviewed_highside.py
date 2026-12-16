@@ -205,7 +205,8 @@ def test_refuses_unapproved_or_bypassed_lowering(constructed):
     ("logic control signal", "Control a high-side P-channel MOSFET load switch."),
     ("logic control signal", "High-side switching using a P-channel MOSFET"),
 ])
-def test_logic_input_does_not_waive_thermal_hold(reviewed_intent, input_kind, behavior, tmp_path):
+@pytest.mark.parametrize("feature", ["thermal-pad", "copper-area"])
+def test_logic_input_does_not_waive_thermal_hold(reviewed_intent, input_kind, behavior, tmp_path, feature):
     from kicraft.server.composition import resolve_composition, fabrication_holds
     from kicraft.design.reviewed_highside import FABRICATION_HOLD
 
@@ -218,7 +219,7 @@ def test_logic_input_does_not_waive_thermal_hold(reviewed_intent, input_kind, be
             fact.update(quantity="load current", relation="equal", value=10)
     data["obligations"].extend([
         dict(kind="external_interface", original_obligation_id="output", protocol="screw-terminal-dc-power-output"),
-        dict(kind="fabrication", original_obligation_id="copper", feature="thermal-pad"),
+        dict(kind="fabrication", original_obligation_id="copper", feature=feature),
     ])
     intent = IntentSlot.model_validate(data)
     selection = resolve_composition(intent)

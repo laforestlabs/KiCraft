@@ -90,7 +90,7 @@ def prepare(source: IntentSlot) -> ReviewedDraft:
             case "quantitative" if row.relation == "equal":
                 quantity, unit = class_key(row.quantity), class_key(row.unit)
                 if (quantity in {"pin-per-servo-header", "contact-per-servo-header",
-                                 "servo-header-pin-per-header", "servo-header-pin"}
+                                 "servo-header-pin-per-header", "servo-header-pin", "header-pin", "header-contact"}
                         and unit in {"pin", "contact"} and row.value == 3):
                     key = "contact-count"
                 elif (quantity in {"driver-channel", "servo-channel", "servo-control-channel", "pwm-channel",

@@ -61,7 +61,7 @@ def prepare_filter(source: IntentSlot, *, capacitor: str | None = None) -> Revie
             ) and _words(fact.mechanism) in (["potentiometer", "trim"], ["pot", "trim"]):
                 key = "adjustment"
             case "conversion":
-                analog = r"analog(?: signal)?"
+                analog = r"analog(?: (?:electrical )?signal)?"
                 low_pass = r"low ?pass"
 
                 def normalize(text: str) -> str:

@@ -808,7 +808,10 @@ def test_stream_records_cap_and_reasoning_policy_in_ledger_meta(monkeypatch, mod
     assert "_meta" not in captured["payload"] and "_meta_ctx" not in captured["payload"]
 
 
-@pytest.mark.parametrize("stage,expected", [("intent", None), ("architecture", {"effort": "none"})])
+@pytest.mark.parametrize("stage,expected", [
+    ("intent", None), ("architecture", {"effort": "none"}),
+    ("bom", {"effort": "none"}), ("wiring", {"effort": "none"}),
+])
 def test_luna_preserves_architecture_output_allowance(monkeypatch, stage, expected):
     captured = {}
 

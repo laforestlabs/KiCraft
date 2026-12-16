@@ -119,7 +119,10 @@ def _limited_split(row):
         return False
     return bool(
         _POWER_INPUT.fullmatch(_words(row.input_kind))
-        and _POWER_OUTPUT.fullmatch(_words(row.output_kind))
+        and (_POWER_OUTPUT.fullmatch(_words(row.output_kind)) or (
+            re.fullmatch(rf"{_USB_A} (?:host[- ])?power", _words(row.output_kind))
+            and re.search(rf"\b{_TWO} {_BRANCH}s\b", _words(row.behavior))
+        ))
         and _POWER_TRANSFER.fullmatch(_words(row.behavior))
     )
 

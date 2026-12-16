@@ -42,6 +42,12 @@ def prepare(source):
                 raise ValueError('Expected one flex connector and one header')
             side = 'flex' if key in _FLEX else 'header'
             field = row.kind
+        elif (row.kind == 'conversion'
+              and re.fullmatch(r'(?:fpc-ffc|ffc|fpc)-connector-(?:pin|contact)', class_key(row.input_kind))
+              and re.fullmatch(r'(?:pin-)?header-(?:pin|position|contact)', class_key(row.output_kind))
+              and re.fullmatch(r'(?:direct-)?one-to-one-(?:pin-)?(?:breakout|mapping)', class_key(row.behavior))):
+            # The complete contact graph, not the connector name, proves this claim.
+            side, field = 'flex', 'mapping'
         elif row.kind == 'quantitative' and row.relation == 'equal':
             match = re.fullmatch(r'((?:pin-)?header|(?:(?:fpc-ffc|fpc|ffc)-)?connector)-(?:pin-|contact-)?(pitch|pin|contact|position|count|row)', class_key(row.quantity))
             if not match:

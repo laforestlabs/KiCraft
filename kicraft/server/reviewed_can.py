@@ -22,7 +22,7 @@ PROFILE = (
 
 _TERMINATION_PARAMETER = re.compile(r"(?:can-(?:bus-)?|bus-)termination(?:-enabled(?:-state|-or-disabled)?)?")
 _MANUAL_TERMINATION = re.compile(
-    r"(?:user-)?(?:selectable|switchable)(?:-on-off)?(?:-termination)?(?:-control)?"
+    r"(?:user-)?(?:selectable|switchable)(?:-on-off|-enable-disable)?(?:-termination)?(?:-control)?"
     r"(?:-(?:control-)?mechanism-unspecified)?"
 )
 

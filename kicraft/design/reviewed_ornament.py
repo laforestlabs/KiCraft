@@ -108,7 +108,7 @@ def prepare(source: IntentSlot):
                 and is_emitter(row.quantity)
             )
         elif row.kind == "fabrication" and row.feature in {
-            f"{form.shape}-outline", f"{form.shape}-shaped-outline", f"{form.shape}-shaped-board-outline",
+            "board-outline", f"{form.shape}-outline", f"{form.shape}-shaped-outline", f"{form.shape}-shaped-board-outline",
         }:
             key, valid = "contour", row.minimum is None
         elif row.kind == "fabrication" and row.feature == "hang-hole":

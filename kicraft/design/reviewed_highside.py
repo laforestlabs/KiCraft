@@ -79,7 +79,7 @@ def matches_conversion(row: ConversionObligation) -> bool:
         re.fullmatch(r"logic (?:control(?: signal)?|signal)(?: and (?:load supply|supply power))?", source) is not None
         and output in {"switched load power", "switched dc power", "switched high-side load power"}
         and (re.fullmatch(
-            r"(?:logic[- ]controlled )?(?:high[- ]side switching (?:through|using|with) a p[- ]channel mosfet"
+            r"(?:logic[- ]controlled )?(?:high[- ]side (?:load )?switching (?:through|using|with) a p[- ]channel mosfet"
             r"|p[- ]channel mosfet high[- ]side switching)"
             r"|control (?:a )?high[- ]side p[- ]channel mosfet (?:load )?switch"
             r"|use a p[- ]channel mosfet in a high[- ]side load[- ]switch topology, controlled by a logic signal",
@@ -146,7 +146,7 @@ def prepare(source: IntentSlot) -> ReviewedDraft:
                 key = row.component_class
             case "physical" if (component := _qualified_switch_class(row, source.obligations)):
                 key = component
-            case "fabrication" if row.feature == "thermal-pad" and row.minimum is None:
+            case "fabrication" if row.feature in {"thermal-pad", "copper-area"} and row.minimum is None and row.unit is None:
                 # Board-side obligation, not a claim discharged by the MOSFET.
                 # Retained in the spec and covered by the current-path hold.
                 key = "board-thermal-pad"

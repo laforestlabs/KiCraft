@@ -46,10 +46,11 @@ def contact_count_intent(intent):
     return IntentSlot.model_validate(raw)
 
 
-def test_typed_ladder_proves_network_and_exact_logic_width(contact_count_intent, tmp_path):
+@pytest.mark.parametrize("quantity,unit", [("logic inputs", "inputs"), ("logic input channels", "channels")])
+def test_typed_ladder_proves_network_and_exact_logic_width(contact_count_intent, tmp_path, quantity, unit):
     data = contact_count_intent.model_dump()
     data['obligations'] = [row for row in data['obligations'] if row.get('component_class') != 'resistor']
-    data['obligations'].append(dict(kind='quantitative', quantity='logic inputs', unit='inputs', value=8,
+    data['obligations'].append(dict(kind='quantitative', quantity=quantity, unit=unit, value=8,
                                     relation='equal', original_obligation_id='width'))
     conversion = next(row for row in data['obligations'] if row['kind'] == 'conversion')
     conversion.update(behavior='R-2R resistor ladder with an op-amp-buffered output')

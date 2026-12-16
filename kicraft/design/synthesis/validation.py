@@ -7361,7 +7361,10 @@ def check_named_part_substitutions(intent, bom) -> CheckResult:
     for np in named:
         np_lower = np.lower()
         key = class_key(np)
+        if re.fullmatch(r"3\.5\s*mm (?:audio )?jacks?", np_lower):
+            key = "audio-jack-3-5mm"
         if key in {"op-amp", "operational-amplifier", "resistor", "pin-header", "screw-terminal", "p-channel-mosfet",
+                   "audio-jack-3-5mm",
                    "n-channel-mosfet"} and any(
             reviewed_record_realizes_class(
                 physical_inventory_record(mpn=p.mpn, symbol=p.symbol, footprint=p.footprint), key,
