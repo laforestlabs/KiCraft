@@ -1174,6 +1174,21 @@ def canonicalize_intent(source: IntentSlot, brief: str) -> IntentSlot:
         and not re.search(r"\b(?:no usb|not|without|data[- ]only|alternate input|battery|cable|pigtail)\b", brief, re.I)
     )
 
+    # Resolve an underspecified transfer domain only against a unique
+    # independently stated inlet. Connector presence alone cannot fix direction.
+    transfers = [row for row in obligations if row.kind == "conversion"]
+    physical = [row.component_class for row in obligations if row.kind == "physical"]
+    if (type_c_input and len(transfers) == 1 and transfers[0].input_kind == "DC power"
+            and len(physical) == 1 and physical[0] in {"usb-c-connector", "usb-c-receptacle"}
+            and sum(p.kind == "interface" and p.identity == "usb-c" for p in parts) == 1
+            and not any(q.unit == "V" for q in quantities)
+            and not any(p.physical_class and ("connector" in p.physical_class or "terminal" in p.physical_class)
+                        and not p.physical_class.startswith("usb-") for p in parts)
+            and all(fact.protocol == "usb-c" or fact.protocol.endswith("-output")
+                    for fact in obligations if fact.kind == "external_interface")):
+        index = obligations.index(transfers[0])
+        obligations[index] = transfers[0].model_copy(update={"input_kind": "USB-C input power"})
+
     # The typed output establishes regulation, not the input source. Require
     # explicit input wording as well; a receptacle alone could carry data.
     if (not any(row.kind == "conversion" for row in obligations)

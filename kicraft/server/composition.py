@@ -195,10 +195,13 @@ class Fragment(BaseModel):
                 selector = definition.exact_part
                 self._requested_recipes[row.id] = row.family
             elif lowerer:
-                families = {name.replace('_', '-') for name in lowerer.families}
-                if len(families) != 1:
-                    raise ValueError(f"{row.id}: select one published family from {sorted(lowerer.families)}")
-                family = min(lowerer.families, key=lambda name: ('_' in name, name))
+                # A lowerer may also publish more specific variants. Its own
+                # stem is a valid canonical choice only when registered as such.
+                family = lowerer.lowerer_id.partition('@')[0]
+                if family not in lowerer.families:
+                    if len({name.replace('_', '-') for name in lowerer.families}) != 1:
+                        raise ValueError(f"{row.id}: select one published family from {sorted(lowerer.families)}")
+                    family = min(lowerer.families, key=lambda name: ('_' in name, name))
                 selector = lowerer.required_exact_part
                 self._requested_lowerers[row.id] = row.family
             else:
@@ -667,6 +670,45 @@ def _project_obligation_owners(
     return blocks, requirements
 
 
+def _rail_edges(proposal):
+    """Lower a two-ended port-to-rail edge into the same explicit tie as a direct binding.
+
+    Never relabel another net, join rails, select an endpoint, or infer that a
+    signal is safe to tie. The contract compiler must still validate each tie.
+    """
+    rails = {"GND", *proposal.power.rails}
+    live = {net for r in proposal.requirements for net in r.ties.values()}
+    counts = Counter(s.name for s in proposal.signals)
+    by_id = {r.id: r for r in proposal.requirements}
+    ties = {}
+    keep = []
+    for sig in proposal.signals:
+        peers = sig.peers()
+        if (len(peers) != 1 or sig.rails or sig.name in live or counts[sig.name] != 1
+                or (sig.from_ref in rails) == (peers[0] in rails)):
+            keep.append(sig)
+            continue
+        rail, endpoint = (sig.from_ref, peers[0]) if sig.from_ref in rails else (peers[0], sig.from_ref)
+        owner, sep, port = endpoint.partition(".")
+        if (not sep or not port or owner not in by_id or '.' in port or '.' in rail
+                or (sig.name in rails and sig.name != rail)):
+            keep.append(sig)
+            continue
+        part = by_id[owner]
+        if owner not in ties:
+            ties[owner] = dict(part.ties)
+        if port in part.reference_bindings or port in part.supply_bindings or port in ties[owner]:
+            raise ValueError(f"{endpoint}: explicit rail edge duplicates an existing binding")
+        ties[owner][port] = rail
+    if not ties:
+        return proposal
+    return proposal.model_copy(update={
+        "signals": keep,
+        "requirements": [r.model_copy(update={"ties": ties[r.id]}) if r.id in ties else r
+                         for r in proposal.requirements],
+    })
+
+
 def bind_fragment(source: IntentSlot, selection: Composition, proposal: Fragment) -> Composition:
     """Merge only the open region. Re-derive all pins, orders and witnesses later."""
     if selection.complete:
@@ -695,6 +737,7 @@ def bind_fragment(source: IntentSlot, selection: Composition, proposal: Fragment
             break
     if issues:
         raise ValueError('implementation outside the proposal scope: ' + '; '.join(issues))
+    proposal = _rail_edges(proposal)
     base = selection.draft
     spec = base.spec if base else FunctionalSpec(blocks=[])
     arch = base.architecture if base else ArchitectureIntent(sheets=[], requirements=[])

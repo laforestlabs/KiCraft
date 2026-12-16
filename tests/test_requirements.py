@@ -313,6 +313,21 @@ def test_omitted_header_pitch_uses_only_the_single_stated_dimension():
     assert canonicalize_intent(source, "Use pin headers.").obligations == source.obligations
 
 
+def test_single_power_domain_requires_explicit_inlet_not_just_connector():
+    source = _intent(obligations=[
+        dict(kind="physical", original_obligation_id="connector", component_class="usb-c-connector"),
+        dict(kind="conversion", original_obligation_id="regulation", input_kind="DC power",
+             output_kind="analog voltage", behavior="regulation"),
+    ])
+    for brief in ("A USB-C connector", "USB-C input or battery", "USB-C input and another USB-C input",
+                  "A USB-C input and a 12 V screw terminal"):
+        assert canonicalize_intent(source, brief).obligations[1].input_kind == "DC power"
+    resolved = canonicalize_intent(source, "USB-C input.")
+    assert resolved.obligations[1].input_kind == "USB-C input power"
+    assert resolved.obligations[1].original_obligation_id == "regulation"
+    assert source.obligations[1].input_kind == "DC power"
+
+
 def test_generic_usb_protocol_requires_an_unambiguous_connector():
     source = _intent(obligations=[
         dict(kind="physical", original_obligation_id="jack", component_class="usb-c-connector"),

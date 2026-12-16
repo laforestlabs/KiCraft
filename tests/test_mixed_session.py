@@ -132,6 +132,29 @@ def test_shared_registry_identity_resolves_once_and_still_requires_selection():
         proposal.check_selections({"recipe_selections": []})
 
 
+def test_explicit_rail_edges_bind_without_overwriting_or_inventing_nets():
+    from kicraft.design.models import IntentSlot
+    from kicraft.server.composition import Fragment, bind_fragment, resolve_composition
+
+    source = IntentSlot(goal="Return path", obligations=[])
+    raw = _fragment()
+    contact = raw["requirements"][0]
+    contact.update(family="pin-header@1", role="connector", obligation_ids=[], declared_ports=[])
+    raw["signals"] = [{"name": "RETURN", "from": "continuity_source.pin1", "to": "GND"}]
+    proposal = Fragment.model_validate(raw)
+    owner = resolve_composition(source)
+    bound = bind_fragment(source, owner, proposal).draft.architecture
+    assert bound.requirements[0].family == "pin-header"
+    assert bound.requirements[0].ties == {"pin1": "GND"} and not bound.signals
+    assert proposal.signals and not proposal.requirements[0].ties
+    contact["ties"] = {"pin1": "VCC"}
+    with pytest.raises(ValueError, match="duplicates an existing binding"):
+        bind_fragment(source, owner, Fragment.model_validate(raw))
+    raw["signals"][0]["to"] = "UNDECLARED"
+    with pytest.raises(ValueError, match="unknown endpoint"):
+        bind_fragment(source, owner, Fragment.model_validate(raw))
+
+
 def test_matching_array_owner_expands_without_broadcast_or_inventing_members():
     from kicraft.server.composition import Fragment
 
