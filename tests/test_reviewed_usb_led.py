@@ -4,8 +4,13 @@ from kicraft.design.models import Architecture, ConversationState, IntentSlot, P
 from kicraft.design.reviewed_usb_led import prepare, verify
 from kicraft.design.synthesis.autoplacer import canonical_recipe_thermal_requirements
 from kicraft.design.synthesis.sheet_partition import isolate_owned_blocks
-from kicraft.design.synthesis.validation import _pin_info_by_ref, check_reviewed_constant_current_led_feedback
+from kicraft.design.synthesis.validation import (
+    _pin_info_by_ref,
+    check_requirement_physical_realization,
+    check_reviewed_constant_current_led_feedback,
+)
 from kicraft.eval.electrical_artifact_evidence import _reviewed_led_current_loop
+from kicraft.server.composition import resolve_composition
 from kicraft.server.reviewed_filter import _construct
 
 
@@ -114,6 +119,41 @@ def test_required_labels_show_power_input_and_floating_led_polarity_only_when_pr
     net.endpoints.remove(grant)
     assert not any(label.anchor.ref in {inlet, outlet} for label in required_labels(state))
     assert f"required silk {inlet}: interface function not verified" in required_silk_defects(state)
+
+
+@pytest.mark.parametrize(("output_kind", "behavior"), [
+    ("power LED drive", "provide constant current"),
+    ("single high-power LED current", "Deliver constant-current drive for one LED at 1000 mA."),
+])
+def test_equivalent_led_drive_claims_use_the_constructed_current_loop(request_slot, output_kind, behavior, tmp_path):
+    source = request_slot.model_copy(deep=True)
+    for row in source.obligations:
+        if row.kind == "physical":
+            row.component_class = "usb-c-connector"
+        elif row.kind == "conversion":
+            row.input_kind, row.output_kind, row.behavior = "USB-C power input", output_kind, behavior
+        elif row.kind == "quantitative":
+            row.quantity, row.value, row.unit = "LED drive current", 1, "A"
+        elif row.kind == "fabrication":
+            row.feature = "copper-area"
+    selection = resolve_composition(source)
+    assert selection.complete and selection.profile
+    raw, bom = _construct(source, tmp_path, selection.draft)
+    architecture = Architecture.model_validate(raw)
+    assert check_requirement_physical_realization(architecture, bom).ok
+    assert check_reviewed_constant_current_led_feedback(architecture, bom).ok
+    driver = next(req for req in architecture.requirements if req.id == "driver")
+    assert {row.original_obligation_id for row in driver.obligations} == {"loop", "setpoint"}
+    verify(bom)
+
+
+@pytest.mark.parametrize("behavior", ["provide constant voltage", "provide constant current at 2 A",
+                                     "drive two power LEDs with constant current"])
+def test_led_drive_conversion_rejects_incompatible_behavior(request_slot, behavior):
+    source = request_slot.model_copy(deep=True)
+    next(row for row in source.obligations if row.kind == "conversion").behavior = behavior
+    with pytest.raises(ValueError, match="loop: unsupported"):
+        prepare(source)
 
 
 def test_lookalike_inductor_and_out_of_envelope_setpoint_are_refused(compiled, request_slot):

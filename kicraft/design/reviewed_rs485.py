@@ -6,7 +6,7 @@ from collections import defaultdict
 from typing import TYPE_CHECKING
 
 from .models import BOM, BOMAccessory, ConversionObligation, FunctionalSpec, IntentSlot
-from .part_identity import reviewed_part
+from .part_identity import canonical_physical_features, class_key, reviewed_part
 
 if TYPE_CHECKING:
     from .lowering import LoweringArtifact, RegisteredLowerer
@@ -17,9 +17,10 @@ if TYPE_CHECKING:
 # Pending decisions answered only by explicit acceptance of this entire profile.
 PROFILE_DECISIONS = frozenset(["field-supply-source"])
 QUESTION = (
-    "Can you confirm mutually isolated external regulated 5 V supplies, 5 V host logic, and a "
-    "short bench link with fixed manual receive/transmit selection and external termination "
-    "and bias, without a required insulation or working-voltage rating?"
+    "Should the isolation boundary separate the host logic and return from the RS-485 bus and "
+    "field return? Can you confirm independent isolated 5 V supplies, 5 V host logic, and a "
+    "short bench link with manual direction and external termination and bias, without an "
+    "insulation or working-voltage rating?"
 )
 PROFILE = (
     "Hypothetical bench assessment only: two independent, externally isolated, regulated, "
@@ -77,6 +78,13 @@ _FIELD_VDD, _FIELD_GND = "+5V_FIELD", "GND"
 _LINK_CLASSES = ("rs485-transceiver", "digital-isolator", "jumper")
 _LINK_FACTS = (*_LINK_CLASSES, "conversion", "direction", "interface", "jumper-count")
 _BUS_FACTS = ("screw-terminal", "bus-contacts", "terminal-count", "terminal-width")
+_BUS_CONTACTS = 3
+_PROTOCOLS = ("rs-485", "rs485")
+_UART_SIGNALS = frozenset({"host-side-logic", "uart", "uart-logic", "uart-logic-signal", "uart-signal"})
+_BUS_SIGNALS = frozenset({
+    "rs-485-a-b-signaling", "differential-rs-485-signaling", "rs-485-differential-signaling",
+    "differential-rs-485-signal", "rs-485-differential-signal",
+})
 # Role, reference prefix, exact MPN and schematic value.
 _COMPONENTS = (
     ("transceiver", "U", _MAX485, _MAX485),
@@ -96,24 +104,49 @@ def _normalized(text: str) -> str:
     return " ".join(text.casefold().split())
 
 
+def _signal_key(text: str) -> str:
+    return class_key(text).replace("rs485", "rs-485")
+
+
 def matches_conversion(row: ConversionObligation) -> bool:
-    return tuple(_normalized(text) for text in (row.input_kind, row.output_kind, row.behavior)) == (
-        "host-side logic", "rs-485 a/b signaling",
-        "bidirectional transceiving with galvanic isolation between the host and rs-485 reference domains",
-    )
+    if _signal_key(row.input_kind) not in _UART_SIGNALS or _signal_key(row.output_kind) not in _BUS_SIGNALS:
+        return False
+    operation, _, endpoints = _normalized(row.behavior).partition(" between ")
+    if operation == "bidirectional transceiving with galvanic isolation":
+        return endpoints == "the host and rs-485 reference domains"
+    if operation not in {"transceive", "bidirectional transceiving"}:
+        return False
+    left, _, right = endpoints.partition(" and ")
+    pair = {_signal_key(left), _signal_key(right)}
+    return bool(pair & _UART_SIGNALS and pair & _BUS_SIGNALS)
 
 
 def _fact_key(row: RequirementObligation) -> str | None:
     match row.kind:
-        case "physical" if row.component_class in (*_LINK_CLASSES, "pin-header", "screw-terminal"):
-            return row.component_class
-        case 'external_interface' if row.protocol in {'rs-485', 'rs485'}:
-            return 'interface'
-        case 'quantity' if row.minimum == 1 and row.subject in {'screw-terminal', 'jumper'}:
-            return 'terminal-count' if row.subject == 'screw-terminal' else 'jumper-count'
-        case 'quantitative' if (_normalized(row.quantity).replace('-', ' ') == 'screw terminal positions'
-                                and row.unit in {'positions', 'pins'} and row.value == 3 and row.relation == 'equal'):
-            return 'terminal-width'
+        case "physical":
+            features = canonical_physical_features(row.component_class)
+            for feature in (*_LINK_CLASSES, "pin-header", "screw-terminal"):
+                if feature in features:
+                    return feature
+        case "external_interface" if row.protocol in _PROTOCOLS:
+            return "interface"
+        case "quantity":
+            features = canonical_physical_features(row.subject)
+            if "jumper" in features and row.minimum == 1:
+                return "jumper-count"
+            # Screw terminals count the individual screw contacts, not terminal blocks.
+            if "screw-terminal" in features and row.minimum <= _BUS_CONTACTS:
+                return "terminal-count"
+            if (_signal_key(row.subject) == "rs-485-line-contact-on-the-screw-terminal"
+                    and row.minimum <= _BUS_CONTACTS):
+                return "bus-contacts"
+        case "quantitative" if (
+            class_key(row.quantity) in {"screw-terminal-position", "screw-terminal-contact"}
+            and class_key(row.unit) in {"position", "pin", "contact"}
+            and row.value == _BUS_CONTACTS
+            and row.relation == "equal"
+        ):
+            return "terminal-width"
         case "conversion" if matches_conversion(row):
             return "conversion"
         case "adjustability" if (
@@ -121,8 +154,6 @@ def _fact_key(row: RequirementObligation) -> str | None:
             and _normalized(row.mechanism) == "jumper"
         ):
             return "direction"
-        case "quantity" if row.subject == "rs-485 line contacts on the screw terminal" and row.minimum <= 3:
-            return "bus-contacts"
     return None
 
 
@@ -315,7 +346,7 @@ def lowerer() -> RegisteredLowerer:
 
     return RegisteredLowerer(
         _LOWERER, frozenset({_FAMILY}), _build,
-        external_interface_protocols=('rs-485', 'rs485'),
+        external_interface_protocols=_PROTOCOLS,
         parameter_keys=("profile",), required_parameter_keys=("profile",),
         parameter_choices=(("profile", (_PROFILE_KEY,)),), required_exact_part=_MAX485,
         port_keys=_PORTS, required_port_keys=_PORTS, port_directions=_PORT_DIRECTIONS,

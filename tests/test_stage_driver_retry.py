@@ -1869,6 +1869,115 @@ def test_review_question_does_not_persist_open_questions(tmp_path):
     assert not state_path.exists()
 
 
+@pytest.mark.parametrize("route", ["normal", "serialization", "repair", "review"])
+def test_material_questions_park_the_typed_intent(tmp_path, monkeypatch, route):
+    brief = "Read an external analog sensor over a BNC jack; no microcontroller on this board."
+    obligation = {"kind": "external_analog_source", "original_obligation_id": "sensor-output"}
+    questions = [
+        {
+            "text": f"What {parameter} should the board support?",
+            "stage": "intent",
+            "blocking": True,
+            "material": True,
+            "options": options,
+        }
+        for parameter, options in [
+            ("sensor voltage", ["0–5 V", "0–10 V"]),
+            ("source impedance", ["100 Ω", "10 kΩ"]),
+            ("sample rate", ["100 Hz", "1 kHz"]),
+            ("measurement error", ["1 mV", "10 mV"]),
+            ("power sequencing", ["Sensor can stay on", "Sensor and board power off together"]),
+        ]
+    ]
+    draft = {
+        "goal": brief,
+        "project_stem": "BNC_SENSOR",
+        "constraints": ["BNC jack", "No microcontroller"],
+        "obligations": [obligation],
+        "questions": questions,
+    }
+    replies = []
+    if route == "serialization":
+        replies.append(_bad_reply('{"goal":', finish_reason="length"))
+    elif route == "repair":
+        replies.append(_ok_intent_reply())
+        monkeypatch.setattr(
+            stage_driver_mod,
+            "diagnose_stage",
+            lambda *args, **kwargs: [
+                StageDiagnostic(
+                    code="intent_named_part_omitted",
+                    severity="repair_required",
+                    message="The interpretation omitted the BNC jack.",
+                    evidence=["BNC jack"],
+                    detector_version=1,
+                )
+            ],
+        )
+    client = _ScriptedClient([*replies, _bad_reply(json.dumps(draft))])
+    if route == "repair":
+        client.s = Settings(api_key="test", stage_semantics="repair")
+    state_path = tmp_path / ".kicraft" / "state.json"
+
+    result = stage_driver_mod.drive_stage(
+        client, "intent", brief, state_path, tmp_path,
+        auto_default_questions=True, review_before_commit=route == "review",
+    )
+
+    assert result["needs_input"] and not result["commit_ok"] and "slot" not in result
+    partial = result["partial_intent"]
+    assert partial["project_stem"] == "BNC_SENSOR"
+    assert partial["constraints"] == ["BNC jack", "No microcontroller"]
+    assert partial["obligations"][0] == obligation
+    assert "questions" not in partial
+    assert [q["text"] for q in result["questions"]] == [q["text"] for q in questions]
+    assert all(q["answer"] is None for q in result["questions"])
+    if route == "review":
+        assert not state_path.exists()
+    else:
+        saved = json.loads(state_path.read_text())
+        assert not saved.get("intent") and not saved.get("project_stem")
+        assert saved["partial_intent"] == partial
+        assert saved["open_questions"] == result["questions"]
+
+
+@pytest.mark.parametrize("replacement", ["questions-only", "commit"])
+def test_next_intent_outcome_clears_the_parked_draft(tmp_path, replacement):
+    brief = "a USB-powered LED"
+    state_path = tmp_path / ".kicraft" / "state.json"
+    question = {
+        "text": "What current must the USB input support?",
+        "stage": "intent",
+        "material": True,
+        "blocking": True,
+        "options": ["100 mA", "500 mA"],
+        "answer": None,
+    }
+    parked = {**json.loads(_OK_INTENT), "goal": "A parked USB LED interpretation"}
+    _attach_questions(state_path, "intent", [question], partial_intent=parked)
+
+    if replacement == "questions-only":
+        new_question = {**question, "text": "What maximum USB current may this board draw?"}
+        reply = _bad_reply(json.dumps({"questions": [new_question]}))
+    else:
+        reply = _ok_intent_reply()
+    result = stage_driver_mod.drive_stage(
+        _ScriptedClient([reply]), "intent", brief, state_path, tmp_path,
+        answers=[{"text": question["text"], "answer": "100 mA"}],
+    )
+
+    saved = json.loads(state_path.read_text())
+    assert not saved.get("partial_intent")
+    if replacement == "questions-only":
+        assert result["needs_input"] and "partial_intent" not in result
+        pending, = saved["open_questions"]
+        assert pending["text"] == new_question["text"] and pending["answer"] is None
+        assert not saved.get("intent")
+    else:
+        assert result["commit_ok"] and saved["intent"]["goal"] == brief
+        assert not saved["open_questions"]
+
+
 @pytest.mark.parametrize(
     "review,answers,instruction,reconcile,needs_input",
     [
@@ -2027,12 +2136,20 @@ def test_work_unit_capability_refusal_never_drops_schema(tmp_path):
     assert call["response_format"]["type"] == "json_schema"
 
 
-def test_decode_does_not_demote_malformed_blocking_question():
+@pytest.mark.parametrize("bad_fields", [
+    {"options": []},
+    {"text": "  "},
+    {"answer": "12 V"},
+    {"default_applied": "12 V"},
+    {"decision_id": "battery-voltage"},
+])
+def test_decode_does_not_demote_malformed_blocking_question(bad_fields):
     from types import SimpleNamespace
 
     facts = stage_driver_mod.ProviderFacts(
         raw=json.dumps({"questions": [{
-            "text": "Battery voltage?", "stage": "intent", "blocking": True, "options": [],
+            "text": "Battery voltage?", "stage": "intent", "blocking": True,
+            "options": ["5 V", "12 V"], **bad_fields,
         }]}),
         finish="stop", rounds=None, tool_calls=None, cost_usd=0.0, had_content=True,
         loop_detected=False, collection_limit=None, loop_abort_reason=None, collection_counts={},

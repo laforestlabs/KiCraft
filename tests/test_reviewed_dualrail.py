@@ -6,9 +6,11 @@ from kicraft.design.reviewed_dualrail import prepare, verify
 from kicraft.design.synthesis.validation import (
     check_fs_connections_mapped,
     check_named_part_substitutions,
+    check_requirement_physical_realization,
     check_reviewed_power_transfer,
 )
 from kicraft.eval.electrical_baseline import inventory
+from kicraft.server.composition import resolve_composition
 from kicraft.server.reviewed_filter import _construct
 
 
@@ -140,6 +142,72 @@ def test_module_rating_does_not_widen_the_compiled_board_profile(constructed):
     artifact, diagnostic = inspect_lowerer(candidate)
     assert artifact is None
     assert "balanced_load_per_rail_ma" in diagnostic.message
+
+
+@pytest.mark.parametrize(("output_kind", "behavior"), [
+    ("+12 V and −12 V dual-rail supply",
+     "Convert the input to positive and negative 12 V rails using a DC-DC converter."),
+    ("±12 V DC output rails", "Generate ±12 V from 24 VDC using DC to DC conversion."),
+])
+def test_bipolar_interface_is_proven_by_its_three_contact_terminal(reviewed_intent, output_kind, behavior, tmp_path):
+    source = reviewed_intent.model_dump()
+    source["assumptions"] = ["Input connection: one 2-position screw terminal (defaulted)"]
+    for row in source["obligations"]:
+        if row["kind"] == "conversion":
+            row.update(input_kind="24 V input", output_kind=output_kind, behavior=behavior)
+        elif row["kind"] == "quantitative":
+            row["quantity"] = row["quantity"].removeprefix("dc ").replace(" rail ", " ")
+    source["obligations"].extend([
+        dict(kind="physical", original_obligation_id="converter-part", component_class="dc-dc-converter"),
+        dict(kind="external_interface", original_obligation_id="bipolar-out", protocol="screw-terminal-dc-power-output"),
+    ])
+    intent = IntentSlot.model_validate(source)
+    selection = resolve_composition(intent)
+    assert selection.complete and selection.profile
+    raw, bom = _construct(intent, tmp_path, selection.draft)
+    architecture = Architecture.model_validate(raw)
+    verify(bom)
+    assert check_requirement_physical_realization(architecture, bom).ok
+    assert check_reviewed_power_transfer(architecture, bom).ok
+    output = next(req for req in architecture.requirements if req.id == "output_terminal")
+    terminal = next(p for p in bom.parts if p.lowering_requirement_id == output.id)
+    assert [architecture.rail_voltages[output.ports[f"pin{i}"]] for i in range(1, 4)] == [12, 0, -12]
+    assert any(row.original_obligation_id == "bipolar-out" for row in output.obligations)
+    net = next(net for net in bom.connections if any(ep.ref == terminal.ref and ep.pin == "3" for ep in net.endpoints))
+    net.endpoints = [ep for ep in net.endpoints if ep.ref != terminal.ref]
+    assert not check_requirement_physical_realization(architecture, bom).ok
+
+
+@pytest.mark.parametrize("signed_ports", [
+    {"positive_output": "neg", "negative_output": "pos"},
+    {"positive_output": "pos"},
+])
+def test_explicit_symmetric_output_refuses_swapped_or_missing_rail(signed_ports):
+    from kicraft.design.stage_semantics import architecture_conversion_output_diagnostics
+
+    source = {"intent": {"obligations": [dict(
+        kind="conversion", original_obligation_id="symmetric", output_kind="±12 V DC output rails",
+    )]}}
+    candidate = {
+        "rail_voltages": {"pos": 12, "neg": -12, "com": 0},
+        "requirements": [dict(id="converter", obligation_ids=["symmetric"],
+                              ports={**signed_ports, "output_return": "com"})],
+    }
+    (diagnostic,) = architecture_conversion_output_diagnostics(source, candidate)
+    assert diagnostic.code == "architecture_conversion_output_mismatch"
+    assert "no output contact at -12 v" in diagnostic.evidence[0]
+
+
+@pytest.mark.parametrize("behavior", [
+    "convert the input to +12 V only",
+    "provide both output rails and bond common to input ground",
+])
+def test_dualrail_conversion_does_not_discard_incompatible_behavior(reviewed_intent, behavior):
+    source = reviewed_intent.model_copy(deep=True)
+    row = next(row for row in source.obligations if row.kind == "conversion")
+    row.behavior = behavior
+    with pytest.raises(ValueError, match=row.original_obligation_id):
+        prepare(source)
 
 
 def test_unreviewed_voltage_or_order_is_not_substituted(reviewed_intent):

@@ -744,7 +744,17 @@ def update(dest: Path | None = None, base_url: str = DATA_URL,
         if raw_rows < 100_000:
             raise RuntimeError(f"catalog looks wrong: only {raw_rows} components")
 
-        removed = prune(db_file, min_stock, progress) if min_stock > 0 else 0
+        if base_url == DATA_URL:
+            from .assembly_refresh import build_snapshot
+
+            # Project into a fresh file rather than DELETE/VACUUM the multi-GB
+            # dump. Keep the complete catalog for an installed full snapshot.
+            snapshot = tmp / "assembly.sqlite3"
+            retained = build_snapshot(db_file, snapshot, min_stock=min_stock, progress=progress)
+            db_file = snapshot
+            removed = raw_rows - retained
+        else:
+            removed = prune(db_file, min_stock, progress) if min_stock > 0 else 0
 
         con = sqlite3.connect(db_file)
         try:

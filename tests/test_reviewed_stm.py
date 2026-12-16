@@ -4,6 +4,7 @@ from kicraft.design.models import Architecture, IntentSlot, RecipeSelection
 from kicraft.design.recipes import expand_recipe
 from kicraft.design.synthesis.validation import check_requirement_physical_realization
 from kicraft.eval.electrical_baseline import inventory
+from kicraft.server.composition import resolve_composition
 from kicraft.server.reviewed_filter import _construct
 from kicraft.server.reviewed_stm import prepare, verify
 
@@ -100,11 +101,42 @@ def test_equivalent_reviewed_input_has_same_witnesses(intent, tmp_path):
     verify(bom)
 
 
+def test_stm_live_connector_and_button_classes_construct_with_usb_decision(intent, tmp_path):
+    intent.named_parts = ["STM32F103", "USB-C"]
+    intent.obligations = IntentSlot(obligations=[
+        *[
+            dict(kind="physical", original_obligation_id=f"physical-{component}", component_class=component)
+            for component in ("microcontroller", "usb-c-connector", "crystal", "pin-header", "push-button")
+        ],
+        *[
+            dict(kind="quantity", original_obligation_id=f"count-{subject}", subject=subject, minimum=minimum)
+            for subject, minimum in (("microcontroller", 1), ("usb-c-connector", 1), ("crystal", 1),
+                                     ("pin-header", 1), ("push-button", 2))
+        ],
+        dict(kind="quantitative", original_obligation_id="clock", quantity="crystal frequency",
+             relation="equal", value=8, unit="MHz"),
+        dict(kind="external_interface", original_obligation_id="debug", protocol="swd"),
+    ], goal=intent.goal).obligations
+    selection = resolve_composition(intent)
+    assert selection.complete and "sole 5 V power source" in selection.question
+    raw, bom = _construct(intent, tmp_path, selection.draft)
+    verify(bom)
+    result = check_requirement_physical_realization(Architecture.model_validate(raw), bom)
+    assert result.ok, result.offenders
+
+
+def test_does_not_choose_stm32f103_from_an_unnamed_microcontroller(intent):
+    intent.named_parts = ["USB-C"]
+    with pytest.raises(ValueError, match="requires an STM32F103"):
+        prepare(intent)
+
+
 @pytest.mark.parametrize(
     ("order", "kind", "attribute", "value", "error"),
     [
         ("STM32F103RCT6", None, None, None, "exact order"),
         (None, "quantitative", "value", 12, "HSE requires 8 MHz"),
+        (None, "quantitative", "unit", "mHz", "HSE requires 8 MHz"),
         (None, "quantity", "minimum", 3, "unsupported button count"),
     ],
 )

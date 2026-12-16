@@ -1,9 +1,12 @@
 import json
+import re
 
 import pytest
 import requests
 
+from kicraft.design.models import IntentSlot
 from kicraft.server.proposal_runtime import ProposalFailure, ProposalRuntime
+from kicraft.server.resolution import resolve_topology
 from kicraft.server.spend_guard import BudgetExceeded
 from kicraft.server.stage_meter import chat_dispatched, draft_completed, settle_post
 from kicraft.server.stage_work_units import StageWorkUnit
@@ -161,6 +164,82 @@ def test_topology_does_not_expand_existing_architecture_budget(tmp_path):
         _topology(runtime, scope="fifth-requirement")
     assert exc.value.failure_kind == "provider_call_budget_exhausted"
     assert len(provider.calls) == 4
+
+
+def _header_fragment(last_pin, *, name="TEST HEADER", stem="TEST_HEADER"):
+    return {
+        "blocks": [{
+            "name": "Test access", "category": "interface", "purpose": "Expose test contacts",
+            "obligation_ids": ["header", "width"],
+        }],
+        "sheets": [{"name": name, "stem": stem, "role": "interface", "function": "Test access"}],
+        "requirements": [{
+            "id": "header", "sheet": name, "role": "connector", "family": "pin-header",
+            "functional_blocks": ["Test access"], "obligation_ids": ["header", "width"],
+            "parameters": {"rows": 2}, "ties": {"pin1": "GND", f"pin{last_pin}": "GND"},
+        }],
+    }
+
+
+@pytest.fixture
+def header_source():
+    return IntentSlot(goal="Expose ground on a 4-contact two-row test header.", obligations=[
+        {"kind": "physical", "original_obligation_id": "header", "component_class": "pin-header"},
+        {"kind": "quantitative", "original_obligation_id": "width", "quantity": "header contact count",
+         "relation": "equal", "value": 4, "unit": "contacts"},
+    ])
+
+
+def test_topology_corrects_shape_and_wire_format_within_same_scope(tmp_path, header_source):
+    fixed = _header_fragment(4)
+    provider = _Provider(
+        json.dumps(_header_fragment(4, name="Test Header", stem="test_header")),
+        {"text": '{"requirements":[{"count', "finish_reason": "collection_limit",
+         "collection_limit": {"limit_scope": "property", "field": "$.requirements[0]", "property": "count"}},
+        {"text": '{"blocks":[{"name":"Test access"', "finish_reason": "length"},
+        json.dumps(fixed),
+    )
+    runtime = _runtime(tmp_path, lambda: provider)
+    proposals = {}
+    accepted = resolve_topology(header_source, header_source.goal, proposals, runtime)
+    assert accepted.complete and proposals == {"topology": fixed}
+    first, second, third, fourth = provider.calls
+    sheets = first["response_format"]["json_schema"]["schema"]["$defs"]["IntentSheet"]["properties"]
+    assert re.fullmatch(sheets["name"]["pattern"], "TEST HEADER")
+    assert not re.fullmatch(sheets["name"]["pattern"], "Test Header")
+    assert re.fullmatch(sheets["stem"]["pattern"], "TEST_HEADER")
+    assert not re.fullmatch(sheets["stem"]["pattern"], "test_header")
+    assert "sheets.0: Value error, sheet name 'Test Header'" in second["messages"][1]["content"]
+    assert "input_value" not in second["messages"][1]["content"]
+    assert "$.requirements[0].count" in third["messages"][1]["content"]
+    assert "close the JSON object" in fourth["messages"][1]["content"]
+    assert "sheet name 'Test Header'" in fourth["messages"][1]["content"]
+    assert {call["max_tokens"] for call in provider.calls} == {first["max_tokens"]}
+    assert runtime.measurements("architecture")["repair_attempts"] == 3
+
+
+def test_repeated_envelope_defect_retains_cause_without_exhaustion(tmp_path, header_source):
+    provider = _Provider("not JSON", "still not JSON")
+    runtime = _runtime(tmp_path, lambda: provider)
+    with pytest.raises(ProposalFailure) as stopped:
+        resolve_topology(header_source, header_source.goal, {}, runtime)
+    assert stopped.value.failure_kind == "invalid_json"
+    assert len(provider.calls) == 2
+
+
+def test_topology_exhaustion_names_latest_contract_and_contact_limit(tmp_path, header_source):
+    provider = _Provider(*(json.dumps(_header_fragment(pin)) for pin in range(5, 9)))
+    runtime = _runtime(tmp_path, lambda: provider)
+    proposals = {}
+    with pytest.raises(ProposalFailure) as stopped:
+        resolve_topology(header_source, header_source.goal, proposals, runtime)
+    assert stopped.value.failure_kind == "provider_call_budget_exhausted"
+    assert "pin8 exceeds the retained 4-contact header limit" in str(stopped.value)
+    feedback = provider.calls[1]["messages"][1]["content"]
+    assert "pin5 exceeds the retained 4-contact header limit" in feedback
+    assert '"requirement_id":"header"' in feedback
+    assert "parameter_choices" in feedback
+    assert len(provider.calls) == 4 and not proposals
 
 
 @pytest.mark.parametrize(("reply", "kind"), [

@@ -28,11 +28,55 @@ from .stage_work_units import StageWorkUnit
 
 
 class ProposalFailure(ValueError):
-    """A terminal proposal failure, distinct from a compiler validation error."""
+    """A failed request; only a supplied correction allows another scoped request."""
 
-    def __init__(self, failure_kind: str, message: str | None = None):
-        super().__init__(message or stage_runtime._FAILURE_KIND_ERROR.get(failure_kind, failure_kind))
+    def __init__(self, failure_kind: str, message: str | None = None, *,
+                 correction: dict | None = None, feedback: dict | None = None):
+        message = message or stage_runtime._FAILURE_KIND_ERROR.get(failure_kind, failure_kind)
+        if feedback:
+            reason = _feedback_reason(feedback)
+            if reason:
+                message = f"{message.rstrip('.')} Last rejected proposal: {reason}"
+        super().__init__(message)
         self.failure_kind = failure_kind
+        self.correction = correction
+
+
+def _feedback_reason(feedback: dict) -> str:
+    if findings := feedback.get("findings"):
+        return "; ".join(filter(None, map(_feedback_reason, findings)))[:1200]
+    message = feedback.get("message") or feedback.get("code", "").replace("_", " ")
+    owner = feedback.get("requirement_id") or feedback.get("unit_id")
+    evidence = feedback.get("evidence") or ()
+    if isinstance(evidence, str):
+        evidence = (evidence,)
+    detail = "; ".join(item for item in evidence if item not in message)
+    prefix = f"{owner}: " if owner and owner not in message else ""
+    return (prefix + message + (f" — {detail}" if detail else ""))[:1200]
+
+
+_TOPOLOGY_INSTRUCTIONS = (
+    "Return a complete replacement for the open fragment, including unaffected open requirements; "
+    "do not return a patch or repeat the protected work. Use name and stem exactly as their sheet "
+    "patterns specify, and use the same sheet and block names in references. "
+    "Use the original obligation IDs: assign each open fact to the relevant functional block and "
+    "each part-level fact to the requirement that actually realizes it, not to a neighboring part. "
+    "Board-level fabrication facts do not require invented electrical components. A functional "
+    "connection describes intent; actual electrical connectivity requires signals and rail bindings.\n"
+    "Ground component choices in references: use the registered recipe or lowerer family's ports, "
+    "required parameters, parameter choices and physical constraints. For numbered contacts, "
+    "check retained count, rows and pitch against that contract and any selected exact part's "
+    "published contact count before numbering. Never treat a retained total as a per-row count, "
+    "substitute an exact order code or split a required single housing. `count` on a functional "
+    "block is not a requirement field; use a count parameter only if its contract publishes one.\n"
+    "Keep JSON compact enough to close the object within the output limit: omit optional fields you "
+    "do not use and do not repeat published pinout entries in declared_ports. For uncurated devices "
+    "declare only ports used by the design, with a short function and the actual pin selector from "
+    "the part's pinout when known. Use a signal start/end range and {n} "
+    "only for genuinely consecutive endpoints with uniform port naming; preserve all required "
+    "individual connections. Record unconfirmed electrical choices in operating_conditions, "
+    "not as user facts or approvals."
+)
 
 
 @dataclass
@@ -155,18 +199,20 @@ class ProposalRuntime:
         )
 
     def _check_limits(self, stage: str, data: _Stage, scope: _Scope,
-                      unit: StageWorkUnit | None, unit_count: int) -> None:
+                      unit: StageWorkUnit | None, unit_count: int, feedback: dict | None) -> None:
         if unit is not None:
             repairs = min(stage_runtime.WORK_UNIT_MAX_REPAIR_ROUNDS,
                           max(stage_runtime.WORK_UNIT_MIN_REPAIR_ROUNDS, self._max_retries))
             stage_cap = min(64, (repairs + 3) * unit_count + 6)
             scope_cap = repairs + (4 if stage == "bom" else 2)
             if scope.attempts >= scope_cap:
-                raise ProposalFailure("unit_repair_exhausted", "Work-unit proposal limit reached.")
+                raise ProposalFailure("unit_repair_exhausted", f"{unit.unit_id}: work-unit proposal limit reached.",
+                                      feedback=feedback)
         else:
             stage_cap = 4 if stage == "architecture" else self._max_retries + 1
         if data.attempts >= stage_cap:
-            raise ProposalFailure("provider_call_budget_exhausted")
+            raise ProposalFailure("provider_call_budget_exhausted", f"{stage} provider call budget exhausted.",
+                                  feedback=feedback)
 
     def request(
         self, stage: str, *, scope: str, schema: dict, context: dict,
@@ -186,7 +232,7 @@ class ProposalRuntime:
         if scope_data is None:
             data.scopes[scope_key] = scope_data = _Scope()
         unit_count = max(1, unit_count)
-        self._check_limits(stage, data, scope_data, unit, unit_count)
+        self._check_limits(stage, data, scope_data, unit, unit_count, feedback)
         unit_attempt = scope_data.attempts + 1
         client = self._client
         policy = stage_runtime._response_policy(client, stage, self._max_tokens)
@@ -199,9 +245,11 @@ class ProposalRuntime:
             system = (
                 "Propose only the requested design fragment for KiCraft. Return exactly one JSON "
                 "object matching the schema. The compiler owns the rest of the design; do not "
-                "emit a full stage slot or revise facts and accepted work outside this scope.\n\n"
-                f"RESPONSE SCHEMA (JSON):\n{json.dumps(schema, separators=(',', ':'))}"
+                "emit a full stage slot or revise facts and accepted work outside this scope."
             )
+            if stage == "architecture":
+                system += f"\n\n{_TOPOLOGY_INSTRUCTIONS}"
+            system += f"\n\nRESPONSE SCHEMA (JSON):\n{json.dumps(schema, separators=(',', ':'))}"
             user = f"PROJECT BRIEF:\n{self._brief}"
             if stage == "architecture" and self._core_defaults_block:
                 user += (
@@ -308,11 +356,17 @@ class ProposalRuntime:
                 data.tool_calls += facts.tool_calls or 0
             if facts.finish == "collection_limit":
                 diagnostic = stage_runtime._guard_diagnostic(facts.collection_limit)
+                limit = facts.collection_limit or {}
+                if limit.get("limit_scope") == "property":
+                    path = ".".join(filter(None, (limit.get("field"), limit.get("property"))))
+                    if path:
+                        diagnostic["message"] += f" at {path}; use only fields declared at that path"
                 record(diagnostic["code"], facts=facts, schema_error=diagnostic["message"])
-                raise ProposalFailure(diagnostic["code"], diagnostic["message"])
+                raise ProposalFailure(diagnostic["code"], diagnostic["message"],
+                                      correction=diagnostic if limit.get("limit_scope") else None)
             if facts.loop_detected or facts.finish == "reasoning_loop":
                 record("reasoning_loop", facts=facts)
-                raise ProposalFailure("reasoning_loop")
+                raise ProposalFailure("reasoning_loop", feedback=feedback)
             try:
                 # The transport can retain reasoning for diagnostics. It cannot
                 # stand in for a proposal when the provider sent no answer.
@@ -320,14 +374,24 @@ class ProposalRuntime:
             except ValueError as exc:
                 kind = stage_runtime._classify_parse_failure(facts.finish, facts.had_content)
                 record(kind, facts=facts)
-                raise ProposalFailure(kind) from exc
+                if kind == "reasoning_loop":
+                    raise ProposalFailure(kind, feedback=feedback) from exc
+                message = stage_runtime._FAILURE_KIND_ERROR[kind]
+                guidance = (
+                    "Re-emit the complete object more compactly: omit unused optional fields; "
+                    "preserve all required rows and close the JSON object."
+                    if kind == "truncated_json" else
+                    "Return one complete JSON object, with no prose or extra objects."
+                )
+                raise ProposalFailure(kind, correction={"code": kind, "message": f"{message}. {guidance}"}) from exc
 
             # A correction that returns an equivalent object did not address
             # its feedback. Ignore whitespace/member order and detect cycles.
             identity = hashlib.sha256(json.dumps(proposal, sort_keys=True).encode()).digest()
             if feedback is not None and identity in scope_data.proposals:
                 record("proposal_no_progress", facts=facts)
-                raise ProposalFailure("proposal_no_progress", "The proposal repeated an earlier draft.")
+                raise ProposalFailure("proposal_no_progress", "The proposal repeated an earlier draft.",
+                                      feedback=feedback)
             scope_data.proposals.add(identity)
             questions = proposal.get("questions")
             record("question" if isinstance(questions, list) and questions else "candidate", facts=facts)

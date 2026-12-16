@@ -25,14 +25,25 @@ PROFILE = (
 )
 
 
+def _words(text: str) -> str:
+    return " ".join(text.replace("‑", "-").replace("–", "-").split()).rstrip(".")
+
+
 def matches_conversion(row: ConversionObligation) -> bool:
+    """Classify Type-C power to regulated current for a single LED load."""
+    led = r"(?:(?:one|a single|single|an?) )?(?:power |high-power )?LED"
+    current = r"constant[- ]current"
     return bool(
-        re.fullmatch(r'USB[- ]C (?:input(?: power)?|power)', row.input_kind.strip(), re.I)
-        and re.fullmatch(r'constant current for (?:one|a single) power LED|(?:power )?LED current',
-                         row.output_kind.strip(), re.I)
-        and re.fullmatch(r'(?i:(?:regulate the current through|(?:provide )?constant[- ]current drive for) '
-                         r'(?:one|a single) power LED)(?: at (?:1(?:\.0+)? A|1000 mA))?[.]?',
-                         row.behavior.strip())
+        re.fullmatch(r"USB[- ]C (?:input(?: power)?|power(?: input)?)", _words(row.input_kind), re.I)
+        and re.fullmatch(
+            rf"{current} for {led}|{led} (?:drive|current|drive current)", _words(row.output_kind), re.I,
+        )
+        and re.fullmatch(
+            rf"(?i:(?:provide|deliver) {current}(?: (?:drive )?for {led})?"
+            rf"|{current} drive for {led}|regulate (?:the )?(?:{led} current|current through {led})"
+            rf"|drive {led} (?:at|with) {current})(?: at (?:1(?:\.0+)? ?A|1000(?:\.0+)? ?mA))?",
+            _words(row.behavior),
+        )
     )
 
 
@@ -56,9 +67,10 @@ def prepare(source: IntentSlot):
             case "conversion" if matches_conversion(row):
                 key = "conversion"
             case "quantitative" if (
-                row.quantity.casefold() in {"led constant-current setpoint", "led output current"}
+                re.fullmatch(r"led (?:constant[- ]current setpoint|(?:(?:drive|output) )?current)",
+                             _words(row.quantity), re.I)
                 and row.relation == "equal"
-                and (row.value, row.unit) in ((1, "A"), (1000, "mA"))
+                and (row.value, row.unit.strip()) in ((1, "A"), (1000, "mA"))
             ):
                 key = "setpoint"
             case 'quantitative' if (row.quantity.casefold() in {'power led count', 'power leds driven'}

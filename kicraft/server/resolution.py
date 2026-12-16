@@ -6,9 +6,13 @@ from dataclasses import replace
 import hashlib
 import json
 
+from pydantic import ValidationError
+
+from kicraft.design.models import SHEET_NAME_RE, SHEET_STEM_RE
 from kicraft.design.stage_reference import architecture_reference_extras
 from kicraft.design.stage_semantics import diagnose_stage
 from .composition import Fragment, bind_fragment, resolve_composition
+from .proposal_runtime import ProposalFailure
 from .reviewed_filter import normalized_draft
 from .stage_contracts import StageSchemaError, _validate_constructed_architecture
 from .stage_work_units import (
@@ -20,19 +24,113 @@ def _digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
 
 
-def _check(stage, state, brief):
-    findings = diagnose_stage(stage, brief=brief, upstream_state=state, candidate=state[stage])
-    for row in findings:
-        if row.severity in {'repair_required', 'fab_gate'}:
-            raise StageSchemaError(row.message, diagnostic=row.model_dump(exclude_none=True))
+def _check_topology(state, brief):
+    findings = [
+        row.model_dump(exclude_none=True)
+        for stage in ('functional_spec', 'architecture')
+        for row in diagnose_stage(stage, brief=brief, upstream_state=state, candidate=state[stage])
+        if row.severity in {'repair_required', 'fab_gate'}
+    ]
+    if findings:
+        raise StageSchemaError(findings[0]['message'], diagnostic={
+            'code': 'topology_semantics_invalid', 'findings': findings,
+        })
 
 
-def _merge(source, selection, raw, brief):
-    fragment = Fragment.model_validate(raw)
+def _topology_schema(open_ids):
+    schema = Fragment.model_json_schema()
+    defs = schema['$defs']
+    sheet = defs['IntentSheet']['properties']
+    sheet['name']['pattern'] = SHEET_NAME_RE.pattern
+    sheet['stem']['pattern'] = SHEET_STEM_RE.pattern
+    requirements = defs['IntentRequirement']['properties']
+    requirements['functional_blocks'].update(
+        minItems=1, description='Exact name(s) of the local blocks implemented by this requirement.',
+    )
+    requirements['parameters']['description'] = (
+        'Use the selected contract’s parameter_keys, parameter_choices and parameter_constraints in references.'
+    )
+    definitions = defs['IntentSignal']['properties']
+    definitions['from']['description'] = 'Local source as requirement_id.port_key.'
+    definitions['to']['description'] = 'Local peer(s) as requirement_id.port_key; not a net or protected endpoint.'
+    defs['FunctionalBlock']['properties']['count']['minimum'] = 1
+    for model in ('IntentRequirement', 'FunctionalBlock'):
+        obligations = defs[model]['properties']['obligation_ids']
+        if open_ids:
+            obligations['items']['enum'] = list(open_ids)
+        else:
+            obligations['maxItems'] = 0
+    return schema
+
+
+def _topology_feedback(exc):
+    if diagnostic := getattr(exc, 'diagnostic', None):
+        return diagnostic
+    validation = exc if isinstance(exc, ValidationError) else exc.__cause__
+    if isinstance(validation, ValidationError):
+        return {'code': 'invalid_fragment', 'findings': [
+            {
+                'code': 'invalid_fragment_field',
+                'message': (
+                    f"{'.'.join(map(str, issue['loc'])) or '<fragment>'}: "
+                    + ('Remove this undeclared field.' if issue['type'] == 'extra_forbidden' else issue['msg'])
+                )[:400],
+            }
+            for issue in validation.errors(include_url=False, include_context=False, include_input=False)[:12]
+        ]}
+    return {'code': 'invalid_fragment', 'message': str(exc)[:800]}
+
+
+def _findings(diagnostic):
+    if nested := diagnostic.get('findings'):
+        for row in nested:
+            yield from _findings(row)
+    else:
+        yield diagnostic
+
+
+def _request(runtime, stage, *, feedback, **kwargs):
+    """Only response-format failures may be re-emitted without a parsed proposal."""
+    correction = feedback
+    rejected = set()
+    while True:
+        try:
+            return runtime.request(stage, feedback=correction, **kwargs)
+        except ProposalFailure as exc:
+            if exc.correction is None:
+                raise
+            # A repeated parser/transport defect has no new actionable feedback.
+            # Keep the original cause rather than spending the remaining calls.
+            fingerprint = _digest(exc.correction)
+            if fingerprint in rejected:
+                raise ProposalFailure(exc.failure_kind, str(exc), feedback=feedback) from exc
+            rejected.add(fingerprint)
+            correction = exc.correction if feedback is None else {
+                'code': 'invalid_proposal_response', 'findings': [exc.correction, feedback],
+            }
+
+
+def _topology_fingerprint(raw, fragment):
+    if fragment is None:
+        # A malformed trial must be allowed to repair any field, including
+        # names and identity references that are valid only in combination.
+        return _digest(raw)
+    value = fragment.model_dump(mode='json', by_alias=True, exclude_none=True)
+    # Reject prose-only changes and row reordering, not fixes to sheet names,
+    # links, counts, retained owners, or any other electrical contract field.
+    for field, prose in (
+        ('blocks', 'purpose'), ('connections', 'description'), ('sheets', 'function'),
+        ('requirements', None), ('signals', None),
+    ):
+        value[field] = sorted(_digest({k: v for k, v in row.items() if k != prose})
+                              for row in value[field])
+    return _digest(value)
+
+
+def _merge(source, selection, fragment, brief):
     result = bind_fragment(source, selection, fragment)
     state = normalized_draft(source, result.draft)
-    _check('functional_spec', state, brief)
-    _check('architecture', state, brief)
+    _check_topology(state, brief)
     # Caller approval applies to the actual proposal, including otherwise implicit
     # rail and operating choices. Recompute from the fragment, never trust a flag.
     conditions = [*fragment.operating_conditions]
@@ -52,37 +150,44 @@ def resolve_topology(source, brief, proposals, runtime=None, *, selection=None):
             raise ValueError('stale proposal overlaps compiler ownership')
         return selection
     if 'topology' in proposals:
-        return _merge(source, selection, proposals['topology'], brief)
+        return _merge(source, selection, Fragment.model_validate(proposals['topology']), brief)
     if runtime is None:
         raise ValueError('unresolved proposal boundary')
     data = source.model_dump(exclude_none=True)
+    open_ids = set(selection.remaining)
     scope = {
-        'unresolved_ids': selection.remaining, 'intent': data,
+        'unresolved_ids': selection.remaining,
+        'intent': data,
+        'reserved_obligation_ids': [
+            row['original_obligation_id'] for row in data['obligations']
+            if row['original_obligation_id'] not in open_ids
+        ],
         'reserved_requirements': selection.protected,
-        'protected': selection.draft.architecture.model_dump(by_alias=True) if selection.draft else None,
+        'protected': (
+            selection.draft.architecture.model_dump(by_alias=True, exclude_none=True)
+            if selection.draft else None
+        ),
         'references': architecture_reference_extras(data),
     }
+    schema = _topology_schema(selection.remaining)
     feedback = None
     rejected = set()
     while True:
-        raw = runtime.request('architecture', scope='topology', schema=Fragment.model_json_schema(),
-                              context=scope, feedback=feedback)
+        raw = _request(runtime, 'architecture', scope='topology', schema=schema,
+                       context=scope, feedback=feedback)
+        fragment = None
         try:
-            candidate = _merge(source, selection, raw, brief)
+            fragment = Fragment.model_validate(raw)
+            candidate = _merge(source, selection, fragment, brief)
         except ValueError as exc:
-            diagnostic = getattr(exc, 'diagnostic', {}) or {}
-            if diagnostic.get('requirement_id') in selection.protected:
+            feedback = _topology_feedback(exc)
+            if (feedback.get('requirement_id') in selection.protected
+                    or any(row.get('requirement_id') in selection.protected for row in _findings(feedback))):
                 raise
-            feedback = {'code': diagnostic.get('code', 'invalid_fragment'),
-                        'requirement_id': diagnostic.get('requirement_id'),
-                        'message': str(exc)[:800]}
-            # Rewording and order changes are not an engineering correction.
-            key = _digest([feedback['code'], sorted(_digest({k: v for k, v in row.items()
-                           if k not in {'id', 'sheet', 'functional_blocks'}})
-                           for row in raw.get('requirements') or [] if isinstance(row, dict)),
-                           raw.get('power'), raw.get('signals')])
+            key = _topology_fingerprint(raw, fragment)
             if key in rejected:
-                raise ValueError('no progress on rejected topology') from exc
+                raise ProposalFailure('proposal_no_progress', 'No progress on rejected topology.',
+                                      feedback=feedback) from exc
             rejected.add(key)
             continue
         proposals['topology'] = raw
@@ -217,14 +322,32 @@ def _within_recovery(owner: StageWorkUnit, target: StageWorkUnit, current: UnitR
     )
 
 
+def _graph_repair_unit(diagnostic: dict, current: UnitResolution, protected) -> StageWorkUnit | None:
+    owners = {row.get('requirement_id') for row in _findings(diagnostic)}
+    if None in owners or owners.intersection(protected):
+        return None
+    target = None
+    for owner in owners:
+        refs = {part['ref'] for part in current.graph['parts']
+                if part.get('lowering_requirement_id') == owner}
+        units = [unit for unit in current.units
+                 if owner in unit.requirement_ids or refs.intersection(unit.refs)]
+        if len(units) != 1 or current.unit_sources.get(units[0].unit_id) != 'llm':
+            return None
+        if target is not None and target != units[0]:
+            return None
+        target = units[0]
+    return target
+
+
 def resolve_proposals(source, selection, root, proposals, runtime, *, recovery=None, through='wiring'):
     """Validate trials against the same accepted siblings and immutable endpoints."""
     state = normalized_draft(source, selection.draft)
-    units = proposals.setdefault('units', {})
     rejected = set()
-    trial = dict(units)
+    trial = dict(proposals.get('units', {}))
     feedback = None
     owner = None
+    recovery_feedback = None
     rebind_from = None
     preserved_wiring: set[str] = set()
     if recovery:
@@ -239,14 +362,18 @@ def resolve_proposals(source, selection, root, proposals, runtime, *, recovery=N
             # validated. Hold untouched wiring off-trial until then.
             trial = {key: value for key, value in trial.items() if not key.startswith('wiring-')}
             rebind_from = baseline
-        feedback = {'code': 'build_failure', 'evidence': recovery.evidence, 'owner': owner.unit_id}
+        feedback = recovery_feedback = {
+            'code': 'build_failure', 'message': 'A build check rejected this unit.',
+            'evidence': recovery.evidence, 'unit_id': owner.unit_id,
+        }
     while True:
         current = resolve_units(state, project_root=root, proposals=trial,
                                 validate_bom_identity=bool(trial))
         if owner is not None and owner.unit_id in current.accepted:
             key = owner.unit_id
             if (key, unit_candidate_fingerprint(owner, trial[key])) in rejected:
-                raise ValueError(f'{key}: repeated equivalent rejected proposal')
+                raise ProposalFailure('proposal_no_progress', f'{key}: repeated equivalent rejected proposal.',
+                                      feedback=recovery_feedback)
             if rebind_from is not None and current.stage == 'wiring':
                 restored = _restore_sibling_wiring(owner, rebind_from, current)
                 rebind_from = None
@@ -270,17 +397,9 @@ def resolve_proposals(source, selection, root, proposals, runtime, *, recovery=N
                 # turn an unscoped combined failure into a whole-graph redraft.
                 if not exc.diagnostic:
                     raise
-                findings = exc.diagnostic.get('findings', [exc.diagnostic])
-                owners = {r.get('requirement_id') for r in findings}
-                if None in owners or owners.intersection(selection.protected):
+                unit = _graph_repair_unit(exc.diagnostic, current, selection.protected)
+                if unit is None:
                     raise
-                refs = {p['ref'] for p in current.graph['parts']
-                        if p.get('lowering_requirement_id') in owners}
-                targets = [u for u in current.units if current.unit_sources.get(u.unit_id) == 'llm'
-                           and (owners.intersection(u.requirement_ids) or refs.intersection(u.refs))]
-                if len(targets) != 1:
-                    raise
-                unit = targets[0]
                 if owner is not None and not _within_recovery(owner, unit, current):
                     raise
                 feedback = exc.diagnostic
@@ -288,8 +407,11 @@ def resolve_proposals(source, selection, root, proposals, runtime, *, recovery=N
                 proposals["units"] = trial
                 return
         else:
-            if not current.remaining or any(d.code in {'immutable_work_unit', 'unknown_work_unit'}
-                                            for d in current.diagnostics):
+            ownership_error = next((d for d in current.diagnostics
+                                    if d.code in {'immutable_work_unit', 'unknown_work_unit'}), None)
+            if ownership_error is not None:
+                raise StageSchemaError(ownership_error.message, diagnostic=ownership_error.model_dump(exclude_none=True))
+            if not current.remaining:
                 raise ValueError('invalid work-unit ownership')
             unit = current.remaining[0]
             if owner is not None and not _within_recovery(owner, unit, current):
@@ -305,13 +427,16 @@ def resolve_proposals(source, selection, root, proposals, runtime, *, recovery=N
         if key in trial:
             fingerprint = (key, unit_candidate_fingerprint(unit, trial[key]))
             if fingerprint in rejected:
-                raise ValueError(f'{key}: repeated equivalent rejected proposal')
+                raise ProposalFailure('proposal_no_progress', f'{key}: repeated equivalent rejected proposal.',
+                                      feedback=feedback)
             rejected.add(fingerprint)
         if runtime is None:
-            raise ValueError(f'{key}: missing or invalid proposal')
+            if feedback:
+                raise StageSchemaError(feedback['message'], diagnostic=feedback)
+            raise ValueError(f'{key}: missing proposal')
         # Stage units are local to a dependency-bound topology. A rejected trial
         # never replaces the previous candidate, or an unrelated accepted unit.
-        trial[key] = runtime.request(current.stage, scope=key, schema={},
+        trial[key] = _request(runtime, current.stage, scope=key, schema={},
             context={'input_digest': _digest(state), 'requirement_ids': unit.requirement_ids,
                      'immutable_siblings': sorted(current.accepted.keys() - {key})},
             feedback=feedback, unit=unit, prompt_state=current.prompt_state, extras=current.extras,

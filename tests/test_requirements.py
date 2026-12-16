@@ -203,3 +203,12 @@ def test_ratings_refuse_incompatible_named_converter_without_substituting_it():
         ("intent.regulator-input-voltage", "contradiction"),
     ]
     assert not _questions(brief.replace("5 V to", "12 V to"))
+
+
+def test_converter_current_does_not_bind_to_later_input_connector():
+    brief = "18 V to 9 V 2 A buck converter with input and output terminals"
+    source = _intent(obligations=[dict(kind="quantitative", original_obligation_id="rating",
+                                      quantity="output current", relation="equal", value=2, unit="A")])
+    evidence = canonicalize_intent(source, brief).evidence
+    assert [(q.subject, q.values) for q in evidence.quantities if q.unit == "A"] == [("output-current", (2,))]
+    assert not any(q.subject == "output-current" for q in evidence.unknowns)

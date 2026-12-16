@@ -138,6 +138,11 @@ _REVIEWED_ACCESSORIES = {
 }
 
 
+def reviewed_supplier_codes() -> tuple[str, ...]:
+    """All exact orders with audited manufacturer identities in both feeds."""
+    return tuple(sorted(_REVIEWED_SUPPLIER_MANUFACTURERS.keys() | _REVIEWED_ACCESSORIES.keys()))
+
+
 def reviewed_supplier_manufacturer(lcsc: str) -> SupplierManufacturer | None:
     return _REVIEWED_SUPPLIER_MANUFACTURERS.get(lcsc)
 

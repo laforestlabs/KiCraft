@@ -132,3 +132,24 @@ def test_refuses_unapproved_or_bypassed_lowering(constructed):
     ):
         artifact, rejection = inspect_lowerer(altered)
         assert artifact is None and rejection is not None
+
+
+def test_logic_input_does_not_waive_thermal_hold(reviewed_intent, tmp_path):
+    from kicraft.server.composition import resolve_composition, fabrication_holds
+    from kicraft.design.reviewed_highside import FABRICATION_HOLD
+
+    data = reviewed_intent.model_dump(mode="json")
+    data["named_parts"] = ["P-channel MOSFET"]
+    for fact in data["obligations"]:
+        if fact["kind"] == "conversion":
+            fact.update(input_kind="logic control", behavior=fact["behavior"].replace("through", "using"))
+        if fact["kind"] == "quantitative":
+            fact.update(quantity="load current", relation="equal", value=10)
+    data["obligations"].append(dict(kind="fabrication", original_obligation_id="copper", feature="thermal-pad"))
+    intent = IntentSlot.model_validate(data)
+    selection = resolve_composition(intent)
+    assert selection.complete and selection.question
+    raw, bom = _construct(intent, tmp_path, selection.draft)
+    verify(bom)
+    assert FABRICATION_HOLD in fabrication_holds(Architecture.model_validate(raw))
+    assert selection.draft.spec.obligations[-1].kind == "fabrication"

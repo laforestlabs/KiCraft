@@ -14,6 +14,37 @@ def intent():
     )
 
 
+@pytest.fixture
+def contact_count_intent(intent):
+    raw = intent.model_dump()
+    raw["goal"] = "Convert header logic into a buffered voltage."
+    raw["named_parts"] = ["R-2R resistor ladder", "op-amp"]
+    for index, row in enumerate(raw["obligations"]):
+        if row["kind"] == "quantity":
+            raw["obligations"][index] = dict(
+                kind="quantitative",
+                original_obligation_id=row["original_obligation_id"],
+                quantity="header pins",
+                relation="equal",
+                value=8,
+                unit="pins",
+            )
+        elif row.get("component_class") == "resistor-network":
+            row["component_class"] = "resistor"
+        elif row["kind"] == "conversion":
+            row.update(
+                input_kind="digital logic inputs",
+                output_kind="analog voltage",
+                behavior="R-2R resistor-ladder DAC with op-amp-buffered output",
+            )
+    raw["obligations"].append(dict(
+        kind="external_interface",
+        original_obligation_id="analog-output",
+        protocol="analog-voltage-output",
+    ))
+    return IntentSlot.model_validate(raw)
+
+
 def _part(bom, mpn):
     return next(part for part in bom.parts if part.mpn.casefold() == mpn.casefold())
 
@@ -49,6 +80,71 @@ def test_reviewed_dac_constructs_under_typed_facts(intent, tmp_path):
     verify(bom)
     vdd, _ = _contact(bom, "MCP6001T-I/OT", "5")
     assert architecture["rail_voltages"][vdd.net_name] == 5.0
+
+
+@pytest.mark.parametrize("relation", ["equal", "minimum"])
+def test_header_contact_width_owns_eight_inputs_and_buffered_egress(contact_count_intent, tmp_path, relation):
+    from kicraft.design.models import Architecture
+    from kicraft.design.synthesis.validation import (
+        check_named_part_substitutions, check_requirement_physical_realization,
+    )
+
+    next(row for row in contact_count_intent.obligations if row.kind == "quantitative").relation = relation
+    raw, bom = _construct(contact_count_intent, tmp_path, prepare(contact_count_intent))
+    verify(bom)
+    assert check_named_part_substitutions(contact_count_intent, bom).ok
+    architecture = Architecture.model_validate(raw)
+    logic = next(r for r in architecture.requirements if r.exact_part == "PM254V-11-08-H85")
+    assert [row.value for row in logic.obligations if row.kind == "quantitative"] == [8]
+    assert len({
+        _contact(bom, "PM254V-11-08-H85", str(pad))[0].net_name for pad in range(1, 9)
+    }) == 8
+
+    output, feedback = _contact(bom, "MCP6001T-I/OT", "4")
+    assert _contact(bom, "B-2100S04P-A110", "3")[0].net_name == output.net_name
+    ladder, _ = _contact(bom, "MCP6001T-I/OT", "3")
+    output.endpoints.remove(feedback)
+    ladder.endpoints.append(feedback)
+    bad = check_requirement_physical_realization(architecture, bom)
+    assert any("E_EXTERNAL_INTERFACE" in offender for offender in bad.offenders)
+
+
+@pytest.mark.parametrize(
+    "kind, updates, reason",
+    [
+        ("quantitative", {"value": 7}, "header contact count"),
+        ("quantitative", {"value": 7.5}, "header contact count"),
+        ("quantitative", {"relation": "maximum"}, "missing DAC input count"),
+        ("quantitative", {"quantity": "analog output header pins"}, "unsupported DAC obligation"),
+        ("quantitative", {"unit": "headers"}, "unsupported DAC obligation"),
+        ("conversion", {"input_kind": "four digital logic inputs"}, "unsupported DAC obligation"),
+        ("conversion", {"output_kind": "analog current"}, "unsupported DAC obligation"),
+        ("conversion", {"behavior": "R-2R ladder DAC with op-amp gain of two"}, "unsupported DAC obligation"),
+        ("conversion", {"behavior": "R-2R ladder DAC"}, "unsupported DAC obligation"),
+        ("external_interface", {"protocol": "balanced-analog-output"}, "unsupported DAC obligation"),
+    ],
+)
+def test_dac_does_not_erase_distinct_requirements(contact_count_intent, kind, updates, reason):
+    raw = contact_count_intent.model_dump()
+    next(row for row in raw["obligations"] if row["kind"] == kind).update(updates)
+    with pytest.raises(ValueError, match=reason):
+        prepare(IntentSlot.model_validate(raw))
+
+
+def test_dac_does_not_infer_input_width_from_an_interface(contact_count_intent):
+    contact_count_intent.obligations = [
+        row for row in contact_count_intent.obligations if row.kind != "quantitative"
+    ]
+    with pytest.raises(ValueError, match="missing DAC input count"):
+        prepare(contact_count_intent)
+
+
+def test_plain_header_cannot_claim_a_buffered_output(contact_count_intent, tmp_path):
+    draft = prepare(contact_count_intent)
+    output = next(signal for signal in draft.architecture.signals if signal.to == "io.pin3")
+    output.from_ref = "ladder.output"
+    with pytest.raises(ValueError, match="reviewed construction.*analog-voltage-output"):
+        _construct(contact_count_intent, tmp_path, draft)
 
 
 @pytest.mark.parametrize(

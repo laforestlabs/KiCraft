@@ -5198,6 +5198,7 @@ def _verified_spi_header(architecture, requirement, bom, nets, *, fixed_only: bo
 
 def _external_interface_has_construction_witness(architecture, requirement, bom, protocol: str, nets) -> bool:
     """Prove an external interface from a complete reviewed construction."""
+    from kicraft.design import reviewed_dac
     from kicraft.design.lowering import (
         POWER_OUTPUT_HEADER_PROTOCOL,
         SPI_HEADER_PROTOCOL,
@@ -5217,6 +5218,10 @@ def _external_interface_has_construction_witness(architecture, requirement, bom,
         ) and check_qwiic_bus_contracts(architecture, bom).ok
     if protocol == SPI_HEADER_PROTOCOL:
         return _verified_spi_header(architecture, requirement, bom, nets, fixed_only=True)
+    if protocol == reviewed_dac.ANALOG_OUTPUT_PROTOCOL:
+        return bool(_canonical_lowerer_refs(requirement, bom)) and reviewed_dac.verifies_output_port(
+            architecture, requirement, bom,
+        )
     if protocol == STEPPER_MOTOR_OUTPUT_PROTOCOL:
         from kicraft.design.recipes.resolver import _net_identity
 
@@ -7276,11 +7281,37 @@ def check_named_part_substitutions(intent, bom) -> CheckResult:
     parts_text = " ".join(
         f"{p.value} {p.mpn or ''} {p.sourcing_note or ''}" for p in (bom.parts or [])
     ).lower()
+    from kicraft.design.part_identity import (
+        class_key, lowerer_witnesses_physical_class, physical_inventory_record,
+        reviewed_record_realizes_class,
+    )
+
     offenders: list[str] = []
     servo_verified = None
     converter_verified = None
+    dac_verified = None
     for np in named:
         np_lower = np.lower()
+        key = class_key(np)
+        if key in {"op-amp", "operational-amplifier", "resistor", "pin-header"} and any(
+            reviewed_record_realizes_class(
+                physical_inventory_record(mpn=p.mpn, symbol=p.symbol, footprint=p.footprint), key,
+            )
+            for p in bom.parts if p.assembly
+        ):
+            continue
+        if lowerer_witnesses_physical_class("r2r-ladder@1", np):
+            if dac_verified is None:
+                from kicraft.design.reviewed_dac import verify
+
+                try:
+                    verify(bom)
+                except ValueError:
+                    dac_verified = False
+                else:
+                    dac_verified = True
+            if dac_verified:
+                continue
         if np_lower in {"dc-dc converter", "screw terminals"}:
             if converter_verified is None:
                 from kicraft.design.reviewed_dualrail import verify
@@ -7308,8 +7339,6 @@ def check_named_part_substitutions(intent, bom) -> CheckResult:
         if np_lower in {"usb-c", "usb-c receptacle", "usb-a", "usb-a receptacle", "db9", "de9", "qwiic"}:
             # A connector may display only its order code. A USB controller,
             # cable note or an incompatible footprint is not a receptacle.
-            from kicraft.design.part_identity import physical_inventory_record
-
             feature = {"db9": "db9-connector", "de9": "db9-connector", "qwiic": "qwiic-connector"}.get(
                 np_lower, f"{np_lower.split()[0]}-receptacle"
             )

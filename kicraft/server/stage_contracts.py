@@ -95,6 +95,14 @@ class StageQuestionResponse(BaseModel):
 
     @model_validator(mode="after")
     def _normalize_ordinary_question_options(self):
+        for question in self.questions:
+            if not question.text.strip():
+                raise ValueError("a question needs non-blank text")
+            if any(
+                value is not None
+                for value in (question.decision_id, question.answer, question.default_applied)
+            ):
+                raise ValueError("a provider cannot issue or answer a durable decision")
         self.questions = [
             question
             if question.reconcile_target == "bom"
@@ -653,11 +661,10 @@ def _response_schema(stage: str) -> dict:
 
     OpenAI strict structured outputs reject ``anyOf``/``oneOf``/``allOf`` at the
     schema root and require every typed property in ``required``, so the
-    interactive "slot OR clarifying questions" union is expressed as a single
-    object: the slot fields plus ``questions``. ``questions`` is required (the
-    decoder must always emit it) but ``minItems`` is 0, so ``[]`` is the normal
-    answer and a non-empty array is how the model asks. Slot-answer behavior is
-    unchanged: the state contract still accepts the slot shape.
+    interactive response is expressed as a single object: the slot fields plus
+    ``questions``. An empty array is a complete slot; in intent a non-empty
+    array parks the typed interpretation without committing it. Local decoding
+    also accepts legacy questions-only replies.
     """
     slot_schema = dict(_slot_response_schema(stage))
     question = dict(StageQuestionResponse.model_json_schema())
@@ -665,7 +672,11 @@ def _response_schema(stage: str) -> dict:
         **(slot_schema.pop("$defs", {}) or {}),
         **(question.pop("$defs", {}) or {}),
     }
-    definitions["Question"]["properties"].pop("decision_id", None)
+    question_properties = definitions["Question"]["properties"]
+    question_properties.pop("decision_id", None)
+    if stage == "intent":
+        question_properties.pop("answer", None)
+        question_properties.pop("default_applied", None)
     properties = dict(slot_schema.get("properties") or {})
     questions = dict((question.get("properties") or {}).get("questions") or {})
     questions["minItems"] = 0
@@ -1879,20 +1890,20 @@ def _normalize_stage_response(
 ) -> tuple[dict, int]:
     try:
         questions = payload.get("questions")
+        question_payload = None
         if isinstance(questions, list) and questions:
-            if any(isinstance(q, dict) and (q.get("decision_id") or q.get("answer")) for q in questions):
-                raise ValueError("a provider cannot issue or answer a durable decision")
-            return (
-                # Durable Question defaults are not claims made by the provider.
-                StageQuestionResponse.model_validate({"questions": questions}).model_dump(
-                    exclude_none=True, exclude_unset=True
-                ),
-                0,
-            )
+            # Durable Question defaults are not claims made by the provider.
+            question_payload = StageQuestionResponse.model_validate(
+                {"questions": questions}
+            ).model_dump(exclude_none=True, exclude_unset=True)
+            if stage != "intent" or len(payload) == 1:
+                return question_payload, 0
         if isinstance(questions, list):
             # The strict provider envelope requires the key on every answer, so a
             # slot response carries `questions: []`. It is not part of the slot.
             payload = {key: value for key, value in payload.items() if key != "questions"}
+        if stage == "intent" and not isinstance(payload.get("obligations", []), list):
+            raise ValueError("intent obligations must be an array")
         payload = normalize_non_part_obligations(payload)
         intent_shaped = False
         if stage == "architecture":
@@ -1925,7 +1936,10 @@ def _normalize_stage_response(
         if stage == "intent":
             if payload.get("evidence") is not None:
                 raise ValueError("requirement evidence is assigned by the compiler")
-            return IntentStageResponse.model_validate(payload).model_dump(exclude_none=True), 0
+            intent = IntentStageResponse.model_validate(payload).model_dump(exclude_none=True)
+            if question_payload is not None:
+                intent.update(question_payload)
+            return intent, 0
         if stage == "architecture":
             # These are server-derived persisted fields, not provider claims. Rebuild
             # the mapping instead of popping: a caller that re-normalizes its own

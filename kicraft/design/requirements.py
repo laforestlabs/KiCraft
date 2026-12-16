@@ -318,6 +318,9 @@ def _subject(unit: str, clause: str, start: int, end: int):
     # Commas delimit unlike rails, except a list already consumed as one span.
     left = re.split(r"[,;]", before)[-1][-56:]
     right = re.split(r"[,;]|\band\b", after)[0][:48]
+    # Labels on a following connector or cooling feature do not qualify
+    # a preceding converter rating ("2 A boost with input terminals").
+    right = re.split(r"\b(?:with|featuring|including)\b", right)[0]
     labels = (
         ("relay-contact", r"relay contact|switched|switching load|contact ratings?"),
         ("servo-supply", r"servo (?:power|supply|voltage)|(?:power|supply) (?:for |to )?servos?"),

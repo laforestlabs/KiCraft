@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import re
 from typing import TYPE_CHECKING
 
-from kicraft.design.models import BOM, CircuitRequirement, FunctionalSpec, IntentSlot
+from kicraft.design.models import BOM, CircuitRequirement, ConversionObligation, FunctionalSpec, IntentSlot
 from kicraft.design.part_identity import reviewed_part
 
 if TYPE_CHECKING:
@@ -34,6 +35,10 @@ PROFILE = (
 
 _FAMILY = "dual-output-dc-dc-converter"
 _LOWERER = "resine-isolated-dual-rail@1"
+_OUTPUT_FAMILY = "bipolar-dc-output-terminal"
+_OUTPUT_LOWERER = f"{_OUTPUT_FAMILY}@1"
+_OUTPUT_PROTOCOL = "screw-terminal-dc-power-output"
+_OUTPUT_CONTACTS = ("pin1", "pin2", "pin3")
 _MODULE = "WRA2412S-3WR2"
 _INPUT_TERMINAL = "WJ126V-5.0-02P-14-00A"
 _OUTPUT_TERMINAL = "WJ126V-5.0-03P-14-00A"
@@ -62,11 +67,31 @@ _PORT_DIRECTIONS = (
     ("negative_output", "output"),
 )
 _PORTS = tuple(name for name, _ in _PORT_DIRECTIONS)
-_VOLTAGES = {
-    "dc input voltage": 24,
-    "positive output rail voltage": 12,
-    "negative output rail voltage": -12,
-}
+_VOLTAGES = {"input": 24, "positive output": 12, "negative output": -12}
+_VOLTAGE_SUBJECT = re.compile(r"(?:dc )?(input|positive output|negative output)(?: rail)? voltage")
+_BIPOLAR = r"(?:\+\s*12\s*v?\s*(?:and|/|,)\s*-\s*12\s*v|±\s*12\s*v|positive and negative 12\s*v)"
+_RAILS = rf"{_BIPOLAR}(?: (?:dc|dual[- ]rail|output))*(?: rails?| supply)?"
+_INPUT = r"24\s*v(?:\s*dc)?"
+_CONVERTER = r"dc\s*(?:-|to)\s*dc (?:converter|conversion)"
+
+
+def _words(text: str) -> str:
+    return " ".join(text.casefold().replace("−", "-").replace("‑", "-").split()).rstrip(".")
+
+
+def _matches_conversion(row: ConversionObligation) -> bool:
+    """Accept only 24 V input to bipolar 12 V conversion, not other behavior."""
+    return bool(
+        re.fullmatch(rf"{_INPUT}(?: input)?|power|voltage", _words(row.input_kind))
+        and re.fullmatch(rf"{_RAILS}|power|voltage", _words(row.output_kind))
+        and re.fullmatch(
+            rf"(?:convert|step down) (?:the )?(?:input|{_INPUT}(?: input)?) (?:to|into) {_RAILS}"
+            rf"(?: using (?:a )?{_CONVERTER})?"
+            rf"|(?:produce|provide|generate) (?:both output rails|{_RAILS})"
+            rf" from (?:the (?:same )?input|{_INPUT}(?: input)?)(?: using (?:a )?{_CONVERTER})?",
+            _words(row.behavior),
+        )
+    )
 
 
 def _internal_rails(requirement_id: str) -> dict[str, float]:
@@ -92,21 +117,21 @@ def prepare(source: IntentSlot) -> ReviewedDraft:
     owners = {}
     for row in source.obligations:
         match row.kind:
-            case "conversion" if (
-                row.input_kind.strip().casefold() in {"24 v dc", "power", "voltage"}
-                and row.output_kind.strip().casefold()
-                in {"+12 v and -12 v dc rails", "power", "voltage"}
-            ):
+            case "conversion" if _matches_conversion(row):
                 key = "conversion"
             case "quantitative" if (
-                (key := row.quantity.strip().casefold()) in _VOLTAGES
+                (subject := _VOLTAGE_SUBJECT.fullmatch(_words(row.quantity))) is not None
                 and row.relation == "equal"
                 and row.unit.strip().casefold() == "v"
-                and row.value == _VOLTAGES[key]
+                and row.value == _VOLTAGES[subject[1]]
             ):
-                pass
+                key = subject[1]
+            case "physical" if row.component_class in {_FAMILY, "dc-dc-converter", "isolated-dc-dc-converter"}:
+                key = "converter"
             case "physical" if row.component_class == "screw-terminal":
                 key = "screw-terminal"
+            case "external_interface" if row.protocol == _OUTPUT_PROTOCOL:
+                key = "power-output"
             case _:
                 raise ValueError(f"{row.original_obligation_id}: unreviewed dual-rail obligation or limit")
         if key in owners:
@@ -118,8 +143,8 @@ def prepare(source: IntentSlot) -> ReviewedDraft:
     sheet = "DUAL RAIL"
     block_ids = {
         "DC INPUT": [],
-        "CONVERTER": [owners[key] for key in ("conversion", *_VOLTAGES)],
-        "DC OUTPUT": [owners["screw-terminal"]],
+        "CONVERTER": [owners[key] for key in ("conversion", *_VOLTAGES, "converter") if key in owners],
+        "DC OUTPUT": [owners[key] for key in ("screw-terminal", "power-output") if key in owners],
     }
     spec = FunctionalSpec(
         blocks=[
@@ -150,7 +175,8 @@ def prepare(source: IntentSlot) -> ReviewedDraft:
              parameters=_PARAMETERS, ties={"input": vin, "input_return": vin_ret,
                                          "output_return": isolated_com},
              functional_blocks=["CONVERTER"], obligation_ids=block_ids["CONVERTER"]),
-        dict(id="output_terminal", family="screw-terminal", exact_part=_OUTPUT_TERMINAL,
+        dict(id="output_terminal", family=_OUTPUT_FAMILY if "power-output" in owners else "screw-terminal",
+             exact_part=_OUTPUT_TERMINAL,
              sheet="DC OUTPUT", role="connector",
              ties={"pin1": positive, "pin2": isolated_com, "pin3": negative},
              functional_blocks=["DC OUTPUT"], obligation_ids=block_ids["DC OUTPUT"]),
@@ -261,6 +287,37 @@ def lowerer() -> RegisteredLowerer:
     )
 
 
+def _build_output_terminal(requirement: CircuitRequirement) -> LoweringArtifact | None:
+    from kicraft.design.lowering import LoweringGroup, LoweringPin, _artifact, _require_ports
+
+    ports = _require_ports(requirement, _OUTPUT_CONTACTS)
+    if ports is None or (requirement.exact_part or "").casefold() != _OUTPUT_TERMINAL.casefold():
+        return None
+    if len(set(ports.values())) != len(_OUTPUT_CONTACTS) or "NC" in ports.values():
+        raise ValueError("bipolar output requires separate positive, common and negative contacts")
+    record = reviewed_part(_OUTPUT_TERMINAL)
+    group = LoweringGroup(
+        role="connector", reference_prefix="J", quantity=1, value=_OUTPUT_TERMINAL, mpn=_OUTPUT_TERMINAL,
+        symbol=record.symbol, footprint=record.footprint,
+    )
+    pins = tuple(
+        LoweringPin(role="connector", pin=str(index), net=ports[port])
+        for index, port in enumerate(_OUTPUT_CONTACTS, 1)
+    )
+    return _artifact(_OUTPUT_LOWERER, requirement, (group,), pins)
+
+
+def output_lowerer() -> RegisteredLowerer:
+    from kicraft.design.lowering import RegisteredLowerer
+
+    return RegisteredLowerer(
+        _OUTPUT_LOWERER, frozenset({_OUTPUT_FAMILY}), _build_output_terminal,
+        port_keys=_OUTPUT_CONTACTS, required_port_keys=_OUTPUT_CONTACTS,
+        port_directions=tuple((port, "bidirectional") for port in _OUTPUT_CONTACTS),
+        required_exact_part=_OUTPUT_TERMINAL, external_interface_protocols=(_OUTPUT_PROTOCOL,),
+    )
+
+
 def verify(bom: BOM) -> None:
     """Prove the physical contact sets and polarity, independently of lowerer bindings."""
     from kicraft.design.synthesis.fab_export import extract_lcsc_pin
@@ -287,7 +344,8 @@ def verify(bom: BOM) -> None:
             role = part.lowering_role
         elif (
             owner in terminals and part.lowering_role == "connector"
-            and part.resolution_id == "screw-terminal@1"
+            and (part.resolution_id == "screw-terminal@1"
+                 or owner == "output_terminal" and part.resolution_id == _OUTPUT_LOWERER)
         ):
             role = owner
         else:

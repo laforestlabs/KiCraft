@@ -77,8 +77,8 @@ NONINTERACTIVE_DEFAULTS_INSTRUCTION = (
     "This is a non-interactive evaluation. Preserve every explicit requirement, "
     "including requested voltages, features, quantities and named parts. Keep "
     "unspecified electrical and physical facts unknown, not defaulted. Return "
-    "a complete interpretation unless a material decision needs user input; "
-    "mark that question material."
+    "the interpretation of every known fact, with a material question for each "
+    "unresolved decision that needs user input."
 )
 
 
@@ -705,7 +705,7 @@ def _normalize_questions(raw_list, stage: str) -> list[dict]:
                 "reconcile_target": reconcile_target,
             }
         )
-    return out[:3]
+    return out if stage == "intent" else out[:3]
 
 
 def _auto_default_questions_enabled(
@@ -1364,27 +1364,16 @@ def decode_stage_response(
         if facts.finish == "collection_limit":
             raise ValueError("stream collection limit")
         parsed = _extract_json(facts.raw)
-        asked = parsed.get("questions")
-        if isinstance(asked, list) and asked:
-            validated, _ = _normalize_stage_response(
-                prepared.stage, parsed, prepared.prompt_state
-            )
-            return AttemptOutcome(
-                "questions",
-                {
-                    "candidate": {
-                        "questions": _normalize_questions(validated["questions"], prepared.stage)
-                    },
-                    "expanded_component_count": 0,
-                },
-            )
         # Preserve the provider's representation for the audit after construction.
         candidate, expanded = _normalize_stage_response(
             prepared.stage,
             copy.deepcopy(parsed) if prepared.stage == "architecture" else parsed,
             prepared.prompt_state,
         )
-        kind = "questions" if isinstance(candidate.get("questions"), list) else "candidate"
+        kind = "candidate"
+        if "questions" in candidate:
+            kind = "questions"
+            candidate["questions"] = _normalize_questions(candidate["questions"], prepared.stage)
         payload = {
             "candidate": candidate,
             "expanded_component_count": expanded,
@@ -2088,6 +2077,39 @@ def _drive_intent(
                 "max_retries": max_retries,
             },
         }
+
+    def park_for_questions(candidate: dict, raw_response: str, *, include_debug: bool) -> dict:
+        questions = candidate["questions"]
+        partial_intent = (
+            _bind_intent_evidence({k: v for k, v in candidate.items() if k != "questions"}, brief)
+            if "goal" in candidate
+            else None
+        )
+        if not review_before_commit:
+            attach_questions(state_path, stage, questions, partial_intent=partial_intent)
+        if progress:
+            progress({"kind": "question", "stage": stage, "questions": questions})
+        result = {
+            "stage": stage,
+            "commit_ok": False,
+            "needs_input": True,
+            "questions": questions,
+            "cost_usd": total_cost,
+            "attempts": attempts,
+        }
+        if partial_intent is not None:
+            result["partial_intent"] = partial_intent
+        if include_debug:
+            result.update(
+                rounds=rounds,
+                tool_calls=tool_calls_ct,
+                wall_s=round(time.monotonic() - t0, 3),
+                cpu_s=round(_child_cpu_s() - cpu0, 3),
+                provider_ok=provider_ok,
+                schema_ok=schema_ok,
+                debug_context=_debug_context(raw_response),
+            )
+        return result
 
     def _lean_retry(assistant_text: str | None, user_msg: str) -> list[dict]:
         msgs = list(base_messages)
@@ -2831,12 +2853,10 @@ def _drive_intent(
             current_call_mode = "serialization"
             outcome = serialization_outcome
 
-        # A clarifying-question payload has no slot this turn. The persisted
-        # policy decides whether an ordinary question parks or receives the
-        # bounded sensible-default retry; reconciliation always parks.
-        qpayload = obj.get("questions") if isinstance(obj, dict) else None
-        if isinstance(qpayload, list) and qpayload:
-            qs = _normalize_questions(qpayload, stage)
+        # Questions may accompany a typed draft, but that draft never commits.
+        # Only ordinary questions are eligible for the bounded retry.
+        if outcome.kind == "questions":
+            qs = obj["questions"]
             if current_call_mode != "serialization":
                 _observe_attempt(
                     attempt_observer,
@@ -2858,36 +2878,13 @@ def _drive_intent(
                 instruction=instruction,
                 auto_default_questions=auto_default_questions,
             ):
-                if not review_before_commit:
-                    attach_questions(state_path, stage, qs)
-                if progress:
-                    progress({"kind": "question", "stage": stage, "questions": qs})
-                result = {
-                    "stage": stage,
-                    "commit_ok": False,
-                    "needs_input": True,
-                    "questions": qs,
-                    "cost_usd": total_cost,
-                    "attempts": attempts,
-                }
-                if review_before_commit:
-                    result.update(
-                        {
-                            "rounds": rounds,
-                            "tool_calls": tool_calls_ct,
-                            "wall_s": round(time.monotonic() - t0, 3),
-                            "cpu_s": round(_child_cpu_s() - cpu0, 3),
-                            "provider_ok": provider_ok,
-                            "schema_ok": schema_ok,
-                            "debug_context": _debug_context(raw),
-                        }
-                    )
-                return result
+                return park_for_questions(obj, raw, include_debug=review_before_commit)
             messages = _lean_retry(
-                None,
-                "Do not ask more ordinary questions. Keep unspecified electrical and "
-                "physical facts unknown rather than inferring values or parts. "
-                "Output only the intent JSON now.",
+                json.dumps(obj) if "goal" in obj else None,
+                "Do not ask more ordinary questions. Preserve stated requirements from the "
+                "brief and the previous interpretation. Keep unspecified electrical and "
+                "physical facts unknown rather than inferring values or parts. Still flag "
+                "missing material user constraints. Output only the intent JSON now.",
             )
             continue
 
@@ -3004,11 +3001,9 @@ def _drive_intent(
                     continue
 
                 if repair_outcome.kind == "questions":
-                    qs = _normalize_questions(
-                        repair_outcome.payload["candidate"]["questions"], stage
-                    )
+                    repair_draft = repair_outcome.payload["candidate"]
                     if _questions_need_input(
-                        qs,
+                        repair_draft["questions"],
                         stage,
                         auto_default=auto_default,
                         answers=answers,
@@ -3019,25 +3014,7 @@ def _drive_intent(
                             active_client, run_id=run_id, stage=stage, attempt=repair_attempt_number,
                             call_mode="semantic_repair", outcome="question", facts=repair_facts,
                         )
-                        if not review_before_commit:
-                            attach_questions(state_path, stage, qs)
-                        if progress:
-                            progress({"kind": "question", "stage": stage, "questions": qs})
-                        return {
-                            "stage": stage,
-                            "commit_ok": False,
-                            "needs_input": True,
-                            "questions": qs,
-                            "cost_usd": total_cost,
-                            "attempts": attempts,
-                            "rounds": rounds,
-                            "tool_calls": tool_calls_ct,
-                            "wall_s": round(time.monotonic() - t0, 3),
-                            "cpu_s": round(_child_cpu_s() - cpu0, 3),
-                            "provider_ok": provider_ok,
-                            "schema_ok": schema_ok,
-                            "debug_context": _debug_context(repair_facts.raw),
-                        }
+                        return park_for_questions(repair_draft, repair_facts.raw, include_debug=True)
 
                 repair_kind = repair_outcome.payload.get("failure_kind") or repair_outcome.kind
                 _record_attempt_facts(

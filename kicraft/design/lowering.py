@@ -4398,6 +4398,7 @@ from kicraft.design import analog_conditioner as _analog_conditioner  # noqa: F4
 for _lowerer in (
     reviewed_highside.lowerer(),
     reviewed_dualrail.lowerer(),
+    reviewed_dualrail.output_lowerer(),
     reviewed_distribution.lowerer(),
     reviewed_rs485.lowerer(),
     reviewed_radio.lowerer(),

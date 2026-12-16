@@ -1,11 +1,15 @@
 import pytest
 
 from kicraft.design.lowering import inspect_lowerer
-from kicraft.design.models import Architecture, IntentSlot, QuantitativeObligation
+from kicraft.design.models import Architecture, IntentSlot, QuantitativeObligation, QuantityObligation
 from kicraft.design.reviewed_composition import verify_crossings
 from kicraft.design.reviewed_rs485 import prepare, verify
-from kicraft.design.synthesis.validation import check_fs_connections_mapped
+from kicraft.design.synthesis.validation import (
+    check_fs_connections_mapped,
+    check_requirement_physical_realization,
+)
 from kicraft.eval.electrical_baseline import inventory
+from kicraft.server.composition import resolve_composition
 from kicraft.server.reviewed_filter import _construct
 
 
@@ -23,6 +27,60 @@ def intent():
         row.original_obligation_id = f"fact-{index}"
     source.obligations.reverse()
     return source
+
+
+@pytest.fixture
+def uart_intent():
+    return IntentSlot(
+        goal="An isolated MAX485 link with A/B/GND screw connections and a DE/RE shunt",
+        named_parts=["MAX485"],
+        obligations=[
+            dict(kind="physical", original_obligation_id="bus", component_class="screw-terminal"),
+            dict(kind="physical", original_obligation_id="selector", component_class="jumper"),
+            dict(kind="external_interface", original_obligation_id="interface", protocol="rs-485"),
+            dict(kind="conversion", original_obligation_id="uart-link",
+                 input_kind="UART logic signals", output_kind="differential RS-485 signaling",
+                 behavior="Transceive between UART logic signals and differential RS-485 signaling"),
+        ],
+    )
+
+
+def test_uart_transceive_has_a_wired_isolated_profile(uart_intent, tmp_path):
+    uart_intent.obligations.append(QuantityObligation(
+        kind="quantity", original_obligation_id="bus-contacts", subject="screw terminals", minimum=3,
+    ))
+    selection = resolve_composition(uart_intent)
+    assert selection.complete and "isolation boundary" in selection.question
+    raw, bom = _construct(uart_intent, tmp_path, selection.draft)
+    architecture = Architecture.model_validate(raw)
+    verify(bom)
+    physical = check_requirement_physical_realization(architecture, bom)
+    assert physical.ok, physical.offenders
+    assert {row.original_obligation_id: row for row in architecture.obligations} == {
+        row.original_obligation_id: row for row in uart_intent.obligations
+    }
+
+
+@pytest.mark.parametrize(
+    ("attribute", "value"),
+    [
+        ("output_kind", "differential RS-422 signaling"),
+        ("behavior", "Transmit between UART logic signals and differential RS-485 signaling"),
+        ("behavior", "Transceive between UART logic signals and differential RS-485 signaling with automatic direction"),
+    ],
+)
+def test_does_not_infer_unsupported_conversion(uart_intent, attribute, value):
+    setattr(next(row for row in uart_intent.obligations if row.kind == "conversion"), attribute, value)
+    with pytest.raises(ValueError, match="uart-link: unreviewed"):
+        prepare(uart_intent)
+
+
+def test_does_not_count_field_power_as_rs485_bus_contacts(uart_intent):
+    uart_intent.obligations.append(QuantityObligation(
+        kind="quantity", original_obligation_id="bus-contacts", subject="screw-terminal", minimum=4,
+    ))
+    with pytest.raises(ValueError, match="bus-contacts: unreviewed"):
+        prepare(uart_intent)
 
 
 @pytest.fixture(scope="module")

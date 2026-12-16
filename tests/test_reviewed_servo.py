@@ -1,8 +1,12 @@
 import pytest
 
-from kicraft.design.models import Architecture, IntentSlot
-from kicraft.design.synthesis.validation import check_fs_connections_mapped
+from kicraft.design.models import Architecture, IntentSlot, QuantitativeObligation
+from kicraft.design.synthesis.validation import (
+    check_fs_connections_mapped,
+    check_requirement_physical_realization,
+)
 from kicraft.eval.electrical_baseline import inventory
+from kicraft.server.composition import resolve_composition
 from kicraft.server.reviewed_filter import _construct
 from kicraft.design.reviewed_servo import prepare, verify
 
@@ -22,6 +26,50 @@ def reviewed_intent():
         obligation.original_obligation_id = f"reviewed-fact-{index}"
     source.obligations.reverse()
     return source
+
+
+@pytest.fixture
+def counted_bank(reviewed_intent):
+    intent = reviewed_intent.model_copy(deep=True)
+    intent.named_parts = ["PCA9685"]
+    intent.obligations = [
+        row for row in intent.obligations
+        if row.kind != "physical" or row.component_class != "pwm-driver"
+    ]
+    intent.obligations.append(QuantitativeObligation(
+        kind="quantitative", original_obligation_id="channels", quantity="servo driver channels",
+        relation="equal", value=16, unit="channels",
+    ))
+    return intent
+
+
+def test_named_driver_and_channel_count_build_the_powered_pwm_bank(counted_bank, tmp_path):
+    selection = resolve_composition(counted_bank)
+    assert selection.complete and "Which servo supply" in selection.question
+    raw, bom = _construct(counted_bank, tmp_path, selection.draft)
+    architecture = Architecture.model_validate(raw)
+    verify(bom)
+    physical = check_requirement_physical_realization(architecture, bom)
+    assert physical.ok, physical.offenders
+    driver = next(req for req in architecture.requirements if req.id == "pca")
+    assert driver.exact_part == "PCA9685PW,118"
+    assert next(row for row in counted_bank.obligations if row.original_obligation_id == "channels") in driver.obligations
+
+
+@pytest.mark.parametrize(
+    ("attribute", "value"), [("value", 15), ("unit", "pins"), ("relation", "maximum")],
+)
+def test_incompatible_channel_claim_is_not_consumed(counted_bank, attribute, value):
+    setattr(next(row for row in counted_bank.obligations if row.original_obligation_id == "channels"),
+            attribute, value)
+    with pytest.raises(ValueError, match="channels: unreviewed"):
+        prepare(counted_bank)
+
+
+def test_does_not_infer_driver_from_connector_and_channel_counts(counted_bank):
+    counted_bank.named_parts.clear()
+    with pytest.raises(ValueError, match="missing servo obligations.*pwm-driver"):
+        prepare(counted_bank)
 
 
 @pytest.fixture(scope="module")

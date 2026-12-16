@@ -36,10 +36,10 @@ def prepare_filter(source: IntentSlot, *, capacitor: str | None = None) -> Revie
     owners = {}
     for fact in source.obligations:
         match fact.kind:
-            case "physical" if fact.component_class in {"bnc-connector", "trim-potentiometer"}:
-                key = fact.component_class
-            case 'physical' if fact.component_class == 'capacitor':
-                key = fact.component_class
+            case "physical" if class_key(fact.component_class) in {
+                "bnc-connector", "trim-potentiometer", "capacitor",
+            }:
+                key = class_key(fact.component_class)
             case 'external_analog_source' if not fact.model_dump(exclude_none=True, exclude={'kind', 'original_obligation_id'}):
                 key = 'analog_source'
             case 'quantitative' if (class_key(fact.quantity) == 'bnc-connector'
@@ -59,11 +59,26 @@ def prepare_filter(source: IntentSlot, *, capacitor: str | None = None) -> Revie
                 ["cutoff", "frequency", "low", "pass"],
             ) and _words(fact.mechanism) in (["potentiometer", "trim"], ["pot", "trim"]):
                 key = "adjustment"
-            case "conversion" if (
-                _words(fact.input_kind) == ["analog", "signal"]
-                and _words(fact.output_kind) in (["analog", "filtered", "low", "pass", "signal"], ["analog", "filtered", "signal"])
-                and _words(fact.behavior) == ["filtering", "low", "pass", "passive", "rc"]
-            ):
+            case "conversion":
+                analog = r"analog(?: signal)?"
+                low_pass = r"low ?pass"
+
+                def normalize(text: str) -> str:
+                    return " ".join(re.sub(r"[-‐‑–]", " ", text.casefold()).split())
+
+                if not (
+                    re.fullmatch(analog, normalize(fact.input_kind))
+                    and re.fullmatch(
+                        rf"(?:(?:{low_pass} )?filtered )?{analog}|filtered analog {low_pass} signal",
+                        normalize(fact.output_kind),
+                    )
+                    and re.fullmatch(
+                        rf"passiv(?:e|ely) (?:rc )?{low_pass} filter(?:ing)?"
+                        r"(?:(?: of)? (?:the )?(?:analog )?input(?: signal)?)?",
+                        normalize(fact.behavior),
+                    )
+                ):
+                    raise ValueError(f"{fact.original_obligation_id}: unsupported filter obligation")
                 key = "conversion"
             case "negative" if fact.absent_class == "microcontroller":
                 key = "no_controller"

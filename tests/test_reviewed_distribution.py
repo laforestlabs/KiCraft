@@ -8,6 +8,7 @@ from kicraft.design.synthesis.validation import (
     check_requirement_physical_realization,
 )
 from kicraft.eval.electrical_baseline import inventory
+from kicraft.server.composition import resolve_composition
 from kicraft.server.reviewed_filter import _construct
 
 
@@ -138,6 +139,44 @@ def test_real_constructor_refuses_unqualified_source(reviewed_intent, tmp_path):
     req.parameters["source_current_a"] = 1.5
     with pytest.raises(ValueError, match="source_current_a"):
         _construct(reviewed_intent, tmp_path, draft)
+
+
+def _host_power_intent(reviewed_intent, protocol):
+    source = reviewed_intent.model_dump()
+    aliases = {"usb-c-receptacle": "usb-c-connector", "status-led": "led"}
+    facts = []
+    for row in source["obligations"]:
+        if row.get("subject") == "independent current-limiting channels":
+            continue
+        for key in ("component_class", "subject"):
+            if row.get(key) in aliases:
+                row[key] = aliases[row[key]]
+        facts.append(row)
+    facts.append(dict(kind="external_interface", original_obligation_id="output", protocol=protocol))
+    return IntentSlot.model_validate({**source, "obligations": facts})
+
+
+@pytest.mark.parametrize("protocol", ["usb-a-host-power", "usb-a-power-output"])
+def test_power_only_interface_has_two_independent_constructed_ports(reviewed_intent, protocol, tmp_path):
+    source = _host_power_intent(reviewed_intent, protocol)
+    selection = resolve_composition(source)
+    assert selection.complete and selection.profile
+    raw, bom = _construct(source, tmp_path, selection.draft)
+    architecture = Architecture.model_validate(raw)
+    verify(bom)
+    assert check_requirement_physical_realization(architecture, bom).ok
+    driver = next(req for req in architecture.requirements if req.role == "driver")
+    assert next(row.protocol for row in driver.obligations if row.kind == "external_interface") == protocol
+    # With a power contact removed, the canonical external-port witness must fail.
+    ref = _branch_ref(bom, "output_connector", 1)
+    net = _net_at(bom, ref, "1")
+    net.endpoints = [ep for ep in net.endpoints if ep.ref != ref]
+    assert not check_requirement_physical_realization(architecture, bom).ok
+
+
+def test_data_interface_cannot_use_the_power_only_branches(reviewed_intent):
+    with pytest.raises(ValueError, match="output: unreviewed"):
+        prepare(_host_power_intent(reviewed_intent, "usb-a-host-data"))
 
 
 def test_third_output_does_not_compile(reviewed_intent):

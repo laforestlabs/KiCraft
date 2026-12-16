@@ -546,3 +546,33 @@ def test_electrical_review_pending_without_stage_status():
 
 def test_electrical_review_failed_status():
     assert derive_stage_statuses(_er_state(ok=False))["electrical_review"] == "failed"
+
+
+def test_pending_interpretation_reopen_and_atomic_multi_answer(tmp_path):
+    brief = "External analog input"
+    questions = [dict(stage="intent", text=text, material=True, blocking=True, options=options)
+                 for text, options in (("What range?", ["0–1 V", "0–5 V"]),
+                                       ("What bandwidth?", ["12 kHz", "20 kHz"]))]
+    slot = dict(goal=brief, project_stem="ANALOG")
+    initial = run_session(tmp_path, brief, ["intent"], client=_FakeClient([
+        json.dumps({**slot, "questions": questions})]))
+    saved = read_state(tmp_path)
+    assert initial["status"] == "awaiting_input" and saved["partial_intent"]["goal"] == brief
+    assert not saved.get("intent")
+    reopened = run_session(tmp_path, brief, ["intent"], client_factory=lambda: pytest.fail("redispatched"))
+    assert reopened["questions"] == initial["questions"] and reopened["results"] == []
+    answers = [dict(text=q["text"], answer=a) for q, a in zip(questions, ("0–1 V", "12 kHz"))]
+    failed = run_session(tmp_path, brief, ["intent"], answers=answers, max_retries=0,
+                         client=_FakeClient(["{}"] * 5))
+    assert failed["status"] == "failed" and read_state(tmp_path) == saved
+    followup = run_session(tmp_path, brief, ["intent"], answers=answers,
+                           client=_FakeClient([json.dumps({"questions": [
+                               dict(stage="intent", text="Source impedance?", options=["50 ohms", "1 kohm"],
+                                    material=True, blocking=True)]})]))
+    assert followup["status"] == "awaiting_input"
+    assert [q["answer"] for q in read_state(tmp_path)["intent_answers"]] == ["0–1 V", "12 kHz"]
+    done = run_session(tmp_path, brief, ["intent"], client=_FakeClient([json.dumps(slot)]),
+                       answers=[dict(text="Source impedance?", answer="50 ohms")])
+    final = read_state(tmp_path)
+    assert done["status"] == "ok" and not final.get("partial_intent") and not final["open_questions"]
+    assert [q["answer"] for q in final["intent_answers"]] == ["0–1 V", "12 kHz", "50 ohms"]

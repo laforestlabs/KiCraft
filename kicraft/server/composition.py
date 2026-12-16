@@ -168,7 +168,7 @@ def resolve_composition(source: IntentSlot) -> Composition:
                 and any(o.component_class == 'bnc-connector' for o in physical)):
             raise ValueError(failures[prepare_filter])
         if fact.kind == 'conversion':
-            for module in (reviewed_highside, reviewed_rs485, reviewed_usb_led):
+            for module in (reviewed_highside, reviewed_rs485, reviewed_usb_led, reviewed_dac):
                 if module.matches_conversion(fact):
                     raise ValueError(failures[module.prepare])
     if any(o.kind == 'quantitative' and o.quantity.casefold() == 'header pitch' for o in source.obligations) and any(

@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from .reviewed_composition import ReviewedDraft
 
 from kicraft.design.architecture_intent import ArchitectureIntent
 from kicraft.design.models import BOM, FunctionalSpec, IntentSlot
-from kicraft.design.part_identity import reviewed_part
+from kicraft.design.part_identity import canonical_physical_features, class_key, reviewed_part
+
+from .reviewed_composition import ReviewedDraft
 
 
 # Pending decisions answered only by explicit acceptance of this entire profile.
@@ -45,44 +46,47 @@ def prepare(source: IntentSlot) -> ReviewedDraft:
 
     if source.form_factor is not None or source.assumptions:
         raise ValueError("unreviewed mechanical or operating constraint for the servo bank")
-    allowed = {
-        "pca9685",
-        "3-pin servo headers",
-        "power screw terminal",
-        *(mpn.casefold() for mpn in (_DRIVER, _DECOUPLING, _TERMINAL, _HOST_HEADER, _SERVO_HEADER)),
-    }
-    if any(part.casefold() not in allowed for part in source.named_parts):
+    driver_names = {"pca9685", _DRIVER.casefold()}
+    exact = driver_names | {mpn.casefold() for mpn in (_DECOUPLING, _TERMINAL, _HOST_HEADER, _SERVO_HEADER)}
+    names = {part.strip().casefold() for part in source.named_parts}
+    if any(part not in exact and class_key(part) not in {"3-pin-servo-header", "power-screw-terminal"}
+           for part in names):
         raise ValueError("no reviewed servo implementation for the exact named part")
 
     owners = {}
     physical = {"pwm-driver", "pin-header", "screw-terminal"}
     for row in source.obligations:
+        key = None
         match row.kind:
-            case "physical" if row.component_class in physical:
-                key = row.component_class
-            case "quantity" if row.subject == "pin-header" and row.minimum == _CHANNELS:
-                key = "header-count"
-            case "quantitative" if (
-                row.quantity.casefold() == "pins per servo header"
-                and row.relation == "equal"
-                and row.unit.casefold() == "pins"
-                and row.value == 3
+            case "physical":
+                features = canonical_physical_features(row.component_class) & physical
+                if len(features) == 1:
+                    key, = features
+            case "quantity" if (
+                "pin-header" in canonical_physical_features(row.subject) and row.minimum == _CHANNELS
             ):
-                key = "contact-count"
-            case _:
-                raise ValueError(
-                    f"{row.original_obligation_id}: unreviewed servo obligation or count"
-                )
+                key = "header-count"
+            case "quantitative" if row.relation == "equal":
+                quantity, unit = class_key(row.quantity), class_key(row.unit)
+                if (quantity in {"pin-per-servo-header", "contact-per-servo-header"}
+                        and unit in {"pin", "contact"} and row.value == 3):
+                    key = "contact-count"
+                elif (quantity == "servo-driver-channel" and unit == "channel"
+                      and row.value == _CHANNELS):
+                    key = "channel-count"
+        if key is None:
+            raise ValueError(f"{row.original_obligation_id}: unreviewed servo obligation or count")
         if key in owners:
-            raise ValueError(
-                f"{row.original_obligation_id}: ambiguous or repeated servo obligation"
-            )
+            raise ValueError(f"{row.original_obligation_id}: ambiguous or repeated servo obligation")
         owners[key] = row.original_obligation_id
-    if missing := (physical | {"header-count", "contact-count"}) - owners.keys():
+    required = {"pin-header", "screw-terminal", "header-count", "contact-count"}
+    if not names & driver_names:
+        required.add("pwm-driver")
+    if missing := required - owners.keys():
         raise ValueError(f"missing servo obligations: {sorted(missing)}")
 
     block_ids = {
-        "PWM": [owners["pwm-driver"]],
+        "PWM": [owners[key] for key in ("pwm-driver", "channel-count") if key in owners],
         "SERVO POWER": [owners["screw-terminal"]],
         "HOST": [],
         "OUTPUTS": [owners[key] for key in ("pin-header", "header-count", "contact-count")],

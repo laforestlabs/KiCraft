@@ -53,27 +53,35 @@ def prepare(source: IntentSlot):
     from .architecture_intent import ArchitectureIntent
     from .reviewed_composition import ReviewedDraft
 
-    allowed = {"sx1276", "sma", "stm32l0", *(mpn.casefold() for mpn in _ORDERS)}
+    allowed = {"sx1276", "sx1276 module", "sma", "sma antenna connector", "sma connector",
+               "stm32l0", "stm32l0 mcu", "screw terminal", *(mpn.casefold() for mpn in _ORDERS)}
     if (
         source.assumptions
         or source.form_factor
         or any(s.casefold() not in allowed for s in source.named_parts)
     ):
         raise ValueError("unreviewed radio package, mechanical or operating constraint")
+    from .part_identity import canonical_physical_features
+
     claims = {}
+    roles = (*_CORE, "screw-terminal")
     for row in source.obligations:
-        if (
-            row.kind != "physical"
-            or row.component_class not in (*_CORE, "screw-terminal")
-            or row.component_class in claims
-        ):
-            raise ValueError(
-                f"{row.original_obligation_id}: incompatible or repeated radio requirement"
-            )
-        claims[row.component_class] = row.original_obligation_id
-    if not set((*_CORE, "screw-terminal")) <= claims.keys():
+        if row.kind == "physical":
+            name = row.component_class
+        elif row.kind == "quantity" and row.minimum == 1:
+            name = row.subject
+        else:
+            raise ValueError(f"{row.original_obligation_id}: incompatible radio requirement")
+        features = canonical_physical_features(name)
+        matches = [role for role in roles if features == canonical_physical_features(role)]
+        if len(matches) != 1 or (row.kind, matches[0]) in claims:
+            raise ValueError(f"{row.original_obligation_id}: incompatible or repeated radio requirement")
+        claims[row.kind, matches[0]] = row.original_obligation_id
+    if any(("physical", role) not in claims for role in roles):
         raise ValueError("missing typed radio, controller or sensor connector requirement")
-    ids = {"RADIO": [claims[k] for k in _CORE], "SENSOR": [claims["screw-terminal"]]}
+    ids = {name: [claims[kind, role] for role in group for kind in ("physical", "quantity")
+                  if (kind, role) in claims]
+           for name, group in (("RADIO", _CORE), ("SENSOR", ("screw-terminal",)))}
     spec = FunctionalSpec(
         blocks=[
             dict(name=name, category=category, purpose=purpose, obligation_ids=ids.get(name, []))
@@ -296,7 +304,8 @@ def _build(req):
         tuple(pins),
         no_connects=tuple(nc),
         assumptions=(PROFILE,),
-        named_part_identities=("SX1276", "STM32L0", "SMA"),
+        named_part_identities=("SX1276", "SX1276 module", "STM32L0", "STM32L0 MCU",
+                               "SMA", "SMA antenna connector", "SMA connector"),
         local_bypasses=tuple(
             LoweringLocalBypass(
                 owner_role=owner,

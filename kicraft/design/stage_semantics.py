@@ -3737,12 +3737,23 @@ _TYPED_VOLTAGE_RE = re.compile(
 )
 
 
-def _typed_output_voltage(obligation: dict) -> float | None:
-    """Return one explicit voltage from a typed conversion output, never a prose inference."""
-    matches = _TYPED_VOLTAGE_RE.findall(str(obligation.get("output_kind") or ""))
+def _typed_output_voltages(obligation: dict) -> tuple[float, ...]:
+    """Read a scalar or explicit symmetric pair from the typed output field."""
+    output = str(obligation.get("output_kind") or "")
+    matches = tuple(_TYPED_VOLTAGE_RE.finditer(output))
     if len(matches) != 1:
-        return None
-    return float(matches[0])
+        return ()
+    (match,) = matches
+    voltage = float(match[1])
+    if output[:match.start()].rstrip().endswith("±"):
+        return (-voltage, voltage)
+    return (voltage,)
+
+
+def _typed_output_voltage(obligation: dict) -> float | None:
+    """Return the explicit output only when it is a single voltage."""
+    voltages = _typed_output_voltages(obligation)
+    return voltages[0] if len(voltages) == 1 else None
 
 
 def _conversion_source_obligations(upstream: dict) -> dict[str, dict]:
@@ -3777,22 +3788,45 @@ def _requirement_obligation_ids(requirement: dict) -> set[str]:
     return identifiers
 
 
-def _requirement_output_evidence(requirement: dict, candidate: dict) -> list[tuple[float, str]]:
+def _requirement_output_evidence(
+    requirement: dict, candidate: dict, *, bipolar: bool,
+) -> list[tuple[str, float, str]]:
     """Pair numeric outputs with diagnostics; rail labels are never voltage evidence."""
-    evidence: list[tuple[float, str]] = []
-    parameters = requirement.get("parameters") or {}
-    voltage = parameters.get("output_voltage")
-    if isinstance(voltage, (int, float)) and not isinstance(voltage, bool):
-        evidence.append((float(voltage), f"parameters.output_voltage={float(voltage):g} V"))
+    evidence: list[tuple[str, float, str]] = []
+    if not bipolar:
+        voltage = (requirement.get("parameters") or {}).get("output_voltage")
+        if isinstance(voltage, (int, float)) and not isinstance(voltage, bool):
+            evidence.append(("", float(voltage), f"parameters.output_voltage={float(voltage):g} V"))
     rails = _architecture_rail_voltages(candidate)
     for port, net in (requirement.get("ports") or {}).items():
         key = str(port).casefold()
-        if not (key.startswith(("output", "vout")) or key == "out"):
-            continue
-        rail_voltage = rails.get(str(net))
-        if rail_voltage is not None:
-            evidence.append((rail_voltage, f"ports.{port}={net!r} at {rail_voltage:g} V"))
+        output = key.startswith(("output", "vout")) or key == "out"
+        if bipolar:
+            terms = key.split("_")
+            output = ((output or key.endswith("_output"))
+                      and not {"common", "return", "ground", "gnd"}.intersection(terms))
+        if output and (voltage := rails.get(str(net))) is not None:
+            evidence.append((key, voltage, f"ports.{port}={net!r} at {voltage:g} V"))
     return evidence
+
+
+def _bipolar_output_conflicts(
+    requested: tuple[float, ...], evidence: list[tuple[str, float, str]],
+) -> list[str]:
+    negative, positive = requested
+    conflicts = []
+    matched = set()
+    for port, voltage, description in evidence:
+        terms = port.split("_")
+        expected = (negative,) if "negative" in terms else (positive,) if "positive" in terms else requested
+        for target in expected:
+            if abs(voltage - target) <= 0.05:
+                matched.add(target)
+                break
+        else:
+            conflicts.append(description)
+    conflicts.extend(f"no output contact at {target:+g} V" for target in requested if target not in matched)
+    return conflicts
 
 
 
@@ -3809,20 +3843,24 @@ def architecture_conversion_output_diagnostics(
             continue
         for identifier in sorted(_requirement_obligation_ids(requirement) & conversions.keys()):
             obligation = conversions[identifier]
-            requested = _typed_output_voltage(obligation)
-            if requested is None:
+            requested = _typed_output_voltages(obligation)
+            if not requested:
                 continue
-            evidence = _requirement_output_evidence(requirement, candidate)
-            conflicting = [
-                description
-                for voltage, description in evidence
-                if abs(voltage - requested) > 0.05
-            ]
+            bipolar = len(requested) == 2
+            evidence = _requirement_output_evidence(requirement, candidate, bipolar=bipolar)
+            if bipolar:
+                conflicting = _bipolar_output_conflicts(requested, evidence)
+                voltage_label = f"±{requested[1]:g} V"
+            else:
+                conflicting = [
+                    description for _, voltage, description in evidence if abs(voltage - requested[0]) > 0.05
+                ]
+                voltage_label = f"{requested[0]:g} V"
             if conflicting:
                 offenders.append(
                     f"requirement {requirement.get('id')!r} owns conversion {identifier!r}: "
                     f"original output_kind={obligation.get('output_kind')!r} requests "
-                    f"{requested:g} V; " + "; ".join(conflicting)
+                    f"{voltage_label}; " + "; ".join(conflicting)
                 )
     if not offenders:
         return []

@@ -2973,9 +2973,17 @@ def derive_architecture(
                         and catalog.lowerer.lowerer_id == "pin-header@1")
                 )
             )
+            # A buffered voltage output spans its follower and off-board connector;
+            # the header alone has no analog-output capability.
+            from kicraft.design import reviewed_dac
+
+            dac_witness = (
+                obligation.protocol == reviewed_dac.ANALOG_OUTPUT_PROTOCOL
+                and reviewed_dac.claims_output_port(intent, row)
+            )
             # Lowerer contacts are checked after binding, then the delivered BOM
             # must witness the complete reviewed graph at the same physical gate.
-            if not (recipe_witness or lowerer_witness):
+            if not (recipe_witness or lowerer_witness or dac_witness):
                 _fail(
                     "external_interface_unrealized",
                     f"requirement {row.id!r} must select a reviewed construction for "

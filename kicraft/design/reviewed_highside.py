@@ -67,20 +67,23 @@ _SWITCH_CLASSES = frozenset({"p-channel-mosfet", "thermal-pad", "npn-transistor"
 
 def matches_conversion(row: ConversionObligation) -> bool:
     """Do not claim unrelated converters or generic unspecified load switches."""
-    return tuple(
+    source, output, behavior = (
         " ".join(field.casefold().split())
         for field in (row.input_kind, row.output_kind, row.behavior)
-    ) == (
-        "logic control and load supply",
-        "switched load power",
-        "logic-controlled high-side switching through a p-channel mosfet",
+    )
+    return (
+        source in {"logic control", "logic control and load supply"}
+        and output == "switched load power"
+        and behavior.replace(" using ", " through ")
+        == "logic-controlled high-side switching through a p-channel mosfet"
     )
 
 
 def _matches_current(row: QuantitativeObligation) -> bool:
     return (
-        row.quantity.casefold() == "switched load current capability"
-        and row.relation == "minimum"
+        (row.quantity.casefold(), row.relation) in {
+            ("switched load current capability", "minimum"), ("load current", "equal"),
+        }
         and row.unit.casefold() == "a"
         and row.value is not None
         and 0 < row.value <= _MAX_LOAD_A
@@ -94,7 +97,7 @@ def prepare(source: IntentSlot) -> ReviewedDraft:
 
     if source.form_factor is not None or source.assumptions:
         raise ValueError("unreviewed mechanical or operating constraint for the high-side switch")
-    parts = {_TERMINAL.casefold(), *(mpn.casefold() for _, _, mpn, _, _ in _SWITCH_PARTS)}
+    parts = {"p-channel mosfet", _TERMINAL.casefold(), *(mpn.casefold() for _, _, mpn, _, _ in _SWITCH_PARTS)}
     if any(part.casefold() not in parts for part in source.named_parts):
         raise ValueError("no reviewed high-side implementation for the exact named part")
 
@@ -105,6 +108,10 @@ def prepare(source: IntentSlot) -> ReviewedDraft:
                 row.component_class in _SWITCH_CLASSES or row.component_class == "screw-terminal"
             ):
                 key = row.component_class
+            case "fabrication" if row.feature == "thermal-pad" and row.minimum is None:
+                # Board-side obligation, not a claim discharged by the MOSFET.
+                # Retained in the spec and covered by the current-path hold.
+                key = "board-thermal-pad"
             case "conversion" if matches_conversion(row):
                 key = "conversion"
             case "quantitative" if _matches_current(row):

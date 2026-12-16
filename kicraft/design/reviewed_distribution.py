@@ -73,6 +73,8 @@ _SINK_PARTS = {
 _SINK_DATA_NC = ("A6", "A7", "B6", "B7", "A8", "B8")
 _PHYSICAL = {"usb-c-receptacle", "usb-a-connector", "status-led"}
 _QUANTITIES = {"usb-a-connector", "independent current-limiting channels", "status-led"}
+_ALIASES = {"led": "status-led", "usb-c-connector": "usb-c-receptacle"}
+_OUTPUT_PROTOCOLS = ("usb-a-power-output", "usb-a-host-power")
 
 
 def _limited_split(row):
@@ -105,14 +107,13 @@ def prepare(source: IntentSlot) -> ReviewedDraft:
     for row in source.obligations:
         # A general LED/connector demand may be implemented by the specific
         # hardware in this profile; it is not rewritten as that hardware.
-        aliases = {'led': 'status-led', 'usb-c-connector': 'usb-c-receptacle'}
-        if row.kind == 'physical' and aliases.get(row.component_class, row.component_class) in _PHYSICAL:
-            key = (row.kind, aliases.get(row.component_class, row.component_class))
-        elif (row.kind == 'quantity' and aliases.get(row.subject, row.subject) in _QUANTITIES
+        if row.kind == "physical" and (name := _ALIASES.get(row.component_class, row.component_class)) in _PHYSICAL:
+            key = (row.kind, name)
+        elif (row.kind == "quantity" and (name := _ALIASES.get(row.subject, row.subject)) in _QUANTITIES
               and row.minimum <= len(_OUTPUT_PORTS)):
-            key = (row.kind, aliases.get(row.subject, row.subject))
-        elif row.kind == 'external_interface' and row.protocol == 'usb-a-power-output':
-            key = (row.kind, row.protocol)
+            key = (row.kind, name)
+        elif row.kind == "external_interface" and row.protocol in _OUTPUT_PROTOCOLS:
+            key = (row.kind, "power-outputs")
         elif _limited_split(row):
             key = (row.kind, 'per-port')
         else:
@@ -124,8 +125,10 @@ def prepare(source: IntentSlot) -> ReviewedDraft:
         *(("physical", name) for name in _PHYSICAL),
         *(("quantity", name) for name in _QUANTITIES),
     }
-    if ('conversion', 'per-port') in owners:
-        required.remove(('quantity', 'independent current-limiting channels'))
+    # The same reviewed branches implement the external power-port obligation
+    # even when the intent doesn't represent limiting as its own typed fact.
+    if ("conversion", "per-port") in owners or ("external_interface", "power-outputs") in owners:
+        required.remove(("quantity", "independent current-limiting channels"))
     if missing := required - owners.keys():
         raise ValueError(f"missing USB power distribution obligations: {sorted(missing)}")
 
@@ -273,7 +276,7 @@ def lowerer() -> RegisteredLowerer:
 
     return RegisteredLowerer(
         _LOWERER, frozenset({_FAMILY}), _build,
-        external_interface_protocols=('usb-a-power-output',),
+        external_interface_protocols=_OUTPUT_PROTOCOLS,
         parameter_keys=tuple(_PARAMETERS), required_parameter_keys=tuple(_PARAMETERS),
         parameter_choices=tuple((key, (value,)) for key, value in _PARAMETERS.items()),
         port_keys=tuple(_PORTS), required_port_keys=tuple(_PORTS), port_directions=tuple(_PORTS.items()),

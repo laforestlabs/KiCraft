@@ -578,8 +578,7 @@ _WORKED_EXAMPLES = {
         'breadboard project", "constraints": ["Input: 5V DC barrel jack", '
         '"Output: 3.3V at up to 100 mA", "Single rectangular board"], '
         '"named_parts": [], "inferred_expertise": "beginner", '
-        '"assumptions": ["Linear regulator assumed for the low current '
-        '(defaulted)"], "project_stem": "REG_3V3"}'
+        '"assumptions": [], "project_stem": "REG_3V3"}'
     ),
     "functional_spec": (
         '{"blocks": ['
@@ -699,7 +698,7 @@ def _bounded_output_contract(stage: str, bounds: tuple[CollectionBound, ...] | N
     )
 
 
-def _clarifying_questions_block(allow_questions: bool) -> str:
+def _clarifying_questions_block(stage: str, allow_questions: bool) -> str:
     """The clarify instruction for the contract's shape.
 
     When questions are allowed the schema carries a required ``questions`` array
@@ -711,6 +710,27 @@ def _clarifying_questions_block(allow_questions: bool) -> str:
             "\n- CLARIFYING QUESTIONS ARE DISABLED for this call. Never infer a material "
             "requirement or consent. Preserve unresolved facts; cosmetic defaults alone "
             'may be recorded in `assumptions` ending with "(defaulted)".'
+        )
+    if stage == "intent":
+        return (
+            "\n- INTERPRETATION AND CLARIFICATION: report what the user asked for; "
+            "do not design the circuit in this stage. Leave unspecified implementation "
+            "choices for the compiler to propose and review later. Do not ask the user to "
+            "select a topology, an orderable part, or a connector the compiler can choose "
+            "within the brief. Preserve any such choice the user explicitly requires."
+            "\n- Always flag missing, ambiguous, or conflicting user constraints needed to "
+            "define the board's required operating or fit envelope (such as the available "
+            "supply voltage, external load rating, or mating interface), or to resolve a "
+            "conflict with an expressly required part. Do not invent an answer or ask about "
+            "facts already supplied. Ask one decision per question with `material: true` "
+            "and `blocking: true`. Give 2–4 distinct possible answers in `options` and "
+            "allow a freeform answer. If a physical fact is unknown, ask the user to "
+            "check the actual specification rather than guessing. No option is a default "
+            "or implies consent."
+            "\n- Return the flat intent fields with every known fact and typed obligation "
+            "even when asking questions. Leave unknown facts unset; add the unanswered "
+            "questions to `questions` alongside the interpretation. Use `questions: []` "
+            "when no user constraint needs clarification."
         )
     return (
         "\n- CLARIFYING QUESTIONS: preserve every supplied fact, including exact orders, "
@@ -762,7 +782,7 @@ def build_system(
         "- Use only allowed enum values; honor every naming pattern and uniqueness/reference "
         "constraint.\n"
         '- Every "assumptions" entry must end with "(defaulted)".\n'
-        f"{_clarifying_questions_block(contract.allow_questions)}"
+        f"{_clarifying_questions_block(stage, contract.allow_questions)}"
         f"{_stage_extra(stage)}"
     )
 

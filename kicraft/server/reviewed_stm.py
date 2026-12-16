@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 from kicraft.design.architecture_intent import ArchitectureIntent
 from kicraft.design.lowering import DEFAULT_MOMENTARY_BUTTON
 from kicraft.design.models import BOM, FunctionalSpec, IntentSlot
-from kicraft.design.part_identity import canonical_physical_features
+from kicraft.design.part_identity import canonical_physical_features, class_key
 from kicraft.design.recipes.wave_a_mcus import STM32F103C8T6_MINIMAL
 from kicraft.design.recipes.wave_b_power import MCP1700_3V3, USB_C_USB2_DEVICE
 from kicraft.design.usb_identity import USB2_DEVICE_PROTOCOL, USB_C_PORT_PROTOCOL
@@ -44,10 +44,8 @@ def prepare(source: IntentSlot) -> ReviewedDraft:
             features = canonical_physical_features(fact.component_class) & physical
             key = next(iter(features)) if len(features) == 1 else None
         elif fact.kind == "quantitative" and fact.quantity.casefold() == "crystal frequency":
-            if fact.relation != "equal" or (fact.value, fact.unit.casefold()) not in {
-                (8, "mhz"),
-                (8000, "khz"),
-                (8_000_000, "hz"),
+            if fact.relation != "equal" or (fact.value, fact.unit.strip()) not in {
+                (8, "MHz"), (8000, "kHz"), (8_000_000, "Hz"),
             }:
                 raise ValueError(f"{fact.original_obligation_id}: HSE requires 8 MHz")
             key = "frequency"
@@ -87,9 +85,14 @@ def prepare(source: IntentSlot) -> ReviewedDraft:
     core, usb, ldo = STM32F103C8T6_MINIMAL, USB_C_USB2_DEVICE, MCP1700_3V3
     exact = {DEFAULT_MOMENTARY_BUTTON, ldo.exact_part, "RC0603FR-071K5L"}
     exact.update(group.mpn for recipe in (core, usb, ldo) for group in recipe.parts if group.mpn)
-    allowed = {"stm32f103", "usb-c", *(mpn.casefold() for mpn in exact)}
-    if any(name.casefold() not in allowed for name in source.named_parts):
+    mcu_names = {"stm32f103", core.exact_part.casefold()}
+    allowed = mcu_names | {mpn.casefold() for mpn in exact}
+    descriptors = {"usb-c", "usb-c-connector", "usb-c-receptacle"}
+    names = {name.strip().casefold() for name in source.named_parts}
+    if any(name not in allowed and class_key(name) not in descriptors for name in names):
         raise ValueError("no reviewed STM32 implementation for the requested exact order")
+    if not names & mcu_names:
+        raise ValueError("the reviewed STM32 profile requires an STM32F103")
 
     cpu_ids = [owners[key] for key in (
         "microcontroller", "crystal", "frequency", "pin-header", "microcontroller-count",

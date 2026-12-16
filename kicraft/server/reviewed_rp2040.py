@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import re
 from collections import Counter, defaultdict
+from decimal import Decimal
 from typing import TYPE_CHECKING
 
 from kicraft.design.architecture_intent import ArchitectureIntent
@@ -33,12 +35,23 @@ _OPERATING_LIMITS = (
 )
 
 
+_CLOCK_MAGNITUDES = {"Hz": 12_000_000, "kHz": 12_000, "MHz": 12}
+
+
+def _matches_crystal_descriptor(name: str) -> bool:
+    # Only a generic crystal description at the very same frequency is not an order code.
+    # Keep SI prefix case: 12 mHz is not 12 MHz.
+    match = re.fullmatch(r"([0-9]+(?:\.[0-9]+)?)\s*(Hz|kHz|MHz)\s+(?i:crystal)", name)
+    return match is not None and Decimal(match[1]) == _CLOCK_MAGNITUDES[match[2]]
+
+
 def prepare(source: IntentSlot) -> ReviewedDraft:
     from kicraft.design.reviewed_composition import ReviewedDraft
 
     if source.form_factor is not None or source.assumptions:
         raise ValueError("specific RP2040 mating/operating constraints require a separate review")
-    if "rp2040" not in {name.casefold() for name in source.named_parts}:
+    names = {name.strip() for name in source.named_parts}
+    if not any(name.casefold() == "rp2040" for name in names):
         raise ValueError("the castellated profile requires an RP2040")
     physical = {"microcontroller", "flash-memory", "usb-c-receptacle", "crystal"}
     owners = {}
@@ -72,9 +85,7 @@ def prepare(source: IntentSlot) -> ReviewedDraft:
                 raise ValueError(f"{fact.original_obligation_id}: the reviewed MCU is QFN-56")
             key = "package-pin-count"
         elif fact.kind == "quantitative" and fact.quantity.casefold() == "crystal frequency":
-            if fact.relation != "equal" or (fact.value, fact.unit.casefold()) not in {
-                (12, "mhz"), (12000, "khz"), (12_000_000, "hz"),
-            }:
+            if fact.relation != "equal" or fact.value != _CLOCK_MAGNITUDES.get(fact.unit.strip()):
                 raise ValueError(f"{fact.original_obligation_id}: the RP2040 profile requires 12 MHz")
             key = "frequency"
         if key is None or key in owners:
@@ -84,11 +95,12 @@ def prepare(source: IntentSlot) -> ReviewedDraft:
         raise ValueError(f"missing RP2040 obligations: {sorted(missing)}")
 
     core, usb, ldo = RP2040_CASTELLATED, USB_C_USB2_DEVICE, MCP1700_3V3
-    allowed = {"usb-c", *(p.mpn.casefold() for r in (core, usb, ldo) for p in r.parts if p.mpn)}
-    # The installed Winbond order and six QSPI connections are independently
-    # proved in verify(); this is a memory class, not a different exact order.
-    if any(name.casefold() not in allowed and class_key(name) != "qspi-flash"
-           for name in source.named_parts):
+    orders = {p.mpn.casefold() for recipe in (core, usb, ldo) for p in recipe.parts
+              if p.mpn and not (recipe is usb and p.role == "usb_series")}
+    descriptors = {"usb-c", "usb-c-connector", "usb-c-receptacle",
+                   "qspi-flash", "qspi-flash-memory", "qspi-nor-flash"}
+    if any(name.casefold() not in orders and class_key(name) not in descriptors
+           and not _matches_crystal_descriptor(name) for name in names):
         raise ValueError("no reviewed RP2040 implementation for the requested exact order")
 
     core_ids = [owners[k] for k in (

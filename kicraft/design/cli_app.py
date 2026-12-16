@@ -2389,7 +2389,7 @@ def _cmd_jlcparts_update(args: argparse.Namespace) -> int:
         stats = jlcparts.update(
             dest=Path(args.dest) if args.dest else None,
             base_url=args.base_url,
-            min_stock=args.min_stock,
+            min_stock=args.min_stock if args.min_stock is not None else (5 if args.dest else 0),
             progress=lambda msg: print(msg, file=sys.stderr),
         )
     except Exception as e:
@@ -4371,6 +4371,8 @@ def _cmd_stage_commit(args: argparse.Namespace) -> int:
             )
 
     state.replace_open_questions_for_stage(stage, new_questions)
+    if stage == "intent":
+        state.partial_intent = None
 
     if args.history_message:
         state.history.append(ChatMsg(role="assistant", content=args.history_message))
@@ -9475,7 +9477,7 @@ def main(argv: list[str] | None = None) -> int:
         "jlcparts-update",
         help=(
             "download/refresh the offline JLC parts catalog (yaqwsx/jlcparts "
-            "nightly dump: ~650 MB download; in-stock-pruned by default)"
+            "nightly dump and reviewed assembly orders; ~650 MB download)"
         ),
     )
     p_jlc.add_argument(
@@ -9490,9 +9492,9 @@ def main(argv: list[str] | None = None) -> int:
     p_jlc.add_argument(
         "--min-stock",
         type=int,
-        default=5,
-        help="prune rows below this stock to shrink the catalog "
-        "(default 5; 0 keeps everything, ~5.6 GB)",
+        default=None,
+        help="prune bulk rows below this stock (default: keep all in the installed "
+        "catalog, 5 for a separate --dest export); sourcing floors remain unchanged",
     )
     p_jlc.set_defaults(func=_cmd_jlcparts_update)
 

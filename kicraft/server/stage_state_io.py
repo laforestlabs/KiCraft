@@ -241,12 +241,17 @@ def committed_bom_refs(state_path) -> list[str]:
         return []
 
 
-def attach_questions(state_path, stage: str, questions: list[dict]) -> None:
-    """Write the stage's clarifying questions into state.json's open_questions
-    (replacing any prior ones for this stage), so a reopened/parked project shows
-    them. Tolerates a not-yet-created state.json (a first-stage question)."""
+def attach_questions(
+    state_path, stage: str, questions: list[dict], *, partial_intent: dict | None = None
+) -> None:
+    """Replace a stage's open questions and its uncommitted interpretation together."""
     sj = _read_state_for_update(state_path)
     kept = [q for q in (sj.get("open_questions") or []) if q.get("stage") != stage]
-    sj["open_questions"] = kept + list(questions)
+    sj["open_questions"] = kept + questions
+    if stage == "intent":
+        if partial_intent is None:
+            sj.pop("partial_intent", None)
+        else:
+            sj["partial_intent"] = partial_intent
     Path(state_path).parent.mkdir(parents=True, exist_ok=True)
     atomic_write_text(state_path, json.dumps(sj, indent=2) + "\n")

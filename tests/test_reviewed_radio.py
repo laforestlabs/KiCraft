@@ -79,3 +79,21 @@ def test_radio_does_not_share_regulators_or_substitute_bands(circuit, source):
         verify(bom)
     with pytest.raises(ValueError, match="unreviewed"):
         prepare(source.model_copy(update={"named_parts": ["DL-RFM95-915M"]}))
+
+
+def test_one_radio_per_explicit_role_preserves_both_claims(source, tmp_path):
+    data = source.model_dump(mode="json")
+    data["named_parts"] = ["SX1276 module", "SMA antenna connector", "STM32L0 MCU"]
+    data["obligations"][-1]["component_class"] = "radio-module"
+    data["obligations"] += [dict(kind="quantity", subject=o["component_class"], minimum=1,
+                                  original_obligation_id="count-" + o["original_obligation_id"])
+                            for o in data["obligations"]]
+    intent = IntentSlot.model_validate(data)
+    draft = prepare(intent)
+    _, bom = _construct(intent, tmp_path, draft)
+    verify(bom)
+    assert {i for block in draft.spec.blocks for i in block.obligation_ids} == {
+        fact.original_obligation_id for fact in intent.obligations}
+    intent.obligations[-1].minimum = 2
+    with pytest.raises(ValueError):
+        prepare(intent)

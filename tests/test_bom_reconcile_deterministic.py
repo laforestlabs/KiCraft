@@ -319,6 +319,7 @@ def test_distinct_incomplete_revisions_hit_the_real_unit_limit_not_a_redraft(boa
         resolve_proposals(source, selection, tmp_path, proposals, runtime)
 
     assert stopped.value.failure_kind == "unit_repair_exhausted"
+    assert "requires 8 real screw-terminal contact(s), found 4" in str(stopped.value)
     assert [(meta["stage"], meta["proposal_scope"]) for meta, _ in calls] == [("bom", panel)] * 5
     assert all("requires 8 real screw-terminal contact(s), found 4" in prompt for _, prompt in calls[1:])
     assert proposals == before

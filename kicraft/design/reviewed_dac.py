@@ -4,11 +4,13 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 import re
-from .reviewed_composition import ReviewedDraft
+from .reviewed_composition import ReviewedDraft, verify_crossings
 
-from kicraft.design.architecture_intent import ArchitectureIntent
-from kicraft.design.models import BOM, FunctionalSpec, IntentSlot
-from kicraft.design.part_identity import reviewed_part
+from kicraft.design.architecture_intent import ArchitectureIntent, IntentRequirement
+from kicraft.design.models import (
+    Architecture, BOM, CircuitRequirement, ConversionObligation, FunctionalSpec, IntentSlot,
+)
+from kicraft.design.part_identity import class_key, lowerer_witnesses_physical_class, reviewed_part
 
 
 QUESTION = "What input logic levels, buffer supply, and output span and load should the DAC use?"
@@ -28,10 +30,51 @@ _AMP = "MCP6001T-I/OT"
 _BYPASS = "CL10B104KO8NNNC"
 _BITS = 8
 _ORDERS = {_LOGIC: 1, _IO: 1, _R: _BITS - 1, _2R: _BITS + 1, _AMP: 1, _BYPASS: 1}
+ANALOG_OUTPUT_PROTOCOL = "analog-voltage-output"
+_LADDER_FAMILY = "r2r-ladder"
+
+_INPUTS = re.compile(
+    r"(?:(?P<width>8|eight)(?: bit)? )?"
+    r"(?:(?:digital )?logic (?:inputs?(?: bits?)?|bits?)|digital inputs?)"
+)
+_OP_AMP = r"(?:op amp|operational amplifier)"
+_BUFFER = rf"(?:{_OP_AMP} buffered (?:analog )?output|(?:an? )?{_OP_AMP} (?:output )?buffer)"
+_OUTPUT = re.compile(rf"(?:(?P<buffer>{_OP_AMP} buffered) )?analog (?:voltage|signal)(?: output)?")
+_LADDER = r"r ?2r (?:resistor )?ladder"
+_BEHAVIOR = re.compile(
+    rf"(?:{_LADDER} (?:dac|digital to analog conversion)|"
+    rf"digital to analog conversion (?:using|via) (?:an? )?{_LADDER})"
+    rf"(?: with (?P<buffer>{_BUFFER}))?"
+)
+_CONTACT_COUNT = re.compile(
+    r"(?:(?:logic input )?(?:pin )?header (?:pin|contact|position)s?(?: count)?|"
+    r"(?:pin|contact|position)s? (?:of|on) (?:the )?(?:logic input )?(?:pin )?header)"
+)
 
 
-def _words(value: str) -> list[str]:
-    return sorted(re.findall(r"[a-z0-9]+", value.casefold()))
+def _phrase(value: str) -> str:
+    return " ".join(re.sub(r"[-‐‑–]", " ", value.casefold()).split())
+
+
+def matches_conversion(row: ConversionObligation) -> bool:
+    """Match the reviewed passive ladder with a voltage follower, not DACs in general."""
+    output = _OUTPUT.fullmatch(_phrase(row.output_kind))
+    behavior = _BEHAVIOR.fullmatch(_phrase(row.behavior))
+    return bool(
+        _INPUTS.fullmatch(_phrase(row.input_kind)) and output and behavior
+        and (output["buffer"] or behavior["buffer"])
+    )
+
+
+def _physical_key(component_class: str) -> str | None:
+    key = class_key(component_class)
+    if key == "pin-header":
+        return key
+    if key in {"op-amp", "operational-amplifier"}:
+        return "op-amp"
+    if key == "resistor" or lowerer_witnesses_physical_class("r2r-ladder@1", component_class):
+        return "resistor-network"
+    return None
 
 
 def prepare(source: IntentSlot) -> ReviewedDraft:
@@ -39,39 +82,44 @@ def prepare(source: IntentSlot) -> ReviewedDraft:
 
     if source.form_factor is not None or source.assumptions:
         raise ValueError("unreviewed DAC mechanical or operating constraint")
-    if {p.casefold() for p in source.named_parts} - {p.casefold() for p in _ORDERS}:
-        raise ValueError("no reviewed DAC implementation for the exact order")
-
+    orders = {p.casefold() for p in _ORDERS}
     owners = {}
+    eight_inputs = False
     for row in source.obligations:
         match row.kind:
-            case "physical" if row.component_class in {"pin-header", "resistor-network", "op-amp"}:
-                key = row.component_class
-            case "quantity" if _words(row.subject) == ["header", "inputs", "logic", "on", "the"]:
+            case "physical" if (physical := _physical_key(row.component_class)):
+                key = physical
+            case "quantity" if re.fullmatch(
+                r"(?:digital )?logic inputs?(?: (?:on|of) (?:the )?(?:pin )?header)?",
+                _phrase(row.subject),
+            ):
                 if row.minimum > _BITS:
                     raise ValueError(f"{row.original_obligation_id}: unsupported DAC input count")
+                eight_inputs |= row.minimum == _BITS
                 key = "inputs"
-            case "conversion" if (
-                _words(row.input_kind) == ["bits", "eight", "input", "logic"]
-                and _words(row.output_kind) == ["amp", "analog", "buffered", "op", "voltage"]
-                and _words(row.behavior)
-                == [
-                    "2r",
-                    "amp",
-                    "an",
-                    "analog",
-                    "buffer",
-                    "conversion",
-                    "digital",
-                    "ladder",
-                    "op",
-                    "output",
-                    "r",
-                    "to",
-                    "with",
-                ]
+            case "quantitative" if (
+                _CONTACT_COUNT.fullmatch(_phrase(row.quantity))
+                and class_key(row.unit) in {"pin", "contact", "position"}
             ):
+                minimum, maximum = (
+                    (row.minimum, row.maximum) if row.relation == "range" else
+                    (row.value if row.relation != "maximum" else None,
+                     row.value if row.relation != "minimum" else None)
+                )
+                if (
+                    any(bound < 1 or bound != round(bound)
+                        for bound in (minimum, maximum) if bound is not None)
+                    or (minimum is not None and minimum > _BITS)
+                    or (maximum is not None and maximum < _BITS)
+                ):
+                    raise ValueError(f"{row.original_obligation_id}: unsupported DAC header contact count")
+                eight_inputs |= minimum == _BITS
+                key = "header-width"
+            case "conversion" if matches_conversion(row):
+                eight_inputs |= bool(_INPUTS.fullmatch(_phrase(row.input_kind))["width"])
                 key = "conversion"
+            case "external_interface" if row.protocol == ANALOG_OUTPUT_PROTOCOL:
+                key = "output-interface"
             case "negative" if row.absent_class == "microcontroller":
                 key = "no_controller"
             case _:
@@ -79,13 +127,18 @@ def prepare(source: IntentSlot) -> ReviewedDraft:
         if key in owners:
             raise ValueError(f"{row.original_obligation_id}: ambiguous DAC obligation {key!r}")
         owners[key] = row.original_obligation_id
-    required = {"pin-header", "inputs", "resistor-network", "op-amp", "conversion"}
+    required = {"pin-header", "resistor-network", "op-amp", "conversion"}
     if missing := required - owners.keys():
         raise ValueError(f"missing DAC obligations: {sorted(missing)}")
+    if not eight_inputs or not ({"inputs", "header-width"} & owners.keys()):
+        raise ValueError("missing DAC input count")
+    if any(p.casefold() not in orders and _physical_key(p) not in required for p in source.named_parts):
+        raise ValueError("no reviewed DAC implementation for the exact order")
 
-    logic_ids = [owners["pin-header"], owners["inputs"]]
+    logic_ids = [owners[key] for key in ("pin-header", "inputs", "header-width") if key in owners]
     ladder_ids = [owners["resistor-network"], owners["conversion"]]
     buffer_ids = [owners["op-amp"], owners["conversion"]]
+    io_ids = [owners["output-interface"]] if "output-interface" in owners else []
     spec = FunctionalSpec(
         blocks=[
             dict(
@@ -110,6 +163,7 @@ def prepare(source: IntentSlot) -> ReviewedDraft:
                 name="IO",
                 category="interface",
                 purpose="External 5 V input, analog output and returns",
+                obligation_ids=io_ids,
             ),
         ],
         connections=[
@@ -151,7 +205,7 @@ def prepare(source: IntentSlot) -> ReviewedDraft:
                     id="ladder",
                     sheet="LADDER",
                     role="analog_block",
-                    family="r2r-ladder",
+                    family=_LADDER_FAMILY,
                     functional_blocks=["LADDER"],
                     obligation_ids=ladder_ids,
                     parameters=dict(
@@ -180,6 +234,7 @@ def prepare(source: IntentSlot) -> ReviewedDraft:
                     family="pin-header",
                     exact_part=_IO,
                     functional_blocks=["IO"],
+                    obligation_ids=io_ids,
                     ties={"pin2": "GND", "pin4": "GND"},
                 ),
             ],
@@ -196,6 +251,92 @@ def prepare(source: IntentSlot) -> ReviewedDraft:
             obligations=source.obligations,
         ),
     )
+
+
+def claims_output_port(intent: ArchitectureIntent, connector: IntentRequirement) -> bool:
+    """Permit this typed external interface only on the reviewed buffered connector."""
+    if (connector.family, connector.role, (connector.exact_part or "").casefold()) != (
+        "pin-header", "connector", _IO.casefold(),
+    ):
+        return False
+    destination = f"{connector.id}.pin3"
+    sources = {
+        f"{row.id}.output" for row in intent.requirements
+        if row.family == "mcp6001-follower" and (row.exact_part or "").casefold() == _AMP.casefold()
+    }
+    return any(
+        signal.from_ref in sources and signal.peers() == [destination]
+        for signal in intent.signals
+    )
+
+
+def verifies_output_port(architecture: Architecture, connector: CircuitRequirement, bom: BOM) -> bool:
+    """Check the full ladder, follower and egress of this connector, including crossings."""
+    egress = connector.ports.get("pin3")
+    supply = connector.ports.get("pin1")
+    ground = connector.ports.get("pin2")
+    if (
+        (connector.family, connector.role, (connector.exact_part or "").casefold()) !=
+        ("pin-header", "connector", _IO.casefold())
+        or not egress or not supply or not ground
+        or connector.ports.get("pin4") != ground
+        or architecture.rail_voltages.get(supply) != 5.0
+    ):
+        return False
+    buffers = [
+        row for row in architecture.requirements
+        if row.family == "mcp6001-follower" and (row.exact_part or "").casefold() == _AMP.casefold()
+        and row.ports.get("output") == egress and row.ports.get("vdd") == supply
+        and row.ports.get("gnd") == ground and row.ports.get("input")
+    ]
+    if len(buffers) != 1:
+        return False
+    (buffer,) = buffers
+    ladders = [
+        row for row in architecture.requirements
+        if row.family == _LADDER_FAMILY and row.ports.get("output") == buffer.ports["input"]
+    ]
+    if len(ladders) != 1:
+        return False
+    (ladder,) = ladders
+    logic_headers = [
+        row for row in architecture.requirements
+        if row.family == "pin-header" and (row.exact_part or "").casefold() == _LOGIC.casefold()
+        and all(
+            (net := row.ports.get(f"pin{bit + 1}")) and net == ladder.ports.get(f"bit{bit}")
+            for bit in range(_BITS)
+        )
+    ]
+    if len(logic_headers) != 1:
+        return False
+    (logic,) = logic_headers
+
+    # Verify just this DAC's region. Shared nets elsewhere do not establish any
+    # of its paths, but a foreign attachment to the output itself is not part
+    # of this reviewed profile and cannot be projected away.
+    owners = {connector.id, ladder.id, logic.id}
+    refs = {p.ref for p in bom.parts if p.lowering_requirement_id in owners}
+    for manifest in bom.recipe_ownership:
+        if buffer.id in manifest.requirement_ids:
+            refs.update(manifest.refs)
+    connections = []
+    for net in bom.connections:
+        endpoints = net.endpoints if net.net_name == egress else [
+            p for p in net.endpoints if p.ref in refs
+        ]
+        if endpoints:
+            connections.append(net.model_copy(update={"endpoints": endpoints}))
+    region = bom.model_copy(update={
+        "parts": [part for part in bom.parts if part.ref in refs],
+        "connections": connections,
+        "no_connect_pins": [p for p in bom.no_connect_pins if p.ref in refs],
+    })
+    try:
+        verify_crossings(architecture, region)
+        verify(region)
+    except ValueError:
+        return False
+    return True
 
 
 def verify(bom: BOM) -> None:

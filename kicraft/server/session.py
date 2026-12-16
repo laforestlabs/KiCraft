@@ -342,9 +342,13 @@ def run_session(
 
     results = []
     original = state
+    if pending and not state.get('intent') and not answers and not edit and pending[0]['stage'] == 'intent':
+        return finish(dict(status='awaiting_input', results=[], last_stage='intent',
+                           questions=[q for q in pending if q['stage'] == 'intent'],
+                           partial_intent=state.get('partial_intent'), reviewed=any(q.get('material') for q in pending)))
     answer_intent = answers and pending and pending[0]['stage'] == 'intent'
+    required = []
     if answer_intent:
-        question = pending[0]
         required = pending[:1] if state.get('intent') else [q for q in pending if q['stage'] == 'intent']
         if len(answers) != len(required) or any(
             answer.get('text') != q['text'] or not str(answer.get('answer') or '').strip()
@@ -362,57 +366,58 @@ def run_session(
         # Stage any reinterpretation privately: stale answers and failed revisions
         # cannot destroy a graph, mutate its authority, or overwrite siblings.
         with TemporaryDirectory(dir=root, prefix='.interpret-') as tmp:
-            shadow = Path(tmp) if state.get('intent') else root
+            shadow = Path(tmp) if state.get('intent') or answer_intent else root
+            history = [*state.get('intent_answers', []), *(
+                {**q, 'answer': a['answer']} for q, a in zip(required, answers or [])
+            )]
+            remaining = [q for q in state.get('open_questions', []) if q not in required]
             staged = _state_path(shadow)
             if shadow != root:
                 staged.parent.mkdir()
                 staged.write_text(json.dumps({
-                    'intent': state['intent'], 'project_stem': state.get('project_stem'),
-                    'open_questions': pending[:1],
+                    'intent': state.get('intent'), 'project_stem': state.get('project_stem'),
+                    'partial_intent': state.get('partial_intent'), 'open_questions': required,
+                    'intent_answers': state.get('intent_answers', []),
                 }))
             row = drive_stage(acquire(), 'intent', brief, staged, shadow,
                 _stage_max_tokens('intent', max_tokens), _stage_max_retries('intent', max_retries),
-                progress=progress, answers=answers, instruction=instruction,
+                progress=progress, answers=history if answer_intent else answers, instruction=instruction,
                 meta_ctx={'run_id': run_id} if run_id else {}, core_defaults=core_defaults,
                 attempt_observer=attempt_observer, review_before_commit=review_before_commit,
                 auto_default_questions=auto_default_questions)
             results.append(row)
             if row.get('needs_input') or not row.get('commit_ok') or target == 'intent':
                 questions = row.get('questions') or []
-                if shadow != root and (questions or row.get('commit_ok')):
+                if shadow != root and not review_before_commit and (questions or row.get('commit_ok')):
                     with (path.parent / 'electrical.lock').open('a') as lock:
                         fcntl.flock(lock, fcntl.LOCK_EX)
                         if _read_state_for_update(root) != original:
                             return finish({**_stop(path, 'conflict', 'Project changed.', progress), 'results': results})
                         if questions:
-                            updated = {**state, 'open_questions': [*questions, *pending[1:]]}
+                            updated = {**state, 'open_questions': [*questions, *remaining],
+                                       'intent_answers': history, 'partial_intent': row.get('partial_intent')}
                         elif plan.get('graph'):
                             return finish({**_stop(path, 'conflict', 'Cannot truncate a published design.', progress), 'results': results})
                         else:
                             updated = json.loads(staged.read_bytes())
+                            updated['intent_answers'] = history
+                            updated['open_questions'] = remaining
                         atomic_write_text(path, json.dumps(updated, indent=2) + '\n')
                 retryable = row.get('failure_kind') == 'provider_rate_limited'
                 return finish(dict(status='awaiting_input' if row.get('needs_input') else
                                    'ok' if row.get('commit_ok') else 'failed',
-                    results=results, questions=(questions[:1] if answer_intent else questions) or None, last_stage='intent',
+                    results=results, questions=(questions[:1] if state.get('intent') else questions) or None, last_stage='intent',
+                    partial_intent=row.get('partial_intent'),
                     reviewed=any(q.get('material') for q in questions), failure_kind=row.get('failure_kind'),
                     retryable=retryable, retry_action='retry_stage' if retryable else None))
             parsed = json.loads(staged.read_bytes())
             if shadow == root:
                 original = parsed
                 state = parsed
-                if answer_intent:
-                    state = {**parsed, 'intent_answers': [*parsed.get('intent_answers', []), *(
-                        {**q, 'answer': a['answer']} for q, a in zip(required, answers)
-                        if not any(row.get('text') == q['text'] and row.get('answer') == a['answer']
-                                   for row in parsed.get('open_questions', []))
-                    )]}
             else:
-                remaining = [q for q in state.get('open_questions', []) if not answer_intent or q != question]
-                if answer_intent:
-                    state = {**state, 'intent_answers': [*state.get('intent_answers', []),
-                              {**question, 'answer': answers[0]['answer']}]}
                 state = {**state, 'intent': parsed['intent'], 'open_questions': remaining,
+                         'intent_answers': history, 'partial_intent': None,
+                         'project_stem': parsed.get('project_stem'),
                          'stage_status': {**state.get('stage_status', {}), 'intent': parsed['stage_status']['intent']}}
         answers = edit = None
     runtime = ProposalRuntime(acquire, root, brief, progress=progress, run_id=run_id,

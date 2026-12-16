@@ -3,7 +3,7 @@ import json
 
 import pytest
 
-from kicraft.design.models import IntentSlot
+from kicraft.design.models import IntentSlot, QuantityObligation
 from kicraft.eval.electrical_baseline import inventory
 from kicraft.server.reviewed_filter import prepare_filter, preflight_filter
 from kicraft.design.reviewed_composition import verify_channel
@@ -34,6 +34,35 @@ def test_neighbor_and_envelope(pilot):
     source.named_parts[-1] = "3296W-1-104LF"
     with pytest.raises(ValueError, match="exact"):
         prepare_filter(source)
+
+
+@pytest.mark.parametrize("behavior", [
+    "passively low-pass filter the input signal",
+    "Passive lowpass filtering of the analog input",
+])
+def test_passive_filter_equivalence_constructs_the_same_channel(pilot, tmp_path, behavior):
+    pilot.goal = "A passive adjustable analog channel"
+    conversion = next(row for row in pilot.obligations if row.kind == "conversion")
+    conversion.output_kind = "analog signal"
+    conversion.behavior = behavior
+    pilot.obligations.append(QuantityObligation(
+        kind="quantity", original_obligation_id="trimmer-count",
+        subject="trim potentiometers", minimum=1,
+    ))
+    verify_channel(preflight_filter(pilot, tmp_path))
+
+
+@pytest.mark.parametrize("field, incompatible", [
+    ("behavior", "actively low-pass filter the input signal"),
+    ("behavior", "passively high-pass filter the input signal"),
+    ("behavior", "passively low-pass filter the input signal with a 50 ohm termination"),
+    ("output_kind", "digitized low-pass-filtered signal"),
+])
+def test_filter_does_not_erase_distinct_requirements(pilot, field, incompatible):
+    conversion = next(row for row in pilot.obligations if row.kind == "conversion")
+    setattr(conversion, field, incompatible)
+    with pytest.raises(ValueError, match="unsupported filter obligation"):
+        prepare_filter(pilot)
 
 
 def test_direct_contact_map_and_substitution(tmp_path):

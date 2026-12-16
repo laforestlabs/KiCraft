@@ -302,6 +302,12 @@ class IntentSlot(BaseModel):
     evidence: RequirementEvidence | None = None
 
 
+class PendingIntent(IntentSlot):
+    """Clarification context only. Never a committed design milestone."""
+
+    project_stem: str | None = Field(default=None, pattern=r"^[A-Z0-9_]{1,32}$")
+
+
 # ---------- Stage 2: Functional spec ----------
 
 
@@ -2230,13 +2236,13 @@ class ConversationState(BaseModel):
 
     project_stem: str | None = None
     intent: IntentSlot | None = None
+    partial_intent: PendingIntent | None = None
     functional_spec: FunctionalSpec | None = None
     architecture: Architecture | None = None
     bom: BOM | None = None
     # Compiler-owned connections can exist before the wiring stage commits.
     # None identifies saved projects predating this explicit completion marker.
     wiring_complete: bool | None = None
-    # Explicit reviewed lane. None keeps legacy projects on the ordinary driver.
     # A receipt is never authority: replay rebuilds it from the reviewed intent.
     electrical_plan: dict[str, Any] | None = None
     # User placement rules (deterministic; not a design stage). Edited
