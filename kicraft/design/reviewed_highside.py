@@ -78,7 +78,7 @@ def matches_conversion(row: ConversionObligation) -> bool:
     return (
         (re.fullmatch(r"logic (?:control(?: signal)?|signal)(?: and (?:load supply|supply power))?", source) is not None
          or (source == "dc power" and behavior.startswith(("logic-controlled ", "logic controlled "))))
-        and output in {"switched load power", "switched dc power", "switched high-side load power"}
+        and output in {"switched load power", "switched dc power", "switched dc load power", "switched high-side load power"}
         and (re.fullmatch(
             r"(?:logic[- ]controlled )?(?:high[- ]side (?:load )?switching (?:through|using|with) a p[- ]channel mosfet"
             r"|p[- ]channel mosfet high[- ]side switching)"

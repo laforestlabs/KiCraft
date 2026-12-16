@@ -71,7 +71,8 @@ def matches_conversion(row: ConversionObligation) -> bool:
     ):
         return Decimal(target[1]) == _SETPOINTS[target[2]]
     if target := re.fullmatch(
-        rf"(?i:regulate (?:(?:the )?(?:led )?current to|output to constant)) (\d+(?:\.\d+)?)\s*(mA|A)(?i: for {_LED_LOAD})?", drive,
+        rf"(?i:regulate (?:(?:the )?(?:led )?current to(?: a constant)?|output to constant)) "
+        rf"(\d+(?:\.\d+)?)\s*(mA|A)(?i: for {_LED_LOAD})?", drive,
     ):
         return Decimal(target[1]) == _SETPOINTS[target[2]]
     if setting := _PROSE_CURRENT.fullmatch(drive):
@@ -117,7 +118,7 @@ def prepare(source: IntentSlot):
             case 'quantitative' if (re.fullmatch(r"(?:external )?(?:power )?led (?:loads|(?:load )?count|driven)|power leds driven",
                                                  row.quantity.casefold())
                                     and row.relation == 'equal' and row.value == 1
-                                    and row.unit.casefold() in {'led', 'leds', 'items'}):
+                                    and row.unit.casefold() in {'led', 'leds', 'items', 'load', 'loads'}):
                 key = 'load_count'
             case 'external_interface' if row.protocol == 'constant-current-led-output':
                 key = 'output'

@@ -129,6 +129,7 @@ def test_required_labels_show_power_input_and_floating_led_polarity_only_when_pr
      "LED drive current"),
     ("USB Type‑C input", "single high-power LED current",
      "Deliver constant-current drive for one LED at 1000 mA.", "power LED drive-current setpoint"),
+    ("USB-C electrical input", "LED current", "Regulate current to a constant 1 A for one power LED", "LED output current"),
     ("USB-C power", "constant current to one external LED",
      "Drive one external LED with a constant current of 1 A.", "output current"),
 ])

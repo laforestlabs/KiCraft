@@ -15,6 +15,15 @@ def _questions(brief, source=None):
     return {question.decision_id for question in requirement_questions(source or _intent(), brief)}
 
 
+def test_protocol_normalization_needs_grounded_load_and_preserves_owner():
+    protocol = "constant-current-power-led-output"
+    source = _intent(obligations=[dict(kind="external_interface", original_obligation_id="sink", protocol=protocol)])
+    normalized = canonicalize_intent(source, "Drive one power LED at constant current.")
+    assert [(o.original_obligation_id, o.protocol) for o in normalized.obligations] == [
+        ("sink", "constant-current-led-output")]
+    assert canonicalize_intent(source, "Drive a load.").obligations[0].protocol == protocol
+
+
 def test_controller_usb_role_requires_real_evidence_not_a_connector():
     source = _intent(obligations=[dict(kind="physical", component_class="mcu", original_obligation_id="main")])
     brief = "A controller board with USB Type-C and expansion headers."

@@ -547,7 +547,7 @@ _SUBJECT_ALIASES = {
     "switched-load-current": "load-current", "load-current-capability": "load-current",
     "switched-load-current-capability": "load-current",
     "dc-input-voltage": "input-voltage", "dc-input-rail-voltage": "input-voltage",
-    "input-rail-voltage": "input-voltage",
+    "input-rail-voltage": "input-voltage", "nominal-input-voltage": "input-voltage",
     "positive-output-voltage": "positive-rail-voltage",
     "positive-output-rail-voltage": "positive-rail-voltage",
     "negative-output-voltage": "negative-rail-voltage",
@@ -988,6 +988,11 @@ def canonicalize_intent(source: IntentSlot, brief: str) -> IntentSlot:
                 obligation = obligation.model_copy(update={field: "led-0805"})
             elif key in _ROLE.values() and key != value:
                 obligation = obligation.model_copy(update={field: key})
+        elif obligation.kind == "external_interface" and obligation.protocol == "constant-current-power-led-output":
+            # "Power LED" describes the load, not a different contact protocol.
+            # Require independent evidence for the load type before canonicalizing.
+            if re.search(r"\bpower[- ]led\b", brief, re.I):
+                obligation = obligation.model_copy(update={"protocol": "constant-current-led-output"})
         if obligation.kind == "negative" and not any(row.subject == _role(obligation.absent_class) for row in exclusions):
             exclusions += (RequirementExclusion(subject=_role(obligation.absent_class), kind="physical_class", strength="inferred"),)
 
