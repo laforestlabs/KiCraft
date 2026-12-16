@@ -11,6 +11,7 @@ from itertools import combinations
 from pydantic import TypeAdapter
 
 from .models import (
+    ConversionObligation,
     IntentSlot,
     NegativeObligation,
     QuantitativeObligation,
@@ -842,6 +843,19 @@ def canonicalize_intent(source: IntentSlot, brief: str) -> IntentSlot:
             counter += 1
         ids.add(candidate)
         return candidate
+
+    # Preserve an explicit switching function when interpretation retained the
+    # transistor, but omitted the conversion. A transistor alone is not a switch.
+    if (not any(row.kind == "conversion" for row in obligations)
+            and any(row.kind == "physical" and row.component_class == "p-channel-mosfet" for row in obligations)
+            and re.search(r"\bhigh[- ]side (?:load )?switch\b", brief, re.I)
+            and re.search(r"\blogic[- ]controlled p[- ]channel mosfet\b", brief, re.I)
+            and not re.search(r"\b(?:not|without|no|low[- ]side|PWM|inductive|motor)\b", brief, re.I)):
+        obligations.append(ConversionObligation(
+            kind="conversion", original_obligation_id=new_id("switching"),
+            input_kind="logic control", output_kind="switched load power",
+            behavior="Logic-controlled P-channel MOSFET high-side switching",
+        ))
 
     # Preserve hard geometry and clear physical exclusions for consumers of
     # ordinary obligation rows, too. Other evidence adds no unreviewed demand.

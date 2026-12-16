@@ -65,9 +65,12 @@ def prepare(source: IntentSlot) -> ReviewedDraft:
                 raise ValueError(f"{fact.original_obligation_id}: unsupported CAN {key} count")
         elif (
             fact.kind == "adjustability"
-            and class_key(fact.mechanism) in {"switch", "solder-link", "solder-jumper"}
+            and class_key(fact.mechanism) in {
+                "switch", "solder-link", "solder-jumper", "switchable-control", "user-switchable-control",
+            }
             and class_key(fact.parameter) in {
-                "bus-termination", "bus-termination-enabled", "can-termination", "can-bus-termination",
+                "bus-termination", "bus-termination-enabled", "bus-termination-enabled-state",
+                "can-termination", "can-bus-termination",
                 "can-termination-enabled", "can-bus-termination-enabled",
                 "can-bus-termination-enabled-or-disabled",
             }

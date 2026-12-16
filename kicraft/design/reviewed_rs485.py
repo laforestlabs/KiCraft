@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+import re
 from typing import TYPE_CHECKING
 
 from .models import BOM, BOMAccessory, ConversionObligation, FunctionalSpec, IntentSlot
@@ -80,6 +81,19 @@ _LINK_FACTS = (*_LINK_CLASSES, "conversion", "direction", "interface", "jumper-c
 _BUS_FACTS = ("screw-terminal", "bus-contacts", "terminal-count", "terminal-width")
 _BUS_CONTACTS = 3
 _PROTOCOLS = ("rs-485", "rs485")
+_TERMINAL = r"(?:screw-)?terminal(?:-block)?"
+_BUS_SIDE = r"(?:rs-485(?:-bus|-line)?|bus|a-b-gnd)"
+_CONTACT = r"(?:position|pin|contact)"
+_TERMINAL_WIDTH = re.compile(
+    rf"(?:(?P<qualifier>{_BUS_SIDE})-)?{_TERMINAL}-{_CONTACT}(?:-count)?"
+    rf"|{_CONTACT}-(?:on|of)-(?:the-)?(?:(?P<property_qualifier>{_BUS_SIDE})-)?{_TERMINAL}"
+)
+_DE_RE = r"de(?:\s*[/&]\s*| and )[/!~]?re"
+_DIRECTION = re.compile(
+    rf"(?:{_DE_RE}(?: (?:(?:enable|direction) )?control| (?:direction|mode) selection)?(?: configuration)?|"
+    rf"driver(?:[ -]enable)?(?: and |\s*/\s*)receiver[ -]enables?"
+    rf"(?: control)?(?: configuration)?(?: \({_DE_RE}\))?)"
+)
 _UART_SIGNALS = frozenset({"host-side-logic", "uart", "uart-logic", "uart-logic-signal", "uart-signal"})
 _BUS_SIGNALS = frozenset({
     "rs-485-a-b-signaling", "differential-rs-485-signaling", "rs-485-differential-signaling",
@@ -125,9 +139,11 @@ def _fact_key(row: RequirementObligation) -> str | None:
     match row.kind:
         case "physical":
             features = canonical_physical_features(row.component_class)
-            for feature in (*_LINK_CLASSES, "pin-header", "screw-terminal"):
+            for feature in (*_LINK_CLASSES, "pin-header"):
                 if feature in features:
                     return feature
+            if class_key(row.component_class) == "screw-terminal":
+                return "screw-terminal"
         case "external_interface" if row.protocol in _PROTOCOLS:
             return "interface"
         case "quantity":
@@ -135,23 +151,26 @@ def _fact_key(row: RequirementObligation) -> str | None:
             if "jumper" in features and row.minimum == 1:
                 return "jumper-count"
             # Screw terminals count the individual screw contacts, not terminal blocks.
-            if "screw-terminal" in features and row.minimum <= _BUS_CONTACTS:
+            if class_key(row.subject) == "screw-terminal" and row.minimum <= _BUS_CONTACTS:
                 return "terminal-count"
             if (_signal_key(row.subject) == "rs-485-line-contact-on-the-screw-terminal"
                     and row.minimum <= _BUS_CONTACTS):
                 return "bus-contacts"
         case "quantitative" if (
-            class_key(row.quantity) in {"screw-terminal-position", "screw-terminal-contact"}
+            (width := _TERMINAL_WIDTH.fullmatch(_signal_key(row.quantity)))
             and class_key(row.unit) in {"position", "pin", "contact"}
             and row.value == _BUS_CONTACTS
             and row.relation == "equal"
         ):
-            return "terminal-width"
+            if width["qualifier"] or width["property_qualifier"]:
+                return "terminal-width"
+            return "unqualified-terminal-width"
         case "conversion" if matches_conversion(row):
             return "conversion"
         case "adjustability" if (
-            _normalized(row.parameter) == "driver and receiver enable control (de/re)"
-            and _normalized(row.mechanism) == "jumper"
+            _DIRECTION.fullmatch(_normalized(row.parameter))
+            and ("jumper" in canonical_physical_features(row.mechanism)
+                 or class_key(row.mechanism) == "removable-shunt")
         ):
             return "direction"
     return None
@@ -164,8 +183,9 @@ def prepare(source: IntentSlot) -> ReviewedDraft:
 
     if source.form_factor is not None or source.assumptions:
         raise ValueError("unreviewed mechanical or operating constraint for isolated RS-485")
+    named = {part.strip().casefold() for part in source.named_parts}
     allowed = {"max485", _SHUNT.casefold(), *(mpn.casefold() for mpn in _ORDERS)}
-    if any(part.strip().casefold() not in allowed for part in source.named_parts):
+    if not named <= allowed:
         raise ValueError("no reviewed isolated RS-485 implementation for the exact named part")
 
     owners = {}
@@ -176,11 +196,21 @@ def prepare(source: IntentSlot) -> ReviewedDraft:
         if key in owners:
             raise ValueError(f"{row.original_obligation_id}: ambiguous or repeated isolated RS-485 obligation")
         owners[key] = row.original_obligation_id
+    width = owners.pop("unqualified-terminal-width", None)
+    if unqualified := width or owners.get("terminal-count"):
+        # The sole requested screw-terminal role is the bus, unless the caller also
+        # specifies the field supply terminal. In that case require an explicit bus count.
+        if "screw-terminal" not in owners or _FIELD_POWER.casefold() in named:
+            raise ValueError(f"{unqualified}: ambiguous isolated RS-485 terminal positions")
+    if width is not None:
+        if "terminal-width" in owners:
+            raise ValueError(f"{width}: ambiguous or repeated isolated RS-485 obligation")
+        owners["terminal-width"] = width
     required = {'rs485-transceiver', 'conversion', 'direction'}
     # An explicit interface and device provide a second proof of the requested
     # function. Isolation and manual selection are proposed, not inferred ratings.
     if ('interface' in owners and 'jumper' in owners and 'screw-terminal' in owners
-            and any(p.casefold() in {'max485', _MAX485.casefold()} for p in source.named_parts)):
+            and named & {'max485', _MAX485.casefold()}):
         required = set()
     if missing := required - owners.keys():
         raise ValueError(f"missing isolated RS-485 obligations: {sorted(missing)}")

@@ -79,16 +79,46 @@ _ALIASES = {"led": "status-led", "usb-c-connector": _INPUT_CLASS}
 _OUTPUT_PROTOCOLS = ("usb-a-power-output", "usb-a-host-power", "usb-a-power")
 
 
+_USB_C = r"usb[- ](?:type[- ])?c"
+_USB_A = r"usb[- ](?:type[- ])?a"
+_TWO = r"(?:2|two|dual|a pair of)"
+_POWER_INPUT = re.compile(rf"{_USB_C} (?:power(?: input| source)?|input(?: power)?)")
+_POWER_OUTPUT = re.compile(
+    rf"{_TWO} (?:{_USB_A} (?:host[- ])?power(?:[- ]only)?|power[- ]only {_USB_A}) "
+    rf"(?:outputs?|ports?|receptacles?)"
+)
+_BRANCH = rf"(?:{_USB_A} )?(?:power )?(?:output(?: port)?|port)"
+_BOTH_BRANCHES = rf"(?:both |(?:the )?(?:{_TWO} )?){_BRANCH}s"
+_EACH_BRANCH = rf"(?:each|every) {_BRANCH}"
+_SPLIT_ACTION = (
+    rf"(?:split|distribute|route|feed) (?:(?:the )?input |{_USB_C} )?power "
+    rf"(?:between|to|across|into) (?:{_BOTH_BRANCHES}|{_EACH_BRANCH})"
+)
+_CURRENT_LIMIT = r"current[- ]limit(?:ing|s)?"
+_PER_BRANCH = r"per[- ](?:port|output(?: port)?)"
+_INDEPENDENT = r"(?:independent|separate)"
+_LIMIT_SCOPE = rf"(?:(?:on|for|at) {_EACH_BRANCH}|{_PER_BRANCH})"
+_INDEPENDENT_LIMIT = (
+    rf"(?:(?:{_INDEPENDENT}(?: {_PER_BRANCH})?|{_PER_BRANCH}) {_CURRENT_LIMIT}"
+    rf"|(?:{_INDEPENDENT} )?{_CURRENT_LIMIT} {_LIMIT_SCOPE}"
+    rf"|limit (?:the )?current (?:independently )?{_LIMIT_SCOPE}"
+    rf"|current[- ]limit {_EACH_BRANCH})"
+)
+_POWER_TRANSFER = re.compile(rf"{_SPLIT_ACTION}(?:,? (?:with|and) |; ?){_INDEPENDENT_LIMIT}")
+
+
+def _words(text: str) -> str:
+    return " ".join(text.casefold().replace("‑", "-").replace("–", "-").split()).rstrip(".")
+
+
 def _limited_split(row):
-    """One power input, two power-only outputs, independent limiting."""
-    if row.kind != 'conversion':
+    """Prove the source, two power destinations, transfer, and limiting separately."""
+    if row.kind != "conversion":
         return False
     return bool(
-        re.fullmatch(r'USB[- ]C (?:power )?input', row.input_kind.strip(), re.I)
-        and re.fullmatch(r'(?:2|two|dual) USB[- ]A (?:host[- ])?power outputs?', row.output_kind.strip(), re.I)
-        and re.fullmatch(r'(?:split|distribute) (?:input )?power (?:between|to|across) (?:the )?(?:two )?outputs '
-                         r'with (?:independent|per[- ]port) (?:per[- ]port )?current limiting[.]?',
-                         row.behavior.strip(), re.I)
+        _POWER_INPUT.fullmatch(_words(row.input_kind))
+        and _POWER_OUTPUT.fullmatch(_words(row.output_kind))
+        and _POWER_TRANSFER.fullmatch(_words(row.behavior))
     )
 
 

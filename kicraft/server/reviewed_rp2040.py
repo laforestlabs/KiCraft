@@ -47,7 +47,7 @@ def _matches_crystal_descriptor(name: str) -> bool:
 
 
 def prepare(source: IntentSlot) -> ReviewedDraft:
-    from kicraft.design.reviewed_composition import ReviewedDraft
+    from kicraft.design.reviewed_composition import ReviewedDraft, package_pin_quantity
 
     if source.form_factor is not None or source.assumptions:
         raise ValueError("specific RP2040 mating/operating constraints require a separate review")
@@ -77,9 +77,7 @@ def prepare(source: IntentSlot) -> ReviewedDraft:
                 if fact.minimum > 1:
                     raise ValueError(f"{fact.original_obligation_id}: unsupported {feature} count")
                 key = f"{feature}-count"
-        elif fact.kind == "quantitative" and fact.quantity.casefold() in {
-            "microcontroller package pins", "mcu package pins",
-        }:
+        elif fact.kind == "quantitative" and package_pin_quantity(fact.quantity, "QFN", 56):
             # The 56 numbered package leads exclude the exposed center pad;
             # verify() separately proves that pad's grounded connection.
             if fact.relation != "equal" or fact.value != 56 or fact.unit.casefold() not in {"pin", "pins"}:

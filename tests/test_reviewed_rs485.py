@@ -45,6 +45,95 @@ def uart_intent():
     )
 
 
+@pytest.fixture
+def terminal_intent():
+    return IntentSlot(
+        goal="An isolated MAX485 link with a manual jumper and A/B/GND contacts",
+        named_parts=["MAX485"],
+        obligations=[
+            dict(kind="external_interface", original_obligation_id="port", protocol="rs-485"),
+            dict(kind="physical", original_obligation_id="connector", component_class="screw-terminal"),
+            dict(kind="quantitative", original_obligation_id="contacts", quantity="terminal positions",
+                 relation="equal", value=3, unit="positions"),
+            dict(kind="physical", original_obligation_id="selector", component_class="jumper"),
+            dict(kind="quantity", original_obligation_id="selector-count", subject="jumper", minimum=1),
+            dict(kind="adjustability", original_obligation_id="control", parameter="DE/RE control configuration",
+                 mechanism="jumper"),
+        ],
+    )
+
+
+@pytest.mark.parametrize(
+    ("quantity", "parameter", "mechanism", "named_field_terminal"),
+    [
+        ("terminal positions", "DE/RE control configuration", "jumper", False),
+        ("contacts on the RS485 bus screw terminal", "DE and /RE direction selection", "removable jumper", True),
+    ],
+)
+def test_terminal_and_enable_facts_bind_to_their_wired_owners(
+    terminal_intent, tmp_path, quantity, parameter, mechanism, named_field_terminal,
+):
+    if named_field_terminal:
+        terminal_intent.named_parts.append("WJ126V-5.0-02P-14-00A")
+    width = next(row for row in terminal_intent.obligations if row.kind == "quantitative")
+    control = next(row for row in terminal_intent.obligations if row.kind == "adjustability")
+    width.quantity, control.parameter, control.mechanism = quantity, parameter, mechanism
+    selection = resolve_composition(terminal_intent)
+    assert selection.complete and selection.profile
+    raw, bom = _construct(terminal_intent, tmp_path, selection.draft)
+    verify(bom)
+    architecture = Architecture.model_validate(raw)
+    assert {req.id for req in architecture.requirements if width in req.obligations} == {"bus"}
+    assert {req.id for req in architecture.requirements if control in req.obligations} == {"link"}
+    pins = _contact_nets(bom)
+    bus, field = (_part(bom, "connector", role).ref for role in ("bus", "field_power"))
+    chip, jumper = (_part(bom, role).ref for role in ("transceiver", "jumper"))
+    assert [pins[bus, pin] for pin in ("1", "2", "3")] == [pins[chip, pin] for pin in ("6", "7", "5")]
+    assert pins[bus, "3"] == pins[field, "2"]
+    assert pins[jumper, "1"] == pins[chip, "2"] == pins[chip, "3"] != pins[jumper, "2"]
+
+
+@pytest.mark.parametrize(
+    ("kind", "changes", "offender"),
+    [
+        ("quantitative", {"quantity": "field supply terminal positions"}, "contacts"),
+        ("quantitative", {"quantity": "terminal blocks", "unit": "blocks"}, "contacts"),
+        ("quantitative", {"value": 2}, "contacts"),
+        ("quantitative", {"value": 3.5}, "contacts"),
+        ("physical", {"component_class": "power-screw-terminal"}, "connector"),
+        ("adjustability", {"parameter": "Independent DE and /RE control"}, "control"),
+        ("adjustability", {"parameter": "DE/RE switching delay configuration"}, "control"),
+        ("adjustability", {"parameter": "Driver enable control (DE)"}, "control"),
+        ("adjustability", {"mechanism": "solder jumper"}, "control"),
+    ],
+)
+def test_terminal_profile_rejects_different_roles_or_controls(terminal_intent, kind, changes, offender):
+    raw = terminal_intent.model_dump()
+    next(row for row in raw["obligations"] if row["kind"] == kind).update(changes)
+    source = IntentSlot.model_validate(raw)
+    with pytest.raises(ValueError, match=rf"{offender}: unreviewed"):
+        prepare(source)
+    assert not resolve_composition(source).complete
+
+
+@pytest.mark.parametrize("exact", [True, False])
+def test_unqualified_terminal_width_requires_an_unambiguous_bus_connector(terminal_intent, exact):
+    if not exact:
+        raw = terminal_intent.model_dump()
+        width = next(row for row in raw["obligations"] if row["kind"] == "quantitative")
+        width.clear()
+        width.update(kind="quantity", original_obligation_id="contacts", subject="screw terminals", minimum=3)
+        terminal_intent = IntentSlot.model_validate(raw)
+    with_field = terminal_intent.model_copy(update={"named_parts": ["MAX485", "WJ126V-5.0-02P-14-00A"]})
+    without_connector = terminal_intent.model_copy(update={
+        "obligations": [row for row in terminal_intent.obligations if row.original_obligation_id != "connector"],
+    })
+    for source in (with_field, without_connector):
+        with pytest.raises(ValueError, match="contacts: ambiguous isolated RS-485 terminal positions"):
+            prepare(source)
+        assert not resolve_composition(source).complete
+
+
 def test_uart_transceive_has_a_wired_isolated_profile(uart_intent, tmp_path):
     uart_intent.obligations.append(QuantityObligation(
         kind="quantity", original_obligation_id="bus-contacts", subject="screw terminals", minimum=3,

@@ -34,7 +34,7 @@ _OPERATING_LIMITS = (
 
 def prepare(source: IntentSlot) -> ReviewedDraft:
     """Build the explicit profile from reviewed typed facts, never from brief text."""
-    from kicraft.design.reviewed_composition import ReviewedDraft
+    from kicraft.design.reviewed_composition import ReviewedDraft, package_pin_quantity
 
     if source.form_factor is not None or source.assumptions:
         raise ValueError("unreviewed STM32 mechanical or operating constraint")
@@ -58,9 +58,7 @@ def prepare(source: IntentSlot) -> ReviewedDraft:
             }:
                 raise ValueError(f"{fact.original_obligation_id}: HSE requires 8 MHz")
             key = "frequency"
-        elif fact.kind == "quantitative" and fact.quantity.casefold() in {
-            "microcontroller package pins", "mcu package pins",
-        }:
+        elif fact.kind == "quantitative" and package_pin_quantity(fact.quantity, "LQFP", 48):
             if fact.relation != "equal" or fact.value != 48 or fact.unit.casefold() not in {"pin", "pins"}:
                 raise ValueError(f"{fact.original_obligation_id}: the reviewed MCU is LQFP-48")
             key = "package-pin-count"
@@ -97,6 +95,8 @@ def prepare(source: IntentSlot) -> ReviewedDraft:
     mcu_names = {"stm32f103", core.exact_part.casefold()}
     allowed = mcu_names | {mpn.casefold() for mpn in exact}
     descriptors = {"usb-c", "usb-c-connector", "usb-c-receptacle"}
+    if "swd" in owners:
+        descriptors.add("swd-header")
     names = {name.strip().casefold() for name in source.named_parts}
     if any(name not in allowed and class_key(name) not in descriptors for name in names):
         raise ValueError("no reviewed STM32 implementation for the requested exact order")

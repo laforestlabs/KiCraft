@@ -121,45 +121,101 @@ def test_required_labels_show_power_input_and_floating_led_polarity_only_when_pr
     assert f"required silk {inlet}: interface function not verified" in required_silk_defects(state)
 
 
-@pytest.mark.parametrize(("output_kind", "behavior", "quantity"), [
-    ("power LED drive", "provide constant current", "LED drive current"),
-    ("single high-power LED current", "Deliver constant-current drive for one LED at 1000 mA.", "LED drive current"),
-    ("power LED drive", "Provide constant-current drive.", "output current"),
+@pytest.mark.parametrize(("input_kind", "output_kind", "behavior", "quantity"), [
+    ("USB-C input power", "constant-current power LED drive", "Drive a single power LED at constant current.",
+     "LED drive current"),
+    ("USB Type‑C input", "single high-power LED current",
+     "Deliver constant-current drive for one LED at 1000 mA.", "power LED drive-current setpoint"),
+    ("USB-C power", "constant current to one external LED",
+     "Drive one external LED with a constant current of 1 A.", "output current"),
 ])
 def test_equivalent_led_drive_claims_use_the_constructed_current_loop(
-    request_slot, output_kind, behavior, quantity, tmp_path,
+    request_slot, input_kind, output_kind, behavior, quantity, tmp_path,
 ):
     source = request_slot.model_copy(deep=True)
     for row in source.obligations:
         if row.kind == "physical":
             row.component_class = "usb-c-connector"
         elif row.kind == "conversion":
-            row.input_kind, row.output_kind, row.behavior = "USB-C power input", output_kind, behavior
+            row.input_kind, row.output_kind, row.behavior = input_kind, output_kind, behavior
         elif row.kind == "quantitative":
             row.quantity, row.value, row.unit = quantity, 1, "A"
         elif row.kind == "fabrication":
             row.feature = "copper-area"
+    source = IntentSlot.model_validate({
+        **source.model_dump(),
+        "obligations": [
+            dict(kind="quantity", original_obligation_id="one-inlet", subject="usb-c-connector", minimum=1),
+            *(o.model_dump() for o in source.obligations),
+            dict(kind="external_interface", original_obligation_id="load-output", protocol="constant-current-led-output"),
+        ],
+    })
     selection = resolve_composition(source)
     assert selection.complete and selection.profile
     raw, bom = _construct(source, tmp_path, selection.draft)
     architecture = Architecture.model_validate(raw)
     assert check_requirement_physical_realization(architecture, bom).ok
     assert check_reviewed_constant_current_led_feedback(architecture, bom).ok
-    driver = next(req for req in architecture.requirements if req.id == "driver")
-    assert {row.original_obligation_id: row for row in driver.obligations} == {
-        row.original_obligation_id: row for row in source.obligations
-        if row.original_obligation_id in {"loop", "setpoint"}
+    by_id = {row.original_obligation_id: row for row in source.obligations}
+    requirements = {req.id: req for req in architecture.requirements}
+    assert {row.original_obligation_id: row for row in requirements["driver"].obligations} == {
+        key: by_id[key] for key in ("loop", "setpoint", "load-output")
     }
+    # One owned physical receptacle already proves this lower bound; the
+    # architecture retains that original count once at board level.
+    assert list(requirements["input"].obligations) == [by_id["source"]]
+    input_block = next(block for block in selection.draft.spec.blocks if block.name == "USB C SOURCE")
+    assert set(input_block.obligation_ids) == {"source", "one-inlet"}
+    assert next(row for row in architecture.obligations if row.kind == "quantity") == by_id["one-inlet"]
+    assert sum(part.recipe_role == "receptacle" for part in bom.parts) == 1
     assert _reviewed_led_current_loop(*_observed(bom)) == pytest.approx(1)
     verify(bom)
 
+    terminal = PinEndpoint(ref=_ref(bom, "terminal"), pin="2")
+    next(net for net in bom.connections if terminal in net.endpoints).endpoints.remove(terminal)
+    assert any(
+        "E_EXTERNAL_INTERFACE 'driver'" in offender
+        for offender in check_requirement_physical_realization(architecture, bom).offenders
+    )
+    with pytest.raises(ValueError, match="Open or wrong USB-C LED connection"):
+        verify(bom)
+    assert _reviewed_led_current_loop(*_observed(bom)) is None
 
-@pytest.mark.parametrize("behavior", ["provide constant voltage", "provide constant current at 2 A",
-                                     "drive two power LEDs with constant current"])
+
+@pytest.mark.parametrize("behavior", [
+    "provide constant voltage",
+    "provide constant current at 2 A",
+    "drive one LED at a constant current of 900 mA",
+    "drive two power LEDs with constant current",
+])
 def test_led_drive_conversion_rejects_incompatible_behavior(request_slot, behavior):
     source = request_slot.model_copy(deep=True)
     next(row for row in source.obligations if row.kind == "quantitative").quantity = "output current"
     next(row for row in source.obligations if row.kind == "conversion").behavior = behavior
+    with pytest.raises(ValueError, match="loop: unsupported"):
+        prepare(source)
+
+
+@pytest.mark.parametrize(("kind", "fields"), [
+    ("quantity", {"subject": "usb-c-connector", "minimum": 2}),
+    ("quantity", {"subject": "usb-c-connector pins", "minimum": 1}),
+    ("external_interface", {"protocol": "constant-voltage-led-output"}),
+])
+def test_unproven_connector_count_or_output_is_refused(request_slot, kind, fields):
+    source = IntentSlot.model_validate({
+        **request_slot.model_dump(),
+        "obligations": [*(o.model_dump() for o in request_slot.obligations),
+                        dict(kind=kind, original_obligation_id="unproven", **fields)],
+    })
+    with pytest.raises(ValueError, match="unproven: unsupported"):
+        prepare(source)
+
+
+@pytest.mark.parametrize("output_kind", ["constant-voltage power LED drive", "constant current for two power LEDs",
+                                         "constant current for an onboard power LED"])
+def test_led_conversion_refuses_wrong_output(request_slot, output_kind):
+    source = request_slot.model_copy(deep=True)
+    next(row for row in source.obligations if row.kind == "conversion").output_kind = output_kind
     with pytest.raises(ValueError, match="loop: unsupported"):
         prepare(source)
 

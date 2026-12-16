@@ -116,7 +116,12 @@ def assets(root, bom, *, strict=True):
         )
         fabricated = bare or link or hanger or is_fabricated_edge_contact(p, edge_refs)
         if not fabricated and (not p.lcsc or (strict and not record) or (record and record.lcsc != p.lcsc)):
-            raise ValueError(f"Unqualified physical identity: {p.ref}")
+            raise ElectricalAuthorityError(
+                "unavailable",
+                f"Unqualified physical identity: {p.ref} ({p.value}, {p.footprint}). "
+                "Specify a sourceable exact order with a verified symbol and footprint.",
+                stage="bom",
+            )
         files = (
             {sym.name: sym, pad.name: pad}
             if link or hanger or (not strict and not record) or (record and record.bundle == "kicad-standard")
@@ -955,6 +960,8 @@ def compile_plan(root, brief, state, answers=None, instruction=None, progress=No
                                   for stage in committed]
             return outcome
         except ElectricalAuthorityError as exc:
+            if exc.failure_kind == "electrical_unavailable":
+                return stop("unavailable", str(exc), stage=exc.stage, retry_action="new_from_brief")
             return stop("projection", str(exc), stage=exc.stage)
         except (ValueError, LookupError, OSError) as exc:
             if getattr(exc, 'failure_kind', None):

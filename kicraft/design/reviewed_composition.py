@@ -1,5 +1,6 @@
 """Typed proposals and cross-sheet connectivity for reviewed electrical blocks."""
 
+import re
 from dataclasses import dataclass
 from collections import defaultdict
 
@@ -11,6 +12,15 @@ from .models import Architecture, BOM, FunctionalSpec
 class ReviewedDraft:
     spec: FunctionalSpec
     architecture: ArchitectureIntent
+
+
+def package_pin_quantity(quantity: str, package: str, count: int) -> bool:
+    """Recognize only MCU or matching package lead counts, never connector widths."""
+    text = re.sub(r"[-_ ]+", " ", quantity.casefold())
+    return bool(re.fullmatch(
+        rf"(?:(?:mcu|microcontroller) package|(?:mcu |microcontroller )?{package.casefold()} "
+        rf"{count}(?: package)?) (?:pins?|pin count|leads?|lead count)", text,
+    ))
 
 
 def verify_crossings(architecture: Architecture, bom: BOM) -> None:

@@ -3581,6 +3581,31 @@ def test_conversion_obligation_refuses_a_wrong_fixed_output_after_normalization(
     assert "battery-to-12v" in mismatch.evidence[0]
 
 
+def test_signed_power_conversion_cannot_be_owned_by_same_voltage_protection():
+    from kicraft.design.stage_semantics import architecture_power_requirement_diagnostics
+
+    conversion = {
+        "kind": "conversion",
+        "original_obligation_id": "protected-output",
+        "input_kind": "12 V power supply",
+        "output_kind": "12 V protected power",
+    }
+    source = {"intent": {"obligations": [conversion]}}
+    candidate = {
+        "rail_voltages": {"VIN": 12, "VOUT": 12, "GND": 0},
+        "requirements": [{
+            "id": "fused", "role": "power_input", "family": "fused-supply",
+            "obligation_ids": ["protected-output"],
+            "ports": {"input": "VIN", "output": "VOUT", "gnd": "GND"},
+        }],
+    }
+    assert not architecture_power_requirement_diagnostics(source, candidate)
+
+    conversion["output_kind"] = "+12 and −12 V power rails"
+    (diagnostic,) = architecture_power_requirement_diagnostics(source, candidate)
+    assert diagnostic.code == "architecture_unowned_power_conversion"
+
+
 def _conversion_acceptance_payload(
     *,
     requested_voltage: float,
@@ -4244,6 +4269,15 @@ def test_a_declared_interface_that_names_no_contact_is_refused_at_architecture()
         ],
     }
     assert "architecture_declared_contact_unnamed" not in _codes("architecture", named)
+
+
+def test_analog_buffering_requires_both_the_amplifier_and_its_function():
+    obligations = [{"kind": "physical", "component_class": "op-amp"},
+                   {"kind": "conversion", "behavior": "Signal conditioning with op-amp buffering"}]
+    for rows in (obligations, obligations[:1], obligations[1:]):
+        findings = diagnose_stage("intent", brief="Buffered analog output", upstream_state={},
+                                  candidate={"obligations": rows})
+        assert any(f.code == "intent_demanded_class_omitted" for f in findings) == (len(rows) == 1)
 
 
 def test_a_class_the_brief_brands_with_a_participle_must_be_recorded():

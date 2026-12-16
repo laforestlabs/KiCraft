@@ -144,26 +144,36 @@ def test_module_rating_does_not_widen_the_compiled_board_profile(constructed):
     assert "balanced_load_per_rail_ma" in diagnostic.message
 
 
-@pytest.mark.parametrize(("input_kind", "output_kind", "behavior"), [
+@pytest.mark.parametrize(("input_kind", "output_kind", "behavior", "physical_converter"), [
+    ("24 V input", "dual-rail DC voltage",
+     "Convert the input to +12 V and -12 V output rails using a DC-DC converter.", False),
     ("24 V input", "+12 V and −12 V dual-rail supply",
-     "Convert the input to positive and negative 12 V rails using a DC-DC converter."),
-    ("24 V input", "±12 V DC output rails", "Generate ±12 V from 24 VDC using DC to DC conversion."),
-    ("24 V DC input", "dual-rail DC output", "Convert to +12 V and -12 V rails"),
+     "Convert the input to positive and negative 12 V rails using a DC-DC converter.", True),
+    ("24 V input", "±12 V DC output rails", "Generate ±12 V from 24 VDC using DC to DC conversion.", False),
+    ("24 V input", "+12 and −12 V DC output rails", "Convert the input to both output rails.", False),
+    ("24 V input", "negative and positive 12 V output rails", "Generate ±12 V from 24 VDC.", False),
+    ("24 V DC supply", "-12 volts & +12 volts DC rails",
+     "Provide both output rails from the 24 V input using an isolated DC/DC converter.", False),
 ])
 def test_bipolar_interface_is_proven_by_its_three_contact_terminal(
-    reviewed_intent, input_kind, output_kind, behavior, tmp_path,
+    reviewed_intent, input_kind, output_kind, behavior, physical_converter, tmp_path,
 ):
     source = reviewed_intent.model_dump()
+    if not physical_converter:
+        source["named_parts"] = []
     source["assumptions"] = ["Input connection: one 2-position screw terminal (defaulted)"]
     for row in source["obligations"]:
         if row["kind"] == "conversion":
             row.update(input_kind=input_kind, output_kind=output_kind, behavior=behavior)
         elif row["kind"] == "quantitative":
             row["quantity"] = row["quantity"].removeprefix("dc ").replace(" rail ", " ")
-    source["obligations"].extend([
-        dict(kind="physical", original_obligation_id="converter-part", component_class="dc-dc-converter"),
-        dict(kind="external_interface", original_obligation_id="bipolar-out", protocol="screw-terminal-dc-power-output"),
-    ])
+    if physical_converter:
+        source["obligations"].append(
+            dict(kind="physical", original_obligation_id="converter-part", component_class="dc-dc-converter")
+        )
+    source["obligations"].append(
+        dict(kind="external_interface", original_obligation_id="bipolar-out", protocol="screw-terminal-dc-power-output")
+    )
     intent = IntentSlot.model_validate(source)
     selection = resolve_composition(intent)
     assert selection.complete and selection.profile
@@ -172,6 +182,11 @@ def test_bipolar_interface_is_proven_by_its_three_contact_terminal(
     verify(bom)
     assert check_requirement_physical_realization(architecture, bom).ok
     assert check_reviewed_power_transfer(architecture, bom).ok
+    (converter,) = (req for req in architecture.requirements if req.family == "dual-output-dc-dc-converter")
+    (module,) = (part for part in bom.parts if part.lowering_role == "device")
+    assert module.mpn == converter.exact_part == "WRA2412S-3WR2"
+    assert any(row.kind == "conversion" for row in converter.obligations)
+    assert any(row.kind == "physical" for row in converter.obligations) == physical_converter
     output = next(req for req in architecture.requirements if req.id == "output_terminal")
     terminal = next(p for p in bom.parts if p.lowering_requirement_id == output.id)
     assert [architecture.rail_voltages[output.ports[f"pin{i}"]] for i in range(1, 4)] == [12, 0, -12]
@@ -185,36 +200,48 @@ def test_bipolar_interface_is_proven_by_its_three_contact_terminal(
                for row in check_requirement_physical_realization(architecture, bom).offenders)
 
 
-@pytest.mark.parametrize("signed_ports", [
-    {"positive_output": "neg", "negative_output": "pos"},
-    {"positive_output": "pos"},
+@pytest.mark.parametrize(("output_kind", "negative"), [
+    ("±12 V DC output rails", -12),
+    ("+12 and −12 V", -12),
+    ("−12 / +12 V", -12),
+    ("negative and positive 12 volts", -12),
+    ("−5 V / +12 V", -5),
 ])
-def test_explicit_symmetric_output_refuses_swapped_or_missing_rail(signed_ports):
+def test_explicit_signed_output_requires_both_rails_at_their_own_contacts(output_kind, negative):
     from kicraft.design.stage_semantics import architecture_conversion_output_diagnostics
 
     source = {"intent": {"obligations": [dict(
-        kind="conversion", original_obligation_id="symmetric", output_kind="±12 V DC output rails",
+        kind="conversion", original_obligation_id="bipolar", output_kind=output_kind,
     )]}}
+    converter = dict(id="converter", obligation_ids=["bipolar"])
     candidate = {
-        "rail_voltages": {"pos": 12, "neg": -12, "com": 0},
-        "requirements": [dict(id="converter", obligation_ids=["symmetric"],
-                              ports={**signed_ports, "output_return": "com"})],
+        "rail_voltages": {"pos": 12, "neg": negative, "com": 0},
+        "requirements": [converter],
     }
-    (diagnostic,) = architecture_conversion_output_diagnostics(source, candidate)
-    assert diagnostic.code == "architecture_conversion_output_mismatch"
-    assert "no output contact at -12 v" in diagnostic.evidence[0]
+    converter["ports"] = {"positive_output": "pos", "negative_output": "neg", "output_return": "com"}
+    assert not architecture_conversion_output_diagnostics(source, candidate)
+    for conflicting in (
+        {"positive_output": "neg", "negative_output": "pos"},
+        {"positive_output": "pos"},
+    ):
+        converter["ports"] = {**conflicting, "output_return": "com"}
+        (diagnostic,) = architecture_conversion_output_diagnostics(source, candidate)
+        assert diagnostic.code == "architecture_conversion_output_mismatch"
+        assert f"no output contact at {negative:g} v" in diagnostic.evidence[0]
 
 
-@pytest.mark.parametrize(("input_kind", "behavior"), [
-    ("24 V DC input", "convert the input to +12 V only"),
-    ("24 V DC input", "provide both output rails and bond common to input ground"),
-    ("24 V DC input", "convert to +12 V and -5 V rails"),
-    ("12 V DC input", "convert to +12 V and -12 V rails"),
+@pytest.mark.parametrize(("input_kind", "output_kind", "behavior"), [
+    ("24 V DC input", "dual-rail DC output", "convert the input to +12 V only"),
+    ("24 V DC input", "dual-rail DC output", "provide both output rails and bond common to input ground"),
+    ("24 V DC input", "dual-rail DC output", "convert to +12 V and -5 V rails"),
+    ("12 V DC input", "dual-rail DC output", "convert to +12 V and -12 V rails"),
+    ("24 V DC input", "+12 V and +12 V supply", "convert to +12 V and -12 V rails"),
+    ("24 V DC input", "dual-rail DC output", "convert to ±12 V using a non-isolated DC-DC converter"),
 ])
-def test_dualrail_conversion_does_not_discard_incompatible_behavior(reviewed_intent, input_kind, behavior):
+def test_dualrail_conversion_does_not_discard_incompatible_behavior(reviewed_intent, input_kind, output_kind, behavior):
     source = reviewed_intent.model_copy(deep=True)
     row = next(row for row in source.obligations if row.kind == "conversion")
-    row.input_kind, row.output_kind, row.behavior = input_kind, "dual-rail DC output", behavior
+    row.input_kind, row.output_kind, row.behavior = input_kind, output_kind, behavior
     with pytest.raises(ValueError, match=row.original_obligation_id):
         prepare(source)
 

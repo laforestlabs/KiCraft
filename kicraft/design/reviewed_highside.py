@@ -88,6 +88,7 @@ def _matches_current(row: QuantitativeObligation) -> bool:
     return (
         (row.quantity.casefold(), row.relation) in {
             ("switched load current capability", "minimum"), ("load current", "equal"),
+            ("load current", "minimum"),
         }
         and row.unit.casefold() == "a"
         and row.value is not None

@@ -69,10 +69,30 @@ _PORT_DIRECTIONS = (
 _PORTS = tuple(name for name, _ in _PORT_DIRECTIONS)
 _VOLTAGES = {"input": 24, "positive output": 12, "negative output": -12}
 _VOLTAGE_SUBJECT = re.compile(r"(?:dc )?(input|positive output|negative output)(?: rail)? voltage")
-_BIPOLAR = r"(?:\+\s*12\s*v?\s*(?:and|/|,)\s*-\s*12\s*v|±\s*12\s*v|positive and negative 12\s*v)"
+_V = r"\s*(?:v|volts?)"
+_JOIN = r"\s*(?:and|/|,|&)\s*"
+_RAIL_MAGNITUDE = _VOLTAGES["positive output"]
+_POS = rf"\+\s*{_RAIL_MAGNITUDE}"
+_NEG = rf"-\s*{_RAIL_MAGNITUDE}"
+_BIPOLAR = (
+    rf"(?:{_POS}(?:{_V})?{_JOIN}{_NEG}{_V}|{_NEG}(?:{_V})?{_JOIN}{_POS}{_V}"
+    rf"|±\s*{_RAIL_MAGNITUDE}{_V}"
+    rf"|(?:positive and negative|negative and positive) {_RAIL_MAGNITUDE}{_V})"
+)
 _RAILS = rf"{_BIPOLAR}(?: (?:dc|dual[- ]rail|output))*(?: rails?| supply)?"
-_INPUT = r"24\s*v(?:\s*dc)?"
-_CONVERTER = r"dc\s*(?:-|to)\s*dc (?:converter|conversion)"
+_INPUT = rf'{_VOLTAGES["input"]}{_V}(?:\s*dc)?'
+_CONVERTER = r"(?:isolated )?dc\s*(?:-|/|to)\s*dc (?:converter|conversion)"
+_INPUT_DESCRIPTION = re.compile(rf"{_INPUT}(?: (?:input(?: supply)?|supply))?|power|voltage")
+_OUTPUT_DESCRIPTION = re.compile(
+    rf"{_RAILS}|power|voltage|(?:bipolar|dual[- ]rail) dc(?: (?:voltage|power|supply|outputs?|output rails?))?"
+)
+_SOURCE_REFERENCE = rf"(?:(?:the )?(?:same )?input|(?:(?:a|the) )?{_INPUT}(?: (?:input|supply))?)"
+_RAIL_REFERENCE = rf"(?:{_RAILS}|both (?:dc )?(?:output )?rails)"
+_TRANSFER = re.compile(
+    rf"(?:(?:convert|step down) (?:{_SOURCE_REFERENCE} )?(?:to|into) {_RAIL_REFERENCE}"
+    rf"|(?:produce|provide|generate) {_RAIL_REFERENCE} from {_SOURCE_REFERENCE})"
+    rf"(?: (?:using|with) (?:an? )?{_CONVERTER})?"
+)
 
 
 def _words(text: str) -> str:
@@ -80,19 +100,13 @@ def _words(text: str) -> str:
 
 
 def _matches_conversion(row: ConversionObligation) -> bool:
-    """Accept only 24 V input to bipolar 12 V conversion, not other behavior."""
-    # The behavior need not repeat the input; prepare also requires the
-    # original 24 V input voltage and both signed output voltage obligations.
+    """Bind the source and both outputs of DC conversion without requiring a part claim."""
+    # A reference to the input or both output rails need not repeat the
+    # voltages: the original 24 V and signed 12 V obligations are required.
     return bool(
-        re.fullmatch(rf"{_INPUT}(?: input)?|power|voltage", _words(row.input_kind))
-        and re.fullmatch(rf"{_RAILS}|power|voltage|dual[- ]rail dc(?: output)?", _words(row.output_kind))
-        and re.fullmatch(
-            rf"(?:convert|step down) (?:(?:the )?(?:input|{_INPUT}(?: input)?) )?(?:to|into) {_RAILS}"
-            rf"(?: using (?:a )?{_CONVERTER})?"
-            rf"|(?:produce|provide|generate) (?:both output rails|{_RAILS})"
-            rf" from (?:the (?:same )?input|{_INPUT}(?: input)?)(?: using (?:a )?{_CONVERTER})?",
-            _words(row.behavior),
-        )
+        _INPUT_DESCRIPTION.fullmatch(_words(row.input_kind))
+        and _OUTPUT_DESCRIPTION.fullmatch(_words(row.output_kind))
+        and _TRANSFER.fullmatch(_words(row.behavior))
     )
 
 

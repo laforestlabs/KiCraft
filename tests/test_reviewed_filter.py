@@ -117,6 +117,18 @@ def test_direct_contact_map_and_substitution(tmp_path):
         prepare_passive(source)
 
 
+def test_generic_unsourced_hardware_is_a_bom_refusal_not_a_compiler_crash(pilot, tmp_path):
+    from kicraft.server.electrical_session import assets, ElectricalAuthorityError
+
+    bom = preflight_filter(pilot, tmp_path)
+    connector = next(p for p in bom.parts if p.lowering_role == "bnc")
+    connector.lcsc = None
+    with pytest.raises(ElectricalAuthorityError, match="sourceable exact order") as rejected:
+        assets(tmp_path, bom, strict=False)
+    assert rejected.value.stage == "bom"
+    assert rejected.value.failure_kind == "electrical_unavailable"
+
+
 def test_open_shield_and_wrong_wiper_are_detected(pilot, tmp_path):
     bom = preflight_filter(pilot, tmp_path)
     verify_channel(bom)

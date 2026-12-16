@@ -29,6 +29,19 @@ def beacon(tmp_path):
     return intent, Architecture.model_validate(arch), bom
 
 
+def test_single_button_alias_must_keep_its_proven_count(tmp_path):
+    source = _intent()
+    source.obligations[-1].component_class = "button"
+    from kicraft.design.models import QuantityObligation
+    count = QuantityObligation(kind="quantity", original_obligation_id="count", subject="button", minimum=1)
+    source.obligations.append(count)
+    _, bom = _construct(source, tmp_path, prepare(source))
+    verify(bom)
+    count.minimum = 2
+    with pytest.raises(ValueError, match="incompatible"):
+        prepare(source)
+
+
 def test_beacon_does_not_substitute_explicit_order():
     source = _intent().model_copy(update={"named_parts": ["NRF52840-QIAA-R7"]})
     with pytest.raises(ValueError, match="unreviewed beacon part"):

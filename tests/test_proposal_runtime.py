@@ -247,6 +247,15 @@ def test_topology_corrects_shape_and_wire_format_within_same_scope(tmp_path, hea
     assert runtime.measurements("architecture")["repair_attempts"] == 3
 
 
+def test_structured_power_diagnostics_retain_the_failure_instead_of_raising_type_error():
+    exc = ProposalFailure("reasoning_loop", feedback={
+        "message": "Power path requires separate contacts",
+        "evidence": [{"requirement_id": "regulator", "ports": ["input", "output"]}, "missing source"],
+    })
+    assert exc.failure_kind == "reasoning_loop"
+    assert "regulator" in str(exc) and "missing source" in str(exc)
+
+
 def test_repeated_envelope_defect_retains_cause_without_exhaustion(tmp_path, header_source):
     provider = _Provider("not JSON", "still not JSON")
     runtime = _runtime(tmp_path, lambda: provider)

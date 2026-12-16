@@ -68,13 +68,17 @@ def design_assumption(text: str, choice: str, rationale: str, implication: str) 
 def validate_profile(source, selection, brief: str) -> None:
     """Reject incompatible use even if the interpreter omitted it from obligations."""
     from .composition import (
-        reviewed_environment, reviewed_esp, reviewed_ornament, reviewed_radio,
+        reviewed_environment, reviewed_esp, reviewed_highside, reviewed_ornament, reviewed_radio,
         reviewed_rp2040, reviewed_rs485, reviewed_stm,
     )
 
     contracts = set(selection.contracts)
     facts = {fact.subject: fact.value for fact in source.evidence.operating_facts
              if fact.strength == "required"}
+    if reviewed_highside in contracts and re.search(
+        r"\b(?:continuous(?:ly)?|always[- ]on|inductive|PWM|motor|solenoid|inrush)\b", brief, re.I,
+    ):
+        raise ValueError("Reviewed high-side operation is intermittent and resistive only; no PWM or inrush.")
     if reviewed_rs485 in contracts and facts.get("field-supply-source") == "onboard":
         raise ValueError("The reviewed isolation circuit needs two independent external supplies.")
     if reviewed_radio in contracts and ("radio-region" in facts or re.search(

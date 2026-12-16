@@ -37,6 +37,25 @@ def assembled(tmp_path_factory):
     return Architecture.model_validate(architecture), bom
 
 
+def test_package_lead_count_never_consumes_connector_or_other_package_width(tmp_path):
+    from kicraft.design.models import QuantitativeObligation
+    source = rp_source()
+    count = QuantitativeObligation(kind="quantitative", original_obligation_id="width",
+                                   quantity="QFN-56 package pins", relation="equal", value=56, unit="pins")
+    source.obligations.append(count)
+    _, bom = _construct(source, tmp_path, prepare(source))
+    verify(bom)
+    from kicraft.design.synthesis.validation import check_named_part_substitutions
+    source.named_parts.append("QSPI flash")
+    assert check_named_part_substitutions(source, bom).ok
+    bom.connections.clear()
+    assert not check_named_part_substitutions(source, bom).ok
+    for quantity in ("header pins", "LQFP-56 package pins"):
+        count.quantity = quantity
+        with pytest.raises(ValueError, match="unsupported"):
+            prepare(source)
+
+
 def test_rp2040_spells_out_usb_and_mating_choice():
     source = rp_source()
     question = resolve_composition(source).question

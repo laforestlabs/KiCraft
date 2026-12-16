@@ -48,9 +48,11 @@ def _feedback_reason(feedback: dict) -> str:
     message = feedback.get("message") or feedback.get("code", "").replace("_", " ")
     owner = feedback.get("requirement_id") or feedback.get("unit_id")
     evidence = feedback.get("evidence") or ()
-    if isinstance(evidence, str):
+    if not isinstance(evidence, (tuple, list)):
         evidence = (evidence,)
-    detail = "; ".join(item for item in evidence if item not in message)
+    rendered = (item if isinstance(item, str) else json.dumps(item, ensure_ascii=False, sort_keys=True)
+                for item in evidence)
+    detail = "; ".join(item for item in rendered if item not in message)
     prefix = f"{owner}: " if owner and owner not in message else ""
     return (prefix + message + (f" — {detail}" if detail else ""))[:1200]
 
@@ -79,8 +81,11 @@ _TOPOLOGY_INSTRUCTIONS = (
     "Keep the controller in requirements. Connect the channels with a single signal range: "
     "name OUT{n}, from controller.output_{n}, to ch{n}.input, start 1, end 4, using actual published port names. "
     "Supply and return pins use supply, reference_bindings or ties, not duplicate signals. "
-    "Record unconfirmed electrical choices in operating_conditions, "
-    "not as user facts or approvals."
+    "Use a list of peers from one source for fanout, not an indexed range on a fixed source. "
+    "A tie must name a declared net, supply rail or GND, never a sibling port. "
+    "Drive each supply from an independent physical source contact. "
+    "Only new operating limits belong in operating_conditions, not a restatement of user facts, "
+    "exact parts or the compiler's assumptions. Do not emit any approval."
 )
 
 @dataclass

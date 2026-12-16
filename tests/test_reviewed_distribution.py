@@ -159,9 +159,26 @@ def _host_power_intent(reviewed_intent, protocol):
     return IntentSlot.model_validate({**source, "obligations": facts})
 
 
-@pytest.mark.parametrize("protocol", ["usb-a-host-power", "usb-a-power-output", "usb-a-power"])
-def test_power_only_interface_has_two_independent_constructed_ports(reviewed_intent, protocol, tmp_path):
+@pytest.mark.parametrize(("protocol", "input_kind", "output_kind", "behavior"), [
+    ("usb-a-host-power", "USB-C input", "Two USB-A power outputs",
+     "Split power between the two outputs with independent per-port current limiting."),
+    ("usb-a-power-output", "USB-C power", "two USB-A host-power outputs",
+     "Distribute input power to both outputs with current limiting on each port"),
+    ("usb-a-power", "USB Type-C input power", "a pair of USB Type-A power-only ports",
+     "Route USB Type-C power to each USB-A port; limit current for every output port."),
+    ("usb-a-power-output", "USB-C power source", "2 power-only USB-A ports",
+     "Distribute power to both USB-A power outputs with separate current limits per output."),
+])
+def test_power_only_interface_has_two_independent_constructed_ports(
+    reviewed_intent, protocol, input_kind, output_kind, behavior, tmp_path,
+):
     source = _host_power_intent(reviewed_intent, protocol)
+    source = IntentSlot.model_validate({
+        **source.model_dump(),
+        "obligations": [*(o.model_dump() for o in source.obligations),
+                        dict(kind="conversion", original_obligation_id="distribution",
+                             input_kind=input_kind, output_kind=output_kind, behavior=behavior)],
+    })
     selection = resolve_composition(source)
     assert selection.complete and selection.profile
     raw, bom = _construct(source, tmp_path, selection.draft)
@@ -171,6 +188,7 @@ def test_power_only_interface_has_two_independent_constructed_ports(reviewed_int
     driver = next(req for req in architecture.requirements if req.role == "driver")
     sink = next(req for req in architecture.requirements if req.role == "power_input")
     assert next(row.protocol for row in driver.obligations if row.kind == "external_interface") == protocol
+    assert next(row for row in driver.obligations if row.kind == "conversion") == source.obligations[-1]
     assert {row.component_class for row in sink.obligations if row.kind == "physical"} == {"usb-c-connector"}
     assert len([part for part in bom.parts if part.recipe_role == "connector"]) == 1
     assert {row.original_obligation_id: row for row in architecture.obligations} == {
@@ -188,6 +206,32 @@ def test_power_only_interface_has_two_independent_constructed_ports(reviewed_int
 def test_data_or_negotiated_charging_cannot_use_power_only_branches(reviewed_intent, protocol):
     with pytest.raises(ValueError, match="output: unreviewed"):
         prepare(_host_power_intent(reviewed_intent, protocol))
+
+
+@pytest.mark.parametrize(("input_kind", "output_kind", "behavior"), [
+    ("USB-C data input", "two USB-A power outputs",
+     "Distribute input power to both outputs with current limiting on each port"),
+    ("USB-C power", "two USB-A host data and power outputs",
+     "Distribute input power to both outputs with current limiting on each port"),
+    ("USB-C power", "three USB-A power outputs",
+     "Distribute input power to both outputs with current limiting on each port"),
+    ("USB-C power", "two USB-A power outputs",
+     "Distribute input power to both outputs with a shared current limiter"),
+    ("USB-C power", "two USB-A power outputs",
+     "Distribute input power to both outputs with current limiting on the input port"),
+    ("USB-C power", "two USB-A power outputs",
+     "Distribute input power to both outputs with current limiting on each port and connect data"),
+])
+def test_conversion_refuses_unsupported_source_output_or_limiting(reviewed_intent, input_kind, output_kind, behavior):
+    intent = _host_power_intent(reviewed_intent, "usb-a-power-output")
+    intent = IntentSlot.model_validate({
+        **intent.model_dump(),
+        "obligations": [*(o.model_dump() for o in intent.obligations),
+                        dict(kind="conversion", original_obligation_id="distribution",
+                             input_kind=input_kind, output_kind=output_kind, behavior=behavior)],
+    })
+    with pytest.raises(ValueError, match="distribution: unreviewed"):
+        prepare(intent)
 
 
 def test_second_input_does_not_compile(reviewed_intent):

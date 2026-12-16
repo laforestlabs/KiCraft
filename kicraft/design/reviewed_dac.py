@@ -38,14 +38,22 @@ _INPUTS = re.compile(
     r"(?:(?:digital )?logic (?:inputs?(?: bits?)?|bits?)|digital inputs?|digital logic(?: signals?)?)"
 )
 _OP_AMP = r"(?:op amp|operational amplifier)"
-_BUFFER = rf"(?:(?:an? )?{_OP_AMP} buffered (?:analog )?output|(?:an? )?{_OP_AMP} (?:output )?buffer)"
-_OUTPUT = re.compile(rf"(?:(?P<buffer>{_OP_AMP} buffered) )?analog (?:voltage(?: signal)?|signal)(?: output)?")
-_LADDER = r"r ?2r (?:resistor )?ladder"
+_ANALOG = r"analog (?:voltage(?: signal)?|signal)"
+_BUFFER = (
+    rf"{_OP_AMP} (?:buffered (?:analog )?output|"
+    r"(?:unity gain )?(?:(?:output |voltage )?buffer(?:ing)?|voltage follower))"
+)
+_OUTPUT = re.compile(
+    rf"(?:(?P<buffer>{_OP_AMP} buffered) )?{_ANALOG}(?: output)?"
+    rf"(?P<buffered_by> buffered (?:by|with) (?:an? )?{_OP_AMP})?"
+)
+_LADDER = r"r ?2 ?r (?:resistor )?ladder"
+_DAC = r"(?:dac|digital to analog (?:converter|conversion))"
 _BEHAVIOR = re.compile(
-    rf"(?:{_LADDER}(?: dac| digital to analog conversion)?|"
-    rf"(?:digital to analog conversion|convert (?:eight|8) (?:digital )?logic inputs) "
-    rf"(?:using|via) (?:an? )?{_LADDER})"
-    rf"(?P<buffer> with {_BUFFER}| and buffer (?:the )?(?:analog )?output with (?:an? )?{_OP_AMP})?\.?"
+    rf"(?:{_LADDER}(?: {_DAC})?|"
+    rf"(?:{_DAC}|convert (?:eight|8) (?:digital )?logic inputs) (?:using|via) (?:an? )?{_LADDER})"
+    rf"(?P<buffer> with (?:an? )?{_BUFFER}|"
+    rf" and buffer (?:the )?(?:analog )?output (?:using|with) (?:an? )?{_OP_AMP})?\.?"
 )
 _CONTACT_COUNT = re.compile(
     r"(?:(?:logic input )?(?:pin )?header (?:pin|contact|position)s?(?: count)?|"
@@ -63,7 +71,7 @@ def matches_conversion(row: ConversionObligation) -> bool:
     behavior = _BEHAVIOR.fullmatch(_phrase(row.behavior))
     return bool(
         _INPUTS.fullmatch(_phrase(row.input_kind)) and output and behavior
-        and (output["buffer"] or behavior["buffer"])
+        and (output["buffer"] or output["buffered_by"] or behavior["buffer"])
     )
 
 

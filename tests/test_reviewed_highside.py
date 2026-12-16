@@ -29,6 +29,22 @@ def reviewed_intent():
     return source
 
 
+def test_switch_function_requires_explicit_gate_control_and_topology(reviewed_intent, tmp_path):
+    from kicraft.design.requirements import canonicalize_intent
+    source = reviewed_intent.model_copy(deep=True)
+    source.obligations = [row for row in source.obligations if row.kind != "conversion"]
+    current = next(row for row in source.obligations if row.kind == "quantitative")
+    current.quantity = "load current"
+    current.relation = "minimum"
+    with pytest.raises(ValueError, match="conversion"):
+        prepare(canonicalize_intent(source, "P-channel MOSFET for a 10 A load"))
+    brief = "Logic-controlled P-channel MOSFET as a high-side switch for a 10 A load"
+    normalized = canonicalize_intent(source, brief)
+    assert canonicalize_intent(normalized, brief) == normalized
+    _, bom = _construct(normalized, tmp_path, prepare(normalized))
+    verify(bom)
+
+
 @pytest.fixture(scope="module")
 def constructed(reviewed_intent, tmp_path_factory):
     draft = prepare(reviewed_intent)

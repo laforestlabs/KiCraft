@@ -798,7 +798,7 @@ def _omitted_demanded_classes(brief: str, candidate: dict) -> list[StageDiagnost
     # missing logic buffer. Keep the omission diagnostic for bare 'buffered'.
     if 'op-amp' in recorded.split() and any(
         isinstance(row, dict) and row.get('kind') == 'conversion'
-        and re.search(r'\bop[- ]amp[- ](?:output[- ])?buffer(?:ed)?\b',
+        and re.search(r'\bop[- ]amp[- ](?:output[- ])?buffer(?:ed|ing)?\b',
                       _text([row.get('output_kind'), row.get('behavior')]), re.I)
         for row in candidate.get('obligations', [])
     ):
@@ -1965,8 +1965,7 @@ def architecture_power_requirement_diagnostics(
         )
         typed_voltage_change = any(
             len(inputs := _TYPED_VOLTAGE_RE.findall(str(conversions[identifier].get("input_kind") or ""))) == 1
-            and (output := _typed_output_voltage(conversions[identifier])) is not None
-            and abs(float(inputs[0]) - output) > 0.05
+            and any(abs(float(inputs[0]) - output) > 0.05 for output in _typed_output_voltages(conversions[identifier]))
             for identifier in power_conversions
         )
         owns_path = physical_converter if voltage_change or typed_voltage_change else physical_path
@@ -3731,21 +3730,37 @@ def _architecture_declared_contact_unnamed(candidate: dict) -> list[StageDiagnos
     ]
 
 
-_TYPED_VOLTAGE_RE = re.compile(
-    r"(?<![\w.])(\d+(?:\.\d+)?)\s*(?:v|volts?)(?!\w)",
+_VOLTAGE_NUMBER = r"\d+(?:\.\d+)?"
+_VOLTAGE_UNIT = r"\s*(?:v|volts?)(?!\w)"
+_TYPED_VOLTAGE_RE = re.compile(rf"(?<![\w.])({_VOLTAGE_NUMBER}){_VOLTAGE_UNIT}", re.IGNORECASE)
+_SIGNED_VOLTAGE_PAIR_RE = re.compile(
+    rf"(?<![\w.+\-−])([+\-−])\s*({_VOLTAGE_NUMBER})(?:{_VOLTAGE_UNIT})?"
+    rf"\s*(?:and|[/,&])\s*([+\-−])\s*({_VOLTAGE_NUMBER}){_VOLTAGE_UNIT}",
     re.IGNORECASE,
+)
+_SYMMETRIC_VOLTAGE_PREFIX_RE = re.compile(
+    r"(?:±|\b(?:positive\s+and\s+negative|negative\s+and\s+positive))\s*$", re.IGNORECASE,
 )
 
 
 def _typed_output_voltages(obligation: dict) -> tuple[float, ...]:
-    """Read a scalar or explicit symmetric pair from the typed output field."""
+    """Distinguish a scalar from an explicit positive/negative pair, including a shared unit."""
     output = str(obligation.get("output_kind") or "")
     matches = tuple(_TYPED_VOLTAGE_RE.finditer(output))
+    if not 1 <= len(matches) <= 2:
+        return ()
+    pair = _SIGNED_VOLTAGE_PAIR_RE.search(output)
+    if pair and all(pair.start() <= match.start() < pair.end() for match in matches):
+        sign_a, volts_a, sign_b, volts_b = pair.groups()
+        if sign_a != "+" and sign_b == "+":
+            return (-float(volts_a), float(volts_b))
+        if sign_a == "+" and sign_b != "+":
+            return (-float(volts_b), float(volts_a))
     if len(matches) != 1:
         return ()
     (match,) = matches
     voltage = float(match[1])
-    if output[:match.start()].rstrip().endswith("±"):
+    if _SYMMETRIC_VOLTAGE_PREFIX_RE.search(output, 0, match.start()):
         return (-voltage, voltage)
     return (voltage,)
 
@@ -3850,7 +3865,10 @@ def architecture_conversion_output_diagnostics(
             evidence = _requirement_output_evidence(requirement, candidate, bipolar=bipolar)
             if bipolar:
                 conflicting = _bipolar_output_conflicts(requested, evidence)
-                voltage_label = f"±{requested[1]:g} V"
+                negative, positive = requested
+                voltage_label = (
+                    f"±{positive:g} V" if negative == -positive else f"{positive:+g} V and {negative:+g} V"
+                )
             else:
                 conflicting = [
                     description for _, voltage, description in evidence if abs(voltage - requested[0]) > 0.05

@@ -158,6 +158,18 @@ def _merge(source, selection, fragment, brief, *, autonomous=False):
     return result
 
 
+def _topology_references(data):
+    """Show all selectable recipes and ports, not the compiler's internal pad allocation."""
+    extras = architecture_reference_extras(data)
+    # Physical pins and BOM groups are compiler-owned. At the topology boundary
+    # use capacity, port requirements and the principal part, not individual pads.
+    extras["circuit_recipes"] = [
+        {key: value for key, value in recipe.items() if key not in {"allocatable_pins", "owned_parts"}}
+        for recipe in extras["circuit_recipes"]
+    ]
+    return extras
+
+
 def resolve_topology(source, brief, proposals, runtime=None, *, selection=None, autonomous=False):
     """Restore accepted proposals without a model; never regenerate a failed proof."""
     selection = selection or resolve_composition(source)
@@ -184,7 +196,7 @@ def resolve_topology(source, brief, proposals, runtime=None, *, selection=None, 
             selection.draft.architecture.model_dump(by_alias=True, exclude_none=True)
             if selection.draft else None
         ),
-        'references': architecture_reference_extras(data),
+        'references': _topology_references(data),
     }
     if autonomous:
         scope["design_policy"] = (

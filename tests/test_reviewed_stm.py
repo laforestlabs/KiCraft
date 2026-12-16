@@ -126,6 +126,27 @@ def test_stm_live_connector_and_button_classes_construct_with_usb_decision(inten
     assert result.ok, result.offenders
 
 
+def test_swd_descriptor_and_package_pin_count_must_have_matching_owners(intent, tmp_path):
+    from kicraft.design.models import QuantitativeObligation, ExternalInterfaceObligation
+    intent.named_parts.append("SWD header")
+    if not any(f.kind == "external_interface" and f.protocol == "swd" for f in intent.obligations):
+        intent.obligations.append(ExternalInterfaceObligation(
+            kind="external_interface", original_obligation_id="debug", protocol="swd"))
+    intent.obligations = [f for f in intent.obligations if f.kind != "quantitative" or "package" not in f.quantity]
+    count = QuantitativeObligation(kind="quantitative", original_obligation_id="pins",
+                                   quantity="MCU package pin count", relation="equal", value=48, unit="pins")
+    intent.obligations.append(count)
+    _, bom = _construct(intent, tmp_path, prepare(intent))
+    verify(bom)
+    from kicraft.design.synthesis.validation import check_named_part_substitutions
+    assert check_named_part_substitutions(intent, bom).ok
+    bom.connections.clear()
+    assert not check_named_part_substitutions(intent, bom).ok
+    count.value = 64
+    with pytest.raises(ValueError, match="LQFP-48"):
+        prepare(intent)
+
+
 def test_does_not_choose_stm32f103_from_an_unnamed_microcontroller(intent):
     intent.named_parts = ["USB-C"]
     with pytest.raises(ValueError, match="requires an STM32F103"):

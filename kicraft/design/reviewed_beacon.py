@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections import defaultdict
 
 from .models import BOM, IntentSlot
-from .part_identity import class_key, reviewed_part
+from .part_identity import canonical_physical_features, class_key, reviewed_part
 
 FABRICATION_HOLD = "The BLE antenna corner, RF routing and rated MCU evidence need qualification."
 QUESTION = (
@@ -75,13 +75,13 @@ def prepare(source: IntentSlot):
             key = class_key(fact.component_class)
             if key in {"microcontroller", "nrf52840"} and named & device:
                 key = "bluetooth-le-soc"
-            if key == "push-button":
+            if "momentary-button" in canonical_physical_features(key):
                 key = "pushbutton"
             valid = key in _CLASSES
             physical.add(key)
         elif fact.kind == "quantity":
             key = class_key(fact.subject)
-            if key in {"push-button", "user-button"}:
+            if key == "user-button" or "momentary-button" in canonical_physical_features(key):
                 key = "pushbutton"
             valid = key in _CLASSES and fact.minimum == 1
         elif fact.kind == "quantitative":

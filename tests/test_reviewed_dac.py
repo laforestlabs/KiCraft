@@ -1,8 +1,9 @@
 import pytest
 
-from kicraft.design.models import IntentSlot
+from kicraft.design.models import Architecture, IntentSlot
 from kicraft.eval.electrical_baseline import inventory
 from kicraft.design.reviewed_dac import prepare, verify
+from kicraft.server.composition import resolve_composition
 from kicraft.server.reviewed_filter import _construct
 
 
@@ -90,8 +91,42 @@ def _contact(bom, mpn, pad):
     )
 
 
+@pytest.mark.parametrize(
+    ("output", "behavior"),
+    [
+        ("analog voltage", "R-2R resistor-ladder digital-to-analog conversion with op-amp buffering"),
+        ("Analog voltage output buffered by an operational amplifier", "Digital-to-analog conversion via an R2R ladder"),
+    ],
+)
+def test_conversion_facts_keep_the_ladder_and_output_buffer_in_series(output, behavior, tmp_path):
+    source = IntentSlot(
+        goal="A buffered analog breakout",
+        obligations=[
+            dict(kind="physical", original_obligation_id="connector", component_class="pin-header"),
+            dict(kind="physical", original_obligation_id="amplifier", component_class="op-amp"),
+            dict(kind="quantitative", original_obligation_id="width", quantity="header pins",
+                 relation="equal", value=8, unit="pins"),
+            dict(kind="conversion", original_obligation_id="signal-path", input_kind="digital logic inputs",
+                 output_kind=output, behavior=behavior),
+            dict(kind="negative", original_obligation_id="no-controller", absent_class="microcontroller"),
+        ],
+    )
+    selection = resolve_composition(source)
+    assert selection.complete and selection.profile
+    raw, bom = _construct(source, tmp_path, selection.draft)
+    verify(bom)
+    architecture = Architecture.model_validate(raw)
+    conversion = next(row for row in source.obligations if row.kind == "conversion")
+    assert {req.family for req in architecture.requirements if conversion in req.obligations} == {
+        "r2r-ladder", "mcp6001-follower",
+    }
+    ladder, _ = _contact(bom, "MCP6001T-I/OT", "3")
+    output_net, _ = _contact(bom, "B-2100S04P-A110", "3")
+    assert ladder.net_name != output_net.net_name
+    assert _contact(bom, "MCP6001T-I/OT", "1")[0].net_name == output_net.net_name
+
+
 def test_conversion_bridge_needs_an_intact_crossing(intent, tmp_path):
-    from kicraft.design.models import Architecture
     from kicraft.design.synthesis.validation import check_breakout_connectivity
 
     raw, bom = _construct(intent, tmp_path, prepare(intent))
@@ -115,7 +150,6 @@ def test_reviewed_dac_constructs_under_typed_facts(intent, tmp_path):
 
 @pytest.mark.parametrize("relation", ["equal", "minimum"])
 def test_header_contact_width_owns_eight_inputs_and_buffered_egress(contact_count_intent, tmp_path, relation):
-    from kicraft.design.models import Architecture
     from kicraft.design.synthesis.validation import (
         check_named_part_substitutions, check_requirement_physical_realization,
     )
@@ -151,7 +185,13 @@ def test_header_contact_width_owns_eight_inputs_and_buffered_egress(contact_coun
         ("conversion", {"input_kind": "four digital logic inputs"}, "unsupported DAC obligation"),
         ("conversion", {"output_kind": "analog current"}, "unsupported DAC obligation"),
         ("conversion", {"behavior": "R-2R ladder DAC with op-amp gain of two"}, "unsupported DAC obligation"),
+        ("conversion", {"behavior": "R-2R resistor ladder analog-to-digital conversion with op-amp buffering"},
+         "unsupported DAC obligation"),
+        ("conversion", {"behavior": "R-2R resistor ladder DAC with op-amp buffering at gain of two"},
+         "unsupported DAC obligation"),
         ("conversion", {"behavior": "R-2R ladder DAC"}, "unsupported DAC obligation"),
+        ("conversion", {"behavior": "R-2R ladder DAC", "output_kind": "analog voltage buffered by a transistor"},
+         "unsupported DAC obligation"),
         ("external_interface", {"protocol": "balanced-analog-output"}, "unsupported DAC obligation"),
     ],
 )

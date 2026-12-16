@@ -5264,6 +5264,7 @@ def _external_interface_has_construction_witness(architecture, requirement, bom,
     from kicraft.design.qwiic import I2C_HEADER_PROTOCOL
     from kicraft.design.recipes.actuator_interfaces import A4988_COIL_PORTS, STEPPER_MOTOR_OUTPUT_PROTOCOL
     from kicraft.design.recipes.registry import get_recipe
+    from kicraft.design.recipes.usb_c_constant_current import EXTERNAL_LED_CURRENT
     from kicraft.design.usb_identity import DEVICE_RECIPE
 
     if protocol == POWER_OUTPUT_HEADER_PROTOCOL:
@@ -5359,6 +5360,11 @@ def _external_interface_has_construction_witness(architecture, requirement, bom,
                 if row.recipe == manifest.recipe and row.instance == manifest.instance
             ), None)
             if selection is None or not verified_usb_data(architecture, bom, selection):
+                continue
+        if definition.recipe == EXTERNAL_LED_CURRENT.recipe:
+            from kicraft.design.reviewed_usb_led import verifies_led_output
+
+            if not verifies_led_output(architecture, requirement, bom, manifest):
                 continue
         return True
     return False
@@ -7360,6 +7366,24 @@ def check_named_part_substitutions(intent, bom) -> CheckResult:
             for p in bom.parts if p.assembly
         ):
             continue
+        # An order code alone cannot establish the interface. Require the
+        # reviewed contact graph before treating a role as a named part.
+        flash_descriptor = key in {"qspi-flash", "qspi-flash-memory", "qspi-nor-flash"}
+        if key == "swd-header" or flash_descriptor or key.endswith("crystal"):
+            from kicraft.server import reviewed_rp2040, reviewed_stm
+
+            if key == "swd-header":
+                proof = reviewed_stm.verify
+            elif flash_descriptor or reviewed_rp2040._matches_crystal_descriptor(np):
+                proof = reviewed_rp2040.verify
+            else:
+                proof = None
+            try:
+                if proof is not None:
+                    proof(bom)
+                    continue
+            except ValueError:
+                pass
         if lowerer_witnesses_physical_class("r2r-ladder@1", np):
             if dac_verified is None:
                 from kicraft.design.reviewed_dac import verify
