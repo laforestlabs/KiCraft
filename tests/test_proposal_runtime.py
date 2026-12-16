@@ -538,6 +538,55 @@ def test_invalid_or_oversized_replication_never_discards_a_part(count):
         Fragment.model_validate(draft)
 
 
+def _allocated_bank():
+    draft = _linked_bank()
+    group, = draft.pop("requirement_arrays")
+    draft["requirements"] = [
+        dict(id="core", family="attiny412-updi-minimal@2", role="mcu_core",
+             sheet="TEST HEADER", functional_blocks=["Test access"]),
+        {**group["template"], "instances": 3},
+    ]
+    draft["links"][0]["source"] = {"owner": "core", "capability": "output"}
+    return draft
+
+
+def test_allocator_derives_channel_demand_without_named_pads():
+    from kicraft.server.composition import Fragment
+    draft = _allocated_bank()
+    compiled = Fragment.model_validate(draft)
+    assert [(s.from_ref, s.peers()) for s in compiled.signals] == [
+        (f"core.output_indication_{n}", [f"lamp{n+1}.drive"]) for n in range(3)]
+    draft["links"][0]["mode"] = "shared"
+    net, = Fragment.model_validate(draft).signals
+    assert net.peers() == ["lamp1.drive", "lamp2.drive", "lamp3.drive"]
+
+
+def test_shared_controller_bus_is_synthesized_from_registered_interfaces():
+    from kicraft.server.composition import Fragment
+    draft = _allocated_bank()
+    draft["requirements"][1].update(family="ads1115-i2c-adc@2", instances=2, role="sensor", parameters={})
+    draft["links"] = [dict(id="HOST", mode="shared", signal_type="bus",
+                           source=dict(owner="core", capability="i2c_controller"),
+                           targets=[dict(owner="lamp")])]
+    graph = Fragment.model_validate(draft)
+    assert [(s.from_ref, s.peers()) for s in graph.signals] == [
+        (f"core.i2c_{port}", [f"lamp1.{port}", f"lamp2.{port}"]) for port in ("sda", "scl")]
+    draft["links"][0]["mode"] = "parallel"
+    with pytest.raises(ValueError, match="shared bus"):
+        Fragment.model_validate(draft)
+
+
+@pytest.mark.parametrize("change", [
+    {"ports": ["gpio1"]}, {"capability": "input"}, {"capability": "adc"}, {"owner": "lamp1"},
+])
+def test_capabilities_cannot_override_pads_direction_or_ownership(change):
+    from kicraft.server.composition import Fragment
+    draft = _allocated_bank()
+    draft["links"][0]["source"].update(change)
+    with pytest.raises(ValueError, match="allocat"):
+        Fragment.model_validate(draft)
+
+
 def test_shared_interface_preserves_separate_lanes_and_projects_power():
     from kicraft.server.composition import Fragment
     draft = _linked_bank()

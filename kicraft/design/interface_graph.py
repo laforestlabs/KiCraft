@@ -13,12 +13,15 @@ from pydantic import BaseModel, ConfigDict, Field
 from .architecture_intent import IntentSignal, _catalog, _resolve_port
 from .lowering import registered_lowerers
 from .models import BlockConnection
+from .recipes.pin_allocator import FIXED_INTERFACES
 from .recipes.registry import registered_recipes
 
 
 class InterfaceEnd(BaseModel):
     model_config = ConfigDict(extra='forbid')
     owner: str = Field(description='Local requirement ID for the whole bank, never a block or net.')
+    capability: Literal['input', 'output', 'pwm', 'adc', 'i2c_controller'] | None = Field(
+        default=None, description='Request controller allocation instead of specifying ports. Width comes from peers.')
     ports: list[str] = Field(default_factory=list, max_length=512, description=(
         'Ordered contact keys per member. Inclusive vector syntax: pin1..pin8. '
         'Omit on targets only to use the identical source keys.'))
@@ -73,6 +76,35 @@ def compile_links(parts, arrays, links, power):
     names = {'GND', 'NC', *(name.upper() for name in power.rails)}
     remaining = 4096
 
+    def catalog_for(owner):
+        if owner not in catalogs:
+            catalogs[owner] = _catalog(by_id[owner], recipes, lowerers)
+        return catalogs[owner]
+
+    def allocate(end, width, source):
+        capability = end.capability
+        if not capability:
+            return _keys(end)
+        if end.ports or end.owner not in by_id:
+            raise ValueError(f'{end.owner}: allocate on one local controller without explicit ports')
+        catalog = catalog_for(end.owner)
+        if (not catalog or not catalog.recipe or not catalog.recipe.definition.allocatable_pins
+                or by_id[end.owner].role != 'mcu_core'):
+            raise ValueError(f'{end.owner}: allocation requires a reviewed MCU with allocatable pins')
+        if capability == 'i2c_controller':
+            if not source or link.signal_type != 'bus' or link.mode != 'shared':
+                raise ValueError('i2c_controller requires an explicit shared bus source')
+            return [aliases[0] for aliases, _ in FIXED_INTERFACES[capability]]
+        if source != (capability in {'output', 'pwm'}) or link.signal_type != (
+            'analog' if capability == 'adc' else 'digital'
+        ):
+            raise ValueError(f'{end.owner}: incompatible allocation direction or signal type for {capability}')
+        if not 1 <= width <= 512:
+            raise ValueError(f'{link.id}: allocation needs a concrete peer bank of 1..512 channels')
+        # Logical capabilities only. The recipe pin allocator owns pad selection,
+        # exclusions, reset compatibility, fixed peripherals and capacity checks.
+        return [f'{capability}_{link.id.lower()}_{i}' for i in range(width)]
+
     def contacts(end, keys):
         nonlocal remaining
         if end.owner not in groups or not keys:
@@ -84,9 +116,7 @@ def compile_links(parts, arrays, links, power):
         result = []
         for owner in owners:
             part = by_id[owner]
-            if owner not in catalogs:
-                catalogs[owner] = _catalog(part, recipes, lowerers)
-            catalog = catalogs[owner]
+            catalog = catalog_for(owner)
             for key in keys:
                 resolved = catalog and _resolve_port(part, catalog, key)
                 if not resolved:
@@ -112,13 +142,20 @@ def compile_links(parts, arrays, links, power):
         if link.id in seen:
             raise ValueError(f'{link.id}: duplicate link ID')
         seen.add(link.id)
-        keys = _keys(link.source)
+        width = 0
+        if link.source.capability and link.source.capability != 'i2c_controller':
+            peer = next((end for end in link.targets if end.ports and not end.capability), None)
+            if peer is not None:
+                width = len(_keys(peer))
+                if link.mode == 'parallel':
+                    width *= len(groups.get(peer.owner, ()))
+        keys = allocate(link.source, width, True)
         sources = contacts(link.source, keys)
         if len(nets) + len(sources) > 512:
             raise ValueError('more than 512 expanded signals')
         peers = [[] for _ in sources]
         for target in link.targets:
-            target_keys = _keys(target) if target.ports else keys
+            target_keys = allocate(target, len(sources), False) if target.ports or target.capability else keys
             destinations = contacts(target, target_keys)
             if link.mode == 'shared':
                 if len(sources) != len(keys) or len(target_keys) != len(keys):
