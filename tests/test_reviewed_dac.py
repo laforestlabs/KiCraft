@@ -100,6 +100,7 @@ def _contact(bom, mpn, pad):
         ("analog voltage", "Convert the logic inputs using an R-2R resistor ladder and buffer the analog output with an op-amp."),
         ("analog voltage", "Convert the logic-input state through an R-2R resistor ladder to an op-amp-buffered analog output."),
         ("analog voltage", "R-2R resistor ladder followed by op-amp buffering"),
+        ("analog voltage", "Convert using an R-2R resistor ladder followed by op-amp buffering."),
         ("analog voltage", "Convert the logic inputs to an analog voltage using an R-2R resistor ladder, "
                            "then buffer the output with an op-amp."),
         ("Analog voltage output buffered by an operational amplifier", "Digital-to-analog conversion via an R2R ladder"),

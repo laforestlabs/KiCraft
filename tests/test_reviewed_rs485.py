@@ -68,6 +68,7 @@ def terminal_intent():
     [
         ("terminal positions", "DE/RE control configuration", "jumper", False),
         ("terminal positions", "transceiver direction control", "jumper", False),
+        ("terminal positions", "rs-485-transmit-receive-direction", "DE/RE jumper", False),
         ("contacts on the RS485 bus screw terminal", "DE and /RE direction selection", "removable jumper", True),
     ],
 )
@@ -153,6 +154,8 @@ def test_direction_jumper_header_is_not_a_generic_host_connector(terminal_intent
     ("UART logic signals", "differential RS-485 bus",
      "Bidirectional half-duplex logic-to-differential signaling"),
     ("logic-level serial signals", "RS-485 differential signals", "transceiver conversion"),
+    ("logic-level serial", "differential RS-485",
+     "Transmit and receive serial data between logic-side signals and the RS-485 bus."),
     ("digital logic signals", "differential RS-485 signals",
      "Bidirectional transceiver conversion between logic-side signals and the RS-485 bus"),
     ("logic-level serial signals", "differential RS-485 signals",

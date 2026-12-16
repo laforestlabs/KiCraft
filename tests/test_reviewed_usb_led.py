@@ -259,6 +259,24 @@ def test_constant_current_interface_and_explicit_load_prove_the_function(request
         prepare(source)
 
 
+@pytest.mark.parametrize("conversion", [True, False])
+def test_regulated_driver_current_is_not_an_input_limit(request_slot, tmp_path, conversion):
+    from kicraft.design.requirements import canonicalize_intent, requirement_questions
+    source = request_slot.model_copy(deep=True)
+    current = next(o for o in source.obligations if o.kind == "quantitative")
+    current.quantity = "output current"
+    if conversion:
+        next(o for o in source.obligations if o.kind == "conversion").behavior = "Regulate current to one power LED"
+    else:
+        source.obligations = [o for o in source.obligations if o.kind != "conversion"]
+    brief = "A 1 A constant-current driver for one power LED, USB-C input"
+    normalized = canonicalize_intent(source, brief)
+    assert not requirement_questions(normalized, brief)
+    _, bom = _construct(normalized, tmp_path, prepare(normalized))
+    verify(bom)
+    assert requirement_questions(source, "USB-C input current 1 A, constant-current driver for one power LED")
+
+
 def test_lookalike_inductor_is_refused(compiled):
     _, source = compiled
     bom = source.model_copy(deep=True)

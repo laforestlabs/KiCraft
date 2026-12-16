@@ -27,6 +27,25 @@ def test_control_in_conversion_proves_trim_but_not_an_unstated_mechanism(pilot, 
         prepare_filter(pilot)
 
 
+def test_analog_port_requires_a_wired_signal_and_shield(pilot, tmp_path):
+    from kicraft.design.models import Architecture, ExternalInterfaceObligation
+    from kicraft.design.synthesis.validation import check_requirement_physical_realization
+    from kicraft.server.reviewed_filter import _construct
+
+    pilot.obligations.append(ExternalInterfaceObligation(
+        kind="external_interface", original_obligation_id="port", protocol="analog-signal"))
+    raw, bom = _construct(pilot, tmp_path, prepare_filter(pilot))
+    arch = Architecture.model_validate(raw)
+    assert check_requirement_physical_realization(arch, bom).ok
+    connector = next(req for req in arch.requirements if req.id == "outlet")
+    assert pilot.obligations[-1] in connector.obligations
+    broken = arch.model_copy(deep=True)
+    broken.inter_sheet_nets = [n for n in broken.inter_sheet_nets if n.name != connector.ports["signal"]]
+    assert not check_requirement_physical_realization(broken, bom).ok
+    connector.ports["signal"] = "GND"
+    assert not check_requirement_physical_realization(arch, bom).ok
+
+
 def test_component_descriptors_are_not_exact_orders(pilot, tmp_path):
     from kicraft.design.synthesis.validation import check_named_part_substitutions
     pilot.named_parts = ['BNC connector', 'trim potentiometer']

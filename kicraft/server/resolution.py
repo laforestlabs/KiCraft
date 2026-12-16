@@ -67,6 +67,10 @@ def _topology_schema(open_ids):
     requirements['ties']['description'] = 'Port key to an existing signal or rail name, or GND; not another port.'
     requirements['supply_bindings']['description'] = 'Published supply input port key to an existing rail name.'
     requirements['reference_bindings']['description'] = 'Published return port key to GND or a declared 0 V rail.'
+    defs['IntentRail']['properties']['from']['description'] = (
+        'Only an actual local requirement_id.port supplying this voltage. Never the rail name, GND or edge:. '
+        'Omit for a reference; tie each inlet contact to its rail explicitly.'
+    )
     definitions = defs['IntentSignal']['properties']
     definitions['from']['description'] = 'Local source as requirement_id.port_key (use the contract’s exact port key).'
     definitions['to']['description'] = (
@@ -74,7 +78,9 @@ def _topology_schema(open_ids):
         'On a range, each peer and the source and name must contain exactly one {n}.'
     )
     defs['RequirementArray']['properties']['template']['description'] = (
-        'Complete requirement template. Appends the decimal index to template.id; do not include {n} in id.'
+        'Complete requirement template. Appends the decimal index to template.id; do not include {n} in id. '
+        'Do not also declare the unindexed part in requirements. For one multi-pin terminal use a single '
+        'requirement and index pin{n}, not a separate terminal for every contact.'
     )
     defs['FunctionalBlock']['properties']['count']['minimum'] = 1
     for model in ('IntentRequirement', 'FunctionalBlock'):

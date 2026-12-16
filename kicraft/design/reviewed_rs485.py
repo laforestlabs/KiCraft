@@ -90,7 +90,7 @@ _TERMINAL_WIDTH = re.compile(
 )
 _DE_RE = r"de(?:\s*[/&]\s*| and )[/!~]?re"
 _DIRECTION = re.compile(
-    rf"(?:(?:transceiver )?direction control|"
+    rf"(?:(?:transceiver )?direction control|(?:rs-?485 )?transmit[/ ]receive direction|"
     rf"{_DE_RE}(?: (?:(?:enable|direction) )?control| (?:direction|mode) selection)?(?: configuration)?|"
     rf"driver(?:[ -]enable)?(?: and |\s*/\s*)receiver[ -]enables?"
     rf"(?: control)?(?: configuration)?(?: \({_DE_RE}\))?)"
@@ -98,7 +98,7 @@ _DIRECTION = re.compile(
 _UART_SIGNALS = re.compile(
     r"host(?:-side)?-logic(?:-signal(?:ing)?)?|uart(?:-logic)?(?:-signal(?:ing)?)?"
     r"|(?:digital-)?logic(?:-side)?-signal(?:ing)?"
-    r"|logic-level-(?:serial|transceiver|transmit-and-receive)-signal(?:ing)?"
+    r"|logic-level-serial|logic-level-(?:serial|transceiver|transmit-and-receive)-signal(?:ing)?"
 )
 _BUS_SIGNAL = re.compile(
     r"rs-485-a-b-signaling|(?:differential-rs-485|rs-485-differential)"
@@ -106,7 +106,7 @@ _BUS_SIGNAL = re.compile(
 )
 _OPERATION = (
     r"(?:bidirectional )?(?:half[- ]duplex )?(?:max485 )?"
-    r"(?:transceiv(?:e|ing)|transceiver (?:conversion|operation))"
+    r"(?:transceiv(?:e|ing)|transmit and receive serial data|transceiver (?:conversion|operation))"
 )
 _TRANSCEIVER_BEHAVIOR = re.compile(
     rf"{_OPERATION}(?: (?:using|with) (?:the )?max485)?"
@@ -198,8 +198,9 @@ def _fact_key(row: RequirementObligation) -> str | None:
         case "conversion" if matches_conversion(row):
             return "conversion"
         case "adjustability" if (
-            _DIRECTION.fullmatch(_normalized(row.parameter))
+            _DIRECTION.fullmatch(_normalized(row.parameter).replace("-", " ").replace("rs 485", "rs485"))
             and ("jumper" in canonical_physical_features(row.mechanism)
+                 or re.fullmatch(rf"{_DE_RE} jumper", _normalized(row.mechanism))
                  or class_key(row.mechanism) == "removable-shunt")
         ):
             return "direction"

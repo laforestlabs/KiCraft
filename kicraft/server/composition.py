@@ -103,6 +103,11 @@ class Fragment(BaseModel):
             return signals
         names = Counter(group.template.id for group in arrays)
         names.update(row.id for row in info.data.get('requirements', ()))
+        # A template name may itself identify a concrete member of another
+        # array. Never silently turn such a scalar endpoint into a range.
+        if sum(max(0, group.end - group.start + 1) for group in arrays) > 256:
+            raise ValueError('more than 256 requirements in arrays')
+        names.update(f'{group.template.id}{n}' for group in arrays for n in range(group.start, group.end + 1))
         bounds = {group.template.id: (group.start, group.end)
                   for group in arrays if names[group.template.id] == 1}
         normalized = []

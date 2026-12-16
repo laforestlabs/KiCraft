@@ -36,7 +36,7 @@ _LADDER_FAMILY = "r2r-ladder"
 _WIDTH = rf"(?:{_BITS}|eight)"
 _INPUTS = re.compile(
     rf"(?:(?P<width>{_WIDTH})(?: bit)? )?"
-    r"(?:(?:digital )?logic (?:inputs?(?: bits?)?|bits?)|digital inputs?|digital logic(?: signals?)?)"
+    r"(?:(?:digital )?logic (?:inputs?(?: bits?)?|bits?)|digital (?:inputs?|code)|digital logic(?: signals?)?)"
 )
 _OP_AMP = r"(?:op amp|operational amplifier)"
 _ANALOG = r"analog (?:voltage(?: signal)?|signal)"
@@ -82,7 +82,7 @@ def matches_conversion(row: ConversionObligation) -> bool:
     if buffer:
         core = core[:buffer.start()]
     buffered = bool(buffer or output["buffer"] or output["buffered_by"])
-    if _LADDER_TOPOLOGY.fullmatch(core):
+    if _LADDER_TOPOLOGY.fullmatch(core) or re.fullmatch(rf"convert {_LADDER_METHOD}", core):
         return buffered
     if not (transfer := _LADDER_TRANSFER.fullmatch(core)):
         return False

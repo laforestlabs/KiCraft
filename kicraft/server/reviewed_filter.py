@@ -43,6 +43,8 @@ def prepare_filter(source: IntentSlot, *, capacitor: str | None = None) -> Revie
                 key = class_key(fact.component_class)
             case 'external_analog_source' if not fact.model_dump(exclude_none=True, exclude={'kind', 'original_obligation_id'}):
                 key = 'analog_source'
+            case 'external_interface' if fact.protocol == 'analog-signal':
+                key = 'analog_port'
             case 'quantitative' if (class_key(fact.quantity) == 'bnc-connector'
                     and fact.unit.casefold() in {'items', 'connectors', 'pcs'} and fact.relation == 'equal'):
                 if fact.value != 2:
@@ -131,7 +133,7 @@ def prepare_filter(source: IntentSlot, *, capacitor: str | None = None) -> Revie
     allowed = {"bnc", "bnc connector", "trim potentiometer", "trim pot", *(p.casefold() for p in exact)}
     if any(name.casefold() not in allowed for name in source.named_parts):
         raise ValueError("no reviewed implementation for the exact order")
-    connectors = [owners[key] for key in ('bnc-connector', 'count', 'exact_count', 'analog_source') if key in owners]
+    connectors = [owners[key] for key in ('bnc-connector', 'count', 'exact_count', 'analog_source', 'analog_port') if key in owners]
     filtering = [owners[key] for key in ('conversion', 'adjustment', 'trim-potentiometer',
                                           'trim_count', 'capacitor') if key in owners]
     spec = FunctionalSpec(
@@ -175,7 +177,8 @@ def prepare_filter(source: IntentSlot, *, capacitor: str | None = None) -> Revie
             exact_part=jack.reviewed_exact_part,
             functional_blocks=["PORTS"],
             obligation_ids=[owners['bnc-connector'], *[owners[key] for key in ('exact_count', 'analog_source')
-                                                       if key in owners and name == 'inlet']],
+                                                       if key in owners and name == 'inlet'],
+                            *([owners['analog_port']] if name == 'outlet' and 'analog_port' in owners else [])],
             ties={"gnd": "GND"},
         )
         for name in ("inlet", "outlet")

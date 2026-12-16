@@ -5267,6 +5267,25 @@ def _external_interface_has_construction_witness(architecture, requirement, bom,
     from kicraft.design.recipes.usb_c_constant_current import EXTERNAL_LED_CURRENT
     from kicraft.design.usb_identity import DEVICE_RECIPE
 
+    if protocol == "analog-signal":
+        signal, shield = (requirement.ports.get(port) for port in ("signal", "gnd"))
+        if (not signal or shield != "GND" or signal in architecture.power_nets
+                or signal in architecture.rail_voltages or is_power_or_ground_name(signal)):
+            return False
+        # The connector and network can be on separate sheets. Identical
+        # local net names do not prove a crossing or an analog peer.
+        if not any(
+            peer.family == "adjustable-rc-lowpass" and peer.ports.get("gnd") == shield
+            and signal in (peer.ports.get("input"), peer.ports.get("output"))
+            and _canonical_lowerer_refs(peer, bom)
+            and (peer.sheet == requirement.sheet or all(
+                any(net.name == name and {peer.sheet, requirement.sheet} <= {ep.sheet for ep in net.endpoints}
+                    for net in architecture.inter_sheet_nets)
+                for name in (signal, shield)
+            ))
+            for peer in architecture.requirements
+        ):
+            return False
     if protocol == POWER_OUTPUT_HEADER_PROTOCOL:
         return verified_power_output_header(architecture, bom, requirement)
     if protocol == I2C_HEADER_PROTOCOL:

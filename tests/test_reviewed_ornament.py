@@ -116,6 +116,8 @@ def test_source_backed_controller_without_a_redundant_physical_row(without_contr
 
 
 @pytest.mark.parametrize("shape,count,input_kind,output_kind,behavior", [
+    ("star", 5, "digital control", "LED current", "ATtiny402 drives five warm-white LEDs"),
+    ("star", 5, "electrical power", "visible light", "Emit warm-white light from five LEDs under ATtiny402 control"),
     ("star", 5, "microcontroller-control", "visible-light",
      "ATtiny402 drives five warm-white LEDs at the star points"),
     ("star", 5, "microcontroller output signals", "visible light",

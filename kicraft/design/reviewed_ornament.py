@@ -59,12 +59,12 @@ _CELL_DATA = "https://energy.panasonic.com/dam/master/pdf/en/datasheet/lithium/C
 def _matches_conversion(row: ConversionObligation, shape: str) -> bool:
     source = class_key(row.input_kind)
     battery_power = source in {
-        "battery-power", "cr2032-dc-power", "electrical-energy-from-cr2032-coin-cell",
+        "battery-power", "cr2032-dc-power", "electrical-energy-from-cr2032-coin-cell", "electrical-power",
     }
-    if not battery_power and source not in {"microcontroller-control", "microcontroller-output-signal"}:
+    if not battery_power and source not in {"microcontroller-control", "microcontroller-output-signal", "digital-control"}:
         return False
     output = class_key(row.output_kind)
-    if output not in {"visible-light", "warm-white-light", "warm-white-led-light"}:
+    if output not in {"visible-light", "warm-white-light", "warm-white-led-light", "led-current"}:
         return False
 
     # These describe the reviewed source, controller and optical load only.
@@ -76,9 +76,10 @@ def _matches_conversion(row: ConversionObligation, shape: str) -> bool:
         else ("3|three", r"in (?:3|three) stacked sections")
     )
     return bool(re.fullmatch(
-        rf"attiny402 drives (?:(?:{count}) )?warm[- ]white leds(?: {layout})?", behavior,
+        rf"attiny402 drives (?:(?:{count}) )?warm[- ]white leds(?: {layout})?"
+        rf"|emit warm[- ]white light from (?:{count}) leds under attiny402 control", behavior,
     )) or (battery_power and (
-        (output != "visible-light" and behavior == "attiny402-controlled illumination")
+        (output in {"warm-white-light", "warm-white-led-light"} and behavior == "attiny402-controlled illumination")
         or (shape == "snowman" and re.fullmatch(
             r"attiny402-controlled leds in (?:the )?(?:3|three) sections", behavior,
         ) is not None)

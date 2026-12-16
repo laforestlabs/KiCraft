@@ -33,6 +33,13 @@ def test_protocol_normalization_needs_grounded_load_and_preserves_owner(protocol
     assert canonicalize_intent(source, "Drive a load.").obligations[0].protocol == protocol
 
 
+def test_stepper_output_alias_needs_an_explicit_motor():
+    source = _intent(obligations=[dict(kind="external_interface", original_obligation_id="coil",
+                                       protocol="stepper-motor-power-output")])
+    assert canonicalize_intent(source, "A stepper motor controller").obligations[0].protocol == "stepper-motor-output"
+    assert canonicalize_intent(source, "A DC power output").obligations == source.obligations
+
+
 def test_motor_terminal_direction_is_a_decision_not_a_measured_supply():
     from kicraft.server.question_policy import autonomous_assumptions
 

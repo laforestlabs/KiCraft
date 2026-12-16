@@ -91,6 +91,12 @@ def test_matching_array_owner_expands_without_broadcast_or_inventing_members():
     with pytest.raises(ValueError, match="exactly one"):
         Fragment.model_validate(raw)
     signal["end"] = 4
+    raw["requirement_arrays"].append(dict(template={**member, "id": "continuity_return2"}, start=2, end=4))
+    signal["to"] = ["continuity_return2.probe"]
+    with pytest.raises(ValueError, match="exactly one"):
+        Fragment.model_validate(raw)
+    raw["requirement_arrays"].pop()
+    signal["to"] = ["continuity_return.probe"]
     raw["requirements"].append(member)
     with pytest.raises(ValueError, match="exactly one"):
         Fragment.model_validate(raw)

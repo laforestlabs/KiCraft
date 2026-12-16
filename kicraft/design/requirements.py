@@ -394,6 +394,10 @@ def _subject(unit: str, clause: str, start: int, end: int):
         r"\b(?:maximum|max|rated|up to|adjustable|input|vin)\b", left,
     ) and not re.search(r"\b(?:rated|rating|maximum|max|adjustable)\b", right):
         return "output-voltage"
+    # A current directly qualifying a constant-current driver is the
+    # regulated output. An input limit or a connector rating is not.
+    if unit == "A" and re.match(r"\s*constant[- ]current (?:led )?driver\b", right):
+        return "output-current"
     if unit == "V" and re.match(r"\s*(?:dc\s+)?screw[- ]terminal\b", right):
         return "terminal-voltage"
     if re.search(r"\brelay (?:contacts?|outputs?)\b", near):
@@ -1030,6 +1034,9 @@ def canonicalize_intent(source: IntentSlot, brief: str) -> IntentSlot:
                 obligation = obligation.model_copy(update={field: "led-0805"})
             elif key in _ROLE.values() and key != value:
                 obligation = obligation.model_copy(update={field: key})
+        elif (obligation.kind == "external_interface" and obligation.protocol == "stepper-motor-power-output"
+              and re.search(r"\bstepper[- ]motor\b", brief, re.I)):
+            obligation = obligation.model_copy(update={"protocol": "stepper-motor-output"})
         elif obligation.kind == "external_interface" and obligation.protocol in {
             "constant-current-power-led-output", "constant-current-led-power-output",
         }:
@@ -1095,7 +1102,9 @@ def canonicalize_intent(source: IntentSlot, brief: str) -> IntentSlot:
     # explicit input wording as well; a receptacle alone could carry data.
     if (not any(row.kind == "conversion" for row in obligations)
             and any((row.kind == "external_interface" and row.protocol == "constant-current-led-output")
-                    or (row.kind == "quantitative" and class_key(row.quantity) in {"led-current", "led-drive-current"}
+                    or (row.kind == "quantitative" and class_key(row.quantity) in {
+                        "led-current", "led-drive-current", "output-current",
+                    }
                         and row.relation == "equal" and row.unit in {"A", "mA"})
                     for row in obligations)
             and re.search(r"\busb[- ]c (?:power )?input\b", brief, re.I)

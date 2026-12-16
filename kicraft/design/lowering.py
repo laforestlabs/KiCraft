@@ -4462,6 +4462,7 @@ for _lowerer in (
         # The passive centre contact can carry either ingress or egress.
         port_directions=(("signal", "bidirectional"),),
         reviewed_exact_part="KH-BNC50-3511",
+        external_interface_protocols=("analog-signal",),
     ),
     RegisteredLowerer(
         "audio-jack@1",
