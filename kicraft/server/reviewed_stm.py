@@ -17,6 +17,7 @@ if TYPE_CHECKING:
     from kicraft.design.reviewed_composition import ReviewedDraft
 
 FABRICATION_HOLD = "STM32 USB launch requires a qualified coupled route through the ESD device."
+PROFILE_DECISIONS = ("usb-role",)
 QUESTION = "Should USB-C be the sole 5 V power source and also carry native full-speed USB data?"
 PROFILE = (
     "USB-C supplies 5 V and native full-speed USB data; no USB PD, alternate power or external "

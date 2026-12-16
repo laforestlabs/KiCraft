@@ -659,6 +659,26 @@ def canonicalize_intent(source: IntentSlot, brief: str) -> IntentSlot:
     for quantity in quantities:
         (explicit if quantity.strength == "required" else preferred)[quantity.subject, quantity.unit].append(quantity)
 
+    # A controller and Type-C socket do not establish a USB data path
+    # or a board supply. Require a role before requesting a topology.
+    usb = re.search(r"\bUSB[- ]?(?:type[- ]?)?C\b", brief, re.I)
+    if usb and any(row.kind == "physical" and _role(row.component_class) == "microcontroller"
+                   for row in source.obligations) and not _NEGATION.search(
+                       brief[max(0, usb.start()-25):usb.start()]
+                   ) and not re.search(
+        r"\b(?:USB[- ]?(?:type[- ]?)?C|Type[- ]C|USB)\b(?:[- ](?:port|connector|receptacle))?"
+        r"(?: (?:is|provides?|for|to|must|also|carry|supply|both|board|the)){0,4}[- :]+"
+        r"(?:power(?:ed|s)?(?! LED)|charging|supply|host|device|sink|source|data|programming|serial|PD|VBUS|breakout|debug)\b"
+        r"|\b(?:power(?:ed)?|charging|data|programming|programmable|flash|debug)\s+(?:only\s+)?"
+        r"(?:over|via|using|from|through|by)\s+(?:the\s+)?USB"
+        r"|(?:^|\n)\s*(?:both\s+)?(?:power[- ]only|data[- ]only|power and data|data and power)\b",
+        brief, re.I,
+    ):
+        item = _decision("usb-role", "missing",
+            "Should USB-C supply power only, carry data only, provide both, or serve another role?",
+            _span(brief, *usb.span()))
+        unknowns[item.decision_id] = item
+
     # The number of emitters alone cannot establish the peak or average
     # battery drain. An approved pulse profile can supply this decision.
     emitters = [part for part in parts if part.strength == "required"

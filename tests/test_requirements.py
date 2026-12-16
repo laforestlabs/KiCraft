@@ -15,6 +15,17 @@ def _questions(brief, source=None):
     return {question.decision_id for question in requirement_questions(source or _intent(), brief)}
 
 
+def test_controller_usb_role_requires_real_evidence_not_a_connector():
+    source = _intent(obligations=[dict(kind="physical", component_class="mcu", original_obligation_id="main")])
+    brief = "A controller board with USB Type-C and expansion headers."
+    assert _questions(brief, source) == {"intent.usb-role"}
+    assert not _questions(brief + "\nBoth power and data.", source)
+    assert not _questions("A controller programmed via USB-C for data.", source)
+    assert not _questions("A controller without USB-C.", source)
+    assert not _questions("A controller powered from USB-C.", source)
+    assert not _questions("A USB-C socket breakout.")
+
+
 def test_cell_load_retains_package_and_requires_a_duty_choice():
     source = _intent(obligations=[
         dict(kind="physical", component_class="led", original_obligation_id="light"),

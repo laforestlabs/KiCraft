@@ -18,6 +18,7 @@ if TYPE_CHECKING:
     from kicraft.design.reviewed_composition import ReviewedDraft
 
 FABRICATION_HOLD = "RP2040 placement, USB routing and plated edge banks need physical qualification."
+PROFILE_DECISIONS = ("usb-role",)
 QUESTION = (
     "Should USB-C supply the board and carry native USB data, and may we choose the "
     "castellated pinout, or is a particular mating footprint required?"

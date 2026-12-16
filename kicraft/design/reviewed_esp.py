@@ -11,6 +11,7 @@ from .recipes.wave_b_power import USB_C_5V_SINK
 from .reviewed_composition import ReviewedDraft
 from .usb_identity import USB_C_PORT_PROTOCOL
 
+PROFILE_DECISIONS = ("usb-role",)
 QUESTION = (
     "Can USB-C be power-only from a dedicated 5 V, 1.5 A Type-C supply, with a separate "
     "3.3 V UART programmer? If the connector must carry data or use arbitrary USB hosts, "
