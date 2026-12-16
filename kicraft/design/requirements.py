@@ -164,6 +164,53 @@ def _identity(name: str, *, exact: bool = False):
     return kind, key, role
 
 
+@lru_cache(maxsize=1)
+def _external_media():
+    """Map external format identities to the media their registered holders accept."""
+    roles = defaultdict(set)
+    for record in _inventory().values():
+        if record.family.endswith("-holder") and (fmt := record.operating_limits.get("cell_format")):
+            roles[str(fmt).casefold()].add(record.family.removesuffix("-holder"))
+    return roles
+
+
+def _described_selector(parts, source):
+    """A longer, unclassified span may describe a selector at the same offset.
+
+    Only consume a complete descriptor independently proven by the inventory.
+    Keep the original selector and its source span, not a synthetic order.
+    """
+    selectors = {
+        part.source.start: part for part in parts
+        if part.kind in {"device", "family"} and part.strength == "required" and part.source
+    }
+    if not selectors:
+        return set()
+    claims = {feature for row in source.obligations if row.kind == "physical"
+              for feature in canonical_physical_features(row.component_class)}
+    described = set()
+    for part in parts:
+        if part.kind != "unknown" or not part.source or part.strength != "required":
+            continue
+        selected = selectors.get(part.source.start)
+        if not selected or selected.package or selected.source.end >= part.source.end:
+            continue
+        suffix = part.source.text[len(selected.source.text):]
+        if not suffix[0].isspace() or not re.fullmatch(r"[A-Za-z]+(?:[ -][A-Za-z]+)*", suffix.strip()):
+            continue
+        descriptor = suffix.strip().casefold().replace(" ", "-")
+        annotation = next((p for p in parts if p.kind == "physical_class" and p.source
+                           and p.source.end == part.source.end and p.source.text == suffix.strip()
+                           and p.strength == "required"), None)
+        if (descriptor in _external_media().get(selected.identity, ())
+                or (annotation and annotation.physical_class in claims
+                    and (selected.physical_class == annotation.physical_class
+                         or (selected.kind == "family" and selected.physical_class is None
+                             and annotation.physical_class == "microcontroller")))):
+            described.add(part.name.casefold())
+    return described
+
+
 def _parts(source: IntentSlot, brief: str):
     parts: list[RequirementPart] = []
     excluded: list[RequirementExclusion] = []
@@ -228,20 +275,9 @@ def _parts(source: IntentSlot, brief: str):
     required = {part.name.casefold() for part in parts if part.strength == "required"}
     names = [name for name in source.named_parts if name.casefold() in required or
              (name.casefold() not in supported and name.casefold() not in excluded_names)]
-    # A family token followed by its role is one selector, not another SKU.
-    # Require an independently discovered family and a typed MCU obligation;
-    # don't strip ordering suffixes, package codes or alternate part numbers.
-    if any(o.kind == "physical" and _role(o.component_class) == "microcontroller" for o in source.obligations):
-        families = {part.name.casefold() for part in parts if part.kind == "family" and part.strength == "required"}
-        redundant = {
-            part.name.casefold() for part in parts
-            if part.kind == "unknown" and part.strength == "required"
-            and (match := re.fullmatch(r"(\S+)\s+(?:MCU|microcontroller)", part.name, re.I))
-            and match[1].casefold() in families
-        }
-        if redundant:
-            names = [name for name in names if name.casefold() not in redundant]
-            parts[:] = [part for part in parts if part.name.casefold() not in redundant]
+    if redundant := _described_selector(parts, source):
+        names = [name for name in names if name.casefold() not in redundant]
+        parts[:] = [part for part in parts if part.kind != "unknown" or part.name.casefold() not in redundant]
     for name in names:
         if name.casefold() not in supported and name.strip():
             add(name, *_identity(name))
@@ -1179,7 +1215,9 @@ def canonicalize_intent(source: IntentSlot, brief: str) -> IntentSlot:
     transfers = [row for row in obligations if row.kind == "conversion"]
     physical = [row.component_class for row in obligations if row.kind == "physical"]
     if (type_c_input and len(transfers) == 1 and transfers[0].input_kind == "DC power"
-            and len(physical) == 1 and physical[0] in {"usb-c-connector", "usb-c-receptacle"}
+            and (physical in (["usb-c-connector"], ["usb-c-receptacle"]) or
+                 (not physical and any(row.kind == "external_interface" and row.protocol == "usb-c"
+                                       for row in obligations)))
             and sum(p.kind == "interface" and p.identity == "usb-c" for p in parts) == 1
             and not any(q.unit == "V" for q in quantities)
             and not any(p.physical_class and ("connector" in p.physical_class or "terminal" in p.physical_class)

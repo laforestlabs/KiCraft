@@ -15,6 +15,18 @@ def _questions(brief, source=None):
     return {question.decision_id for question in requirement_questions(source or _intent(), brief)}
 
 
+def test_selector_owns_description_only_when_supported_by_its_registered_mate():
+    name = "CR2032 coin cell"
+    source = _intent(named_parts=[name])
+    intent = canonicalize_intent(source, f"Powered by a {name}.")
+    assert intent.named_parts == ["CR2032"]
+    assert any(p.source and p.source.text == "CR2032" for p in intent.evidence.parts)
+    assert canonicalize_intent(intent, f"Powered by a {name}.") == intent
+    for specific in ("CR2032 rechargeable coin cell", "CR2032 coin cell holder",
+                     "CR2032 lithium", "CR2032-XL"):
+        assert specific in canonicalize_intent(_intent(named_parts=[specific]), f"Use {specific}.").named_parts
+
+
 def test_redundant_family_role_is_not_an_extra_order():
     source = _intent(named_parts=["STM32 MCU", "STM32F103C8T6"],
                      obligations=[dict(kind="physical", original_obligation_id="cpu", component_class="microcontroller")])
@@ -326,6 +338,14 @@ def test_single_power_domain_requires_explicit_inlet_not_just_connector():
     assert resolved.obligations[1].input_kind == "USB-C input power"
     assert resolved.obligations[1].original_obligation_id == "regulation"
     assert source.obligations[1].input_kind == "DC power"
+    as_interface = _intent(obligations=[
+        dict(kind="external_interface", original_obligation_id="entry", protocol="usb-c"),
+        source.obligations[1],
+    ])
+    rebound = canonicalize_intent(as_interface, "USB-C input.")
+    assert rebound.obligations[1].input_kind == "USB-C input power"
+    assert rebound.obligations[0].original_obligation_id == "entry"
+    assert any(o.kind == "physical" and o.component_class == "usb-c-connector" for o in rebound.obligations)
 
 
 def test_generic_usb_protocol_requires_an_unambiguous_connector():
