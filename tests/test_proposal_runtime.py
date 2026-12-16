@@ -486,6 +486,8 @@ def _linked_bank():
 
 def test_interface_bank_generates_graph_repairs_and_replays(tmp_path, header_source):
     draft = _linked_bank()
+    group, = draft.pop("requirement_arrays")
+    draft["requirements"].append({**group["template"], "instances": 2})
     link = draft["links"][0]
     bad = {**draft, "links": [{**link, "source": {"owner": "header", "ports": ["pin4..pin5"]}}]}
     provider = _Provider(json.dumps(bad), json.dumps({"links": [link]}))
@@ -498,7 +500,19 @@ def test_interface_bank_generates_graph_repairs_and_replays(tmp_path, header_sou
     context, _ = _topology_prompt(provider.calls[1])
     header = next(r for r in context["repair_graph"]["requirements"] if r["requirement_id"] == "header")
     assert header["authored_bindings"]["pin5"][0]["signal_path"] == "links.0"
+    lamp = next(r for r in context["repair_graph"]["requirements"] if r["requirement_id"] == "lamp1")
+    assert lamp["owner_path"] == "requirements.1"
     assert resolve_topology(header_source, header_source.goal, proposals) == result
+
+
+@pytest.mark.parametrize("count", [True, 0, 256, 257, 2.5])
+def test_invalid_or_oversized_replication_never_discards_a_part(count):
+    from kicraft.server.composition import Fragment
+    draft = _linked_bank()
+    group, = draft.pop("requirement_arrays")
+    draft["requirements"].append({**group["template"], "instances": count})
+    with pytest.raises(ValueError, match="instances|256 requirements"):
+        Fragment.model_validate(draft)
 
 
 def test_shared_interface_preserves_separate_lanes_and_projects_power():

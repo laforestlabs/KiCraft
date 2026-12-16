@@ -85,6 +85,8 @@ class ProposedPart(IntentRequirement):
     """The model may name a constructor instead of copying its selector fields."""
 
     family: str = Field(pattern=r"^[a-z0-9][a-z0-9_-]*(@[1-9][0-9]*)?$")
+    instances: int = Field(default=1, ge=1, le=256, strict=True, exclude=True,
+                           description='Total identical devices, not contacts. Use the same owner ID for the bank.')
 
 
 class RequirementArray(BaseModel):
@@ -168,8 +170,17 @@ class Fragment(BaseModel):
     def _expand(self):
         # Check physical size before allocating. Every concrete ID, ownership
         # claim and expanded net then goes through the ordinary sealed boundary.
-        requirements = list(self.requirements)
-        for group in self.requirement_arrays:
+        requirements = []
+        groups = list(self.requirement_arrays)
+        for row in self.requirements:
+            if row.instances == 1:
+                requirements.append(row)
+            else:
+                groups.append(RequirementArray(template=row.model_copy(update={'instances': 1}),
+                                               start=1, end=row.instances))
+        for group in groups:
+            if group.template.instances != 1:
+                raise ValueError('nested requirement replication is not allowed')
             if group.end < group.start or len(requirements) + group.end - group.start + 1 > 256:
                 raise ValueError('invalid requirement array range or more than 256 requirements')
             fields = group.template.model_dump(exclude_none=True)
@@ -218,7 +229,7 @@ class Fragment(BaseModel):
             if self.signals or self.connections:
                 raise ValueError('links own both physical signals and functional connections; do not also author either')
             self.signals, self.connections, self._signal_origins = compile_links(
-                requirements, self.requirement_arrays, self.links, self.power,
+                requirements, groups, self.links, self.power,
             )
             self.links = []
         else:

@@ -18,7 +18,7 @@ from .recipes.registry import registered_recipes
 
 class InterfaceEnd(BaseModel):
     model_config = ConfigDict(extra='forbid')
-    owner: str = Field(description='Local requirement or array template ID, never a block or net.')
+    owner: str = Field(description='Local requirement ID for the whole bank, never a block or net.')
     ports: list[str] = Field(default_factory=list, max_length=512, description=(
         'Ordered contact keys per member. Inclusive vector syntax: pin1..pin8. '
         'Omit on targets only to use the identical source keys.'))

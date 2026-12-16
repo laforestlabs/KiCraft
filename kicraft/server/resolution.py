@@ -79,11 +79,7 @@ def _topology_schema(open_ids):
     # The provider describes interfaces, not either of the two derived graphs.
     for field, definition in [('signals', 'IntentSignal'), ('connections', 'BlockConnection')]:
         del schema['properties'][field], defs[definition]
-    defs['RequirementArray']['properties']['template']['description'] = (
-        'Complete requirement template. Appends the decimal index to template.id; do not include {n} in id. '
-        'Do not also declare the unindexed part in requirements. For one multi-pin terminal use a single '
-        'requirement with a contact vector such as pin1..pin8, not a separate terminal for every contact.'
-    )
+    del schema['properties']['requirement_arrays'], defs['RequirementArray']
     defs['FunctionalBlock']['properties']['count']['minimum'] = 1
     for model in ('ProposedPart', 'FunctionalBlock'):
         obligations = defs[model]['properties']['obligation_ids']
@@ -472,7 +468,14 @@ def _topology_references(data, open_ids):
 
 
 def _requirement_origins(raw):
-    origins = {row['id']: f'requirements.{index}' for index, row in enumerate(raw['requirements'])}
+    origins = {}
+    for index, row in enumerate(raw['requirements']):
+        count = row.get('instances', 1)
+        if count == 1:
+            origins[row['id']] = f'requirements.{index}'
+        else:
+            for number in range(1, count + 1):
+                origins[f"{row['id']}{number}"] = f'requirements.{index}'
     for index, item in enumerate(raw.get('requirement_arrays', ())):
         for number in range(int(item['start']), int(item['end']) + 1):
             origins[f"{item['template']['id']}{number}"] = f'requirement_arrays.{index}.template'
