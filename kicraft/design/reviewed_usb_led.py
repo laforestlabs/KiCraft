@@ -29,7 +29,7 @@ PROFILE = (
 
 
 _USB_CONNECTORS = frozenset({"usb-c-receptacle", "usb-c-connector"})
-_USB_POWER = re.compile(r"usb[- ](?:type[- ])?c (?:input(?: power)?|power(?: input)?)", re.I)
+_USB_POWER = re.compile(r"usb[- ](?:type[- ])?c (?:electrical )?(?:input(?: power)?|power(?: input)?)", re.I)
 _LED_LOAD = r"(?:(?:1|one|a(?: single)?|single) )?(?:external )?(?:(?:high[- ])?power[- ])?led"
 _CC = r"constant[- ]current"
 _LED_OUTPUT = re.compile(
@@ -42,13 +42,15 @@ _LED_DRIVE = re.compile(
     rf"|{_CC} drive for {_LED_LOAD}"
     rf"|regulate output to {_CC} for {_LED_LOAD}"
     rf"|regulate (?:the )?(?:{_LED_LOAD} current|current through {_LED_LOAD})"
-    rf"|drive {_LED_LOAD} (?:at|with) (?:a )?{_CC}",
+    rf"|drive {_LED_LOAD} (?:at|with) (?:a )?(?:regulated )?{_CC}",
     re.I,
 )
 _PROSE_CURRENT = re.compile(
     r"(?P<drive>.+)(?i: at|(?<=current) of) (?P<value>\d+(?:\.\d+)?)\s*(?P<unit>mA|A)"
 )
-_CURRENT_SUBJECT = re.compile(rf"(?:output|(?:constant )?{_LED_LOAD}(?: drive| output| constant)?) current(?: setpoint)?", re.I)
+_CURRENT_SUBJECT = re.compile(
+    rf"(?:constant(?: current)? )?(?:output|{_LED_LOAD}(?: drive| output| constant)?) current(?: setpoint)?", re.I,
+)
 _SETPOINTS = {"A": 1, "mA": 1000}
 
 
@@ -68,7 +70,7 @@ def matches_conversion(row: ConversionObligation) -> bool:
     ):
         return Decimal(target[1]) == _SETPOINTS[target[2]]
     if target := re.fullmatch(
-        rf"(?i:regulate (?:the )?current to) (\d+(?:\.\d+)?)\s*(mA|A) (?i:for {_LED_LOAD})", drive,
+        rf"(?i:regulate (?:the )?(?:led )?current to) (\d+(?:\.\d+)?)\s*(mA|A)(?i: for {_LED_LOAD})?", drive,
     ):
         return Decimal(target[1]) == _SETPOINTS[target[2]]
     if setting := _PROSE_CURRENT.fullmatch(drive):

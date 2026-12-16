@@ -53,7 +53,7 @@ _BEHAVIOR = re.compile(
     rf"(?:{_LADDER}(?: {_DAC})?|"
     rf"convert (?:the )?(?:digital )?logic inputs to (?:an? )?{_ANALOG} using (?:an? )?{_LADDER}|"
     rf"(?:{_DAC}|convert (?:eight|8) (?:digital )?logic inputs) (?:using|via) (?:an? )?{_LADDER})"
-    rf"(?P<buffer> with (?:an? )?{_BUFFER}|"
+    rf"(?P<buffer> (?:with|followed by) (?:an? )?{_BUFFER}|"
     rf"(?: and|, then) buffer (?:the )?(?:analog )?output (?:using|with) (?:an? )?{_OP_AMP})?\.?"
 )
 _CONTACT_COUNT = re.compile(
@@ -99,6 +99,8 @@ def prepare(source: IntentSlot) -> ReviewedDraft:
         match row.kind:
             case "physical" if (physical := _physical_key(row.component_class)):
                 key = physical
+            case "quantity" if class_key(row.subject) == "pin-header" and row.minimum == 1:
+                key = "header-count"
             case "quantity" if re.fullmatch(
                 r"(?:digital )?logic inputs?(?: (?:on|of) (?:the )?(?:pin )?header)?",
                 _phrase(row.subject),
@@ -153,7 +155,7 @@ def prepare(source: IntentSlot) -> ReviewedDraft:
     if any(p.casefold() not in orders and _physical_key(p) not in (required | {"resistor-network"}) for p in source.named_parts):
         raise ValueError("no reviewed DAC implementation for the exact order")
 
-    logic_ids = [owners[key] for key in ("pin-header", "inputs", "header-width") if key in owners]
+    logic_ids = [owners[key] for key in ("pin-header", "header-count", "inputs", "header-width") if key in owners]
     ladder_ids = [owners[key] for key in ("resistor-network", "conversion") if key in owners]
     buffer_ids = [owners["op-amp"], owners["conversion"]]
     io_ids = [owners["output-interface"]] if "output-interface" in owners else []

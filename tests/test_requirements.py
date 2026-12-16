@@ -70,6 +70,18 @@ def test_exact_orders_and_nonphysical_names_survive_roundtrip():
     assert source.named_parts == ["MAX31855KASA+T", "PCA9685PW,118", "I²C"]
 
 
+def test_explicit_header_standard_does_not_change_a_separate_header():
+    source = _intent(obligations=[
+        dict(kind="physical", component_class="pin-header", original_obligation_id="port"),
+        dict(kind="quantity", subject="pin-header", original_obligation_id="count", minimum=1),
+    ])
+    for brief, expected in (("One Qwiic header", "qwiic-connector"),
+                            ("Qwiic header and separate header", "pin-header"),
+                            ("Pin header without Qwiic", "pin-header")):
+        port, count = canonicalize_intent(source, brief).obligations
+        assert port.component_class == count.subject == expected
+
+
 def test_connector_class_does_not_widen_protocol_or_guess_gender():
     source = _intent(obligations=[dict(kind="physical", original_obligation_id="usb", component_class="usb-c-connector")])
     ambiguous = canonicalize_intent(source, "Use USB-C for power.")

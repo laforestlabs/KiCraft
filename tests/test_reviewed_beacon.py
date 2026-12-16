@@ -29,6 +29,19 @@ def beacon(tmp_path):
     return intent, Architecture.model_validate(arch), bom
 
 
+def test_device_count_and_physical_class_share_an_owner(tmp_path):
+    data = _intent().model_dump()
+    data["obligations"][0]["component_class"] = "microcontroller"
+    data["obligations"].append(dict(kind="quantity", original_obligation_id="device-count",
+                                    subject="microcontroller", minimum=1))
+    source = IntentSlot.model_validate(data)
+    _, bom = _construct(source, tmp_path, prepare(source))
+    verify(bom)
+    source.obligations[-1].minimum = 2
+    with pytest.raises(ValueError, match="device-count"):
+        prepare(source)
+
+
 def test_single_button_alias_must_keep_its_proven_count(tmp_path):
     source = _intent()
     source.obligations[-1].component_class = "button"

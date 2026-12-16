@@ -74,14 +74,18 @@ def matches_conversion(row: ConversionObligation) -> bool:
         for field in (row.input_kind, row.output_kind, row.behavior)
     )
     return (
-        re.fullmatch(r"logic control(?: signal)?(?: and load supply)?", source) is not None
-        and output in {"switched load power", "switched dc power"}
-        and re.fullmatch(
+        re.fullmatch(r"logic control(?: signal)?(?: and (?:load supply|supply power))?", source) is not None
+        and output in {"switched load power", "switched dc power", "switched high-side load power"}
+        and (re.fullmatch(
             r"(?:logic[- ]controlled )?(?:high[- ]side switching (?:through|using|with) a p[- ]channel mosfet"
             r"|p[- ]channel mosfet high[- ]side switching)"
-            r"|control (?:a )?high[- ]side p[- ]channel mosfet (?:load )?switch",
+            r"|control (?:a )?high[- ]side p[- ]channel mosfet (?:load )?switch"
+            r"|use a p[- ]channel mosfet in a high[- ]side load[- ]switch topology, controlled by a logic signal",
             behavior,
-        ) is not None
+        ) is not None or (
+            output == "switched high-side load power"
+            and re.fullmatch(r"switch (?:the )?load using a p[- ]channel mosfet", behavior) is not None
+        ))
     )
 
 
@@ -89,7 +93,7 @@ def _matches_current(row: QuantitativeObligation) -> bool:
     return (
         (row.quantity.casefold(), row.relation) in {
             ("switched load current capability", "minimum"), ("load current", "equal"),
-            ("load current", "minimum"),
+            ("load current", "minimum"), ("load current capability", "minimum"),
         }
         and row.unit.casefold() == "a"
         and row.value is not None

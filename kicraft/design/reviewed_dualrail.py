@@ -145,6 +145,12 @@ def prepare(source: IntentSlot) -> ReviewedDraft:
                 and row.value == _VOLTAGES[subject[1]]
             ):
                 key = subject[1]
+            case "quantitative" if (
+                row.relation == "equal" and row.unit.strip() == "V"
+                and (rail := re.fullmatch(r"([+-]\d+(?:\.\d+)?)\s*v (?:output )?rail voltage", _words(row.quantity)))
+                and float(rail[1]) == row.value and abs(row.value) == _RAIL_MAGNITUDE
+            ):
+                key = "positive output" if row.value > 0 else "negative output"
             case "physical" if row.component_class in {_FAMILY, "dc-dc-converter", "isolated-dc-dc-converter"}:
                 key = "converter"
             case "physical" if row.component_class == "screw-terminal":

@@ -81,6 +81,8 @@ def prepare(source: IntentSlot):
             physical.add(key)
         elif fact.kind == "quantity":
             key = class_key(fact.subject)
+            if key in {"microcontroller", "nrf52840"} and named & device:
+                key = "bluetooth-le-soc"
             if key == "user-button" or "momentary-button" in canonical_physical_features(key):
                 key = "pushbutton"
             valid = key in _CLASSES and fact.minimum == 1

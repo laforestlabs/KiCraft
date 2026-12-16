@@ -95,6 +95,7 @@ def _contact(bom, mpn, pad):
     ("output", "behavior"),
     [
         ("analog voltage", "R-2R resistor-ladder digital-to-analog conversion with op-amp buffering"),
+        ("analog voltage", "R-2R resistor ladder followed by op-amp buffering"),
         ("analog voltage", "Convert the logic inputs to an analog voltage using an R-2R resistor ladder, "
                            "then buffer the output with an op-amp."),
         ("Analog voltage output buffered by an operational amplifier", "Digital-to-analog conversion via an R2R ladder"),
@@ -202,6 +203,18 @@ def test_dac_does_not_erase_distinct_requirements(contact_count_intent, kind, up
     next(row for row in raw["obligations"] if row["kind"] == kind).update(updates)
     with pytest.raises(ValueError, match=reason):
         prepare(IntentSlot.model_validate(raw))
+
+
+def test_header_quantity_is_separate_from_its_width(contact_count_intent, tmp_path):
+    data = contact_count_intent.model_dump()
+    data["obligations"].append(dict(kind="quantity", original_obligation_id="header-count",
+                                    subject="pin-header", minimum=1))
+    source = IntentSlot.model_validate(data)
+    _, bom = _construct(source, tmp_path, prepare(source))
+    verify(bom)
+    source.obligations[-1].minimum = 3
+    with pytest.raises(ValueError, match="header-count"):
+        prepare(source)
 
 
 def test_dac_does_not_infer_input_width_from_an_interface(contact_count_intent):

@@ -770,6 +770,15 @@ def canonicalize_intent(source: IntentSlot, brief: str) -> IntentSlot:
     cell_holder = re.search(r"\b(?:CR\d{4}|coin[- ]cell)(?:\s+coin[- ]cell)?\s+holder\b", brief, re.I)
     if cell_holder and _NEGATION.search(brief[max(0, cell_holder.start()-25):cell_holder.start()]):
         cell_holder = None
+    # An explicitly named connector standard is more precise than a generic
+    # interpretation, but cannot subsume a separate generic header request.
+    qwiic_header = (
+        bool(re.search(r"\bqwiic[- ]header\b", brief, re.I))
+        and len(re.findall(r"\bheaders?\b", brief, re.I)) == 1
+        and not re.search(r"\b(?:no|without|not|optional|instead of)\b[^,.;]*\bqwiic\b", brief, re.I)
+        and sum(row.kind == "physical" and "header" in class_key(row.component_class)
+                for row in source.obligations) == 1
+    )
     # A typed actuator channel count or explicit PWM interface preserves the
     # role independently of the header. Never merge separate header banks.
     servo_bank = (
@@ -801,6 +810,8 @@ def canonicalize_intent(source: IntentSlot, brief: str) -> IntentSlot:
                         "How should the coin cell connect to the board: an onboard coin-cell holder, "
                         "a wired connection, or a specified connector?", _span(brief, *cell.span()))
                     unknowns[item.decision_id] = item
+            elif qwiic_header and key == "pin-header":
+                obligation = obligation.model_copy(update={"component_class": "qwiic-connector"})
             elif servo_bank and key == "servo-header":
                 obligation = obligation.model_copy(update={"component_class": "pin-header"})
             elif key == "led" and led_package:
@@ -815,7 +826,9 @@ def canonicalize_intent(source: IntentSlot, brief: str) -> IntentSlot:
             field = "subject" if obligation.kind == "quantity" else "absent_class"
             value = getattr(obligation, field)
             key = _role(value)
-            if obligation.kind == "quantity" and servo_bank and key == "servo-header":
+            if obligation.kind == "quantity" and qwiic_header and key == "pin-header":
+                obligation = obligation.model_copy(update={field: "qwiic-connector"})
+            elif obligation.kind == "quantity" and servo_bank and key == "servo-header":
                 obligation = obligation.model_copy(update={field: "pin-header"})
             elif obligation.kind == "quantity" and key == "led" and led_package:
                 obligation = obligation.model_copy(update={field: "led-0805"})
