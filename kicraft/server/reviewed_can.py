@@ -28,6 +28,8 @@ def prepare(source: IntentSlot) -> ReviewedDraft:
         "sn65hvd230dr",
         "db9",
         "de9",
+        "db9 connector",
+        "de9 connector",
         "ds1034-09funsi44",
         "rc1206fr-07120rl",
     }
@@ -67,7 +69,7 @@ def prepare(source: IntentSlot) -> ReviewedDraft:
             fact.kind == "adjustability"
             and class_key(fact.mechanism) in {
                 "switch", "solder-link", "solder-jumper", "switchable-control", "user-switchable-control",
-                "switchable", "switchable-mechanism-unspecified",
+                "switchable", "switchable-mechanism-unspecified", "switchable-termination-control",
             }
             and class_key(fact.parameter) in {
                 "bus-termination", "bus-termination-enabled", "bus-termination-enabled-state",

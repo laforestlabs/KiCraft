@@ -57,6 +57,7 @@ def test_neighbor_and_envelope(pilot):
 @pytest.mark.parametrize("behavior", [
     "passively low-pass filter the input signal",
     "Passive lowpass filtering of the analog input",
+    "Passive RC network attenuates higher frequencies above its adjustable cutoff frequency.",
     "Passive RC low-pass filtering with cutoff frequency set by the trim potentiometer.",
 ])
 def test_passive_filter_equivalence_constructs_the_same_channel(pilot, tmp_path, behavior):
@@ -94,6 +95,7 @@ def test_direct_contact_map_and_substitution(tmp_path):
         goal=brief, **{key: facts[key] for key in ("named_parts", "constraints", "obligations")}
     )
     source.goal = "Passive test adapter"
+    source.named_parts.append("0.1-inch headers")
     source.obligations.reverse()
     count = QuantityObligation(kind="quantity", subject="usb-c-receptacle",
                                minimum=2, original_obligation_id="ports")

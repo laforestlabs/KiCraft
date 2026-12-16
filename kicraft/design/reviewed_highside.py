@@ -75,9 +75,9 @@ def matches_conversion(row: ConversionObligation) -> bool:
     )
     return (
         re.fullmatch(r"logic control(?: signal)?(?: and load supply)?", source) is not None
-        and output == "switched load power"
+        and output in {"switched load power", "switched dc power"}
         and re.fullmatch(
-            r"(?:logic[- ]controlled )?(?:high[- ]side switching (?:through|using) a p[- ]channel mosfet"
+            r"(?:logic[- ]controlled )?(?:high[- ]side switching (?:through|using|with) a p[- ]channel mosfet"
             r"|p[- ]channel mosfet high[- ]side switching)"
             r"|control (?:a )?high[- ]side p[- ]channel mosfet (?:load )?switch",
             behavior,
@@ -97,6 +97,16 @@ def _matches_current(row: QuantitativeObligation) -> bool:
     )
 
 
+def _qualified_switch_class(row, obligations):
+    if row.component_class in _SWITCH_CLASSES:
+        return row.component_class
+    if row.component_class == "mosfet" and any(
+        fact.kind == "conversion" and matches_conversion(fact) for fact in obligations
+    ):
+        return "p-channel-mosfet"
+    return None
+
+
 def prepare(source: IntentSlot) -> ReviewedDraft:
     """Compile the typed obligations after explicit approval of PROFILE."""
     from .architecture_intent import ArchitectureIntent
@@ -111,10 +121,10 @@ def prepare(source: IntentSlot) -> ReviewedDraft:
     owners = {}
     for row in source.obligations:
         match row.kind:
-            case "physical" if (
-                row.component_class in _SWITCH_CLASSES or row.component_class == "screw-terminal"
-            ):
+            case "physical" if row.component_class == "screw-terminal":
                 key = row.component_class
+            case "physical" if (component := _qualified_switch_class(row, source.obligations)):
+                key = component
             case "fabrication" if row.feature == "thermal-pad" and row.minimum is None:
                 # Board-side obligation, not a claim discharged by the MOSFET.
                 # Retained in the spec and covered by the current-path hold.
@@ -202,7 +212,7 @@ def _build(requirement: CircuitRequirement) -> LoweringArtifact | None:
         if (
             (row.kind == "conversion" and matches_conversion(row))
             or (row.kind == "quantitative" and _matches_current(row))
-            or (row.kind == "physical" and row.component_class in _SWITCH_CLASSES)
+            or (row.kind == "physical" and _qualified_switch_class(row, requirement.obligations))
         ):
             continue
         raise ValueError(f"{row.original_obligation_id}: unreviewed obligation on the high-side network")

@@ -156,7 +156,16 @@ def prepare(source: IntentSlot) -> ReviewedDraft:
         if key in owners:
             raise ValueError(f"{row.original_obligation_id}: repeated dual-rail obligation")
         owners[key] = row.original_obligation_id
-    if missing := {"conversion", "screw-terminal", *_VOLTAGES} - owners.keys():
+    required = {"conversion", "screw-terminal", *_VOLTAGES}
+    # A typed port voltage and the original source span together suffice.
+    # Do not require a duplicate scalar or infer a rail from the profile.
+    if (source.evidence and any(row.kind == "conversion" and re.fullmatch(
+            _INPUT, _words(row.input_kind)) for row in source.obligations)
+            and any(q.subject == "input-voltage" and q.source and q.strength == "required"
+                    and q.relation == "equal" and q.unit == "V" and list(q.values) == [_VOLTAGES["input"]]
+                    for q in source.evidence.quantities)):
+        required.discard("input")
+    if missing := required - owners.keys():
         raise ValueError(f"missing dual-rail obligations: {sorted(missing)}")
 
     sheet = "DUAL RAIL"

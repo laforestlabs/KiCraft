@@ -4271,9 +4271,12 @@ def test_a_declared_interface_that_names_no_contact_is_refused_at_architecture()
     assert "architecture_declared_contact_unnamed" not in _codes("architecture", named)
 
 
-def test_analog_buffering_requires_both_the_amplifier_and_its_function():
+@pytest.mark.parametrize("behavior", [
+    "Signal conditioning with op-amp buffering", "Convert, then buffer the output with an op-amp.",
+])
+def test_analog_buffering_requires_both_the_amplifier_and_its_function(behavior):
     obligations = [{"kind": "physical", "component_class": "op-amp"},
-                   {"kind": "conversion", "behavior": "Signal conditioning with op-amp buffering"}]
+                   {"kind": "conversion", "behavior": behavior}]
     for rows in (obligations, obligations[:1], obligations[1:]):
         findings = diagnose_stage("intent", brief="Buffered analog output", upstream_state={},
                                   candidate={"obligations": rows})

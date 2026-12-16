@@ -75,10 +75,10 @@ def prepare(source: IntentSlot) -> ReviewedDraft:
                 key = "pwm-interface"
             case "quantitative" if row.relation == "equal":
                 quantity, unit = class_key(row.quantity), class_key(row.unit)
-                if (quantity in {"pin-per-servo-header", "contact-per-servo-header"}
+                if (quantity in {"pin-per-servo-header", "contact-per-servo-header", "servo-header-pin-per-header"}
                         and unit in {"pin", "contact"} and row.value == 3):
                     key = "contact-count"
-                elif (quantity in {"driver-channel", "servo-driver-channel", "pwm-driver-channel"}
+                elif (quantity in {"driver-channel", "servo-channel", "servo-driver-channel", "pwm-driver-channel"}
                       and unit == "channel" and row.value == _CHANNELS):
                     key = "channel-count"
         if key is None:

@@ -51,9 +51,10 @@ _LADDER = r"r ?2 ?r (?:resistor )?ladder"
 _DAC = r"(?:dac|digital to analog (?:converter|conversion))"
 _BEHAVIOR = re.compile(
     rf"(?:{_LADDER}(?: {_DAC})?|"
+    rf"convert (?:the )?(?:digital )?logic inputs to (?:an? )?{_ANALOG} using (?:an? )?{_LADDER}|"
     rf"(?:{_DAC}|convert (?:eight|8) (?:digital )?logic inputs) (?:using|via) (?:an? )?{_LADDER})"
     rf"(?P<buffer> with (?:an? )?{_BUFFER}|"
-    rf" and buffer (?:the )?(?:analog )?output (?:using|with) (?:an? )?{_OP_AMP})?\.?"
+    rf"(?: and|, then) buffer (?:the )?(?:analog )?output (?:using|with) (?:an? )?{_OP_AMP})?\.?"
 )
 _CONTACT_COUNT = re.compile(
     r"(?:(?:logic input )?(?:pin )?header (?:pin|contact|position)s?(?: count)?|"

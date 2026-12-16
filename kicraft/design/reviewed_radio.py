@@ -49,12 +49,15 @@ _MODE = {"band_mhz": 868, "sensor_bus": "i2c1", "clock": "hsi"}
 _CORE = ("microcontroller", "lora-radio-module", "sma-connector")
 
 
+INTERFACE_NAMES = ("SX1276", "SX1276 module", "STM32L0", "STM32L0 MCU",
+                   "SMA", "SMA antenna connector", "SMA connector")
+
+
 def prepare(source: IntentSlot):
     from .architecture_intent import ArchitectureIntent
     from .reviewed_composition import ReviewedDraft
 
-    allowed = {"sx1276", "sx1276 module", "sma", "sma antenna connector", "sma connector",
-               "stm32l0", "stm32l0 mcu", "screw terminal", *(mpn.casefold() for mpn in _ORDERS)}
+    allowed = {"screw terminal", *(name.casefold() for name in (*INTERFACE_NAMES, *_ORDERS))}
     if (
         source.assumptions
         or source.form_factor
@@ -305,8 +308,7 @@ def _build(req):
         tuple(pins),
         no_connects=tuple(nc),
         assumptions=(PROFILE,),
-        named_part_identities=("SX1276", "SX1276 module", "STM32L0", "STM32L0 MCU",
-                               "SMA", "SMA antenna connector", "SMA connector"),
+        named_part_identities=INTERFACE_NAMES,
         local_bypasses=tuple(
             LoweringLocalBypass(
                 owner_role=owner,

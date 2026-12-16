@@ -77,6 +77,20 @@ def test_layout_cannot_claim_more_emitters_or_substitute_exact_controller():
         prepare(source)
 
 
+def test_sections_are_not_an_extra_emitter_count(tmp_path):
+    source = _intent("snowman", 3)
+    source.obligations[3].feature = "snowman-outline"
+    data = source.model_dump()
+    data["obligations"].append(dict(kind="quantitative", quantity="stacked sections", value=3,
+                                    original_obligation_id="sections", relation="equal", unit="sections"))
+    source = IntentSlot.model_validate(data)
+    _, bom = _construct(source, tmp_path, prepare(source))
+    verify(bom)
+    source.obligations[-1].value = 4
+    with pytest.raises(ValueError, match="sections"):
+        prepare(source)
+
+
 def test_ornament_proves_exact_emitter_count_without_bom_claims_for_geometry(tmp_path):
     source = _intent("star", 5)
     facts = source.model_dump()["obligations"]

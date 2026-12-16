@@ -94,10 +94,12 @@ _DIRECTION = re.compile(
     rf"driver(?:[ -]enable)?(?: and |\s*/\s*)receiver[ -]enables?"
     rf"(?: control)?(?: configuration)?(?: \({_DE_RE}\))?)"
 )
-_UART_SIGNALS = frozenset({"host-side-logic", "uart", "uart-logic", "uart-logic-signal", "uart-signal"})
+_UART_SIGNALS = frozenset({"host-side-logic", "uart", "uart-logic", "uart-logic-signal", "uart-signal",
+                          "logic-level-transmit-and-receive-signal"})
 _BUS_SIGNALS = frozenset({
     "rs-485-a-b-signaling", "differential-rs-485-signaling", "rs-485-differential-signaling",
     "differential-rs-485-signal", "rs-485-differential-signal",
+    "rs-485-differential-bus-signal",
 })
 # Role, reference prefix, exact MPN and schematic value.
 _COMPONENTS = (
@@ -125,6 +127,8 @@ def _signal_key(text: str) -> str:
 def matches_conversion(row: ConversionObligation) -> bool:
     if _signal_key(row.input_kind) not in _UART_SIGNALS or _signal_key(row.output_kind) not in _BUS_SIGNALS:
         return False
+    if re.fullmatch(r"half[- ]duplex transceiver operation using (?:the )?max485\.?", _normalized(row.behavior)):
+        return True
     operation, _, endpoints = _normalized(row.behavior).partition(" between ")
     if operation == "bidirectional transceiving with galvanic isolation":
         return endpoints == "the host and rs-485 reference domains"

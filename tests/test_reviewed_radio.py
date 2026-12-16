@@ -92,6 +92,10 @@ def test_one_radio_per_explicit_role_preserves_both_claims(source, tmp_path):
     draft = prepare(intent)
     _, bom = _construct(intent, tmp_path, draft)
     verify(bom)
+    from kicraft.design.synthesis.validation import check_named_part_substitutions
+    assert check_named_part_substitutions(intent, bom).ok
+    broken = bom.model_copy(update={"connections": []})
+    assert not check_named_part_substitutions(intent, broken).ok
     assert {i for block in draft.spec.blocks for i in block.obligation_ids} == {
         fact.original_obligation_id for fact in intent.obligations}
     intent.obligations[-1].minimum = 2

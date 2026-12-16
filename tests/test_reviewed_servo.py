@@ -66,6 +66,14 @@ def test_header_role_is_preserved_by_an_independent_pwm_requirement(counted_bank
                for row in canonicalize_intent(counted_bank, counted_bank.goal).obligations)
 
 
+def test_named_controller_establishes_pwm_without_guessing_from_header_count(counted_bank):
+    from kicraft.design.requirements import canonicalize_intent
+
+    source = canonicalize_intent(counted_bank, "Driver with PCA9685, separate servo and logic supplies")
+    assert any(p.physical_class == "pwm-driver" and p.source and p.source.text == "PCA9685"
+               for p in source.evidence.parts)
+
+
 def test_named_driver_and_channel_count_build_the_powered_pwm_bank(counted_bank, tmp_path):
     selection = resolve_composition(counted_bank)
     assert selection.complete and "Which servo supply" in selection.question

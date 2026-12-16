@@ -607,6 +607,20 @@ def test_missing_load_design_target_is_recorded_but_never_an_external_fact(tmp_p
     }
 
 
+def test_broad_topic_cannot_replace_a_bounded_operating_point(tmp_path):
+    brief = "High-side load switch"
+    draft = dict(goal=brief, project_stem="SWITCH", questions=[
+        dict(text="Which load voltage?", stage="intent", topics=["supply", "load-voltage"],
+             options=["5 V DC", "9 V DC"], material=True),
+    ])
+    result = run_session(tmp_path, brief, ["intent"], auto_default_questions=True,
+                         client=_FakeClient([json.dumps(draft)]))
+    assert result["status"] == "ok", result
+    notes = read_state(tmp_path)["intent"]["assumptions"]
+    assert any("Which load voltage? → 12 V" in line for line in notes)
+    assert not any("5 V DC" in line for line in notes)
+
+
 def test_auto_cannot_turn_a_waiver_into_a_material_default(tmp_path):
     draft = dict(goal="Switch", project_stem="SWITCH", questions=[
         dict(text="Waive creepage clearance?", stage="intent", options=["Yes", "No"]),

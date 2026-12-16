@@ -80,13 +80,19 @@ def verify_channel(bom):
         raise ValueError("canonical owner and connected endpoints differ")
 
 
+def breakout_header_descriptor(name: str) -> bool:
+    return bool(re.fullmatch(
+        r'(?:0?\.10*[- ]?(?:in|inch)|2\.540*[- ]?mm)[- ](?:pin[- ])?headers?', name, re.I,
+    ))
+
+
 def verify_breakout(bom):
     """Amphenol drawing 12401610 rev C, page 1; do not trust signal names."""
     receptacles = [p for p in bom.parts if p.mpn == "12401610E4#2A"]
     headers = {
         p.ref
         for p in bom.parts
-        if p.mpn.upper() == "B-2100S04P-A110"
+        if (p.mpn or "").upper() == "B-2100S04P-A110"
         and p.footprint == "Connector_PinHeader_2.54mm:PinHeader_1x04_P2.54mm_Vertical"
     }
     if len(receptacles) != 1 or len(headers) != 4 or len(bom.parts) != 5:

@@ -158,8 +158,15 @@ def autonomous_assumptions(source, questions: list[dict]) -> list[str]:
         # The compiler's bounded target takes precedence over competing suggestions.
         topics = set(question.get("topics") or ())
         matches = [q for q in evidence.unknowns if q.subject in topics and q.subject not in covered]
-        if matches and topics == {q.subject for q in matches}:
-            choice = "; ".join(engineering_default(q.subject) for q in matches)
+        if matches:
+            # A generic category such as "load" must not let the model replace
+            # an already selected duty cycle with a contradictory second one.
+            lines.append(design_assumption(
+                question["text"], "; ".join(engineering_default(q.subject) for q in matches),
+                "retain the same bounded design target for this interface",
+                "no additional operating conditions are authorized",
+            ))
+            continue
         else:
             choice = next((option for option in options if not re.search(
                 r"^(?:yes|no|other|unknown|not sure|TBD)\b|\b(?:check|verify|consult|specify|confirm|"

@@ -224,6 +224,26 @@ def test_led_conversion_refuses_wrong_output(request_slot, output_kind):
         prepare(source)
 
 
+def test_constant_current_interface_and_explicit_load_prove_the_function(request_slot, tmp_path):
+    data = request_slot.model_dump()
+    data["obligations"] = [o for o in data["obligations"] if o["kind"] != "conversion"]
+    data["obligations"].extend([
+        dict(kind="external_interface", original_obligation_id="load", protocol="constant-current-led-output"),
+        dict(kind="quantitative", quantity="LED count", relation="equal", value=1, unit="LEDs",
+             original_obligation_id="count"),
+    ])
+    from kicraft.design.requirements import canonicalize_intent
+    raw = IntentSlot.model_validate(data)
+    with pytest.raises(ValueError, match="conversion"):
+        prepare(canonicalize_intent(raw, "One power LED with USB-C for data only"))
+    source = canonicalize_intent(raw, "Constant-current driver for one power LED with USB-C input")
+    _, bom = _construct(source, tmp_path, prepare(source))
+    verify(bom)
+    next(row for row in source.obligations if row.original_obligation_id == "count").value = 2
+    with pytest.raises(ValueError, match="count"):
+        prepare(source)
+
+
 def test_lookalike_inductor_is_refused(compiled):
     _, source = compiled
     bom = source.model_copy(deep=True)

@@ -83,7 +83,9 @@ def prepare_filter(source: IntentSlot, *, capacitor: str | None = None) -> Revie
                     )
                     and re.fullmatch(
                         rf"passiv(?:e|ely) (?:rc )?{low_pass} filter(?:ing)?"
-                        r"(?:(?: of)? (?:the )?(?:analog )?input(?: signal)?)?",
+                        r"(?:(?: of)? (?:the )?(?:analog )?input(?: signal)?)?"
+                        r"|passive rc (?:network|filter) attenuates (?:higher )?frequencies "
+                        r"above (?:its |the )?(?:adjustable )?cutoff(?: frequency)?",
                         behavior,
                     )
                 ):
@@ -233,9 +235,8 @@ def prepare_passive(source: IntentSlot) -> ReviewedDraft:
     usb = next(item for item in registered_lowerers() if "usb-c-breakout" in item.families)
     header = "B-2100S04P-A110"
     allowed = {"usb-c", "usb-c receptacle", usb.reviewed_exact_part.casefold(), header.casefold()}
-    if any(name.casefold() not in allowed and not re.fullmatch(
-        r'(?:0?\.10*[- ]?(?:in|inch)|2\.540*[- ]?mm)[- ](?:pin[- ])?headers?', name, re.I,
-    ) for name in source.named_parts):
+    from kicraft.design.reviewed_composition import breakout_header_descriptor
+    if any(name.casefold() not in allowed and not breakout_header_descriptor(name) for name in source.named_parts):
         raise ValueError("no reviewed implementation for the exact connector order")
     # Contiguous 4-position carriers keep each differential pair together.
     banks = (

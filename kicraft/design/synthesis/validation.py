@@ -7356,6 +7356,8 @@ def check_named_part_substitutions(intent, bom) -> CheckResult:
     servo_verified = None
     converter_verified = None
     dac_verified = None
+    from kicraft.design import reviewed_radio
+    from kicraft.design.reviewed_composition import breakout_header_descriptor, verify_breakout
     for np in named:
         np_lower = np.lower()
         key = class_key(np)
@@ -7369,6 +7371,20 @@ def check_named_part_substitutions(intent, bom) -> CheckResult:
             continue
         # An order code alone cannot establish the interface. Require the
         # reviewed contact graph before treating a role as a named part.
+        if breakout_header_descriptor(np):
+            try:
+                verify_breakout(bom)
+            except ValueError:
+                pass
+            else:
+                continue
+        if any(np_lower == name.casefold() for name in reviewed_radio.INTERFACE_NAMES):
+            try:
+                reviewed_radio.verify(bom)
+            except ValueError:
+                pass
+            else:
+                continue
         flash_descriptor = key in {"qspi-flash", "qspi-flash-memory", "qspi-nor-flash"}
         if key == "swd-header" or flash_descriptor or key.endswith("crystal"):
             from kicraft.server import reviewed_rp2040, reviewed_stm
@@ -7421,11 +7437,12 @@ def check_named_part_substitutions(intent, bom) -> CheckResult:
                     servo_verified = True
             if servo_verified:
                 continue
-        if np_lower in {"usb-c", "usb-c receptacle", "usb-a", "usb-a receptacle", "db9", "de9", "qwiic"}:
+        if np_lower in {"usb-c", "usb-c receptacle", "usb-a", "usb-a receptacle", "db9", "de9",
+                        "db9 connector", "de9 connector", "qwiic"}:
             # A connector may display only its order code. A USB controller,
             # cable note or an incompatible footprint is not a receptacle.
             feature = {"db9": "db9-connector", "de9": "db9-connector", "qwiic": "qwiic-connector"}.get(
-                np_lower, f"{np_lower.split()[0]}-receptacle"
+                np_lower.split()[0], f"{np_lower.split()[0]}-receptacle"
             )
             if any(
                 p.mpn

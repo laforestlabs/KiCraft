@@ -91,6 +91,9 @@ def prepare(source: IntentSlot):
             key, valid = "emitters", row.minimum == _COUNTS[form.shape]
         elif row.kind == "quantity" and "coin-cell-holder" in canonical_physical_features(row.subject):
             key, valid = "holder-count", row.minimum == 1
+        elif (form.shape == "snowman" and row.kind == "quantitative" and row.relation == "equal"
+              and class_key(row.quantity) == "stacked-section" and class_key(row.unit) == "section"):
+            key, valid = "sections", row.value == _COUNTS[form.shape]
         elif row.kind == "quantitative" and row.relation == "equal":
             key = "exact-emitters"
             valid = (
@@ -98,7 +101,7 @@ def prepare(source: IntentSlot):
                 and is_emitter(row.quantity)
             )
         elif row.kind == "fabrication" and row.feature in {
-            f"{form.shape}-shaped-outline", f"{form.shape}-shaped-board-outline",
+            f"{form.shape}-outline", f"{form.shape}-shaped-outline", f"{form.shape}-shaped-board-outline",
         }:
             key, valid = "contour", row.minimum is None
         elif row.kind == "fabrication" and row.feature == "hang-hole":

@@ -75,7 +75,7 @@ _INPUT_CLASS = "usb-c-receptacle"
 _PHYSICAL = {_INPUT_CLASS, "usb-a-connector", "status-led"}
 _BRANCH_QUANTITIES = {"usb-a-connector", "independent current-limiting channels", "status-led"}
 _CAPACITY = {_INPUT_CLASS: 1, **dict.fromkeys(_BRANCH_QUANTITIES, len(_OUTPUT_PORTS))}
-_ALIASES = {"led": "status-led", "usb-c-connector": _INPUT_CLASS}
+_ALIASES = {"led": "status-led", "usb-c-connector": _INPUT_CLASS, "usb-a-receptacle": "usb-a-connector"}
 _OUTPUT_PROTOCOLS = ("usb-a-power-output", "usb-a-host-power", "usb-a-power", "usb-a-host-power-output")
 
 
@@ -100,7 +100,7 @@ _INDEPENDENT = r"(?:independent|separate)"
 _LIMIT_SCOPE = rf"(?:(?:on|for|at) {_EACH_BRANCH}|{_PER_BRANCH})"
 _INDEPENDENT_LIMIT = (
     rf"(?:(?:{_INDEPENDENT}(?: {_PER_BRANCH})?|{_PER_BRANCH}) {_CURRENT_LIMIT}"
-    rf"|(?:{_INDEPENDENT} )?{_CURRENT_LIMIT} {_LIMIT_SCOPE}"
+    rf"|(?:{_INDEPENDENT} )?{_CURRENT_LIMIT} (?:independently )?{_LIMIT_SCOPE}"
     rf"|limit (?:the )?current (?:independently )?{_LIMIT_SCOPE}"
     rf"|current[- ]limit {_EACH_BRANCH})"
 )
@@ -163,6 +163,9 @@ def prepare(source: IntentSlot) -> ReviewedDraft:
     # even when the intent doesn't represent limiting as its own typed fact.
     if ("conversion", "per-port") in owners or ("external_interface", "power-outputs") in owners:
         required.remove(("quantity", "independent current-limiting channels"))
+    # With no explicit indicator count the reviewed profile supplies one per
+    # output. A stated count must still fit the independently verified bank.
+    required.discard(("quantity", "status-led"))
     if missing := required - owners.keys():
         raise ValueError(f"missing USB power distribution obligations: {sorted(missing)}")
 

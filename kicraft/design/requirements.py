@@ -151,6 +151,9 @@ def _identity(name: str, *, exact: bool = False):
     features = set.intersection(*(set(item.physical_features) for item in records)) if records else set()
     if "microcontroller" in features:
         role = "microcontroller"
+    elif "pwm-driver" in features:
+        # Bus-specific variants still explicitly identify a PWM controller.
+        role = "pwm-driver"
     elif len({item.family for item in records}) == 1 and records[0].family in features:
         role = records[0].family
     else:
@@ -767,10 +770,13 @@ def canonicalize_intent(source: IntentSlot, brief: str) -> IntentSlot:
     cell_holder = re.search(r"\b(?:CR\d{4}|coin[- ]cell)(?:\s+coin[- ]cell)?\s+holder\b", brief, re.I)
     if cell_holder and _NEGATION.search(brief[max(0, cell_holder.start()-25):cell_holder.start()]):
         cell_holder = None
-    # Separate connector construction from its electrical role only when
-    # PWM ownership is explicit and no other header bank can absorb the count.
+    # A typed actuator channel count or explicit PWM interface preserves the
+    # role independently of the header. Never merge separate header banks.
     servo_bank = (
-        any(row.kind == "external_interface" and row.protocol == "servo-pwm" for row in source.obligations)
+        any((row.kind == "external_interface" and row.protocol == "servo-pwm")
+            or (row.kind == "quantitative" and class_key(row.quantity) in {"servo-channel", "servo-driver-channel"}
+                and row.relation == "equal" and class_key(row.unit) == "channel")
+            for row in source.obligations)
         and any(row.kind == "physical" and class_key(row.component_class) == "servo-header"
                 for row in source.obligations)
         and not any(row.kind == "physical" and "header" in class_key(row.component_class)
@@ -856,6 +862,21 @@ def canonicalize_intent(source: IntentSlot, brief: str) -> IntentSlot:
             counter += 1
         ids.add(candidate)
         return candidate
+
+    # The typed output establishes regulation, not the input source. Require
+    # explicit input wording as well; a receptacle alone could carry data.
+    if (not any(row.kind == "conversion" for row in obligations)
+            and any(row.kind == "external_interface" and row.protocol == "constant-current-led-output"
+                    for row in obligations)
+            and re.search(r"\busb[- ]c (?:power )?input\b", brief, re.I)
+            and re.search(r"\bconstant[- ]current (?:driver|drive) for (?:a single|one) (?:power )?led\b",
+                          brief, re.I)
+            and not re.search(r"\b(?:no usb|not|without|data[- ]only|alternate input|battery)\b", brief, re.I)):
+        obligations.append(ConversionObligation(
+            kind="conversion", original_obligation_id=new_id("current-regulation"),
+            input_kind="USB-C input power", output_kind="LED drive current",
+            behavior="Provide constant current for one LED",
+        ))
 
     # Preserve an explicit switching function when interpretation retained the
     # transistor, but omitted the conversion. A transistor alone is not a switch.
