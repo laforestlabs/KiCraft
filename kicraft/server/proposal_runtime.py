@@ -64,8 +64,8 @@ def _feedback_reason(feedback: dict) -> str:
 
 
 _TOPOLOGY_INSTRUCTIONS = (
-    "Never repeat protected work. Use name and stem exactly as their sheet "
-    "patterns specify, and use the same sheet and block names in references. "
+    "Never repeat protected work. Set sheet on each requirement using uppercase letters, digits "
+    "and spaces. Omit sheets; the compiler builds them. Never make a board-only sheet. "
     "Use the original obligation IDs: assign each open fact to the relevant functional block and "
     "every must_bind_to_requirement ID to its actual implementing requirements' obligation_ids. "
     "For external analog sources include the signal connector as owner. Every block needs an "

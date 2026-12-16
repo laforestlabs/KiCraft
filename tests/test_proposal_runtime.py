@@ -484,6 +484,29 @@ def _linked_bank():
     return draft
 
 
+def test_compiler_creates_only_owned_sheets_and_does_not_request_unowned_bom(tmp_path, header_source):
+    draft = _header_fragment(4)
+    del draft["sheets"]
+    result = resolve_topology(header_source, header_source.goal, {"topology": draft})
+    sheet, = result.draft.architecture.sheets
+    assert (sheet.name, sheet.stem, sheet.function) == ("TEST HEADER", "TEST_HEADER", "Expose test contacts")
+    extra = dict(name="BOARD", stem="BOARD", role="mechanical", function="Outline")
+    provider = _Provider(json.dumps({**draft, "sheets": [extra]}), json.dumps(draft))
+    proposals = {}
+    assert resolve_topology(header_source, header_source.goal, proposals, _runtime(tmp_path, lambda: provider)) == result
+    assert proposals == {"topology": draft}
+    assert "no electrical requirement" in provider.calls[1]["messages"][1]["content"]
+
+
+def test_explicit_ground_rail_cannot_duplicate_crossing():
+    from kicraft.design.architecture_intent import _inter_sheet_nets
+    endpoints = {"GND": [("INPUT", "bidirectional"), ("OUTPUT", "bidirectional")],
+                 "DATA": [("INPUT", "output"), ("OUTPUT", "input")]}
+    rows = _inter_sheet_nets([], endpoints, {"GND"})
+    assert [row.name for row in rows] == ["GND", "DATA"]
+    assert {p.sheet for p in rows[0].endpoints} == {"INPUT", "OUTPUT"}
+
+
 def test_interface_bank_generates_graph_repairs_and_replays(tmp_path, header_source):
     draft = _linked_bank()
     group, = draft.pop("requirement_arrays")

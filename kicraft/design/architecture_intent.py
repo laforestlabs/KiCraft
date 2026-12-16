@@ -5628,8 +5628,8 @@ def _inter_sheet_nets(
     rail_names: set[str],
 ) -> list[InterSheetNet]:
     """One record per net with ≥2 sheet endpoints, GND and rails first, in declaration order."""
-    order = [GND_NET, *sorted(rail_names)]
-    order.extend(name for name in endpoints if name not in set(order))
+    order = [GND_NET, *sorted(rail_names - {GND_NET})]
+    order.extend(name for name in endpoints if name != GND_NET and name not in rail_names)
     return [
         InterSheetNet(
             name=name,

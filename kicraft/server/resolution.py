@@ -58,6 +58,8 @@ def _topology_schema(open_ids):
     sheet['name']['pattern'] = SHEET_NAME_RE.pattern
     sheet['stem']['pattern'] = SHEET_STEM_RE.pattern
     requirements = defs['ProposedPart']['properties']
+    requirements['sheet'].update(pattern=SHEET_NAME_RE.pattern,
+        description='Uppercase sheet name. The compiler creates this sheet from its implementing requirements.')
     requirements['family']['description'] = (
         'For a circuit recipe use its versioned recipe ID here. For a lowerer with one family '
         'use its lowerer ID. Otherwise name the published family or a novel hardware family.'

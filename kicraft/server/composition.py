@@ -106,7 +106,8 @@ class Fragment(BaseModel):
                     'requirement need not be repeated on its unique functional block.',
     )
     connections: list[BlockConnection] = Field(default_factory=list, max_length=256)
-    sheets: list[IntentSheet] = Field(min_length=1, max_length=64)
+    sheets: list[IntentSheet] = Field(default_factory=list, min_length=1, max_length=64,
+        description='Optional complete metadata for requirement-owned sheets only. Omit for automatic sheets.')
     _requested_recipes: dict[str, str] = PrivateAttr(default_factory=dict)
     _requested_lowerers: dict[str, str] = PrivateAttr(default_factory=dict)
     requirements: list[ProposedPart] = Field(
@@ -225,6 +226,25 @@ class Fragment(BaseModel):
             requirements[i] = row.model_copy(update={
                 'family': family, 'exact_part': selector or row.exact_part,
             })
+        # A sheet without any implementation owner would become an unscoped
+        # BOM request. Board facts must never authorize that extra circuitry.
+        functions = {block.name: block.purpose for block in self.blocks}
+        owners = {}
+        for part in requirements:
+            owners.setdefault(part.sheet, {}).update(
+                (name, functions[name]) for name in part.functional_blocks if name in functions
+            )
+        overrides = {sheet.name: sheet for sheet in self.sheets}
+        if len(overrides) != len(self.sheets) or len(owners) > 64:
+            raise ValueError('duplicate sheet declaration or more than 64 owned sheets')
+        if orphan := overrides.keys() - owners.keys():
+            raise ValueError(f'{sorted(orphan)}: sheet has no electrical requirement; omit board-only sheets')
+        if not overrides:
+            for name, purposes in owners.items():
+                self.sheets.append(IntentSheet(name=name, stem=name.replace(' ', '_'), role='circuit',
+                                               function='; '.join(purposes.values())))
+        if len({sheet.stem for sheet in self.sheets}) != len(self.sheets):
+            raise ValueError('two electrical sheets use one file stem')
         if self.links or (not self.signals and not self.connections and self.power.rails):
             if self.signals or self.connections:
                 raise ValueError('links own both physical signals and functional connections; do not also author either')
