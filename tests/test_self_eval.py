@@ -230,7 +230,8 @@ _FULL_STATE = {
 }
 
 
-def test_run_design_parks_without_substituting_a_suggested_answer(tmp_path, monkeypatch):
+@pytest.mark.parametrize("auto_defaults", [False, True])
+def test_run_design_parks_without_substituting_a_suggested_answer(tmp_path, monkeypatch, auto_defaults):
     question = {"text": "Battery?", "options": ["LiPo 1S"], "blocking": True, "answer": None}
     path = tmp_path / ".kicraft" / "state.json"
     path.parent.mkdir()
@@ -238,7 +239,7 @@ def test_run_design_parks_without_substituting_a_suggested_answer(tmp_path, monk
 
     def park(ws, brief, stages, *, progress, **kwargs):
         assert not kwargs.get("answers")
-        assert kwargs["auto_default_questions"] is False
+        assert kwargs["auto_default_questions"] is auto_defaults
         path.write_text(state)
         progress({"kind": "question", "stage": "intent", "questions": [question]})
         return {
@@ -250,7 +251,8 @@ def test_run_design_parks_without_substituting_a_suggested_answer(tmp_path, monk
 
     monkeypatch.setattr(se, "run_session", park)
     events = tmp_path / "events.jsonl"
-    result = se.run_design(object(), "a USB LED", tmp_path, se._event_writer(events))
+    result = se.run_design(object(), "a USB LED", tmp_path, se._event_writer(events),
+                           auto_default_questions=auto_defaults)
     assert result["status"] == "parked" and result["questions"] == result["rounds"] == 1
     assert result["cost_usd"] == 0.01 and result["clarification_assisted"] is False
     assert path.read_text() == state

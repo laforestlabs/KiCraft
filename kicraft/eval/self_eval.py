@@ -396,6 +396,7 @@ def _write_campaign_manifest(
     selected: list[tuple[int, dict]],
     repeats: int,
     contract_version: str,
+    auto_default_questions: bool = False,
     external_bundle: dict | None = None,
     execution_policy: dict | None = None,
 ) -> Path:
@@ -442,7 +443,7 @@ def _write_campaign_manifest(
         "review_provider_order": list(settings.review_provider_order),
         "judge_model": judge_model,
         "judge_provider_order": list(settings.judge_provider_order),
-        "clarification_policy": "park_without_answers",
+        "clarification_policy": "auto_defaults_without_answers" if auto_default_questions else "park_without_answers",
         "response_policies": {
             "intent": "kicraft_intent_response_v1",
             "architecture": "kicraft_topology_proposal_v1",
@@ -550,6 +551,7 @@ def run_design(
     run_id: str | None = None,
     max_provider_retries: int = 5,
     provider_retry_delay_s: float = 60.0,
+    auto_default_questions: bool = False,
 ) -> dict:
     """Run the shared session unattended; only transient provider limits retry."""
     cost = 0.0
@@ -606,7 +608,7 @@ def run_design(
             client=client,
             progress=progress,
             run_id=run_id,
-            auto_default_questions=False,
+            auto_default_questions=auto_default_questions,
         )
         results = res["results"]
         last = results[-1] if results else {}
@@ -902,6 +904,7 @@ def evaluate_one(
     build_gate=None,
     full_events: bool = True,
     design_only: bool = False,
+    auto_default_questions: bool = False,
     contract_version: str = ORIGINAL_CORPUS_VERSION,
     product_obligations: list[dict] | None = None,
     product_policy: dict | None = None,
@@ -940,6 +943,7 @@ def evaluate_one(
         "rundir": str(rundir),
         "run_id": run_id,
         "execution_mode": "design-only" if design_only else "full",
+        "auto_default_questions": auto_default_questions,
         "lifecycle": {
             "post_wiring_review": {"status": "not-run", "cost_usd": 0.0},
             "silkscreen": {"status": "not-run", "cost_usd": 0.0},
@@ -963,6 +967,7 @@ def evaluate_one(
                 progress,
                 max_park_rounds=max_park_rounds,
                 run_id=run_id,
+                auto_default_questions=auto_default_questions,
             )
             rec.update(
                 design_status=d["status"],
@@ -1003,7 +1008,7 @@ def evaluate_one(
                     client=client,
                     progress=progress,
                     run_id=run_id,
-                    auto_default_questions=False,
+                    auto_default_questions=auto_default_questions,
                 )
 
             rec["lifecycle"] = run_post_wiring_lifecycle(
@@ -1080,7 +1085,7 @@ def evaluate_one(
                     progress=progress,
                     run_id=run_id,
                     client=client,
-                    auto_default_questions=False,
+                    auto_default_questions=auto_default_questions,
                 )
                 build_rc = recovery.get("rc")
                 rec["build_recovery"] = {
@@ -1946,6 +1951,11 @@ def main(argv=None) -> int:
         help="drive and checkpoint the five LLM stages without building or grading",
     )
     ap.add_argument(
+        "--auto-default-questions",
+        action="store_true",
+        help="use the web checkbox policy on original design-only briefs; never submit answers or consent",
+    )
+    ap.add_argument(
         "--max-park-rounds",
         type=int,
         default=12,
@@ -2004,6 +2014,8 @@ def main(argv=None) -> int:
         "default corpus now (kept so older invocations still run)",
     )
     args = ap.parse_args(argv)
+    if args.auto_default_questions and (not args.design_only or args.contract_version != ORIGINAL_CORPUS_VERSION):
+        ap.error("--auto-default-questions requires --design-only and original briefs")
     if args.audit_campaign is not None:
         try:
             audit = audit_external_campaign(args.audit_campaign)
@@ -2189,6 +2201,7 @@ def main(argv=None) -> int:
         selected=selected,
         repeats=repeats,
         contract_version=args.contract_version,
+        auto_default_questions=args.auto_default_questions,
         external_bundle=external_bundle,
         execution_policy=execution_policy,
     )
@@ -2259,6 +2272,7 @@ def main(argv=None) -> int:
         "build_slots": build_slots,
         "full_events": not args.lean_events,
         "design_only": args.design_only,
+        "auto_default_questions": args.auto_default_questions,
         "resumed": resume_dir is not None,
         "resumed_reused_n": len(reused),
         "fresh_output_directory": fresh_output_directory,
@@ -2430,6 +2444,7 @@ def main(argv=None) -> int:
                 build_timeout_s=args.build_timeout,
                 full_events=not args.lean_events,
                 design_only=args.design_only,
+                auto_default_questions=args.auto_default_questions,
                 contract_version=args.contract_version,
             )
             if rec.get("error"):
@@ -2472,6 +2487,7 @@ def main(argv=None) -> int:
                 build_gate=gate,
                 full_events=not args.lean_events,
                 design_only=args.design_only,
+                auto_default_questions=args.auto_default_questions,
                 contract_version=args.contract_version,
             )
             with print_lock:
