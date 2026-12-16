@@ -15,6 +15,22 @@ def _questions(brief, source=None):
     return {question.decision_id for question in requirement_questions(source or _intent(), brief)}
 
 
+def test_cell_load_retains_package_and_requires_a_duty_choice():
+    source = _intent(obligations=[
+        dict(kind="physical", component_class="led", original_obligation_id="light"),
+        dict(kind="quantity", subject="led", minimum=3, original_obligation_id="amount"),
+    ])
+    brief = "A CR2025 supplies three 0805 LEDs."
+    normalized = canonicalize_intent(source, brief)
+    assert normalized.obligations[0].component_class == normalized.obligations[1].subject == "led-0805"
+    assert _questions(brief, source) == {"intent.emitter-duty"}
+    assert not _questions(brief + " They can run one at a time.", source)
+    assert not _questions("USB powered LEDs without a coin cell.", source)
+    assert not _questions("CR2025 holder and no LEDs.")
+    mixed = canonicalize_intent(source, brief + " Add two other LEDs on the panel.")
+    assert mixed.obligations[1].subject == "led"
+
+
 def test_exact_orders_and_nonphysical_names_survive_roundtrip():
     brief = (
         "Use an STM32L0 MCU, MAX31855KASA+T thermocouple amplifier, and PCA9685PW,118. "

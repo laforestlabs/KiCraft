@@ -4796,6 +4796,10 @@ for _lowerer in (
         ("count", "pins", "no_copper_underlay"),
         ("<touch1..touchN: contiguous electrically distinct electrodes>",),
         required_parameter_keys=("count", "pins", "no_copper_underlay"),
+        parameter_constraints=(
+            "Set pins to the integer electrode count, not MCU package numbers. "
+            "Assign controller pins only on the controller. Use no_copper_underlay=true.",
+        ),
         port_patterns=((r"touch[1-9][0-9]*", "bidirectional"),),
     ),
     # The one lowerer whose requirement declares no ports: a pad field owns no

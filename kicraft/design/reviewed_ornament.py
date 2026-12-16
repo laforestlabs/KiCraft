@@ -6,6 +6,7 @@ from .models import BOM, FunctionalSpec, IntentSlot
 from .part_identity import class_key, reviewed_part
 
 FAMILY = "coin-cell-pulsed-emitter-array"
+PROFILE_DECISIONS = ("emitter-duty",)
 ID = FAMILY + "@1"
 QUESTION = (
     "Is a dim, simultaneous flash (not continuous illumination) acceptable, with a fresh "

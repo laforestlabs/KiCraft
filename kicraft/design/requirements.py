@@ -658,6 +658,23 @@ def canonicalize_intent(source: IntentSlot, brief: str) -> IntentSlot:
     for quantity in quantities:
         (explicit if quantity.strength == "required" else preferred)[quantity.subject, quantity.unit].append(quantity)
 
+    # The number of emitters alone cannot establish the peak or average
+    # battery drain. An approved pulse profile can supply this decision.
+    emitters = [part for part in parts if part.strength == "required"
+                and part.physical_class in {"led", "led-0805", "warm-white-led"}]
+    cell = re.search(r"\b(?:CR\d{4}|coin[- ]cell)\b", brief, re.I)
+    if cell and emitters and not _NEGATION.search(brief[max(0, cell.start()-25):cell.start()]) and not re.search(
+        r"\b(?:continuously|continuous (?:illumination|light|operation|LEDs?)|steady[- ]on|always[- ]on|"
+        r"one at a time|flashing|flash intermittently|blink(?:ing)?|pulsed LEDs?|intermittent(?:ly)?|"
+        r"externally powered LEDs?)\b|\d+\s*%\s*duty|\bLEDs?\s+(?:are\s+)?(?:powered|supplied)\s+"
+        r"(?:by|from)\s+(?:an? )?(?:external|separate|USB)", brief, re.I,
+    ):
+        item = _decision("emitter-duty", "missing",
+            "Must the LEDs run continuously, or can they flash intermittently? "
+            "If they use a separate supply rather than the coin cell, specify it.",
+            _span(brief, *cell.span()), emitters[0].source)
+        unknowns[item.decision_id] = item
+
     # Compare like quantities only, not numbers from different electrical roles
     # or unnamed components. Equality for switch selections is not a single setpoint.
     for (subject, _), rows in explicit.items():
@@ -715,6 +732,12 @@ def canonicalize_intent(source: IntentSlot, brief: str) -> IntentSlot:
                 contradictions.setdefault(item.decision_id, item)
                 break
 
+    # A single unambiguous package applies to its quantity as well as
+    # the part class. Never assign the package of one LED bank to another.
+    led_package = len(emitters) == 1 and emitters[0].physical_class == "led-0805" and not any(
+        row.kind == "physical" and "led" in _role(row.component_class).split("-")
+        and _role(row.component_class) not in {"led", "led-0805"} for row in source.obligations
+    )
     obligations = []
     for obligation in source.obligations:
         if obligation.kind == "physical":
@@ -722,6 +745,8 @@ def canonicalize_intent(source: IntentSlot, brief: str) -> IntentSlot:
             key = _role(obligation.component_class)
             if retyped is not None:
                 obligation = _ADAPTER.validate_python(retyped)
+            elif key == "led" and led_package:
+                obligation = obligation.model_copy(update={"component_class": "led-0805"})
             elif key in _ROLE.values() and key != obligation.component_class:
                 obligation = obligation.model_copy(update={"component_class": key})
             elif key == "usb-c-connector" and any(
@@ -732,7 +757,9 @@ def canonicalize_intent(source: IntentSlot, brief: str) -> IntentSlot:
             field = "subject" if obligation.kind == "quantity" else "absent_class"
             value = getattr(obligation, field)
             key = _role(value)
-            if key in _ROLE.values() and key != value:
+            if obligation.kind == "quantity" and key == "led" and led_package:
+                obligation = obligation.model_copy(update={field: "led-0805"})
+            elif key in _ROLE.values() and key != value:
                 obligation = obligation.model_copy(update={field: key})
         if obligation.kind == "negative" and not any(row.subject == _role(obligation.absent_class) for row in exclusions):
             exclusions += (RequirementExclusion(subject=_role(obligation.absent_class), kind="physical_class", strength="inferred"),)
