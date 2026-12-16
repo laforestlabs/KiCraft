@@ -35,7 +35,7 @@ _LADDER_FAMILY = "r2r-ladder"
 
 _INPUTS = re.compile(
     r"(?:(?P<width>8|eight)(?: bit)? )?"
-    r"(?:(?:digital )?logic (?:inputs?(?: bits?)?|bits?)|digital inputs?)"
+    r"(?:(?:digital )?logic (?:inputs?(?: bits?)?|bits?)|digital inputs?|digital logic)"
 )
 _OP_AMP = r"(?:op amp|operational amplifier)"
 _BUFFER = rf"(?:(?:an? )?{_OP_AMP} buffered (?:analog )?output|(?:an? )?{_OP_AMP} (?:output )?buffer)"
@@ -43,8 +43,9 @@ _OUTPUT = re.compile(rf"(?:(?P<buffer>{_OP_AMP} buffered) )?analog (?:voltage|si
 _LADDER = r"r ?2r (?:resistor )?ladder"
 _BEHAVIOR = re.compile(
     rf"(?:{_LADDER}(?: dac| digital to analog conversion)?|"
-    rf"digital to analog conversion (?:using|via) (?:an? )?{_LADDER})"
-    rf"(?: with (?P<buffer>{_BUFFER}))?"
+    rf"(?:digital to analog conversion|convert (?:eight|8) (?:digital )?logic inputs) "
+    rf"(?:using|via) (?:an? )?{_LADDER})"
+    rf"(?P<buffer> with {_BUFFER}| and buffer (?:the )?output with (?:an? )?{_OP_AMP})?\.?"
 )
 _CONTACT_COUNT = re.compile(
     r"(?:(?:logic input )?(?:pin )?header (?:pin|contact|position)s?(?: count)?|"

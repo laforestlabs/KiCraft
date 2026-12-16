@@ -60,6 +60,17 @@ def test_typed_ladder_proves_network_and_exact_logic_width(contact_count_intent,
         prepare(source)
 
 
+def test_ladder_action_requires_explicit_unity_buffer_and_consistent_width(contact_count_intent, tmp_path):
+    row = next(r for r in contact_count_intent.obligations if r.kind == "conversion")
+    row.input_kind = "digital logic"
+    row.behavior = "Convert 8 logic inputs via an R-2R ladder and buffer the output with an operational amplifier."
+    _, bom = _construct(contact_count_intent, tmp_path, prepare(contact_count_intent))
+    verify(bom)
+    row.behavior = row.behavior.replace("8 logic", "6 logic")
+    with pytest.raises(ValueError, match="unsupported DAC"):
+        prepare(contact_count_intent)
+
+
 def _part(bom, mpn):
     return next(part for part in bom.parts if part.mpn.casefold() == mpn.casefold())
 

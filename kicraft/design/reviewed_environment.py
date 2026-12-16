@@ -56,7 +56,8 @@ def prepare(source: IntentSlot):
             key, valid = "qwiic-connector", row.protocol == I2C_HEADER_PROTOCOL
         elif row.kind == "fabrication":
             key = "outline"
-            valid = form is not None and row.feature == "hexagonal-board-outline" and row.minimum is None
+            valid = (form is not None and row.feature in {"hexagonal-board-outline", "hexagonal-outline"}
+                     and row.minimum is None)
         else:
             key, valid = "", False
         claim = (row.kind, key)

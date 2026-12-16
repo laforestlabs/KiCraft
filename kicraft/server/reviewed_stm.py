@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 from kicraft.design.architecture_intent import ArchitectureIntent
 from kicraft.design.lowering import DEFAULT_MOMENTARY_BUTTON
 from kicraft.design.models import BOM, FunctionalSpec, IntentSlot
-from kicraft.design.part_identity import canonical_physical_features, class_key
+from kicraft.design.part_identity import canonical_physical_features, class_key, reviewed_part
 from kicraft.design.recipes.wave_a_mcus import STM32F103C8T6_MINIMAL
 from kicraft.design.recipes.wave_b_power import MCP1700_3V3, USB_C_USB2_DEVICE
 from kicraft.design.usb_identity import USB2_DEVICE_PROTOCOL, USB_C_PORT_PROTOCOL
@@ -40,9 +40,17 @@ def prepare(source: IntentSlot) -> ReviewedDraft:
         raise ValueError("unreviewed STM32 mechanical or operating constraint")
     physical = {"microcontroller", "usb-c-receptacle", "crystal", "pin-header", "momentary-button"}
     owners = {}
+    button_features = reviewed_part(DEFAULT_MOMENTARY_BUTTON).physical_features
+
+    def roles(component):
+        features = canonical_physical_features(component)
+        if "tactile-switch" in features & button_features:
+            return {"momentary-button"}
+        return features & physical
+
     for fact in source.obligations:
         if fact.kind == "physical":
-            features = canonical_physical_features(fact.component_class) & physical
+            features = roles(fact.component_class)
             key = next(iter(features)) if len(features) == 1 else None
         elif fact.kind == "quantitative" and fact.quantity.casefold() == "crystal frequency":
             if fact.relation != "equal" or (fact.value, fact.unit.strip()) not in {
@@ -64,7 +72,7 @@ def prepare(source: IntentSlot) -> ReviewedDraft:
             else:
                 key = None
         elif fact.kind == "quantity":
-            features = canonical_physical_features(fact.subject) & physical
+            features = roles(fact.subject)
             key = None
             if len(features) == 1:
                 feature, = features

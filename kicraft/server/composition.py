@@ -223,7 +223,10 @@ def resolve_composition(source: IntentSlot) -> Composition:
 _PROFILE_TOPICS = {
     "usb-role": r"usb[- ]?(?:type[- ]?)?c (?:port|connector|connection|interface|role|function)|role .{0,20}usb[- ]?c",
     "cutoff": r"cut[- ]?off[- ](?:frequency|range)",
-    "supply": r"(?:supply|input|power[- ]source) voltage|voltage (?:range )?(?:must|should|will) (?:power|the board)",
+    "supply": r"(?:supply|input|power[- ]source) voltage|voltage (?:range )?(?:must|should|will) (?:power|the board)|power input|supply source",
+    "filter-loading": r"(?:input signal|source impedance|output[- ]load|load impedance)",
+    "logic": r"logic (?:voltage|level)",
+    "load": r"\bload\b",
     "output-current": r"(?:output|continuous|maximum|load) current|current .{0,30}(?:rail|output)",
     "load-voltage": r"(?:load|supply) voltage",
     "servo-supply-voltage": r"servo[- ](?:power[- ])?supply voltage",
@@ -248,26 +251,37 @@ def reviewed_question_offer(source: IntentSlot, questions: list[dict]) -> bool:
     if any(q.reason != "missing" or q.subject not in offered for q in source.evidence.unknowns):
         return False
     if selection.passive == "filter":
-        offered.add("cutoff")
+        offered.update(("cutoff", "filter-loading"))
     if selection.passive == "breakout":
         offered.add("mapping")
     for module in selection.contracts:
-        if module in (reviewed_environment, reviewed_dualrail, reviewed_dac, reviewed_distribution):
+        if module in (reviewed_environment, reviewed_dualrail, reviewed_dac, reviewed_distribution,
+                      reviewed_rp2040, reviewed_esp, reviewed_stm):
             offered.add("supply")
         if module is reviewed_beacon:
             offered.add("cell")
         if module is reviewed_dac:
-            offered.add("span")
+            offered.update(("span", "logic", "load"))
     for question in questions:
         text = question["text"].casefold()
         if question.get("reconcile_target") or question.get("decision_id"):
             return False
         # Do not collapse compound questions, incompatibilities or demands
         # for a specific external interface into an unrelated recommendation.
-        if (text.count("?") > 1 or re.search(
-            r"\b(?:and|conflict|incompatible|instead|replace|substitute|pinout|enclosure|waive|approve)\b", text
-        ) or not any(re.search(pattern, text) for key, pattern in _PROFILE_TOPICS.items() if key in offered)):
+        if text.count("?") > 1 or re.search(
+            r"\b(?:conflict|incompatible|instead|replace|substitute|pinout|enclosure|waive|approve|"
+            r"insulation|isolation|clearance|surge|certification|bandwidth|accuracy|tolerance)\b", text
+        ):
             return False
+        # A follow-up reminder to check equipment is not a second decision.
+        prompt, _, reminder = text.partition("?")
+        if reminder.strip() and not reminder.strip().startswith(("check ", "please check ")):
+            return False
+        prompt = re.sub(r"\b(?:supply|input) (?:source and voltage|voltage and source)\b",
+                        "supply voltage", prompt)
+        for clause in re.split(r"\b(?:and|or)\b|[,;]", prompt):
+            if not any(re.search(pattern, clause) for key, pattern in _PROFILE_TOPICS.items() if key in offered):
+                return False
     return True
 
 

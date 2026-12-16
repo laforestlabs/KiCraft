@@ -58,6 +58,51 @@ def _esp():
     )
 
 
+def test_device_mention_does_not_need_duplicate_generic_row_and_counts_stay_local(tmp_path):
+    source = _source(
+        "Use an nRF52840 with one chip antenna, a coin-cell holder and a pushbutton.",
+        ["nRF52840"], _physical("antenna", "chip-antenna"), _count("radiators", "chip-antenna", 1),
+        _physical("battery", "coin-cell-holder"), _count("holders", "coin-cell-holder", 1),
+        _physical("switch", "pushbutton"),
+    )
+    draft = reviewed_beacon.prepare(source)
+    raw, bom = _construct(source, tmp_path, draft)
+    reviewed_beacon.verify(bom)
+    owners = {o["original_obligation_id"]: r["id"] for r in raw["requirements"]
+              for o in r.get("obligations", [])}
+    assert owners["antenna"] == "core" and owners["battery"] == "cell"
+    assert {row["original_obligation_id"] for row in raw["obligations"]
+            if row["kind"] == "quantity"} == {"radiators", "holders"}
+    counts = {identifier: block.name for block in draft.spec.blocks for identifier in block.obligation_ids}
+    assert counts["radiators"] == "BEACON" and counts["holders"] == "CELL"
+    with pytest.raises(ValueError, match="missing typed"):
+        reviewed_beacon.prepare(source.model_copy(update={"evidence": None}))
+    source.obligations[1].minimum = 2
+    with pytest.raises(ValueError, match="radiators"):
+        reviewed_beacon.prepare(source)
+
+
+def test_outline_synonym_needs_matching_mechanical_proof(tmp_path):
+    source = _environment()
+    source.obligations.append(IntentSlot(goal="outline", obligations=[
+        dict(kind="fabrication", feature="hexagonal-outline", original_obligation_id="outline"),
+    ]).obligations[0])
+    _, bom = _construct(source, tmp_path, reviewed_environment.prepare(source))
+    reviewed_environment.verify(bom)
+    with pytest.raises(ValueError, match="outline"):
+        reviewed_environment.prepare(source.model_copy(update={"form_factor": None}))
+
+
+def test_compound_profile_question_requires_coverage_of_every_decision():
+    from kicraft.server.composition import reviewed_question_offer
+
+    source = _esp()
+    assert reviewed_question_offer(source, [{"text": "What role should USB-C serve and what supply voltage is needed?"}])
+    for suffix in ("and which protection device is required?", "or what connector pinout is needed?",
+                   "and which supply voltage tolerance applies?", "? Also change the enclosure."):
+        assert not reviewed_question_offer(source, [{"text": "What USB-C role is needed " + suffix}])
+
+
 def test_power_source_is_not_an_extra_component_around_a_protected_cell_supply(tmp_path):
     source = _ornament("star", 5)
     source = source.model_copy(update={"obligations": [*source.obligations,

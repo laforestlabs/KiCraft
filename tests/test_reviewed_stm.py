@@ -101,17 +101,18 @@ def test_equivalent_reviewed_input_has_same_witnesses(intent, tmp_path):
     verify(bom)
 
 
-def test_stm_live_connector_and_button_classes_construct_with_usb_decision(intent, tmp_path):
+@pytest.mark.parametrize("button_class", ["push-button", "tactile-switch"])
+def test_stm_live_connector_and_button_classes_construct_with_usb_decision(intent, tmp_path, button_class):
     intent.named_parts = ["STM32F103", "USB-C"]
     intent.obligations = IntentSlot(obligations=[
         *[
             dict(kind="physical", original_obligation_id=f"physical-{component}", component_class=component)
-            for component in ("microcontroller", "usb-c-connector", "crystal", "pin-header", "push-button")
+            for component in ("microcontroller", "usb-c-connector", "crystal", "pin-header", button_class)
         ],
         *[
             dict(kind="quantity", original_obligation_id=f"count-{subject}", subject=subject, minimum=minimum)
             for subject, minimum in (("microcontroller", 1), ("usb-c-connector", 1), ("crystal", 1),
-                                     ("pin-header", 1), ("push-button", 2))
+                                     ("pin-header", 1), (button_class, 2))
         ],
         dict(kind="quantitative", original_obligation_id="clock", quantity="crystal frequency",
              relation="equal", value=8, unit="MHz"),

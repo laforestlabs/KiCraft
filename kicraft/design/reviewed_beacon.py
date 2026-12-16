@@ -80,8 +80,10 @@ def prepare(source: IntentSlot):
             valid = key in _CLASSES
             physical.add(key)
         elif fact.kind == "quantity":
-            key = "pushbutton"
-            valid = class_key(fact.subject) in {"pushbutton", "push-button", "user-button"} and fact.minimum == 1
+            key = class_key(fact.subject)
+            if key in {"push-button", "user-button"}:
+                key = "pushbutton"
+            valid = key in _CLASSES and fact.minimum == 1
         elif fact.kind == "quantitative":
             key = "pushbutton"
             valid = (
@@ -95,11 +97,21 @@ def prepare(source: IntentSlot):
         if not valid or claim in claims:
             raise ValueError(f"{fact.original_obligation_id}: incompatible or repeated beacon obligation")
         claims[claim] = fact.original_obligation_id
+    # The same named device may be captured as an exact source mention
+    # without a redundant generic MCU row. A model suggestion is not proof.
+    if source.evidence and any(
+        part.identity in named & device and part.strength == "required" and part.source
+        for part in source.evidence.parts
+    ):
+        physical.add("bluetooth-le-soc")
     if physical != _CLASSES:
         raise ValueError("missing typed BLE, chip antenna, battery-holder or button obligation")
-    core = [claims["physical", key] for key in ("bluetooth-le-soc", "chip-antenna", "pushbutton")]
-    core.extend(identifier for (kind, _), identifier in claims.items() if kind != "physical")
-    power = [claims["physical", "coin-cell-holder"]]
+    core = [claims["physical", key] for key in ("bluetooth-le-soc", "chip-antenna", "pushbutton")
+            if ("physical", key) in claims]
+    core.extend(identifier for (kind, key), identifier in claims.items()
+                if kind != "physical" and key != "coin-cell-holder")
+    power = [claims[kind, "coin-cell-holder"] for kind in ("physical", "quantity")
+             if (kind, "coin-cell-holder") in claims]
     spec = FunctionalSpec(
         blocks=[
             dict(name="BEACON", category="process", purpose="BLE advertising, matching, chip antenna and user button", obligation_ids=core),
