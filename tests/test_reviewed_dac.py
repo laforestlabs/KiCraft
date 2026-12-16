@@ -60,9 +60,14 @@ def test_typed_ladder_proves_network_and_exact_logic_width(contact_count_intent,
         prepare(source)
 
 
-def test_ladder_action_requires_explicit_unity_buffer_and_consistent_width(contact_count_intent, tmp_path):
+@pytest.mark.parametrize("inputs", ["digital logic", "digital logic signals"])
+def test_ladder_action_requires_explicit_unity_buffer_and_consistent_width(contact_count_intent, tmp_path, inputs):
     row = next(r for r in contact_count_intent.obligations if r.kind == "conversion")
-    row.input_kind = "digital logic"
+    row.input_kind = inputs
+    if inputs.endswith("signals"):
+        row.output_kind = "analog voltage signal"
+        count = next(r for r in contact_count_intent.obligations if r.kind == "quantitative")
+        count.quantity, count.unit = "logic input channels", "inputs"
     row.behavior = "Convert 8 logic inputs via an R-2R ladder and buffer the output with an operational amplifier."
     _, bom = _construct(contact_count_intent, tmp_path, prepare(contact_count_intent))
     verify(bom)

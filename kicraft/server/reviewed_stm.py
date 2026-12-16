@@ -21,7 +21,7 @@ PROFILE_DECISIONS = ("usb-role",)
 QUESTION = "Should USB-C be the sole 5 V power source and also carry native full-speed USB data?"
 PROFILE = (
     "USB-C supplies 5 V and native full-speed USB data; no USB PD, alternate power or external "
-    "loads. SWD VTref is sense only."
+    "loads. SWD header pins 1–6: SWDIO, SWCLK, NRST, BOOT0, GND, VTref (sense only)."
 )
 _OPERATING_LIMITS = (
     "Use Default USB Power only, with total sustained 3.3 V load ≤75 mA at 15–40 °C. "

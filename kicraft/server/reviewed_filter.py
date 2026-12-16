@@ -34,6 +34,7 @@ def prepare_filter(source: IntentSlot, *, capacitor: str | None = None) -> Revie
     if source.form_factor is not None or source.assumptions:
         raise ValueError("unreviewed mechanical or operating constraint")
     owners = {}
+    adjustment_in_conversion = False
     for fact in source.obligations:
         match fact.kind:
             case "physical" if class_key(fact.component_class) in {
@@ -66,6 +67,14 @@ def prepare_filter(source: IntentSlot, *, capacitor: str | None = None) -> Revie
                 def normalize(text: str) -> str:
                     return " ".join(re.sub(r"[-‐‑–]", " ", text.casefold()).split())
 
+                behavior = normalize(fact.behavior)
+                control = re.search(
+                    r" with (?:a )?cutoff(?: frequency)? (?:set|adjusted|controlled) by "
+                    r"(?:a |the )?trim (?:pot|potentiometer)$", behavior,
+                )
+                if control:
+                    behavior = behavior[:control.start()]
+                    adjustment_in_conversion = True
                 if not (
                     re.fullmatch(analog, normalize(fact.input_kind))
                     and re.fullmatch(
@@ -75,7 +84,7 @@ def prepare_filter(source: IntentSlot, *, capacitor: str | None = None) -> Revie
                     and re.fullmatch(
                         rf"passiv(?:e|ely) (?:rc )?{low_pass} filter(?:ing)?"
                         r"(?:(?: of)? (?:the )?(?:analog )?input(?: signal)?)?",
-                        normalize(fact.behavior),
+                        behavior,
                     )
                 ):
                     raise ValueError(f"{fact.original_obligation_id}: unsupported filter obligation")
@@ -87,7 +96,9 @@ def prepare_filter(source: IntentSlot, *, capacitor: str | None = None) -> Revie
         if key in owners:
             raise ValueError(f"{fact.original_obligation_id}: repeated or ambiguous {key}")
         owners[key] = fact.original_obligation_id
-    required = {"bnc-connector", "trim-potentiometer", "conversion", "adjustment"}
+    required = {"bnc-connector", "trim-potentiometer", "conversion"}
+    if not adjustment_in_conversion:
+        required.add("adjustment")
     if 'exact_count' not in owners:
         required.add('count')
     if missing := required - owners.keys():

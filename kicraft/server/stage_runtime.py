@@ -700,6 +700,7 @@ def _normalize_questions(raw_list, stage: str) -> list[dict]:
                 "stage": stage,
                 "blocking": blocking,
                 **({"material": bool(q["material"])} if "material" in q else {}),
+                **({"topics": q["topics"]} if q.get("topics") else {}),
                 "options": options,
                 "answer": None,
                 "reconcile_target": reconcile_target,
@@ -2145,6 +2146,18 @@ def _drive_intent(
             if "goal" in candidate
             else None
         )
+        # Classification hints are useful only during selection. Never let
+        # them become user evidence. Show proven conflicts before asking
+        # for operating values that depend on the conflicting specification.
+        questions = [{k: v for k, v in q.items() if k != "topics"} for q in questions]
+        evidence = (partial_intent or {}).get("evidence") or {}
+        conflicts = [
+            models.Question(stage=stage, decision_id=item["decision_id"], text=item["text"],
+                            blocking=True).model_dump()
+            for item in evidence.get("contradictions", [])
+            if not any(q["text"] == item["text"] for q in questions)
+        ]
+        questions = conflicts + questions
         if not review_before_commit:
             attach_questions(state_path, stage, questions, partial_intent=partial_intent)
         if progress:

@@ -232,6 +232,9 @@ _PROFILE_TOPICS = {
     "servo-supply-voltage": r"servo[- ](?:power[- ])?supply voltage",
     "emitter-duty": r"(?:led|lighting|flash).{0,40}(?:duty|pattern|behavio[u]?r|simultaneous|continuously)",
     "cell": r"coin[- ]cell (?:type|size|model)",
+    "swd-pinout": r"\bswd (?:header )?pinout\b",
+    "sensor-integration": r"\bwhere (?:should|must) .{1,35}sensor be located\b",
+    "direction-control": r"\bde/re jumper\b",
     "span": r"analog output voltage",
     "mapping": r"(?:contact|pin) mapping|duplicated usb[- ]?c contacts",
 }
@@ -256,29 +259,44 @@ def reviewed_question_offer(source: IntentSlot, questions: list[dict]) -> bool:
         offered.add("mapping")
     for module in selection.contracts:
         if module in (reviewed_environment, reviewed_dualrail, reviewed_dac, reviewed_distribution,
-                      reviewed_rp2040, reviewed_esp, reviewed_stm):
+                      reviewed_rp2040, reviewed_esp, reviewed_stm, reviewed_rs485, reviewed_radio):
             offered.add("supply")
         if module is reviewed_beacon:
             offered.add("cell")
         if module is reviewed_dac:
             offered.update(("span", "logic", "load"))
+        if module is reviewed_stm:
+            offered.add("swd-pinout")
+        if module in (reviewed_esp, reviewed_environment):
+            offered.add("sensor-integration")
+        if module is reviewed_rs485:
+            offered.add("direction-control")
     for question in questions:
         text = question["text"].casefold()
         if question.get("reconcile_target") or question.get("decision_id"):
             return False
-        # Do not collapse compound questions, incompatibilities or demands
-        # for a specific external interface into an unrelated recommendation.
+        # Tags can only nominate a proposal. Do not let a mistagged
+        # question authorize an uncovered interface or a substitution.
+        if "pinout" in text and ("swd-pinout" not in offered or "pinout" in re.sub(
+            r"\bswd (?:header )?pinout\b", "", text
+        )):
+            return False
         if text.count("?") > 1 or re.search(
-            r"\b(?:conflict|incompatible|instead|replace|substitute|pinout|enclosure|waive|approve|"
+            r"\b(?:conflict|incompatible|instead|replace|substitute|enclosure|waive|approve|"
             r"insulation|isolation|clearance|surge|certification|bandwidth|accuracy|tolerance)\b", text
         ):
             return False
+        if topics := question.get("topics"):
+            if not set(topics).issubset(offered):
+                return False
+            continue
         # A follow-up reminder to check equipment is not a second decision.
         prompt, _, reminder = text.partition("?")
         if reminder.strip() and not reminder.strip().startswith(("check ", "please check ")):
             return False
-        prompt = re.sub(r"\b(?:supply|input) (?:source and voltage|voltage and source)\b",
+        prompt = re.sub(r"\b(?:power|supply|input) (?:source and voltage|voltage and source)\b",
                         "supply voltage", prompt)
+        prompt = re.sub(r"\bcoin[- ]cell (?:type|size|model) or (?:type|size|model)\b", "coin-cell type", prompt)
         for clause in re.split(r"\b(?:and|or)\b|[,;]", prompt):
             if not any(re.search(pattern, clause) for key, pattern in _PROFILE_TOPICS.items() if key in offered):
                 return False

@@ -88,10 +88,24 @@ class IntentStageResponse(models.IntentSlot):
     project_stem: str = Field(pattern=r"^[A-Z0-9_]{1,32}$")
 
 
+class Question(models.Question):
+    """Provider classification hints; never answers or durable decision IDs."""
+
+    topics: list[Literal[
+        "supply", "usb-role", "logic", "span", "load", "output-current", "load-voltage",
+        "cutoff", "filter-loading", "mapping", "cell", "emitter-duty", "servo-supply-voltage",
+        "field-supply-source", "sensor-input-signal", "sensor-integration", "swd-pinout",
+        "direction-control", "other",
+    ]] = Field(default_factory=list, max_length=5, description=(
+        "All operating choices asked about. Use other for any unlisted topic, "
+        "external fact, safety qualification, contradiction or required substitution."
+    ))
+
+
 class StageQuestionResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    questions: list[models.Question] = Field(min_length=1, max_length=5)
+    questions: list[Question] = Field(min_length=1, max_length=5)
 
     @model_validator(mode="after")
     def _normalize_ordinary_question_options(self):
@@ -677,6 +691,8 @@ def _response_schema(stage: str) -> dict:
     if stage == "intent":
         question_properties.pop("answer", None)
         question_properties.pop("default_applied", None)
+    else:
+        question_properties.pop("topics", None)
     properties = dict(slot_schema.get("properties") or {})
     questions = dict((question.get("properties") or {}).get("questions") or {})
     questions["minItems"] = 0
@@ -856,7 +872,7 @@ def build_stage_response_contract(
             if not isinstance(ref, dict):
                 raise ValueError(f"wiring response schema is missing {name}.ref")
             ref["enum"] = list(wiring_refs)
-    version = 3 if stage in {"bom", "wiring"} else (2 if stage == "architecture" else 1)
+    version = 3 if stage in {"bom", "wiring"} else (2 if stage in {"architecture", "intent"} else 1)
     contract_name = f"kicraft_{stage}_response_v{version}"
     if not allow_questions:
         contract_name += "_noninteractive"

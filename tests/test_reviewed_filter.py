@@ -17,6 +17,16 @@ def pilot():
     )
 
 
+def test_control_in_conversion_proves_trim_but_not_an_unstated_mechanism(pilot, tmp_path):
+    pilot.obligations = [row for row in pilot.obligations if row.kind != "adjustability"]
+    conversion = next(row for row in pilot.obligations if row.kind == "conversion")
+    conversion.behavior = "Passive RC low-pass filtering with cutoff frequency controlled by a trim potentiometer"
+    verify_channel(preflight_filter(pilot, tmp_path))
+    conversion.behavior = "Passive RC low-pass filtering"
+    with pytest.raises(ValueError, match="adjustment"):
+        prepare_filter(pilot)
+
+
 def test_component_descriptors_are_not_exact_orders(pilot, tmp_path):
     pilot.named_parts = ['BNC connector', 'trim potentiometer']
     verify_channel(preflight_filter(pilot, tmp_path))

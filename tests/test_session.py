@@ -494,6 +494,38 @@ def test_automatic_preference_keeps_choice_without_claiming_user_approval(tmp_pa
         assert not state.get("intent")
 
 
+def test_proven_conflict_precedes_dependent_question_and_tags_are_not_authority(tmp_path):
+    draft = dict(goal="Converter", project_stem="POWER", named_parts=["TPS5430"], questions=[
+        dict(text="Available current?", stage="intent", material=True,
+             topics=["supply"], options=["1 A", "2 A"]),
+    ])
+    result = run_session(tmp_path, "5 V to 3.3 V converter using TPS5430", ["intent"],
+                         auto_default_questions=True, client=_FakeClient([json.dumps(draft)]))
+    assert result["status"] == "awaiting_input"
+    conflict, current = result["questions"]
+    assert conflict["decision_id"] == "intent.regulator-input-voltage" and not conflict["answer"]
+    assert current["text"] == "Available current?" and "topics" not in current
+    assert not read_state(tmp_path).get("intent")
+
+
+@pytest.mark.parametrize("topics,stage", [(["cutoff", "filter-loading"], "architecture"),
+                                           (["cutoff", "other"], "intent"), (["supply"], "intent")])
+def test_tagged_decisions_require_a_covering_reviewed_profile(tmp_path, topics, stage):
+    from kicraft.eval.electrical_baseline import inventory
+    from kicraft.design.stage_state import DESIGN_STAGES
+
+    _, brief, facts, _, _ = next(inventory())
+    slot = {k: facts[k] for k in ("constraints", "named_parts", "obligations")}
+    question = dict(stage="intent", text="Which operating envelope should apply?", topics=topics,
+                    options=["Use a proposed envelope", "Provide specifications"], material=True)
+    slot.update(goal=brief, project_stem="FILTER", questions=[question])
+    result = run_session(tmp_path, brief, DESIGN_STAGES, auto_default_questions=True,
+                         client=_FakeClient([json.dumps(slot)]))
+    pending, = result["questions"]
+    assert pending["stage"] == stage and question["text"] in pending["text"]
+    assert not pending.get("answer") and not read_state(tmp_path).get("architecture")
+
+
 def test_provider_cannot_mark_a_supply_decision_cosmetic(tmp_path):
     draft = dict(goal="A panel", project_stem="PANEL", questions=[
         dict(text="What supply voltage goes on the legend?", stage="intent",

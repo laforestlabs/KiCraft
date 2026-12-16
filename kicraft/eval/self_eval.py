@@ -445,7 +445,7 @@ def _write_campaign_manifest(
         "judge_provider_order": list(settings.judge_provider_order),
         "clarification_policy": "auto_defaults_without_answers" if auto_default_questions else "park_without_answers",
         "response_policies": {
-            "intent": "kicraft_intent_response_v1",
+            "intent": "kicraft_intent_response_v2",
             "architecture": "kicraft_topology_proposal_v1",
             "bom_and_wiring": "kicraft_<stage>_response_v3",
             "review": "kicraft_electrical_review_v1",
