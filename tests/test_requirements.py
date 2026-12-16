@@ -252,6 +252,86 @@ def test_ratings_refuse_incompatible_named_converter_without_substituting_it():
     assert not _questions(brief.replace("5 V to", "12 V to"))
 
 
+@pytest.mark.parametrize("wording", [
+    "The high-side load switch drives a 10 A load.",
+    "The high-side switch drives a 10000 mA load.",
+])
+def test_switch_output_current_is_grounded_in_the_switched_load(wording):
+    source = _intent(obligations=[dict(
+        kind="quantitative", original_obligation_id="current", quantity="output current",
+        relation="maximum", value=10, unit="A",
+    )])
+    normalized = canonicalize_intent(source, wording)
+    (row,) = normalized.obligations
+    assert (row.original_obligation_id, row.quantity, row.relation, row.value) == ("current", "load current", "maximum", 10)
+    assert "intent.output-current" not in _questions(wording, normalized)
+    assert not normalized.evidence.contradictions
+    assert canonicalize_intent(normalized, wording) == normalized
+
+    conflict = canonicalize_intent(source, "The high-side switch drives an 11 A load.")
+    (decision,) = conflict.evidence.contradictions
+    assert decision.subject == "load-current"
+    assert decision.sources[0].text == "11 A"
+    assert conflict.obligations[0].value == 10
+
+
+@pytest.mark.parametrize("wording", [
+    "The converter drives a 10 A load.",
+    "Use a high-side switch for control and a separate adapter for a 10 A load.",
+    "The high-side switch drives a 10 A load. Auxiliary output current is 4 A.",
+    "The high-side switch drives a 10 A load. Limit the output current to 8 A.",
+])
+def test_a_load_rating_does_not_ground_an_unrelated_output_current(wording):
+    source = _intent(obligations=[dict(
+        kind="quantitative", original_obligation_id="aux", quantity="output current",
+        relation="equal", value=10, unit="A",
+    )])
+    normalized = canonicalize_intent(source, wording)
+    assert normalized.obligations[0] == source.obligations[0]
+    assert "intent.output-current" in _questions(wording, normalized)
+
+
+@pytest.mark.parametrize(("brief", "negative"), [
+    ("Use a plus/minus 12 V dual-rail supply from a 24 V input using a DC-DC converter.", -12),
+    ("DC-DC conversion from 24 V to +12 V and −5 V output rails.", -5),
+    ("Generate -12000 mV / +12 V output rails from a 24 V input using a DC/DC converter.", -12),
+    ("Use a 24 VDC to ±12 V DC-DC converter.", -12),
+])
+def test_directed_bipolar_conversion_transfers_omitted_quantities(brief, negative):
+    transfer = dict(kind="conversion", original_obligation_id="transfer", input_kind="DC voltage",
+                    output_kind="dual-rail DC voltage", behavior="DC-DC conversion")
+    normalized = canonicalize_intent(_intent(obligations=[transfer]), brief)
+    assert normalized.obligations[0].model_dump() == transfer
+    assert {(r.quantity, r.value, r.unit) for r in normalized.obligations[1:]} == {
+        ("input voltage", 24, "V"), ("positive rail voltage", 12, "V"), ("negative rail voltage", negative, "V"),
+    }
+    for q in normalized.evidence.quantities:
+        assert q.strength == "required" and brief[q.source.start:q.source.end] == q.source.text
+    assert canonicalize_intent(normalized, brief) == normalized
+
+
+def test_bipolar_input_and_voltage_tolerance_do_not_establish_output_rails():
+    brief = "Use a DC-DC converter with ±12 V input. The output voltage is 3.3 V ± 0.1 V."
+    normalized = canonicalize_intent(_intent(obligations=[dict(
+        kind="conversion", original_obligation_id="convert", input_kind="power",
+        output_kind="power", behavior="DC-DC conversion",
+    )]), brief)
+    assert not any(q.subject in {"positive-rail-voltage", "negative-rail-voltage"}
+                   for q in normalized.evidence.quantities)
+    assert not any(row.kind == "quantitative" for row in normalized.obligations)
+
+
+def test_repeated_polarity_has_a_contradiction_not_a_replaced_voltage():
+    brief = "Use ±12 V dual-rail supply from a 24 V input using a DC-DC converter. Negative output is −5 V."
+    source = _intent(obligations=[dict(
+        kind="quantitative", original_obligation_id="neg", quantity="negative output rail voltage",
+        relation="equal", value=-12, unit="V",
+    )])
+    normalized = canonicalize_intent(source, brief)
+    assert normalized.obligations == source.obligations
+    assert [q.subject for q in normalized.evidence.contradictions] == ["negative-rail-voltage"]
+
+
 def test_converter_current_does_not_bind_to_later_input_connector():
     brief = "18 V to 9 V 2 A buck converter with input and output terminals"
     source = _intent(obligations=[dict(kind="quantitative", original_obligation_id="rating",

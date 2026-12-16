@@ -830,6 +830,34 @@ REVIEWED_PARTS: tuple[ReviewedPart, ...] = (
             "temperature_max_c": 105,
         },
     ),
+    # Connfly drawing C-DS1021-XXXXX-X-O rev P, sheets 1–2: single-row
+    # straight Type 1, 2.54 mm centers, 0.64 mm square posts, 1.02 mm holes.
+    # Only these exact widths have checked supplier orders and vendored pairs.
+    *(
+        ReviewedPart(
+            identity=f"ds1021-1x{count}sf11-b",
+            family="pin-header",
+            package=f"Connfly DS1021-1x{count}SF11-B vertical male through-hole header, 2.54 mm pitch",
+            bundle=f"connfly-ds1021-1x{count}sf11-b",
+            symbol=f"connfly-ds1021-1x{count}sf11-b:DS1021-1x{count}SF11-B",
+            footprint=f"connfly-ds1021-1x{count}sf11-b:DS1021_1x{count:02d}_P2.54mm_Vertical",
+            physical_features=frozenset(
+                {"connector", "header", "pin-header", "male", "single-row", "through-hole"}
+            ),
+            contacts=tuple(str(pin) for pin in range(1, count + 1)),
+            manufacturer_sources=(
+                "https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8590927130203410432",
+            ),
+            lcsc=lcsc,
+            operating_limits={
+                "pitch_mm": 2.54,
+                "positions": count,
+                "post_width_mm": 0.64,
+                "reviewed_nominal_pcb_hole_mm": 1.02,
+            },
+        )
+        for count, lcsc in ((9, "C7430365"), (24, "C7430380"))
+    ),
     # Samtec's SNT shunt drawing specifies TSW mating, 0.64 mm square posts,
     # and 4.32 mm minimum insertion; TSW -07 supplies a 5.84 mm mating post.
     ReviewedPart(

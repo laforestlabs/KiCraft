@@ -245,15 +245,35 @@ _UNITS = {
     "inch": ("mm", "25.4"), "inches": ("mm", "25.4"), "mil": ("mm", "0.0254"),
     '"': ("mm", "25.4"), "ohm": ("ohm", "1"), "ohms": ("ohm", "1"), "ω": ("ohm", "1"),
     "kohm": ("ohm", "1000"), "kω": ("ohm", "1000"),
+    "volt": ("V", "1"), "volts": ("V", "1"),
 }
 _PREFIX = {"m": "1e-3", "M": "1e6", "k": "1e3", "G": "1e9", "µ": "1e-6", "μ": "1e-6", "u": "1e-6"}
-_UNIT = r"(?:VDC|[mkMGµu]?(?:V|A|Hz)|mm|cm|inch(?:es)?|in|mil|k?ohms?|k?Ω|\")"
-_NUMBER = r"[+−-]?(?:\d{1,12}(?:\.\d{1,12})?|\.\d{1,12})"
+_UNIT = r"(?:VDC|volts?|[mkMGµu]?(?:V|A|Hz)|mm|cm|inch(?:es)?|in|mil|k?ohms?|k?Ω|\")"
+_MAGNITUDE = r"(?:\d{1,12}(?:\.\d{1,12})?|\.\d{1,12})"
+_NUMBER = rf"[+−-]?{_MAGNITUDE}"
 _SCALAR = re.compile(rf"(?<![\w.+/-])(?P<number>{_NUMBER})\s*-?\s*(?P<unit>{_UNIT})(?![\w/])", re.I)
+_VOLTAGE_UNIT = r"VDC|[mkMGµu]?V|volts?"
+_SYMMETRIC_RAILS = re.compile(
+    rf"(?<![\w.])(?:±|\+/\s*[-−]|\bplus\s*(?:/|\s)\s*minus\b"
+    rf"|\b(?:positive\s+and\s+negative|negative\s+and\s+positive)\b)"
+    rf"\s*(?P<magnitude>{_MAGNITUDE})\s*(?P<unit>{_VOLTAGE_UNIT})(?!\w)", re.I,
+)
+_SIGNED_RAILS = re.compile(
+    rf"(?<![\w.+−-])(?P<sign_a>[+−-])\s*(?P<a>{_MAGNITUDE})"
+    rf"(?:\s*(?P<unit_a>{_VOLTAGE_UNIT})(?!\w))?\s*(?:and\b|[/,&])\s*"
+    rf"(?P<sign_b>[+−-])\s*(?P<b>{_MAGNITUDE})\s*(?P<unit_b>{_VOLTAGE_UNIT})(?!\w)", re.I,
+)
+_RAIL_ROLE = r"(?P<polarity>positive|negative)[- ]+(?:output[- ]+)?(?:rail(?:[- ]+voltage)?|voltage|output)"
+_SIGNED_RAIL_LABEL = re.compile(
+    rf"(?P<number>[+−-]\s*{_MAGNITUDE})\s*(?P<unit>{_VOLTAGE_UNIT})\s+(?:output\s+)?rail\s+voltage", re.I,
+)
 _RANGE = re.compile(
     rf"(?<![\w.+/-])(?P<lo>{_NUMBER})(?:\s*(?P<lo_unit>{_UNIT})(?!\w))?\s*"
-    rf"(?:to\s+|[–—-]\s*)(?P<hi>{_NUMBER})\s*(?P<unit>{_UNIT})(?!\w)", re.I,
+    rf"(?:to\s+|[→–—-]\s*)(?P<hi>{_NUMBER})\s*(?P<unit>{_UNIT})(?!\w)", re.I,
 )
+_CONVERTER = r"\b(?:buck|boost|step[- ](?:down|up)|converter|regulator|conversion)\b"
+_DC_CONVERSION = re.compile(r"\bdc\s*(?:[-‑/]|to)\s*dc\s+(?:converter|conversion)\b", re.I)
+_HIGH_SIDE = re.compile(r"\bhigh[-‑ ]side\s+(?:load\s+)?switch\b", re.I)
 _CHOICES = re.compile(
     rf"(?<![\w.+/-])(?:{_NUMBER}(?:\s*{_UNIT}(?!\w))?\s*(?:,?\s*\bor\b|/|,)\s*)+"
     rf"{_NUMBER}\s*(?P<unit>{_UNIT})(?!\w)", re.I,
@@ -325,7 +345,12 @@ def _subject(unit: str, clause: str, start: int, end: int):
     right = re.split(r"[,;]|\band\b", after)[0][:48]
     # Labels on a following connector or cooling feature do not qualify
     # a preceding converter rating ("2 A boost with input terminals").
-    right = re.split(r"\b(?:with|featuring|including)\b", right)[0]
+    right = re.split(r"\b(?:with|featuring|including|from)\b", right)[0]
+    if unit == "V" and (rail := (
+        re.search(rf"\b{_RAIL_ROLE}\s*(?:is|of|at|must be|=|:)?\s*$", left)
+        or re.match(rf"\s*{_RAIL_ROLE}\b", right)
+    )):
+        return f"{rail['polarity']}-rail-voltage"
     labels = (
         ("relay-contact", r"relay contact|switched|switching load|contact ratings?"),
         ("servo-supply", r"servo (?:power|supply|voltage)|(?:power|supply) (?:for |to )?servos?"),
@@ -399,6 +424,37 @@ def _brief_quantities(brief: str):
             emit(match, f"{prefix}-width", "equal", (w,), unit)
             emit(match, f"{prefix}-height", "equal", (h,), unit)
 
+        # A simultaneous signed pair is not a selectable rail or a range.
+        # A bipolar signal at a labeled input is not evidence of output rails.
+        rail_spans = []
+        for pattern in (_SYMMETRIC_RAILS, _SIGNED_RAILS):
+            for match in pattern.finditer(clause):
+                if not available(match):
+                    continue
+                prefix, suffix = clause[:match.start()], clause[match.end():]
+                if (re.search(r"\b(?:input(?: voltage| range)?|selectable|one of)\s*(?:is|of|:|=)?\s*$", prefix, re.I)
+                        or re.match(r"\s*(?:analog\s+)?input\b", suffix, re.I)
+                        or re.search(rf"\d\s*(?:{_VOLTAGE_UNIT})\s*$", prefix, re.I)):
+                    continue
+                if pattern is _SYMMETRIC_RAILS:
+                    magnitude, unit = _amount(match["magnitude"], match["unit"])
+                    if magnitude <= 0:
+                        continue
+                    positive, negative = magnitude, -magnitude
+                else:
+                    a, unit = _amount(match["sign_a"] + match["a"], match["unit_a"] or match["unit_b"])
+                    b, other_unit = _amount(match["sign_b"] + match["b"], match["unit_b"])
+                    positive, negative = max(a, b), min(a, b)
+                    if unit != other_unit or not negative < 0 < positive:
+                        continue
+                relation = _relation(prefix, suffix)
+                # A symmetric magnitude bound reverses inequality on the negative rail.
+                opposite = {"minimum": "maximum", "maximum": "minimum",
+                            "greater_than": "less_than", "less_than": "greater_than"}
+                emit(match, "positive-rail-voltage", relation, (positive,), unit)
+                emit(match, "negative-rail-voltage", opposite.get(relation, relation), (negative,), unit)
+                rail_spans.append(match.span())
+
         for match in _CHOICES.finditer(clause):
             if not re.search(r"/|\bor\b", match[0], re.I) and not re.search(
                 r"\b(?:switch[- ]selectable|selectable|settings?|one of)\b", clause, re.I
@@ -417,9 +473,11 @@ def _brief_quantities(brief: str):
             hi, hi_unit = _amount(match["hi"], match["unit"])
             after = clause[match.end():].lstrip().casefold()
             # A-to-B conversion specifies an input and an output, not a range.
-            conversion = re.search(r"\b(?:to|→)\b", match[0], re.I) and re.search(
-                r"\b(?:buck|boost|step[- ](?:down|up)|converter|regulator|conversion)\b", after[:55]
-            ) and not re.search(r"\b(?:input|output|range|supply)\b", after[:12])
+            before = clause[:match.start()]
+            conversion = re.search(r"\bto\b|→", match[0], re.I) and (
+                re.search(_CONVERTER, after[:55], re.I)
+                or (re.search(r"\bfrom\s*$", before, re.I) and re.search(_CONVERTER, before, re.I))
+            ) and not re.match(r"(?:input|output|range|supply)\b", after)
             if unit != hi_unit:
                 continue
             if conversion and unit == "V":
@@ -428,21 +486,26 @@ def _brief_quantities(brief: str):
             elif lo <= hi:
                 emit(match, _subject(unit, clause, *match.span()), "range", (lo, hi), unit)
 
+        bipolar_dc = rail_spans and _DC_CONVERSION.search(clause)
         for match in _SCALAR.finditer(clause):
             if not available(match):
                 continue
             value, unit = _amount(match["number"], match["unit"])
             subject = _subject(unit, clause, *match.span())
             prefix, suffix = clause[:match.start()], clause[match.end():]
-            if unit == "V" and re.search(r"(?:±|\bplus\s*/?\s*minus)\s*$", prefix, re.I):
-                emit(match, "positive-rail-voltage", "equal", (abs(value),), unit)
-                emit(match, "negative-rail-voltage", "equal", (-abs(value),), unit)
-            else:
-                if subject == "current" and re.search(r"\b(?:buck|boost|step[- ](?:down|up))\b", suffix[:32], re.I) and any(
-                    quantity.subject == "output-voltage" and quantity.source.start >= offset for quantity in quantities
-                ):
-                    subject = "output-current"
-                emit(match, subject, _relation(prefix, suffix), (value,), unit)
+            if unit == "V" and bipolar_dc and any(
+                re.fullmatch(r"\s*(?:dc\s+)?(?:input(?: supply)?\s+)?(?:to|into|→)\s*",
+                             clause[match.end():start], re.I)
+                or re.fullmatch(r"\s*(?:(?:dc\s+)?(?:output\s+)?(?:rails?|supply)\s+)?from\s+(?:an?\s+|the\s+)?",
+                                clause[end:match.start()], re.I)
+                for start, end in rail_spans
+            ):
+                subject = "input-voltage"
+            if subject == "current" and re.search(r"\b(?:buck|boost|step[- ](?:down|up))\b", suffix[:32], re.I) and any(
+                quantity.subject == "output-voltage" and quantity.source.start >= offset for quantity in quantities
+            ):
+                subject = "output-current"
+            emit(match, subject, _relation(prefix, suffix), (value,), unit)
 
         for match in _HEADER_GRID.finditer(clause):
             if available(match):
@@ -477,6 +540,14 @@ def _brief_quantities(brief: str):
 _SUBJECT_ALIASES = {
     "power-input-voltage": "input-voltage", "power-supply-voltage": "input-voltage",
     "continuous-output-current": "output-current", "maximum-output-current": "output-current",
+    "switched-load-current": "load-current", "load-current-capability": "load-current",
+    "switched-load-current-capability": "load-current",
+    "dc-input-voltage": "input-voltage", "dc-input-rail-voltage": "input-voltage",
+    "input-rail-voltage": "input-voltage",
+    "positive-output-voltage": "positive-rail-voltage",
+    "positive-output-rail-voltage": "positive-rail-voltage",
+    "negative-output-voltage": "negative-rail-voltage",
+    "negative-output-rail-voltage": "negative-rail-voltage",
     "board-outline-width": "board-width", "pcb-width": "board-width",
     "board-outline-height": "board-height", "pcb-height": "board-height",
     "pcb-diameter": "board-diameter", "outline-diameter": "board-diameter",
@@ -486,10 +557,17 @@ _SUBJECT_ALIASES = {
 _GEOMETRY = {"board-width", "board-height", "board-diameter"}
 _SENSITIVE = {
     "input-voltage", "output-voltage", "input-current", "output-current", "load-voltage", "load-current",
+    "positive-rail-voltage", "negative-rail-voltage",
     "relay-contact-voltage", "relay-contact-current", "servo-supply-voltage", "servo-supply-current",
     "motor-supply-voltage", "motor-supply-current", "analog-input-voltage", "speaker-impedance",
 }
 _ADAPTER = TypeAdapter(RequirementObligation)
+
+
+def _signed_rail_label_voltage(label: str) -> float | None:
+    if match := _SIGNED_RAIL_LABEL.fullmatch(label.strip()):
+        return _amount(re.sub(r"\s+", "", match["number"]), match["unit"])[0]
+    return None
 
 
 def _obligation_quantity(obligation):
@@ -498,7 +576,10 @@ def _obligation_quantity(obligation):
     if obligation.kind != "quantitative":
         return None
     key = _role(obligation.quantity)
+    key = key.removeprefix("dc-") if key.startswith(("dc-positive-", "dc-negative-")) else key
     subject = _SUBJECT_ALIASES.get(key, key)
+    if (labeled_voltage := _signed_rail_label_voltage(obligation.quantity)) is not None and labeled_voltage:
+        subject = "positive-rail-voltage" if labeled_voltage > 0 else "negative-rail-voltage"
     raw = (obligation.minimum, obligation.maximum) if obligation.relation == "range" else (obligation.value,)
     values = tuple(_amount(value, obligation.unit)[0] for value in raw)
     unit = _unit_scale(obligation.unit)[0]
@@ -619,6 +700,53 @@ def _missing_decisions(brief, quantities, facts):
                         _span(brief, *match.span()))
 
 
+def _switched_load_current(brief, rows):
+    # The switched branch and its load carry the same current. Require
+    # that the load was actually described as driven by this switch.
+    for offset, clause in _clauses(brief):
+        switch = _HIGH_SIDE.search(clause)
+        if not switch or _NEGATION.search(clause[:switch.start()]):
+            continue
+        for q in rows:
+            if not offset + switch.end() <= q.source.start < offset + len(clause):
+                continue
+            link = clause[switch.end():q.source.start - offset]
+            if not re.search(r"\band\b", link, re.I) and re.search(
+                r"\b(?:for|driv(?:e|es|ing)|power(?:s|ing))\s+(?:(?:an?|the)\s+)?$", link, re.I,
+            ):
+                return True
+    return False
+
+
+def _bipolar_transfer(brief, explicit):
+    """Find an explicitly directed DC conversion with all three voltage roles."""
+    roles = ("input-voltage", "positive-rail-voltage", "negative-rail-voltage")
+    ports = []
+    for role in roles:
+        rows = explicit.get((role, "V"), ())
+        if len({(q.relation, q.values) for q in rows}) != 1 or rows[0].relation != "equal":
+            return None
+        ports.append(rows[0])
+    source, positive, negative = ports
+    if not source.values[0] > 0 or not negative.values[0] < 0 < positive.values[0]:
+        return None
+    for offset, clause in _clauses(brief):
+        if not all(offset <= q.source.start < offset + len(clause) for q in ports):
+            continue
+        converter = _DC_CONVERSION.search(clause)
+        if not converter or _strength(clause[:converter.start()]) != "required":
+            continue
+        output_start = min(positive.source.start, negative.source.start) - offset
+        output_end = max(positive.source.end, negative.source.end) - offset
+        if source.source.end <= output_start + offset:
+            directed = re.search(r"\b(?:to|into)\b|→", clause[source.source.end - offset:output_start], re.I)
+        else:
+            directed = re.search(r"\bfrom\b", clause[output_end:source.source.start - offset], re.I)
+        if directed:
+            return ports
+    return None
+
+
 def _rating_conflicts(parts, quantities, brief):
     for part in parts:
         if part.kind not in {"exact_order", "device", "family"} or part.strength != "required" or part.source is None:
@@ -669,6 +797,9 @@ def canonicalize_intent(source: IntentSlot, brief: str) -> IntentSlot:
     preferred = defaultdict(list)
     for quantity in quantities:
         (explicit if quantity.strength == "required" else preferred)[quantity.subject, quantity.unit].append(quantity)
+    loads = explicit.get(("load-current", "A"))
+    switched_load = (loads and not (explicit.get(("output-current", "A")) or preferred.get(("output-current", "A")))
+                     and _switched_load_current(brief, loads))
 
     # A controller and Type-C socket do not establish a USB data path
     # or a board supply. Require a role before requesting a topology.
@@ -858,9 +989,15 @@ def canonicalize_intent(source: IntentSlot, brief: str) -> IntentSlot:
 
         if observed := _obligation_quantity(obligation):
             subject, relation, values, unit = observed
+            if (switched_load and unit == "A" and obligation.kind == "quantitative"
+                    and class_key(obligation.quantity) in {"output-current", "maximum-output-current"}):
+                subject = "load-current"
+                obligation = obligation.model_copy(update={"quantity": "load current"})
             matches = explicit.get((subject, unit), ())
             compatible = any(
-                row.values == values and (row.relation == relation or relation == "minimum" and row.relation == "equal")
+                row.values == values and (row.relation == relation or row.relation == "equal" and (
+                    relation == "minimum" or (subject == "load-current" and switched_load and relation == "maximum")
+                ))
                 or relation == "equal" and row.relation == "alternatives" and values[0] in row.values
                 for row in matches
             )
@@ -922,6 +1059,25 @@ def canonicalize_intent(source: IntentSlot, brief: str) -> IntentSlot:
             input_kind="logic control", output_kind="switched load power",
             behavior="Logic-controlled P-channel MOSFET high-side switching",
         ))
+
+    if any(
+        row.kind == "conversion" and (
+            _DC_CONVERSION.search(row.behavior)
+            or _SIGNED_RAILS.search(row.output_kind)
+            or _SYMMETRIC_RAILS.search(row.output_kind)
+        )
+        for row in obligations
+    ) and (ports := _bipolar_transfer(brief, explicit)):
+        occupied = {quantity[0] for row in obligations if (quantity := _obligation_quantity(row))}
+        # Keep existing interpretations (including disagreements) and their
+        # identities. Fill only an omitted port from its own required span.
+        for port in ports:
+            if port.subject not in occupied:
+                obligations.append(QuantitativeObligation(
+                    kind="quantitative", original_obligation_id=new_id(port.subject),
+                    quantity=port.subject.replace("-", " "), relation="equal",
+                    value=port.values[0], unit=port.unit,
+                ))
 
     # Preserve hard geometry and clear physical exclusions for consumers of
     # ordinary obligation rows, too. Other evidence adds no unreviewed demand.

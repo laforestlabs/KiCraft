@@ -147,7 +147,16 @@ def test_direction_jumper_header_is_not_a_generic_host_connector(terminal_intent
     assert check_requirement_physical_realization(Architecture.model_validate(raw), bom).ok
 
 
-def test_uart_transceive_has_a_wired_isolated_profile(uart_intent, tmp_path):
+@pytest.mark.parametrize(("input_kind", "output_kind", "behavior"), [
+    ("UART logic signals", "differential RS-485 signaling",
+     "Transceive between UART logic signals and differential RS-485 signaling"),
+    ("UART logic signals", "differential RS-485 bus",
+     "Bidirectional half-duplex logic-to-differential signaling"),
+    ("logic-level serial signals", "RS-485 differential signals", "transceiver conversion"),
+])
+def test_uart_transceive_has_a_wired_isolated_profile(uart_intent, tmp_path, input_kind, output_kind, behavior):
+    conversion = uart_intent.obligations[-1]
+    conversion.input_kind, conversion.output_kind, conversion.behavior = input_kind, output_kind, behavior
     uart_intent.obligations.append(QuantityObligation(
         kind="quantity", original_obligation_id="bus-contacts", subject="screw terminals", minimum=3,
     ))
@@ -161,12 +170,15 @@ def test_uart_transceive_has_a_wired_isolated_profile(uart_intent, tmp_path):
     assert {row.original_obligation_id: row for row in architecture.obligations} == {
         row.original_obligation_id: row for row in uart_intent.obligations
     }
+    assert {req.id for req in architecture.requirements if conversion in req.obligations} == {"link"}
 
 
 @pytest.mark.parametrize(
     ("attribute", "value"),
     [
         ("output_kind", "differential RS-422 signaling"),
+        ("behavior", "Full-duplex logic-to-differential signaling"),
+        ("behavior", "Half-duplex logic-to-differential signaling with automatic direction"),
         ("behavior", "Transmit between UART logic signals and differential RS-485 signaling"),
         ("behavior", "Transceive between UART logic signals and differential RS-485 signaling with automatic direction"),
     ],

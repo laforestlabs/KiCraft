@@ -1,5 +1,6 @@
 """A common-ground bench CAN endpoint, with a removable solder termination."""
 
+import re
 from collections import Counter, defaultdict
 
 from kicraft.design.architecture_intent import ArchitectureIntent, CAN_INTERFACE_PROTOCOLS
@@ -16,6 +17,13 @@ PROFILE = (
     "end; remove solder to open. Two 120 ohm end terminations total. Short twisted pair, "
     "≤125 kbit/s. Remap CAN1 to PB8 RX and PB9 TX, use 8 MHz HSE, keep TX recessive at "
     "startup. SWD 1–6: SWDIO, SWCLK, NRST, BOOT0, ground, VTref sense only."
+)
+
+
+_TERMINATION_PARAMETER = re.compile(r"(?:can-(?:bus-)?|bus-)termination(?:-enabled(?:-state|-or-disabled)?)?")
+_MANUAL_TERMINATION = re.compile(
+    r"(?:user-)?(?:selectable|switchable)(?:-on-off)?(?:-termination)?(?:-control)?"
+    r"(?:-(?:control-)?mechanism-unspecified)?"
 )
 
 
@@ -67,17 +75,9 @@ def prepare(source: IntentSlot) -> ReviewedDraft:
                 raise ValueError(f"{fact.original_obligation_id}: unsupported CAN {key} count")
         elif (
             fact.kind == "adjustability"
-            and class_key(fact.mechanism) in {
-                "switch", "solder-link", "solder-jumper", "switchable-control", "user-switchable-control",
-                "switchable", "switchable-mechanism-unspecified", "switchable-termination-control",
-                "switchable-control-mechanism-unspecified",
-            }
-            and class_key(fact.parameter) in {
-                "bus-termination", "bus-termination-enabled", "bus-termination-enabled-state",
-                "can-termination", "can-bus-termination",
-                "can-termination-enabled", "can-bus-termination-enabled",
-                "can-bus-termination-enabled-or-disabled",
-            }
+            and _TERMINATION_PARAMETER.fullmatch(class_key(fact.parameter))
+            and ((mechanism := class_key(fact.mechanism)) in {"switch", "solder-link", "solder-jumper"}
+                 or _MANUAL_TERMINATION.fullmatch(mechanism))
         ):
             key = "termination"
         elif fact.kind == "external_interface" and class_key(fact.protocol) in CAN_INTERFACE_PROTOCOLS:

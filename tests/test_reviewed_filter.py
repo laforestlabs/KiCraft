@@ -126,6 +126,38 @@ def test_direct_contact_map_and_substitution(tmp_path):
         prepare_passive(source)
 
 
+def test_straight_numbered_fanout_requires_matching_geometry_and_every_contact(tmp_path):
+    from kicraft.design import reviewed_fanout
+    from kicraft.design.synthesis.validation import check_named_part_substitutions
+    from kicraft.server.reviewed_filter import _construct
+    from kicraft.server.composition import resolve_composition
+
+    source = IntentSlot(goal="Passive breakout for a flex cable", named_parts=["FPC/FFC connector"],
+        obligations=[
+            dict(kind="physical", component_class="ffc-connector", original_obligation_id="flex"),
+            dict(kind="physical", component_class="pin-header", original_obligation_id="carrier"),
+            *[dict(kind="quantitative", original_obligation_id=key, quantity=name, relation="equal",
+                   value=value, unit=unit) for key, name, value, unit in [
+                ("width", "FPC/FFC connector pins", 24, "pins"), ("pitch", "connector pitch", 0.5, "mm"),
+                ("carrier_pitch", "header pin pitch", 0.1, "inch"), ("contacts", "header contacts", 24, "contacts"),
+            ]],
+        ])
+    selection = resolve_composition(source)
+    assert selection.complete and reviewed_fanout in selection.contracts
+    _, bom = _construct(source, tmp_path, selection.draft)
+    reviewed_fanout.verify(bom)
+    assert check_named_part_substitutions(source, bom).ok
+    first, second = [net.endpoints[0] for net in bom.connections[:2]]
+    first.pin, second.pin = second.pin, first.pin
+    with pytest.raises(ValueError, match="swapped"):
+        reviewed_fanout.verify(bom)
+    with pytest.raises(ValueError, match="orientation"):
+        reviewed_fanout.check_constraints("Top-contact cable required")
+    source.obligations[-1].value = 20
+    with pytest.raises(ValueError, match="width"):
+        reviewed_fanout.prepare(source)
+
+
 def test_generic_unsourced_hardware_is_a_bom_refusal_not_a_compiler_crash(pilot, tmp_path):
     from kicraft.server.electrical_session import assets, ElectricalAuthorityError
 

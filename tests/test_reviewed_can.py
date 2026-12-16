@@ -65,6 +65,7 @@ def test_rejects_permanently_terminated_bus(graph):
 @pytest.mark.parametrize(("protocol", "mechanism"), [
     ("can", "user-switchable control"), ("classical-can", "switch"),
     ("can", "switchable; mechanism unspecified"),
+    ("can", "user-selectable on/off control"),
 ])
 def test_can_port_and_termination_count_own_their_actual_circuits(source, tmp_path, protocol, mechanism):
     facts = source.model_dump()["obligations"]
@@ -113,6 +114,14 @@ def test_can_rejects_unsupported_protocol_counts_and_fitted_controls(source, fac
     variant = IntentSlot.model_validate({**source.model_dump(), "obligations": facts})
     with pytest.raises(ValueError, match="requested:"):
         prepare(variant)
+
+
+@pytest.mark.parametrize("mechanism", ["user-selectable on/off DIP switch", "automatic on/off control"])
+def test_can_cannot_use_a_solder_link_for_a_specified_or_automatic_control(source, mechanism):
+    facts = source.model_dump()["obligations"]
+    facts[-1].update(parameter="CAN bus termination", mechanism=mechanism)
+    with pytest.raises(ValueError, match="control: unreviewed"):
+        prepare(IntentSlot.model_validate({**source.model_dump(), "obligations": facts}))
 
 
 def test_no_substitute_or_implicit_power(source):

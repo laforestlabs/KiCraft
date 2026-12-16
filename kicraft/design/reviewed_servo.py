@@ -5,8 +5,13 @@ from __future__ import annotations
 from collections import defaultdict
 
 from kicraft.design.architecture_intent import ArchitectureIntent, IntentRequirement
-from kicraft.design.models import Architecture, BOM, CircuitRequirement, FunctionalSpec, IntentSlot
-from kicraft.design.part_identity import canonical_physical_features, class_key, reviewed_part
+from kicraft.design.models import Architecture, BOM, CircuitRequirement, FunctionalSpec, IntentSlot, QuantityObligation
+from kicraft.design.part_identity import (
+    canonical_physical_features,
+    class_key,
+    quantity_subject_binds,
+    reviewed_part,
+)
 
 from .reviewed_composition import ReviewedDraft, verify_crossings
 
@@ -39,7 +44,7 @@ _CHANNELS = 16
 _SERVO_RAIL = "+5V_SERVO"
 _LOGIC_RAIL = "+3V3"
 _RECIPE = "pca9685-servo-bank@2"
-PWM_PROTOCOL = "servo-pwm"
+PWM_PROTOCOLS = frozenset({"servo-pwm", "servo-control"})
 
 
 def prepare(source: IntentSlot) -> ReviewedDraft:
@@ -55,23 +60,32 @@ def prepare(source: IntentSlot) -> ReviewedDraft:
         raise ValueError("no reviewed servo implementation for the exact named part")
 
     owners = {}
-    physical = {"pwm-driver", "pin-header", "screw-terminal"}
+    driver_class = None
+    driver_count: QuantityObligation | None = None
+    counts = {
+        "pwm-driver": (1, "driver-count"),
+        "pin-header": (_CHANNELS, "header-count"),
+        "screw-terminal": (1, "terminal-count"),
+    }
     for row in source.obligations:
         key = None
         match row.kind:
             case "physical":
-                features = canonical_physical_features(row.component_class) & physical
+                features = canonical_physical_features(row.component_class) & counts.keys()
                 if len(features) == 1:
                     key, = features
-            case "quantity" if (
-                "pin-header" in canonical_physical_features(row.subject) and row.minimum == _CHANNELS
-            ):
-                key = "header-count"
-            case "quantity" if (
-                "screw-terminal" in canonical_physical_features(row.subject) and row.minimum == 1
-            ):
-                key = "terminal-count"
-            case "external_interface" if row.protocol == PWM_PROTOCOL:
+                    if key == "pwm-driver":
+                        driver_class = row.component_class
+            case "quantity":
+                features = canonical_physical_features(row.subject) & counts.keys()
+                if len(features) == 1:
+                    role, = features
+                    expected, claim = counts[role]
+                    if row.minimum == expected:
+                        key = claim
+                        if role == "pwm-driver":
+                            driver_count = row
+            case "external_interface" if row.protocol in PWM_PROTOCOLS:
                 key = "pwm-interface"
             case "quantitative" if row.relation == "equal":
                 quantity, unit = class_key(row.quantity), class_key(row.unit)
@@ -93,9 +107,13 @@ def prepare(source: IntentSlot) -> ReviewedDraft:
         required.add("pwm-driver")
     if missing := required - owners.keys():
         raise ValueError(f"missing servo obligations: {sorted(missing)}")
+    if driver_count is not None and (
+        driver_class is None or not quantity_subject_binds(driver_count.subject, driver_class)
+    ):
+        raise ValueError(f"{driver_count.original_obligation_id}: expected a matching physical PWM driver obligation")
 
     block_ids = {
-        "PWM": [owners[key] for key in ("pwm-driver", "channel-count", "pwm-interface") if key in owners],
+        "PWM": [owners[key] for key in ("pwm-driver", "driver-count", "channel-count", "pwm-interface") if key in owners],
         "SERVO POWER": [owners[key] for key in ("screw-terminal", "terminal-count") if key in owners],
         "HOST": [],
         "OUTPUTS": [owners[key] for key in ("pin-header", "header-count", "contact-count")],

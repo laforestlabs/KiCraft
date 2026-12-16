@@ -221,6 +221,26 @@ def test_array_expansion_precedes_sealed_ownership_and_range_limits(header_sourc
         Fragment.model_validate(raw)
 
 
+def test_unique_function_owner_inherits_proof_but_not_a_contact_waiver(header_source):
+    draft = _header_fragment(4)
+    del draft["requirements"][0]["obligation_ids"]
+    accepted = resolve_topology(header_source, header_source.goal, {"topology": draft})
+    assert accepted.draft.architecture.requirements[0].obligation_ids == ["header", "width"]
+    assert "obligation_ids" not in draft["requirements"][0]
+    draft["requirements"][0]["ties"]["pin5"] = "GND"
+    with pytest.raises(ValueError, match="4-contact"):
+        resolve_topology(header_source, header_source.goal, {"topology": draft})
+
+
+def test_shared_block_cannot_choose_an_implementation_owner(header_source):
+    draft = _header_fragment(4)
+    row = draft["requirements"][0]
+    del row["obligation_ids"]
+    draft["requirements"].append(dict(row, id="other"))
+    with pytest.raises(ValueError, match="listed_at_top_level_only"):
+        resolve_topology(header_source, header_source.goal, {"topology": draft})
+
+
 def test_topology_repairs_orphan_block_before_accepting_proposal(tmp_path, header_source):
     invalid = _header_fragment(4)
     invalid["blocks"].append(dict(name="Unowned", category="interface", purpose="Extra access"))

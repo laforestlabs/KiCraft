@@ -523,8 +523,72 @@ def test_pin_header_lowerer_preserves_real_contact_geometry(family, rows, count)
 
 
 @pytest.mark.parametrize(
+    ("count", "mpn", "lcsc"),
+    [(9, "ds1021-1x9sf11-b", "C7430365"), (24, "ds1021-1x24sf11-b", "C7430380")],
+)
+def test_generic_header_bom_selects_a_reviewed_order_and_its_land(count, mpn, lcsc):
+    from pathlib import Path
+
+    import pcbnew
+
+    from kicraft.design.part_identity import physical_inventory_record
+    from kicraft.design.synthesis.footprint_library import load_footprint
+    from kicraft.design.synthesis.symbol_pinout import lookup_pins
+
+    requirement = _requirement(
+        "pin-header", ports={f"pin{i}": f"NET{i}" for i in range(count, 0, -1)}
+    )
+    unit = StageWorkUnit("bom-r000", "bom", "MAIN", requirement_ids=(requirement.id,))
+    (group,) = deterministic_bom_candidate(unit, _state(requirement))["groups"]
+    assert group["mpn"] == mpn
+    record = physical_inventory_record(
+        mpn=group["mpn"], symbol=group["symbol"], footprint=group["footprint"],
+    )
+    assert record is not None and record.lcsc == lcsc
+
+    expected_pins = {str(pin) for pin in range(1, count + 1)}
+    assert {pin["number"] for pin in lookup_pins(group["symbol"], all_units=True)["pins"]} == expected_pins
+    footprint, _ = load_footprint(
+        pcbnew, *group["footprint"].split(":"), project_root=Path(".")
+    )
+    pads = {pad.GetNumber(): pad for pad in footprint.Pads()}
+    assert set(pads) == expected_pins
+    origin = pads["1"].GetPosition()
+    drill = pcbnew.FromMM(1.02)
+    for index in range(count):
+        pad = pads[str(index + 1)]
+        assert pad.GetAttribute() == pcbnew.PAD_ATTRIB_PTH
+        assert pad.GetDrillSize() == pcbnew.VECTOR2I(drill, drill)
+        offset = pad.GetPosition() - origin
+        assert (pcbnew.ToMM(offset.x), pcbnew.ToMM(offset.y)) == pytest.approx((0, 2.54 * index))
+    assert {pin.pin: pin.net for pin in lower_requirement(requirement).pins} == {
+        str(index): f"NET{index}" for index in range(1, count + 1)
+    }
+
+
+@pytest.mark.parametrize("count", [9, 24])
+def test_reviewed_header_order_rejects_generic_drill_and_conflicting_gender(count):
+    from kicraft.design.part_identity import physical_inventory_record
+
+    requirement = _requirement("pin-header", ports={"pin1": "SIGNAL", f"pin{count}": "GND"})
+    (group,) = lower_requirement(requirement).groups
+    assert physical_inventory_record(
+        mpn=group.mpn, symbol=group.symbol,
+        footprint=f"Connector_PinHeader_2.54mm:PinHeader_1x{count:02d}_P2.54mm_Vertical",
+    ) is None
+    female = requirement.model_copy(
+        update={"exact_part": group.mpn, "parameters": {"gender": "female"}}
+    )
+    with pytest.raises(ValueError, match="male header"):
+        lower_requirement(female)
+
+
+@pytest.mark.parametrize(
     ("identity", "count"),
-    [("2.54-1x6P直针", 6), ("TSW-103-07-G-S", 3), ("PM254V-11-04-H85", 4)],
+    [
+        ("2.54-1x6P直针", 6), ("TSW-103-07-G-S", 3), ("PM254V-11-04-H85", 4),
+        ("DS1021-1x24SF11-B", 24),
+    ],
 )
 def test_exact_reviewed_header_preserves_identity_and_physical_contacts(identity, count):
     from kicraft.design.part_identity import physical_inventory_record

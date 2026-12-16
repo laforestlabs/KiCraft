@@ -1925,6 +1925,7 @@ _HEADER_PITCH_UNIT_MM = {
 _DEFAULT_HEADER_PARTS = {
     "male": {
         2: "tsw-102-07-g-s", 3: "2.54-1*3p针", 4: "b-2100s04p-a110", 6: "68000-406hlf",
+        9: "ds1021-1x9sf11-b", 24: "ds1021-1x24sf11-b",
     },
     "female": {2: "pm254v-11-02-h85", 4: "pm254v-11-04-h85", 8: "pm254v-11-08-h85"},
 }

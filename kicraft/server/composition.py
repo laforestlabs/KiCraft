@@ -15,7 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from kicraft.design import (
     reviewed_beacon, reviewed_dac, reviewed_distribution, reviewed_dualrail,
-    reviewed_environment, reviewed_esp, reviewed_highside, reviewed_ornament,
+    reviewed_environment, reviewed_esp, reviewed_fanout, reviewed_highside, reviewed_ornament,
     reviewed_radio, reviewed_rs485, reviewed_servo, reviewed_usb_led,
 )
 from kicraft.design.architecture_intent import (
@@ -30,7 +30,7 @@ from . import reviewed_can, reviewed_rp2040, reviewed_stm
 # authorizes substitution, ignoring a fact, or writing the final architecture.
 CONTRACTS = (
     reviewed_beacon, reviewed_can, reviewed_dac, reviewed_distribution,
-    reviewed_dualrail, reviewed_environment, reviewed_esp, reviewed_highside,
+    reviewed_dualrail, reviewed_environment, reviewed_esp, reviewed_fanout, reviewed_highside,
     reviewed_ornament, reviewed_radio, reviewed_rp2040, reviewed_rs485,
     reviewed_servo, reviewed_stm, reviewed_usb_led,
 )
@@ -43,6 +43,7 @@ def fabrication_holds(architecture) -> tuple[str, ...]:
     families = {r.family for r in architecture.requirements}
     held = {
         'rp2040-usb-c-castellated': reviewed_rp2040,
+        'fpc-connector': reviewed_fanout,
         'nrf52840-walsin-ble': reviewed_beacon,
         'protected-resistive-highside': reviewed_highside,
         'pca9685-servo-bank': reviewed_servo,
@@ -200,7 +201,8 @@ def resolve_composition(source: IntentSlot) -> Composition:
             for module in (reviewed_highside, reviewed_rs485, reviewed_usb_led, reviewed_dac):
                 if module.matches_conversion(fact):
                     raise ValueError(failures[module.prepare])
-    if any(o.kind == 'quantitative' and o.quantity.casefold() == 'header pitch' for o in source.obligations) and any(
+    if any(o.kind == 'quantitative' and class_key(o.quantity) in {'header-pitch', 'header-pin-pitch', 'pin-header-pitch'}
+           for o in source.obligations) and any(
         o.component_class == 'usb-c-receptacle' for o in physical
     ) and all(o.component_class in {'usb-c-receptacle', 'pin-header'} for o in physical):
         raise ValueError(failures[prepare_passive])
@@ -303,6 +305,38 @@ def reviewed_question_offer(source: IntentSlot, questions: list[dict], *, select
     return True
 
 
+def _implementation_owners(source, proposal):
+    """Propagate a block claim only along a unique local implementation edge.
+
+    This assigns responsibility for a proof, not proof itself. The same class,
+    contact, coverage and graph checks apply as for an explicit claim.
+    """
+    from kicraft.design.models import obligation_requires_requirement_owner
+
+    rows = proposal.requirements
+    claimed = {key for row in rows for key in row.obligation_ids}
+    missing = {fact.original_obligation_id for fact in source.obligations
+               if fact.original_obligation_id not in claimed and obligation_requires_requirement_owner(fact)}
+    if not missing:
+        return rows
+    blocks = {}
+    for block in proposal.blocks:
+        for key in block.obligation_ids:
+            if key in missing:
+                blocks.setdefault(key, set()).add(block.name)
+    additions = {}
+    for key, functions in blocks.items():
+        if len(functions) != 1:
+            continue
+        owners = [r for r in rows if functions.intersection(r.functional_blocks)]
+        if len(owners) == 1:
+            additions.setdefault(owners[0].id, []).append(key)
+    if not additions:
+        return rows
+    return [r.model_copy(update={'obligation_ids': [*r.obligation_ids, *additions[r.id]]})
+            if r.id in additions else r for r in rows]
+
+
 def bind_fragment(source: IntentSlot, selection: Composition, proposal: Fragment) -> Composition:
     """Merge only the open region. Re-derive all pins, orders and witnesses later."""
     if selection.complete:
@@ -347,7 +381,8 @@ def bind_fragment(source: IntentSlot, selection: Composition, proposal: Fragment
                               assumptions=[*spec.assumptions, *proposal.operating_conditions],
                               obligations=source.obligations)
     topology = ArchitectureIntent(
-        sheets=[*arch.sheets, *proposal.sheets], requirements=[*arch.requirements, *proposal.requirements],
+        sheets=[*arch.sheets, *proposal.sheets],
+        requirements=[*arch.requirements, *_implementation_owners(source, proposal)],
         signals=[*arch.signals, *proposal.signals],
         power=IntentPower(rails={**rails, **proposal.power.rails}),
         mcu_present=arch.mcu_present or any(r.role == 'mcu_core' for r in proposal.requirements),

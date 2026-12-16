@@ -190,8 +190,14 @@ def resolve_topology(source, brief, proposals, runtime=None, *, selection=None, 
     if runtime is None:
         raise ValueError('unresolved proposal boundary')
     data = source.model_dump(exclude_none=True)
+    from kicraft.design.models import obligation_requires_requirement_owner
+
     open_ids = set(selection.remaining)
     scope = {
+        'must_bind_to_requirement': [
+            row.original_obligation_id for row in source.obligations
+            if row.original_obligation_id in open_ids and obligation_requires_requirement_owner(row)
+        ],
         'unresolved_ids': selection.remaining,
         'intent': data,
         'reserved_obligation_ids': [

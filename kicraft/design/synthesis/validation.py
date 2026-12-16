@@ -5279,7 +5279,7 @@ def _external_interface_has_construction_witness(architecture, requirement, bom,
         return bool(_canonical_lowerer_refs(requirement, bom)) and reviewed_dac.verifies_output_port(
             architecture, requirement, bom,
         )
-    if protocol == reviewed_servo.PWM_PROTOCOL:
+    if protocol in reviewed_servo.PWM_PROTOCOLS:
         return reviewed_servo.verifies_pwm_output(architecture, requirement, bom)
     if class_key(protocol) in CAN_INTERFACE_PROTOCOLS:
         return _verified_can_interface(architecture, requirement, bom)
@@ -7374,6 +7374,14 @@ def check_named_part_substitutions(intent, bom) -> CheckResult:
         if key in {"trim-pot", "trim-potentiometer", "bnc", "bnc-connector"}:
             try:
                 verify_channel(bom)
+            except ValueError:
+                pass
+            else:
+                continue
+        if key in {"fpc-ffc-connector", "ffc-connector", "fpc-connector"}:
+            from kicraft.design import reviewed_fanout
+            try:
+                reviewed_fanout.verify(bom)
             except ValueError:
                 pass
             else:

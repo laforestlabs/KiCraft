@@ -220,7 +220,7 @@ def prepare_passive(source: IntentSlot) -> ReviewedDraft:
             key = "receptacle-count"
         elif (
             fact.kind == "quantitative"
-            and _words(fact.quantity) == ["header", "pitch"]
+            and class_key(fact.quantity) in {"header-pitch", "header-pin-pitch", "pin-header-pitch"}
             and fact.relation == "equal"
             and (fact.unit.casefold(), fact.value) in {("in", 0.1), ("inch", 0.1), ("inches", 0.1), ("mm", 2.54)}
         ):

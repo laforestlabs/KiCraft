@@ -74,7 +74,10 @@ def test_named_controller_establishes_pwm_without_guessing_from_header_count(cou
                for p in source.evidence.parts)
 
 
-def test_named_driver_and_channel_count_build_the_powered_pwm_bank(counted_bank, tmp_path):
+@pytest.mark.parametrize("protocol", ["servo-pwm", "servo-control"])
+def test_named_driver_and_channel_count_build_the_powered_pwm_bank(counted_bank, tmp_path, protocol):
+    next(row for row in counted_bank.obligations if row.kind == "external_interface").protocol = protocol
+    counted_bank = _with_driver_count(counted_bank, 1)
     selection = resolve_composition(counted_bank)
     assert selection.complete and "Which servo supply" in selection.question
     raw, bom = _construct(counted_bank, tmp_path, selection.draft)
@@ -83,10 +86,11 @@ def test_named_driver_and_channel_count_build_the_powered_pwm_bank(counted_bank,
     physical = check_requirement_physical_realization(architecture, bom)
     assert physical.ok, physical.offenders
     driver = next(req for req in architecture.requirements if req.id == "pca")
-    assert {row.original_obligation_id for row in driver.obligations} == {"channels", "outputs"}
-    assert any(row.original_obligation_id == "power-entry" for row in architecture.obligations)
-    terminal = next(block for block in selection.draft.spec.blocks if block.name == "SERVO POWER")
-    assert "power-entry" in terminal.obligation_ids
+    assert {row.original_obligation_id for row in driver.obligations} == {"driver", "channels", "outputs"}
+    assert {"driver-count", "power-entry"} <= {row.original_obligation_id for row in architecture.obligations}
+    blocks = {block.name: block for block in selection.draft.spec.blocks}
+    assert "driver-count" in blocks["PWM"].obligation_ids
+    assert "power-entry" in blocks["SERVO POWER"].obligation_ids
 
     # An exact header and correctly named nets do not prove an output if the
     # last channel's signal lands on its power contact.
@@ -96,7 +100,25 @@ def test_named_driver_and_channel_count_build_the_powered_pwm_bank(counted_bank,
             if contact.ref == header.ref:
                 contact.pin = {"2": "3", "3": "2"}.get(contact.pin, contact.pin)
     physical = check_requirement_physical_realization(architecture, bom)
-    assert any("external protocol 'servo-pwm'" in row for row in physical.offenders)
+    assert any(f"external protocol {protocol!r}" in row for row in physical.offenders)
+
+
+def _with_driver_count(source, minimum, *, physical=True):
+    driver = "pwm-controller-ic"
+    return IntentSlot.model_validate({
+        **source.model_dump(),
+        "obligations": [
+            *source.obligations,
+            *([dict(kind="physical", original_obligation_id="driver", component_class=driver)] if physical else []),
+            dict(kind="quantity", original_obligation_id="driver-count", subject=driver, minimum=minimum),
+        ],
+    })
+
+
+@pytest.mark.parametrize(("minimum", "physical"), [(2, True), (1, False)])
+def test_does_not_infer_extra_or_unbound_drivers(counted_bank, minimum, physical):
+    with pytest.raises(ValueError, match="driver-count:"):
+        prepare(_with_driver_count(counted_bank, minimum, physical=physical))
 
 
 @pytest.mark.parametrize(
@@ -121,6 +143,9 @@ def test_rejects_non_equivalent_power_entry_and_output_protocol(counted_bank, id
 
 def test_does_not_infer_driver_from_connector_and_channel_counts(counted_bank):
     counted_bank.named_parts.clear()
+    # A generic servo control port does not imply a PWM chip or rule out
+    # a serial smart-servo controller.
+    next(row for row in counted_bank.obligations if row.kind == "external_interface").protocol = "servo-control"
     with pytest.raises(ValueError, match="missing servo obligations.*pwm-driver"):
         prepare(counted_bank)
 

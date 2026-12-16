@@ -642,6 +642,25 @@ def test_unrepresented_explicit_termination_blocks_autonomous_profile(tmp_path):
     assert result["status"] == "failed" and not read_state(tmp_path).get("architecture")
 
 
+def test_omitted_ground_bond_cannot_authorize_an_isolated_converter(tmp_path):
+    from kicraft.design.models import IntentSlot
+    from kicraft.server.composition import resolve_composition
+    from kicraft.server.question_policy import validate_profile
+    from kicraft.eval.electrical_baseline import inventory
+    from kicraft.design.stage_state import DESIGN_STAGES
+
+    _, brief, facts, _, _ = next(row for row in inventory() if row[0]["slug"] == "dual-rail-supply")
+    slot = {k: facts[k] for k in ("constraints", "named_parts", "obligations")}
+    from kicraft.design.requirements import canonicalize_intent
+    source = canonicalize_intent(IntentSlot(goal=brief, **slot), brief)
+    validate_profile(source, resolve_composition(source), brief + " Do not bond output common to input return.")
+    slot.update(goal=brief, project_stem="RAILS")
+    result = run_session(tmp_path, brief + " Bond output common to input return.", DESIGN_STAGES[:3],
+                         auto_default_questions=True, client=_FakeClient([json.dumps(slot)]))
+    assert result["status"] == "failed" and "separate input and output returns" in result["message"]
+    assert not read_state(tmp_path).get("architecture")
+
+
 def test_run_session_preserves_explicit_interactive_question_policy(tmp_path):
     question = json.dumps(
         {

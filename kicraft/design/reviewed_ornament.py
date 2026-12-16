@@ -1,5 +1,6 @@
 """Ballasted CR2032 source and MCU-clocked capacitive doubler for dim ornaments."""
 
+import re
 from collections import Counter
 
 from .models import BOM, FunctionalSpec, IntentSlot
@@ -28,6 +29,7 @@ PROFILE = (
 )
 _LED = "CT-1005UNWC-P4-D"
 _COUNTS = {"star": 5, "snowman": 3}
+_SECTIONS = re.compile(r"(?:stacked(?:-led)?|ornament|snowman)-section")
 _CONTROLLER = "ATTINY402-SSNR"
 _HOLDER = "BS-07-A1BJ001"
 _HEADER = "B-2100S03P-A110"
@@ -66,9 +68,14 @@ def prepare(source: IntentSlot):
     controllers = {"attiny402", _CONTROLLER.casefold()}
     if source.assumptions or named - (controllers | {"cr2032", _LED.casefold(), _HOLDER.casefold()}):
         raise ValueError("unreviewed emitter order, controller order, cell or envelope")
-    warm_white = _LED.casefold() in named or any(
-        part.physical_class == "warm-white-led" and part.strength == "required"
-        and part.source is not None for part in (source.evidence.parts if source.evidence else ())
+    grounded = tuple(part for part in (source.evidence.parts if source.evidence else ())
+                     if part.strength == "required" and part.source is not None)
+    warm_white = _LED.casefold() in named or any(part.physical_class == "warm-white-led" for part in grounded)
+    # A required, source-backed device can identify the existing controller
+    # even when the interpretation does not repeat it as a physical row.
+    grounded_controller = any(
+        part.kind in {"device", "exact_order"} and part.identity in controllers
+        and part.physical_class == "microcontroller" for part in grounded
     )
 
     def is_emitter(component):
@@ -92,8 +99,7 @@ def prepare(source: IntentSlot):
         elif row.kind == "quantity" and "coin-cell-holder" in canonical_physical_features(row.subject):
             key, valid = "holder-count", row.minimum == 1
         elif (form.shape == "snowman" and row.kind == "quantitative" and row.relation == "equal"
-              and class_key(row.quantity) in {"stacked-section", "ornament-section", "snowman-section"}
-              and class_key(row.unit) == "section"):
+              and _SECTIONS.fullmatch(class_key(row.quantity)) and class_key(row.unit) == "section"):
             key, valid = "sections", row.value == _COUNTS[form.shape]
         elif row.kind == "quantitative" and row.relation == "equal":
             key = "exact-emitters"
@@ -115,9 +121,10 @@ def prepare(source: IntentSlot):
         claims[key] = row.original_obligation_id
         if row.kind == "fabrication":
             fabrication.add(row.original_obligation_id)
-    if (not {"warm-white-led", "attiny402"} <= claims.keys()
-            or not {"emitters", "exact-emitters"} & claims.keys()):
-        raise ValueError("missing the reviewed emitter count or controller")
+    if "warm-white-led" not in claims or not {"emitters", "exact-emitters"} & claims.keys():
+        raise ValueError("missing the reviewed emitter count")
+    if "attiny402" not in claims and not grounded_controller:
+        raise ValueError("missing the reviewed ornament controller")
     if "holder-count" in claims and "coin-cell-holder" not in claims:
         raise ValueError("expected a physical coin-cell-holder obligation for the holder count")
     owners = list(claims.values())

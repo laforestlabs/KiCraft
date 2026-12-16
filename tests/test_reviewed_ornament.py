@@ -1,6 +1,7 @@
 import pytest
 
 from kicraft.design.models import Architecture, IntentSlot
+from kicraft.design.requirements import canonicalize_intent
 from kicraft.design.reviewed_ornament import prepare, verify
 from kicraft.design.synthesis.ornament_geometry import approved_geometry
 from kicraft.design.synthesis.sheet_partition import isolate_owned_blocks
@@ -77,17 +78,46 @@ def test_layout_cannot_claim_more_emitters_or_substitute_exact_controller():
         prepare(source)
 
 
-def test_sections_are_not_an_extra_emitter_count(tmp_path):
+@pytest.mark.parametrize("quantity", ["stacked sections", "stacked LED sections"])
+def test_sections_are_not_an_extra_emitter_count(tmp_path, quantity):
     source = _intent("snowman", 3)
     source.obligations[3].feature = "snowman-outline"
     data = source.model_dump()
-    data["obligations"].append(dict(kind="quantitative", quantity="stacked sections", value=3,
+    data["obligations"].append(dict(kind="quantitative", quantity=quantity, value=3,
                                     original_obligation_id="sections", relation="equal", unit="sections"))
     source = IntentSlot.model_validate(data)
     _, bom = _construct(source, tmp_path, prepare(source))
     verify(bom)
     source.obligations[-1].value = 4
     with pytest.raises(ValueError, match="sections"):
+        prepare(source)
+
+
+@pytest.fixture
+def without_controller_row():
+    source = _intent("snowman", 3)
+    source.obligations = [row for row in source.obligations if row.original_obligation_id != "controller"]
+    source.obligations[0].component_class = "led"
+    source.obligations[1].subject = "led"
+    return source
+
+
+def test_source_backed_controller_without_a_redundant_physical_row(without_controller_row, tmp_path):
+    source = canonicalize_intent(
+        without_controller_row, "A CR2032 decoration with warm-white LEDs driven by an ATtiny402.",
+    )
+    draft = prepare(source)
+    _, bom = _construct(source, tmp_path, draft)
+    verify(bom)
+    assert [p.mpn for p in bom.parts if p.lowering_role == "controller"] == ["ATTINY402-SSNR"]
+    assert {row.original_obligation_id for row in draft.architecture.obligations} == {
+        row.original_obligation_id for row in source.obligations
+    }
+
+
+def test_ornament_does_not_infer_a_controller_from_unbacked_names(without_controller_row):
+    source = canonicalize_intent(without_controller_row, "A CR2032 decoration with warm-white LEDs.")
+    with pytest.raises(ValueError, match="missing the reviewed ornament controller"):
         prepare(source)
 
 

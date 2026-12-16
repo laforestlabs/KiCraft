@@ -68,7 +68,7 @@ def design_assumption(text: str, choice: str, rationale: str, implication: str) 
 def validate_profile(source, selection, brief: str) -> None:
     """Reject incompatible use even if the interpreter omitted it from obligations."""
     from .composition import (
-        reviewed_environment, reviewed_esp, reviewed_highside, reviewed_ornament, reviewed_radio,
+        reviewed_dualrail, reviewed_environment, reviewed_esp, reviewed_fanout, reviewed_highside, reviewed_ornament, reviewed_radio,
         reviewed_rp2040, reviewed_rs485, reviewed_stm,
     )
 
@@ -79,6 +79,17 @@ def validate_profile(source, selection, brief: str) -> None:
         r"\b(?:continuous(?:ly)?|always[- ]on|inductive|PWM|motor|solenoid|inrush)\b", brief, re.I,
     ):
         raise ValueError("Reviewed high-side operation is intermittent and resistive only; no PWM or inrush.")
+    if reviewed_fanout in contracts:
+        reviewed_fanout.check_constraints(brief)
+    if reviewed_dualrail in contracts:
+        bonds = re.finditer(
+            r"\b(?:non[- ]?isolated|(?:shared|common) input and output (?:ground|return)|"
+            r"(?:bond|connect|tie|short|bonded|connected|tied|shorted) (?:the )?(input|output) "
+            r"(?:common|ground|return) to (?:the )?(?!\1\b)(?:input|output) (?:common|ground|return))\b",
+            brief, re.I,
+        )
+        if any(not re.search(r"\b(?:not|no|never|without|don't)\s+$", brief[:m.start()], re.I) for m in bonds):
+            raise ValueError("The reviewed isolated supply requires separate input and output returns.")
     if reviewed_rs485 in contracts and facts.get("field-supply-source") == "onboard":
         raise ValueError("The reviewed isolation circuit needs two independent external supplies.")
     if reviewed_radio in contracts and ("radio-region" in facts or re.search(

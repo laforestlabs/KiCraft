@@ -2997,7 +2997,7 @@ def derive_architecture(
                 and reviewed_dac.claims_output_port(intent, row)
             )
             pwm_witness = (
-                obligation.protocol == reviewed_servo.PWM_PROTOCOL
+                obligation.protocol in reviewed_servo.PWM_PROTOCOLS
                 and reviewed_servo.claims_pwm_output(intent, row)
             )
             can_witness = (

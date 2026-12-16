@@ -247,6 +247,36 @@ def test_dualrail_conversion_does_not_discard_incompatible_behavior(reviewed_int
         prepare(source)
 
 
+def test_reviewed_transfer_uses_grounded_missing_ports_without_inventing_them(reviewed_intent):
+    from kicraft.design.requirements import canonicalize_intent
+
+    source = reviewed_intent.model_copy(deep=True)
+    source.obligations = [row for row in source.obligations if row.kind != "quantitative"]
+    transfer = next(row for row in source.obligations if row.kind == "conversion")
+    transfer.input_kind = "24 V DC input"
+    transfer.output_kind = "dual-rail DC output"
+    transfer.behavior = "DC-DC conversion to +12 V and −12 V"
+    brief = "A plus/minus 12 V dual-rail supply from a 24 V input using a DC-DC converter."
+    normalized = canonicalize_intent(source, brief)
+    draft = prepare(normalized)
+    owner = next(row for row in draft.architecture.requirements if row.id == "converter")
+    assert {row.value for row in draft.spec.obligations
+            if row.kind == "quantitative" and row.original_obligation_id in owner.obligation_ids} == {24, 12, -12}
+    assert transfer.original_obligation_id in owner.obligation_ids
+
+    for unsupported in (
+        "A 12 V dual-rail supply from a 24 V input using a DC-DC converter.",
+        "DC-DC conversion from 24 V to +12 V and −5 V.",
+        brief + " Each output rail must supply 150 mA.",
+    ):
+        with pytest.raises(ValueError, match="missing dual-rail obligations|operating limits"):
+            prepare(canonicalize_intent(source, unsupported))
+
+    transfer.behavior += " and bond the isolated common to input return"
+    with pytest.raises(ValueError, match=transfer.original_obligation_id):
+        prepare(canonicalize_intent(source, brief))
+
+
 def test_unreviewed_voltage_or_order_is_not_substituted(reviewed_intent):
     intent = reviewed_intent.model_copy(deep=True)
     voltage = next(row for row in intent.obligations

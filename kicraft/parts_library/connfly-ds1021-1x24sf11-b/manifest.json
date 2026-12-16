@@ -1,0 +1,24 @@
+{
+  "content_hash": "sha256:b15a2be58c83904cf8b0b9b2542d1213ab9bdeb859e3fc6c5ab9f58bf3499785",
+  "datasheet_url": "https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8590927130203410432",
+  "description": "Connfly DS1021-1x24SF11-B 24-contact vertical male through-hole header",
+  "footprint_name": "DS1021_1x24_P2.54mm_Vertical",
+  "kicad_version_min": "9.0.0",
+  "maturity": "reviewed",
+  "mpn": "DS1021-1x24SF11-B",
+  "name": "connfly-ds1021-1x24sf11-b",
+  "provenance": {
+    "added_at": "2026-12-16T06:56:42Z",
+    "kicad_version": "9.0.0",
+    "source": "Manual from Connfly drawing C-DS1021-XXXXX-X-O rev P, sheets 1–2"
+  },
+  "schema_version": "1",
+  "sourcing": {
+    "lcsc": "C7430380"
+  },
+  "symbol_name": "DS1021-1x24SF11-B",
+  "tags": ["connector", "pin-header"],
+  "three_d_model": "unavailable",
+  "version": "1.0.0",
+  "watch_out_for": "The unkeyed row uses sequential PCB contact numbering from the marked end. Use the recommended 1.02 mm holes, not the 1.00 mm generic KiCad header footprint."
+}

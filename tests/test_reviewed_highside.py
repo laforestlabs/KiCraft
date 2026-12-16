@@ -116,6 +116,40 @@ def test_witness_rejects_other_npn_with_same_footprint(candidate_bom):
         verify(candidate_bom)
 
 
+def test_grounded_switched_output_current_keeps_the_review_and_thermal_hold(reviewed_intent, tmp_path):
+    from kicraft.design.requirements import canonicalize_intent
+    from kicraft.design.reviewed_highside import FABRICATION_HOLD, PROFILE
+    from kicraft.server.composition import fabrication_holds, resolve_composition
+    from kicraft.server.question_policy import validate_profile
+
+    source = reviewed_intent.model_copy(deep=True)
+    current = next(row for row in source.obligations if row.kind == "quantitative")
+    current.quantity, current.relation, current.unit, current.value = "output current", "maximum", "mA", 10000
+    brief = "A logic-controlled P-channel MOSFET high-side load switch drives a 10 A resistive load."
+    normalized = canonicalize_intent(source, brief)
+    selection = resolve_composition(normalized)
+    assert selection.complete and selection.question and selection.profile == PROFILE
+    raw, bom = _construct(normalized, tmp_path, selection.draft)
+    architecture = Architecture.model_validate(raw)
+    switch = next(req for req in architecture.requirements if req.id == "switch")
+    assert current.original_obligation_id in {row.original_obligation_id for row in switch.obligations}
+    verify(bom)
+    assert FABRICATION_HOLD in fabrication_holds(architecture)
+    with pytest.raises(ValueError, match="intermittent and resistive"):
+        validate_profile(normalized, selection, brief + " Run continuously.")
+    with pytest.raises(ValueError, match="15 V protected load supply"):
+        prepare(canonicalize_intent(source, brief + " The input voltage is 24 V."))
+
+    # The same provider row, with no brief-backed load current, cannot
+    # claim a reviewed implementation or an active current limit.
+    with pytest.raises(ValueError, match=current.original_obligation_id):
+        prepare(canonicalize_intent(source, "A high-side load switch with current limiting."))
+
+    current.quantity, current.relation, current.value = "load current", "minimum", 5000
+    with pytest.raises(ValueError, match="load current exceeds"):
+        prepare(canonicalize_intent(source, brief.replace("10 A", "11 A")))
+
+
 def test_refuses_high_current_and_unreviewed_conversion(reviewed_intent):
     source = reviewed_intent.model_copy(deep=True)
     current = next(row for row in source.obligations if row.kind == "quantitative")

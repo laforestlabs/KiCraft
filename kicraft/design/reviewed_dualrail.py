@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 
 from kicraft.design.models import BOM, CircuitRequirement, ConversionObligation, FunctionalSpec, IntentSlot
 from kicraft.design.part_identity import reviewed_part
+from kicraft.design.requirements import _obligation_quantity, _signed_rail_label_voltage
 
 if TYPE_CHECKING:
     from kicraft.design.lowering import LoweringArtifact, RegisteredLowerer
@@ -67,22 +68,21 @@ _PORT_DIRECTIONS = (
     ("negative_output", "output"),
 )
 _PORTS = tuple(name for name, _ in _PORT_DIRECTIONS)
-_VOLTAGES = {"input": 24, "positive output": 12, "negative output": -12}
-_VOLTAGE_SUBJECT = re.compile(r"(?:dc )?(input|positive output|negative output)(?: rail)? voltage")
+_VOLTAGES = {"input-voltage": 24, "positive-rail-voltage": 12, "negative-rail-voltage": -12}
 _V = r"\s*(?:v|volts?)"
 _JOIN = r"\s*(?:and|/|,|&)\s*"
-_RAIL_MAGNITUDE = _VOLTAGES["positive output"]
+_RAIL_MAGNITUDE = _VOLTAGES["positive-rail-voltage"]
 _POS = rf"\+\s*{_RAIL_MAGNITUDE}"
 _NEG = rf"-\s*{_RAIL_MAGNITUDE}"
 _BIPOLAR = (
     rf"(?:{_POS}(?:{_V})?{_JOIN}{_NEG}{_V}|{_NEG}(?:{_V})?{_JOIN}{_POS}{_V}"
-    rf"|±\s*{_RAIL_MAGNITUDE}{_V}"
+    rf"|(?:±|\+/\s*-|plus\s*/?\s*minus)\s*{_RAIL_MAGNITUDE}{_V}"
     rf"|(?:positive and negative|negative and positive) {_RAIL_MAGNITUDE}{_V})"
 )
 _RAILS = rf"(?:dual |bipolar )?{_BIPOLAR}(?: (?:dc|dual[- ]rail|output))*(?: rails?| supply)?"
-_INPUT = rf'{_VOLTAGES["input"]}{_V}(?:\s*dc)?'
+_INPUT = rf'{_VOLTAGES["input-voltage"]}{_V}(?:\s*dc)?'
 _CONVERTER = r"(?:isolated )?dc\s*(?:-|/|to)\s*dc (?:converter|conversion)"
-_INPUT_DESCRIPTION = re.compile(rf"{_INPUT}(?: (?:input(?: supply)?|supply))?|power|voltage")
+_INPUT_DESCRIPTION = re.compile(rf"{_INPUT}(?: (?:input(?: supply)?|supply))?|(?:dc )?(?:power|voltage)")
 _OUTPUT_DESCRIPTION = re.compile(
     rf"{_RAILS}|power|voltage|(?:bipolar|dual[- ]rail) dc(?: (?:voltage|power|supply|outputs?|output rails?))?"
 )
@@ -92,6 +92,7 @@ _TRANSFER = re.compile(
     rf"(?:(?:convert|step down) (?:{_SOURCE_REFERENCE} )?(?:to|into) {_RAIL_REFERENCE}"
     rf"|(?:produce|provide|generate) {_RAIL_REFERENCE} from {_SOURCE_REFERENCE})"
     rf"(?: (?:using|with) (?:an? )?{_CONVERTER})?"
+    rf"|{_CONVERTER}(?: from {_SOURCE_REFERENCE})? (?:to|into) {_RAIL_REFERENCE}"
 )
 
 
@@ -133,24 +134,26 @@ def prepare(source: IntentSlot) -> ReviewedDraft:
     if any(part.strip().casefold() not in allowed for part in source.named_parts):
         raise ValueError("no reviewed dual-rail implementation for the exact named part")
 
+    if source.evidence and any(
+        q.strength == "required" and (
+            q.subject in {"output-current", "load-current"}
+            or (q.subject in _VOLTAGES and (q.relation, q.values, q.unit) != ("equal", (_VOLTAGES[q.subject],), "V"))
+        )
+        for q in source.evidence.quantities
+    ):
+        raise ValueError("the stated operating limits do not match the reviewed dual-rail profile")
+
     owners = {}
     for row in source.obligations:
         match row.kind:
             case "conversion" if _matches_conversion(row):
                 key = "conversion"
-            case "quantitative" if (
-                (subject := _VOLTAGE_SUBJECT.fullmatch(_words(row.quantity))) is not None
-                and row.relation == "equal"
-                and row.unit.strip().casefold() == "v"
-                and row.value == _VOLTAGES[subject[1]]
-            ):
-                key = subject[1]
-            case "quantitative" if (
-                row.relation == "equal" and row.unit.strip() == "V"
-                and (rail := re.fullmatch(r"([+-]\d+(?:\.\d+)?)\s*v (?:output )?rail voltage", _words(row.quantity)))
-                and float(rail[1]) == row.value and abs(row.value) == _RAIL_MAGNITUDE
-            ):
-                key = "positive output" if row.value > 0 else "negative output"
+            case "quantitative":
+                key, relation, values, unit = _obligation_quantity(row)
+                labeled = _signed_rail_label_voltage(row.quantity)
+                if (key not in _VOLTAGES or (relation, values, unit) != ("equal", (_VOLTAGES[key],), "V")
+                        or (labeled is not None and values != (labeled,))):
+                    raise ValueError(f"{row.original_obligation_id}: unreviewed dual-rail obligation or limit")
             case "physical" if row.component_class in {_FAMILY, "dc-dc-converter", "isolated-dc-dc-converter"}:
                 key = "converter"
             case "physical" if row.component_class == "screw-terminal":
@@ -168,9 +171,9 @@ def prepare(source: IntentSlot) -> ReviewedDraft:
     if (source.evidence and any(row.kind == "conversion" and re.fullmatch(
             _INPUT, _words(row.input_kind)) for row in source.obligations)
             and any(q.subject == "input-voltage" and q.source and q.strength == "required"
-                    and q.relation == "equal" and q.unit == "V" and list(q.values) == [_VOLTAGES["input"]]
+                    and q.relation == "equal" and q.unit == "V" and q.values == (_VOLTAGES["input-voltage"],)
                     for q in source.evidence.quantities)):
-        required.discard("input")
+        required.discard("input-voltage")
     if missing := required - owners.keys():
         raise ValueError(f"missing dual-rail obligations: {sorted(missing)}")
 

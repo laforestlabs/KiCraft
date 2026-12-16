@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 
 from .models import BOM, ConversionObligation, FunctionalSpec, IntentSlot, QuantitativeObligation
 from .part_identity import reviewed_part
+from .requirements import _obligation_quantity
 
 if TYPE_CHECKING:
     from .lowering import LoweringArtifact, RegisteredLowerer
@@ -44,6 +45,7 @@ _PROFILE_KEY = "protected-15v-resistive-10a-static"
 _PORTS = {"vin": "input", "enable": "input", "gnd": "bidirectional", "output": "output"}
 _SWITCH = "switch"
 _MAX_LOAD_A = 10
+_NOMINAL_VIN = 15
 _VIN = "+15V_PROTECTED"
 _MOSFET = "AONR21357"
 _ZENER = "BZT52C10"
@@ -74,7 +76,7 @@ def matches_conversion(row: ConversionObligation) -> bool:
         for field in (row.input_kind, row.output_kind, row.behavior)
     )
     return (
-        re.fullmatch(r"logic control(?: signal)?(?: and (?:load supply|supply power))?", source) is not None
+        re.fullmatch(r"logic (?:control(?: signal)?|signal)(?: and (?:load supply|supply power))?", source) is not None
         and output in {"switched load power", "switched dc power", "switched high-side load power"}
         and (re.fullmatch(
             r"(?:logic[- ]controlled )?(?:high[- ]side switching (?:through|using|with) a p[- ]channel mosfet"
@@ -89,15 +91,19 @@ def matches_conversion(row: ConversionObligation) -> bool:
     )
 
 
-def _matches_current(row: QuantitativeObligation) -> bool:
-    return (
-        (row.quantity.casefold(), row.relation) in {
-            ("switched load current capability", "minimum"), ("load current", "equal"),
-            ("load current", "minimum"), ("load current capability", "minimum"),
-        }
-        and row.unit.casefold() == "a"
-        and row.value is not None
-        and 0 < row.value <= _MAX_LOAD_A
+def _matches_current(row: QuantitativeObligation, source: IntentSlot | None = None) -> bool:
+    subject, relation, values, unit = _obligation_quantity(row)
+    if (subject != "load-current" or unit != "A" or relation == "range"
+            or not 0 < values[0] <= _MAX_LOAD_A):
+        return False
+    if source is None or relation != "maximum":
+        return True
+    # At intake, prove that the maximum is an operating condition on the
+    # load, not an unsupported claim of active output current limiting.
+    return source.evidence is not None and any(
+        q.subject == subject and q.strength == "required" and q.source and q.unit == unit
+        and q.values == values and q.relation in {"equal", "maximum"}
+        for q in source.evidence.quantities
     )
 
 
@@ -118,6 +124,17 @@ def prepare(source: IntentSlot) -> ReviewedDraft:
 
     if source.form_factor is not None or source.assumptions:
         raise ValueError("unreviewed mechanical or operating constraint for the high-side switch")
+    if source.evidence:
+        for q in source.evidence.quantities:
+            if q.strength != "required":
+                continue
+            if (q.subject in {"input-voltage", "load-voltage"}
+                    and (q.relation, q.values, q.unit) != ("equal", (_NOMINAL_VIN,), "V")):
+                raise ValueError("the reviewed high-side switch requires a nominal 15 V protected load supply")
+            if q.subject == "load-current" and (
+                max(q.values) > _MAX_LOAD_A or q.relation == "greater_than" and q.values[0] == _MAX_LOAD_A
+            ):
+                raise ValueError("the stated load current exceeds the reviewed high-side limit")
     parts = {"p-channel mosfet", _TERMINAL.casefold(), *(mpn.casefold() for _, _, mpn, _, _ in _SWITCH_PARTS)}
     if any(part.casefold() not in parts for part in source.named_parts):
         raise ValueError("no reviewed high-side implementation for the exact named part")
@@ -135,7 +152,7 @@ def prepare(source: IntentSlot) -> ReviewedDraft:
                 key = "board-thermal-pad"
             case "conversion" if matches_conversion(row):
                 key = "conversion"
-            case "quantitative" if _matches_current(row):
+            case "quantitative" if _matches_current(row, source):
                 key = "load-current"
             case "external_interface" if row.protocol == _OUTPUT_PROTOCOL:
                 key = "load-output"
@@ -193,7 +210,7 @@ def prepare(source: IntentSlot) -> ReviewedDraft:
             {"name": "ENABLE", "from": "logic.pin1", "to": "switch.enable"},
             {"name": "SWITCHED_LOAD", "from": "switch.output", "to": "load.pin1"},
         ],
-        power={"rails": {_VIN: {"voltage": 15.0, "from": "supply.positive"}}},
+        power={"rails": {_VIN: {"voltage": _NOMINAL_VIN, "from": "supply.positive"}}},
         obligations=source.obligations,
         assumptions=[PROFILE],
     ))
