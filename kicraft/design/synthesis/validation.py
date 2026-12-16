@@ -7431,14 +7431,6 @@ def check_named_part_substitutions(intent, bom) -> CheckResult:
                     dac_verified = True
             if dac_verified:
                 continue
-        if np_lower == "stm32 mcu":
-            from kicraft.server import reviewed_can
-            try:
-                reviewed_can.verify(bom)
-            except ValueError:
-                pass
-            else:
-                continue
         if np_lower in {"dc-dc converter", "screw terminals"}:
             if converter_verified is None:
                 from kicraft.design.reviewed_dualrail import verify

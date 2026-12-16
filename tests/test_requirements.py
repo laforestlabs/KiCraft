@@ -15,6 +15,15 @@ def _questions(brief, source=None):
     return {question.decision_id for question in requirement_questions(source or _intent(), brief)}
 
 
+def test_redundant_family_role_is_not_an_extra_order():
+    source = _intent(named_parts=["STM32 MCU", "STM32F103C8T6"],
+                     obligations=[dict(kind="physical", original_obligation_id="cpu", component_class="microcontroller")])
+    brief = "Use an STM32 MCU, specifically STM32F103C8T6."
+    normalized = canonicalize_intent(source, brief)
+    assert set(normalized.named_parts) == {"STM32", "STM32F103C8T6"}
+    assert canonicalize_intent(normalized, brief) == normalized
+
+
 def test_protocol_normalization_needs_grounded_load_and_preserves_owner():
     protocol = "constant-current-power-led-output"
     source = _intent(obligations=[dict(kind="external_interface", original_obligation_id="sink", protocol=protocol)])

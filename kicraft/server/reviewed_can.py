@@ -30,7 +30,6 @@ _MANUAL_TERMINATION = re.compile(
 def prepare(source: IntentSlot) -> ReviewedDraft:
     allowed = {
         "stm32",
-        "stm32 mcu",
         "stm32f103",
         "stm32f103c8t6",
         "sn65hvd230",

@@ -940,13 +940,16 @@ def compile_plan(root, brief, state, answers=None, instruction=None, progress=No
                 if incomplete := resume_scope(candidate, receipt):
                     return stop("projection", "The projection is incomplete or changed.", stage=incomplete)
                 refreshed = assess()
-                if (
-                    path.read_bytes() != original
-                    or _bound_brief(root, source) != brief
-                    or refreshed.errors
-                    or _receipt(root, source, selection, refreshed, brief, proposals, decisions) != receipt
-                ):
-                    return stop("conflict", "Project or evidence changed. Reopen before continuing.")
+                if path.read_bytes() != original or _bound_brief(root, source) != brief:
+                    return stop("conflict", "Project or brief changed. Reopen before continuing.")
+                if refreshed.errors:
+                    return stop(*_assessment_failure(refreshed), stage="bom")
+                current = _receipt(root, source, selection, refreshed, brief, proposals, decisions)
+                if current != receipt:
+                    changed = sorted(key for key in current.keys() | receipt.keys()
+                                     if current.get(key) != receipt.get(key))
+                    return stop("conflict", f"Electrical evidence changed ({', '.join(changed)}). "
+                                "Reopen before continuing.")
                 publish(candidate)
             if progress:
                 for stage in committed:

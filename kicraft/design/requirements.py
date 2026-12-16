@@ -226,6 +226,20 @@ def _parts(source: IntentSlot, brief: str):
     required = {part.name.casefold() for part in parts if part.strength == "required"}
     names = [name for name in source.named_parts if name.casefold() in required or
              (name.casefold() not in supported and name.casefold() not in excluded_names)]
+    # A family token followed by its role is one selector, not another SKU.
+    # Require an independently discovered family and a typed MCU obligation;
+    # don't strip ordering suffixes, package codes or alternate part numbers.
+    if any(o.kind == "physical" and _role(o.component_class) == "microcontroller" for o in source.obligations):
+        families = {part.name.casefold() for part in parts if part.kind == "family" and part.strength == "required"}
+        redundant = {
+            part.name.casefold() for part in parts
+            if part.kind == "unknown" and part.strength == "required"
+            and (match := re.fullmatch(r"(\S+)\s+(?:MCU|microcontroller)", part.name, re.I))
+            and match[1].casefold() in families
+        }
+        if redundant:
+            names = [name for name in names if name.casefold() not in redundant]
+            parts[:] = [part for part in parts if part.name.casefold() not in redundant]
     for name in names:
         if name.casefold() not in supported and name.strip():
             add(name, *_identity(name))
