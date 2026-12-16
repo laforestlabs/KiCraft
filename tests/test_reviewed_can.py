@@ -65,6 +65,7 @@ def test_rejects_permanently_terminated_bus(graph):
 @pytest.mark.parametrize(("protocol", "mechanism"), [
     ("can", "user-switchable control"), ("classical-can", "switch"),
     ("can", "switchable; mechanism unspecified"),
+    ("can", "user-switchable; control method unspecified"),
     ("can", "user-selectable on/off control"),
     ("can", "user-selectable enable/disable"),
 ])

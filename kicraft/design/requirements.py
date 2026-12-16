@@ -14,6 +14,7 @@ from .models import (
     ConversionObligation,
     IntentSlot,
     NegativeObligation,
+    PhysicalObligation,
     QuantitativeObligation,
     Question,
     RequirementDecision,
@@ -1098,6 +1099,13 @@ def canonicalize_intent(source: IntentSlot, brief: str) -> IntentSlot:
         ids.add(candidate)
         return candidate
 
+    # Restore a stated inlet omitted by the interpreter, without guessing
+    # receptacle gender, PD negotiation or an available source current.
+    type_c_input = (
+        re.search(r"\busb[- ](?:type[- ])?c (?:power )?input\b", brief, re.I)
+        and not re.search(r"\b(?:no usb|not|without|data[- ]only|alternate input|battery|cable|pigtail)\b", brief, re.I)
+    )
+
     # The typed output establishes regulation, not the input source. Require
     # explicit input wording as well; a receptacle alone could carry data.
     if (not any(row.kind == "conversion" for row in obligations)
@@ -1107,15 +1115,24 @@ def canonicalize_intent(source: IntentSlot, brief: str) -> IntentSlot:
                     }
                         and row.relation == "equal" and row.unit in {"A", "mA"})
                     for row in obligations)
-            and re.search(r"\busb[- ]c (?:power )?input\b", brief, re.I)
+            and type_c_input
             and re.search(r"\bconstant[- ]current (?:driver|drive) for (?:a single|one) (?:power )?led\b",
-                          brief, re.I)
-            and not re.search(r"\b(?:no usb|not|without|data[- ]only|alternate input|battery)\b", brief, re.I)):
+                          brief, re.I)):
         obligations.append(ConversionObligation(
             kind="conversion", original_obligation_id=new_id("current-regulation"),
             input_kind="USB-C input power", output_kind="LED drive current",
             behavior="Provide constant current for one LED",
         ))
+
+    if (type_c_input and any(row.kind == "conversion" and class_key(row.input_kind) in {
+            "usb-c-power", "usb-c-input-power", "usb-c-dc-power",
+    } for row in obligations) and not any(
+        (row.kind == "physical" and class_key(row.component_class).startswith("usb-"))
+        or (row.kind == "negative" and "usb" in class_key(row.absent_class))
+        for row in obligations
+    )):
+        obligations.append(PhysicalObligation(kind="physical", original_obligation_id=new_id("type-c-inlet"),
+                                             component_class="usb-c-connector"))
 
     # Preserve an explicit switching function when interpretation retained the
     # transistor, but omitted the conversion. A transistor alone is not a switch.

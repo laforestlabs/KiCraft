@@ -1016,21 +1016,20 @@ def _port_bindings(
             and net == bindings.get(declared[name].default_tie)
         )
     }
-    signal_power_nets = sorted(
-        {
-            net
-            for name, net in bindings.items()
-            if name not in power_bindings and net in architecture.power_nets
-        }
-    )
-    if signal_power_nets:
+    illegal_ties = {name: net for name, net in bindings.items()
+                    if name not in power_bindings and net in architecture.power_nets}
+    if illegal_ties:
+        signal_power_nets = sorted(set(illegal_ties.values()))
+        contacts = ", ".join(f"{requirement.id}.{name}={net}" for name, net in sorted(illegal_ties.items()))
         diagnostics.append(
             ResolutionDiagnostic(
                 code="recipe_signal_in_power_nets",
                 requirement_id=requirement.id,
                 recipe=definition.recipe,
                 sheet=requirement.sheet,
-                message=f"{context}: signal nets {signal_power_nets} belong in explicit inter-sheet contracts, not power_nets",
+                message=(f"{context}: illegal signal-to-rail ties: {contacts}. Keep supply rails and returns. "
+                         "Remove these ties and wire each signal to its actual peer, using an explicit "
+                         "inter-sheet contract for crossings. Do not rename ground as a signal."),
                 evidence=signal_power_nets,
             )
         )

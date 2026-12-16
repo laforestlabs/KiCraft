@@ -50,12 +50,13 @@ def counted_bank(reviewed_intent):
     })
 
 
-def test_pwm_conversion_requires_the_reviewed_control_bus(counted_bank, tmp_path):
+@pytest.mark.parametrize("behavior", ["Generate servo PWM", "Generate 16-channel PWM control signals for servos"])
+def test_pwm_conversion_requires_the_reviewed_control_bus(counted_bank, tmp_path, behavior):
     from kicraft.design.models import ConversionObligation
 
     conversion = ConversionObligation(kind="conversion", original_obligation_id="command",
                                       input_kind="I²C commands", output_kind="servo PWM signals",
-                                      behavior="Generate servo PWM")
+                                      behavior=behavior)
     counted_bank.obligations.append(conversion)
     draft = prepare(counted_bank)
     raw, bom = _construct(counted_bank, tmp_path, draft)

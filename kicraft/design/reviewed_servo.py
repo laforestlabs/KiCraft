@@ -94,6 +94,8 @@ def prepare(source: IntentSlot) -> ReviewedDraft:
                 and class_key(row.behavior) in {
                     "pca9685-based-generation-of-servo-control-pwm", "generate-servo-pwm",
                     "generate-servo-pwm-signal", "convert-i2c-command-to-servo-pwm",
+                    f"generate-{_CHANNELS}-channel-pwm-control-signal-for-servo",
+                    "generate-pwm-control-signal-for-servo",
                 }
             ):
                 key = "pwm-conversion"

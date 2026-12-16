@@ -6645,6 +6645,10 @@ def test_ads1115_only_reviewed_unused_inputs_can_tie_to_own_ground(port, net, bl
     bindings, diagnostics = _port_bindings(definition, requirement, architecture)
     assert bindings[port] == net
     assert any(row.code == "recipe_signal_in_power_nets" for row in diagnostics) is blocked
+    if blocked:
+        finding = next(row for row in diagnostics if row.code == "recipe_signal_in_power_nets")
+        assert f"adc.{port}={net}" in finding.message
+        assert "adc.gnd=" not in finding.message
 
 
 def test_explicit_analog_gain_is_refused_rather_than_rewritten_for_adc():

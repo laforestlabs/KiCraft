@@ -117,6 +117,8 @@ def prepare(source: IntentSlot) -> ReviewedDraft:
                 key = physical
             case "quantity" if class_key(row.subject) == "pin-header" and row.minimum == 1:
                 key = "header-count"
+            case "quantity" if _physical_key(row.subject) == "op-amp" and row.minimum == 1:
+                key = "buffer-count"
             case "quantity" if re.fullmatch(
                 r"(?:digital )?logic inputs?(?: (?:on|of) (?:the )?(?:pin )?header)?",
                 _phrase(row.subject),
@@ -126,7 +128,7 @@ def prepare(source: IntentSlot) -> ReviewedDraft:
                 eight_inputs |= row.minimum == _BITS
                 key = "inputs"
             case "quantitative" if (
-                _phrase(row.quantity) in {"logic inputs", "digital logic inputs", "logic input channels"}
+                _phrase(row.quantity) in {"logic inputs", "digital logic inputs", "logic input channels", "dac input bits"}
                 and row.relation == "equal" and row.value == _BITS
                 and class_key(row.unit) in {"input", "bit", "pin", "channel"}
             ):
@@ -173,7 +175,7 @@ def prepare(source: IntentSlot) -> ReviewedDraft:
 
     logic_ids = [owners[key] for key in ("pin-header", "header-count", "inputs", "header-width") if key in owners]
     ladder_ids = [owners[key] for key in ("resistor-network", "conversion") if key in owners]
-    buffer_ids = [owners["op-amp"], owners["conversion"]]
+    buffer_ids = [owners[key] for key in ("op-amp", "conversion", "buffer-count") if key in owners]
     io_ids = [owners["output-interface"]] if "output-interface" in owners else []
     spec = FunctionalSpec(
         blocks=[

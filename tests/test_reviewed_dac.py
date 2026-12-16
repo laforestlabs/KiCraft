@@ -62,6 +62,23 @@ def test_typed_ladder_proves_network_and_exact_logic_width(contact_count_intent,
         prepare(source)
 
 
+def test_buffer_quantity_and_bit_width_require_physical_owners(contact_count_intent, tmp_path):
+    from kicraft.design.synthesis.validation import check_requirement_physical_realization
+    data = contact_count_intent.model_dump()
+    data["obligations"].extend([
+        dict(kind="quantitative", quantity="DAC input bits", relation="equal", unit="bits", value=8,
+             original_obligation_id="width"),
+        dict(kind="quantity", subject="op-amp", minimum=1, original_obligation_id="followers"),
+    ])
+    source = IntentSlot.model_validate(data)
+    raw, bom = _construct(source, tmp_path, prepare(source))
+    verify(bom)
+    assert check_requirement_physical_realization(Architecture.model_validate(raw), bom).ok
+    source.obligations[-1].minimum = 2
+    with pytest.raises(ValueError, match="followers"):
+        prepare(source)
+
+
 @pytest.mark.parametrize("inputs", ["digital logic", "digital logic signals"])
 def test_ladder_action_requires_explicit_unity_buffer_and_consistent_width(contact_count_intent, tmp_path, inputs):
     row = next(r for r in contact_count_intent.obligations if r.kind == "conversion")

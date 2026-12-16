@@ -277,6 +277,21 @@ def test_regulated_driver_current_is_not_an_input_limit(request_slot, tmp_path, 
     assert requirement_questions(source, "USB-C input current 1 A, constant-current driver for one power LED")
 
 
+def test_stated_inlet_and_power_conversion_do_not_authorize_a_cable_substitution(request_slot, tmp_path):
+    from kicraft.design.requirements import canonicalize_intent
+    source = request_slot.model_copy(deep=True)
+    source.obligations = [row for row in source.obligations if row.kind != "physical"]
+    conversion = next(o for o in source.obligations if o.kind == "conversion")
+    conversion.behavior = "Regulate input power to drive one power LED at constant current."
+    normalized = canonicalize_intent(source, "USB-C power input for an LED regulator")
+    _, bom = _construct(normalized, tmp_path, prepare(normalized))
+    verify(bom)
+    assert canonicalize_intent(normalized, "USB-C power input for an LED regulator") == normalized
+    for brief in ("USB-C power input via captive cable", "USB-C for data only", "No USB-C input"):
+        with pytest.raises(ValueError, match="connector"):
+            prepare(canonicalize_intent(source, brief))
+
+
 def test_lookalike_inductor_is_refused(compiled):
     _, source = compiled
     bom = source.model_copy(deep=True)
