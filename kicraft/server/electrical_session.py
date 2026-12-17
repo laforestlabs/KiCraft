@@ -84,7 +84,7 @@ def graph_digest(bom):
     return digest([ordered, sorted(edges, key=json.dumps)])
 
 
-def assets(root, bom, *, strict=True):
+def assets(root, bom, *, strict=True, sourced=()):
     from kicraft.parts_library.jlcparts import is_unsourceable_hardware
     from .reviewed_can import is_termination_link
     from .reviewed_filter import is_fabricated_edge_contact
@@ -97,6 +97,8 @@ def assets(root, bom, *, strict=True):
 
     catalog = json.loads(Path(part_identity.__file__).with_name("filter_assets.json").read_text())
     verified = {}
+    orders = {row['ref']: row['exact_lcsc'] for row in sourced
+              if row.get('verdict') == 'pass' and row.get('catalog_mpn') and row.get('exact_lcsc')}
     edge_refs = {ref for row in bom.edge_interfaces for ref in row.refs}
     for p in bom.parts:
         for accessory in p.accessories:
@@ -115,7 +117,12 @@ def assets(root, bom, *, strict=True):
             and record is not None and not record.lcsc and is_unsourceable_hardware(p.footprint)
         )
         fabricated = bare or link or hanger or is_fabricated_edge_contact(p, edge_refs)
-        if not fabricated and (not p.lcsc or (strict and not record) or (record and record.lcsc != p.lcsc)):
+        # A standard passive land establishes geometry only. Its exact order
+        # must instead be proven by the sourcing receipt for this very ref.
+        calculated = (not strict and record and record.bundle == 'kicad-standard' and not record.lcsc
+                      and not order_mpn(p) and p.lowering_requirement_id and orders.get(p.ref) == p.lcsc)
+        if not fabricated and (not p.lcsc or (strict and not record)
+                               or (record and record.lcsc != p.lcsc and not calculated)):
             raise ElectricalAuthorityError(
                 "unavailable",
                 f"Unqualified physical identity: {p.ref} ({p.value}, {p.footprint}). "
@@ -188,6 +195,10 @@ def _receipt(root, source, selection, result, brief, proposals, decisions):
         stage_contracts, stage_work_units,
     ]
     implementations.extend((composition, resolution, requirements, stage_semantics, *selection.contracts))
+    if selection.synthesized or proposals.get('topology'):
+        from kicraft.design import capability_index, engineering_ir, interface_graph, topology_solver
+
+        implementations.extend((capability_index, engineering_ir, interface_graph, topology_solver))
     if _autonomous_decision(decisions):
         from . import question_policy
 
@@ -216,7 +227,8 @@ def _receipt(root, source, selection, result, brief, proposals, decisions):
         graph=graph_digest(bom.model_dump()),
         layout=_layout_digest(bom),
         versions=versions,
-        assets=assets(root, bom, strict=not proposals.get("topology")),
+        assets=assets(root, bom, strict=not (selection.synthesized or proposals.get("topology")),
+                      sourced=json.loads(result.receipts) if selection.synthesized else ()),
         policy=digest([rules, jlc_floor, retail_floor]),
         inventory=digest([
             {k: provenance.get(k) for k in ('mtime_ns', 'size')},
@@ -524,7 +536,7 @@ def _decision_prompt(source, question, profile):
 
 def plan_proposals(plan):
     proposals = (plan or {}).get('proposals', {})
-    if not isinstance(proposals, dict) or set(proposals) - {'topology', 'units'} or not all(
+    if not isinstance(proposals, dict) or set(proposals) - {'topology', 'units', 'assignment'} or not all(
         isinstance(value, dict) for value in proposals.values()
     ):
         raise ValueError('invalid persisted proposal shape')
@@ -533,6 +545,8 @@ def plan_proposals(plan):
 
 def _decision_id(source, brief, selection, proposals, *, autonomous=False):
     evidence = [brief, source.model_dump(), selection.question, selection.profile, proposals.get('topology')]
+    if selection.synthesized:
+        evidence.append(proposals.get('assignment'))
     if autonomous:
         evidence.append('autonomous-operating-profile-v1')
     return digest(evidence)
@@ -555,6 +569,8 @@ def _profile_decisions(source, brief, selection, proposals, *, autonomous=False)
     if not autonomous:
         return [dict(id=key, answer=CONFIRM)]
     scope = "the validated circuit proposal" if proposals.get('topology') else "the reviewed circuit"
+    if selection.synthesized:
+        scope = "the synthesized circuitry and any validated extensions"
     return [dict(
         id=key, answer=selection.profile, source='autonomous',
         rationale=f"The project opted into bounded design defaults. These are the operating conditions for {scope}.",
@@ -718,7 +734,7 @@ def compile_plan(root, brief, state, answers=None, instruction=None, progress=No
                 proposals = {}
             saved_metrics = dict(revision.get('measurements', {})) if revision.get('requirements') == requirements else {}
             selection = resolve_topology(source, brief, proposals, runtime, selection=selection,
-                                         autonomous=apply_defaults)
+                                         autonomous=apply_defaults, project_root=root)
             if apply_defaults:
                 validate_profile(source, selection, brief)
             draft = selection.draft

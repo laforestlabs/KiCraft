@@ -611,13 +611,84 @@ def _topology_repair_feedback(feedback, origins):
     return result
 
 
-def resolve_topology(source, brief, proposals, runtime=None, *, selection=None, autonomous=False):
+def resolve_topology(source, brief, proposals, runtime=None, *, selection=None, autonomous=False, project_root=None):
     """Restore accepted proposals without a model; never regenerate a failed proof."""
     selection = selection or resolve_composition(source)
     if selection.complete:
-        if 'topology' in proposals:
+        if 'topology' in proposals or 'assignment' in proposals:
             raise ValueError('stale proposal overlaps compiler ownership')
         return selection
+    from kicraft.design.engineering_ir import engineering_ir
+    from kicraft.design.topology_solver import project_power, solve
+
+    ir = engineering_ir(source, selection.remaining)
+    independent = {s.owner for s in ir.services if s.function == 'independent'}
+    independent.update(key for d in ir.demands if d.id in independent for key in d.ids)
+    active = ir
+    if independent and selection.draft is None:
+        active = engineering_ir(source, ir.open_ids - independent)
+
+    pinned = proposals.get('assignment')
+    accepted = {}
+
+    def compile_assignment(candidate):
+        fingerprint = {'digest': _digest(candidate)}
+        if pinned is not None and pinned != fingerprint:
+            raise ValueError('Saved selection no longer belongs to these engineering domains.')
+        fragment = Fragment.model_validate(candidate)
+        project_power(fragment)
+        if active is not ir:
+            # An explicitly separate open circuit cannot participate in this
+            # assignment. Check the complete board again when it is supplied.
+            local = source.model_copy(update={
+                'obligations': [o for o in source.obligations if o.original_obligation_id in active.open_ids],
+                'services': list(active.services),
+            })
+            result = _merge(local, selection, fragment, brief, autonomous=autonomous)
+            return replace(result, synthesized=True,
+                           protected=tuple(r.id for r in fragment.requirements),
+                           remaining=tuple(k for k in selection.remaining if k in independent))
+        result = replace(_merge(source, selection, fragment, brief, autonomous=autonomous), synthesized=True)
+        if project_root is not None and pinned is None and 'topology' not in proposals:
+            from .reviewed_filter import assess_reviewed
+
+            assessment = assess_reviewed(source, project_root, selection=result, inventory=inventory)
+            if assessment.errors:
+                # Follow BOM ownership back to the selected constructor. A
+                # failure is not a license to change a named part or a recipe.
+                graph = json.loads(assessment.graph)
+                by_ref = {part['ref']: [part['lowering_requirement_id']] for part in graph['parts']
+                          if part.get('lowering_requirement_id')}
+                for manifest in graph.get('recipe_ownership', ()):
+                    for ref in manifest['refs']:
+                        by_ref[ref] = manifest['requirement_ids']
+                owners = {owner for error in assessment.errors
+                          for owner in by_ref.get(error.partition(':')[0].split(' ')[0], ())}
+                raise StageSchemaError(assessment.errors[0], diagnostic={
+                    'code': 'construction_unavailable',
+                    'findings': [{'requirement_id': owner} for owner in sorted(owners)],
+                })
+            accepted.update(fingerprint)
+        return result
+
+    if project_root is not None and active.services and pinned is None:
+        from kicraft.parts_library.inventory import InventoryContext
+
+        with InventoryContext().session() as inventory:
+            solved = solve(source, active, compile_assignment)
+    else:
+        solved = solve(source, active, compile_assignment)
+    if pinned is not None and (solved is None or not solved.complete):
+        raise ValueError('Saved selection no longer belongs to these engineering domains.')
+    if solved is not None:
+        if solved.complete:
+            if 'topology' in proposals:
+                raise ValueError('stale proposal overlaps synthesized circuitry')
+            if accepted:
+                proposals['assignment'] = accepted
+            return solved
+        selection = solved
+        ir = engineering_ir(source, selection.remaining)
     if 'topology' in proposals:
         return _merge(source, selection, Fragment.model_validate(proposals['topology']), brief,
                       autonomous=autonomous)
@@ -652,6 +723,11 @@ def resolve_topology(source, brief, proposals, runtime=None, *, selection=None, 
         'protected': protected,
         'references': _topology_references(data, open_ids),
     }
+    if ir.services:
+        facts = ir.context()
+        scope['engineering'] = {k: facts[k] for k in (
+            'services', 'demands', 'sources', 'loads', 'quantities', 'limits', 'interfaces', 'unresolved'
+        ) if facts[k]}
     if autonomous:
         scope["design_policy"] = (
             "Apply intent.assumptions as conditional design targets, not measured facts. "

@@ -273,6 +273,19 @@ class RequirementEvidence(BaseModel):
     contradictions: tuple[RequirementDecision, ...] = ()
 
 
+class ElectricalService(BaseModel):
+    """Functional role of an existing demand, never a component or port selection."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    owner: str = Field(pattern=r"^[a-z][a-z0-9_-]{0,63}$",
+                       description="original_obligation_id of the physical demand or transfer")
+    function: Literal[
+        "dc_entry", "dc_delivery", "regulation", "controller", "power_indicator",
+        "logic_indicator", "digital_input", "i2c_peripheral", "digital_output", "digital_input_bank",
+        "independent",
+    ]
+
+
 class IntentSlot(BaseModel):
     goal: str
     constraints: list[str] = Field(
@@ -300,6 +313,8 @@ class IntentSlot(BaseModel):
     # parts remain explanatory; they are not a substitute for these facts.
     obligations: "list[RequirementObligation]" = Field(default_factory=list)
     evidence: RequirementEvidence | None = None
+    services: list[ElectricalService] = Field(default_factory=list, max_length=128, exclude_if=lambda rows: not rows,
+        description="Explicit functional roles only. Omit ambiguous roles. Do not choose parts or wiring.")
 
 
 class PendingIntent(IntentSlot):

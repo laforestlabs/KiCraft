@@ -75,6 +75,7 @@ class Composition:
     profile: str | None = None
     protected: tuple[str, ...] = ()
     passive: str | None = None
+    synthesized: bool = False
 
     @property
     def complete(self):

@@ -403,6 +403,8 @@ def assess_reviewed(source: IntentSlot, root: Path, *, selection=None, proposals
     first = selection.draft
     if not selection.complete:
         raise ValueError('unresolved electrical obligations')
+    # Selection by the solver does not turn a calculated passive or a
+    # general constructor into a prequalified, fixed-order publication.
     strict = bool(selection.contracts or selection.passive)
     if selection.passive != 'filter' or len(first.architecture.requirements) != len(selection.protected):
         options = ("fixed composition",)
@@ -444,7 +446,8 @@ def _assess_orders(source, root, selection, proposals, inventory, strict, option
                     refs.update(manifest.refs)
             region = bom
             if len(protected) != len(draft.architecture.requirements):
-                strict = refs
+                if strict or not selection.synthesized:
+                    strict = refs
                 sheets = {r.sheet for r in resolved.requirements if r.id in protected}
                 region = bom.model_copy(update={
                     'parts': [p for p in bom.parts if p.ref in refs],
@@ -468,6 +471,17 @@ def _assess_orders(source, root, selection, proposals, inventory, strict, option
                 or (reviewed_ornament in selection.contracts and reviewed_ornament.is_hanger(part))
             )
 
+        if selection.synthesized and strict is not True:
+            from kicraft.design.part_identity import order_mpn, physical_inventory_record
+
+            # Pin every known order with its reviewed library pair. Calculated
+            # parts still go through ordinary exact identity and stock checks.
+            strict = set(strict or ())
+            for part in bom.parts:
+                if (mpn := order_mpn(part)) and (record := physical_inventory_record(
+                    mpn=mpn, symbol=part.symbol, footprint=part.footprint
+                )) and record.lcsc:
+                    strict.add(part.ref)
         sourcing = verify_bom_sourcing(
             bom, resolved, root, strict=strict, inventory=inventory,
             named_parts=source.named_parts, brief=source.goal,

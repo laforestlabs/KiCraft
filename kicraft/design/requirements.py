@@ -588,6 +588,10 @@ def _brief_quantities(brief: str):
             prefix = clause[:match.start()]
             if count := _COUNT.search(prefix):
                 word = count["count"].casefold()
+                # A zero-padded designator (e.g. an EIA case size) is not
+                # independent evidence of a piece count. Preserve its spelling.
+                if len(word) > 1 and word.startswith("0"):
+                    continue
                 value = int(word) if word.isdigit() else _CARDINAL[word]
                 quantity_start = count.start() + offset
                 quantities.append(RequirementQuantity(
