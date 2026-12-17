@@ -386,21 +386,31 @@ def _contact_dimensions(scope):
             continue
         subject, _, suffix = class_key(fact.quantity).rpartition('-')
         matches = [o for o in physical if class_key(o.component_class) == subject]
-        if suffix == unit and len(matches) == 1:
-            dimensions.append((fact, matches[0]))
+        if suffix == unit and subject and len(matches) <= 1:
+            # A construction can own additional physical interfaces (e.g.
+            # a supply inlet) without a separate part demand. Bind those
+            # only by an exact local owner reference, never by width alone.
+            dimensions.append((fact, matches[0] if matches else subject))
     return dimensions
 
 
 def _bind_dimensions(draft, scope, dimensions):
     """An exact order and a complete contact inventory must witness each width."""
+    from kicraft.design.part_identity import class_key
+
     for fact, physical in dimensions:
-        owners = [r for r in draft.architecture.requirements
-                  if physical.original_obligation_id in r.obligation_ids]
+        if isinstance(physical, str):
+            owners = [r for r in draft.architecture.requirements if class_key(r.id) == physical]
+        else:
+            owners = [r for r in draft.architecture.requirements
+                      if physical.original_obligation_id in r.obligation_ids]
         if len(owners) != 1 or len(owners[0].functional_blocks) != 1:
             return None
         owner, = owners
         record = reviewed_part(owner.exact_part or '')
-        if not reviewed_record_realizes_class(record, physical.component_class) or not record.contacts:
+        if not record or not record.contacts:
+            return None
+        if not isinstance(physical, str) and not reviewed_record_realizes_class(record, physical.component_class):
             return None
         if len(set(record.contacts)) != fact.value:
             raise ValueError(f'{fact.original_obligation_id}: {record.identity} has '

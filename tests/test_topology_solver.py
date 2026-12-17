@@ -214,6 +214,11 @@ def test_contact_dimension_must_belong_to_the_exact_selected_order():
     restored = _bind_dimensions(draft, source, _contact_dimensions(source))
     assert restored.architecture.requirements[0].obligation_ids == ['device_0', 'width']
     assert restored.spec.blocks[0].obligation_ids == ['device_0', 'width']
+    width.quantity = 'input contacts'
+    assert _bind_dimensions(draft, source, _contact_dimensions(source)).spec.blocks[0].obligation_ids == ['device_0', 'width']
+    width.quantity = 'unknown contacts'
+    assert _bind_dimensions(draft, source, _contact_dimensions(source)) is None
+    width.quantity = 'screw terminal contacts'
     width.value = 3
     with pytest.raises(ValueError, match='has 2 contacts'):
         _bind_dimensions(draft, source, _contact_dimensions(source))
