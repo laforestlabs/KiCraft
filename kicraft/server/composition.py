@@ -400,7 +400,14 @@ def _bind_dimensions(draft, scope, dimensions):
 
     for fact, physical in dimensions:
         if isinstance(physical, str):
-            owners = [r for r in draft.architecture.requirements if class_key(r.id) == physical]
+            # A role may address a user-requested interface, not incidental
+            # support hardware. Resolve before checking the width: a matching
+            # number of pins must never disambiguate two requested ports.
+            requested = {o.original_obligation_id for o in scope.obligations if o.kind == 'physical'}
+            owners = [r for r in draft.architecture.requirements
+                      if class_key(r.id) == physical or (
+                          class_key(r.role) == physical and not requested.isdisjoint(r.obligation_ids)
+                      )]
         else:
             owners = [r for r in draft.architecture.requirements
                       if physical.original_obligation_id in r.obligation_ids]

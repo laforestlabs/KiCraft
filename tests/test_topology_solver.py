@@ -216,6 +216,13 @@ def test_contact_dimension_must_belong_to_the_exact_selected_order():
     assert restored.spec.blocks[0].obligation_ids == ['device_0', 'width']
     width.quantity = 'input contacts'
     assert _bind_dimensions(draft, source, _contact_dimensions(source)).spec.blocks[0].obligation_ids == ['device_0', 'width']
+    width.quantity = 'power input contacts'
+    assert _bind_dimensions(draft, source, _contact_dimensions(source)).spec.blocks[0].obligation_ids == ['device_0', 'width']
+    first = draft.architecture.requirements[0]
+    other = first.model_copy(update={'id': 'other', 'exact_part': 'WJ126V-5.0-03P-14-00A'})
+    draft.architecture.requirements.append(other)
+    assert _bind_dimensions(draft, source, _contact_dimensions(source)) is None
+    draft.architecture.requirements.pop()
     width.quantity = 'unknown contacts'
     assert _bind_dimensions(draft, source, _contact_dimensions(source)) is None
     width.quantity = 'screw terminal contacts'

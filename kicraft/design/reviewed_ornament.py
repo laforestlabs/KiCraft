@@ -138,7 +138,9 @@ def prepare(source: IntentSlot):
         elif row.kind == "conversion":
             key, valid = "conversion", _matches_conversion(row, form.shape)
         elif (form.shape == "snowman" and row.kind == "quantitative" and row.relation == "equal"
-              and _SECTIONS.fullmatch(class_key(row.quantity)) and class_key(row.unit) == "section"):
+              and class_key(row.unit) == "section"
+              and (class_key(row.quantity) == class_key(row.unit)
+                   or _SECTIONS.fullmatch(class_key(row.quantity)))):
             key, valid = "sections", row.value == _COUNTS[form.shape]
         elif row.kind == "quantitative" and row.relation == "equal":
             key = "exact-emitters"
