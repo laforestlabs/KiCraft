@@ -173,6 +173,88 @@ def test_case_designator_is_not_a_piece_count():
     assert not any(603 in q.values for q in ir.quantities)
 
 
+def test_registered_family_is_not_rewritten_as_less_specific_feature():
+    from kicraft.design.stage_semantics import complete_class_spellings, diagnose_stage
+
+    source = intent(('controller', 'microcontroller', 1), ('i2c_peripheral', 'i2c-eeprom-256k', 1))
+    data = complete_class_spellings(source.model_dump())
+    assert data['obligations'][-1]['component_class'] == 'i2c-eeprom-256k'
+    findings = diagnose_stage('intent', brief=source.goal, upstream_state={}, candidate=data)
+    assert not any(f.code == 'intent_obligation_class_unrealizable' for f in findings)
+
+
+def test_terminal_counts_allocate_positions_not_duplicate_housings():
+    from kicraft.design.models import QuantityObligation
+
+    source = intent(('power_indicator', 'led-0603', 1))
+    source.obligations.append(QuantityObligation(kind='quantity', original_obligation_id='contacts',
+                                                subject='screw-terminal', minimum=2))
+    state = discover(source)
+    entry, = [r for r in state['requirements'] if r['role'] == 'power_input']
+    assert entry['ports'] == {'positive': 'VIN', 'negative': 'GND'}
+
+
+def test_contact_dimension_must_belong_to_the_exact_selected_order():
+    from kicraft.design.models import QuantitativeObligation
+    from kicraft.server.composition import _bind_dimensions, _contact_dimensions, Fragment, bind_fragment, Composition
+
+    source = intent()
+    owner = source.obligations[1]
+    width = QuantitativeObligation(kind='quantitative', original_obligation_id='width',
+                                   quantity='screw terminal contacts', relation='equal', value=2, unit='contacts')
+    source.obligations.append(width)
+    fragment = Fragment.model_validate(dict(
+        blocks=[dict(name='INPUT', category='power', purpose='Entry', obligation_ids=['device_0'])],
+        requirements=[dict(id='input', sheet='INPUT', role='power_input', family='screw-terminal',
+                           exact_part='WJ126V-5.0-02P-14-00A', functional_blocks=['INPUT'], obligation_ids=['device_0'])]))
+    source.obligations = [owner, width]
+    core = source.model_copy(update={'obligations': [owner]})
+    draft = bind_fragment(core, Composition(None, ('device_0',)), fragment).draft
+    assert _contact_dimensions(source) == [(width, owner)]
+    restored = _bind_dimensions(draft, source, _contact_dimensions(source))
+    assert restored.architecture.requirements[0].obligation_ids == ['device_0', 'width']
+    assert restored.spec.blocks[0].obligation_ids == ['device_0', 'width']
+    width.value = 3
+    with pytest.raises(ValueError, match='has 2 contacts'):
+        _bind_dimensions(draft, source, _contact_dimensions(source))
+
+
+def test_compiler_derives_required_signal_and_contact_banks():
+    from kicraft.server.composition import Fragment
+
+    raw = dict(blocks=[dict(name='Source', category='interface', purpose='Digital output bank'),
+                       dict(name='Load', category='interface', purpose='Breakout contacts')],
+               requirements=[dict(id='bank', family='pca9685-servo-bank@2', role='driver',
+                                  sheet='DRIVERS', functional_blocks=['Source']),
+                             dict(id='connector', family='screw-terminal', role='connector',
+                                  instances=2, sheet='ACCESS', functional_blocks=['Load'])],
+               links=[dict(id='OUTPUT', signal_type='digital',
+                           source=dict(owner='bank', capability='required_outputs'),
+                           targets=[dict(owner='connector', capability='contacts')])])
+    fragment = Fragment.model_validate(raw)
+    assert [(s.from_ref, s.peers()) for s in fragment.signals] == [
+        (f'bank.io{i}', [f'connector{i // 8 + 1}.pin{i % 8 + 1}']) for i in range(16)]
+    raw['requirements'][1]['instances'] = 3
+    with pytest.raises(ValueError, match='cannot be divided'):
+        Fragment.model_validate(raw)
+
+
+def test_novel_extension_cannot_change_forced_principal_order():
+    from kicraft.design.topology_solver import forced_constructors
+    from kicraft.server.resolution import _complete_constructors
+
+    source = intent(('controller', 'microcontroller', 1), named=['ATTINY412-SSN'])
+    ir = engineering_ir(source, [o.original_obligation_id for o in source.obligations])
+    fixed = forced_constructors(ir)
+    proposal = {'requirements': [{'id': 'host', 'obligation_ids': ['device_1']}]}
+    complete = _complete_constructors(proposal, fixed)
+    assert complete['requirements'][0]['family'] == 'attiny412-updi-minimal@2'
+    assert 'family' not in proposal['requirements'][0]
+    proposal['requirements'][0]['family'] = 'invented'
+    with pytest.raises(ValueError, match='cannot replace'):
+        _complete_constructors(proposal, fixed)
+
+
 def test_reject_contradiction_before_candidate_or_model():
     source = intent(('power_indicator', 'led-0603', 1))
     source.obligations.append(source.obligations[0].model_copy(update={'original_obligation_id': 'other', 'value': 12}))

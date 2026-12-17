@@ -12,7 +12,9 @@ from math import fsum
 from .capability_index import capabilities
 from .lowering import lowerer_port_direction
 from .models import BlockConnection
-from .part_identity import lowerer_witnesses_physical_class, matches_emitted_part, reviewed_record_realizes_class
+from .part_identity import (
+    class_counts_contacts, lowerer_witnesses_physical_class, matches_emitted_part, reviewed_record_realizes_class,
+)
 from .recipes.registry import registered_recipes
 from .recipes.resolver import converter_recipe_facts, qualified_converter_alternatives
 
@@ -99,6 +101,33 @@ def _matches(cap, demand):
     if cap.kind == 'lowerer':
         return lowerer_witnesses_physical_class(cap.key, demand.component_class)
     return False
+
+
+def forced_constructors(ir):
+    """Project singleton domains into a still-open network.
+
+    A multi-device assembly may carry several orders. Only a principal
+    selector that itself proves the user's order can force a constructor.
+    Never use a supporting part to elect a whole circuit.
+    """
+    if not ir.named_parts or not ir.demands:
+        return {}
+    registry = [cap for cap in capabilities() if cap.kind == 'recipe' and cap.selectable
+                and cap.definition.maturity == 'production' and cap.definition.family
+                and cap.definition.exact_part]
+    forced = {}
+    for name in ir.named_parts:
+        candidates = [cap for cap in registry if matches_emitted_part(name, cap.definition.exact_part)]
+        pairs = [(d, cap) for d in ir.demands for cap in candidates if _matches(cap, d)]
+        if len(pairs) != 1:
+            continue
+        demand, choice = pairs[0]
+        if demand.id in forced and forced[demand.id] != choice:
+            # One class can contain two different explicit orders. A single
+            # template would erase that distinction.
+            return {}
+        forced[demand.id] = choice
+    return forced
 
 
 def _options(function, demand, registry, vin, rail, amps, obligations):
@@ -192,10 +221,6 @@ def _options(function, demand, registry, vin, rail, amps, obligations):
 
 def project_power(fragment):
     """A direct-drive LED takes both information and current from the same pad."""
-    from .interface_graph import compile_links
-
-    if not fragment.signals:
-        _, fragment.connections, _ = compile_links(fragment.requirements, (), (), fragment.power)
     owners = {r.id: r.functional_blocks[0] for r in fragment.requirements}
     loads = {r.id for r in fragment.requirements if 'target_current_ma' in r.parameters}
     seen = set()
@@ -357,6 +382,16 @@ def solve(source, ir, validate):
     for owner, function in sorted(services.items()):
         node = demands.get(owner)
         count = node.count if node else 1
+        if node and class_counts_contacts(node.component_class):
+            # These services expose a signal and its return. A request for
+            # two terminal positions needs one housing, not two housings.
+            if function not in {'dc_entry', 'dc_delivery', 'digital_output', 'digital_input_bank'}:
+                return None
+            if any(q.owner_id == owner and q.relation not in {'minimum', 'equal'} for q in ir.quantities):
+                return None
+            if node.exact_count is not None and node.exact_count % 2:
+                return None
+            count = (count + 1) // 2
         if count != 1 and function in {'controller', 'regulation', 'dc_entry'}:
             return None
         if not 1 <= count <= 256:

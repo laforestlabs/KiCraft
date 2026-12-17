@@ -20,8 +20,9 @@ from .recipes.registry import registered_recipes
 class InterfaceEnd(BaseModel):
     model_config = ConfigDict(extra='forbid')
     owner: str = Field(description='Local requirement ID for the whole bank, never a block or net.')
-    capability: Literal['input', 'output', 'pwm', 'adc', 'i2c_controller'] | None = Field(
-        default=None, description='Request controller allocation instead of specifying ports. Width comes from peers.')
+    capability: Literal['input', 'output', 'pwm', 'adc', 'i2c_controller', 'contacts',
+                        'required_inputs', 'required_outputs'] | None = Field(
+        default=None, description='Request compiler allocation instead of specifying ports. Width comes from peers.')
     ports: list[str] = Field(default_factory=list, max_length=512, description=(
         'Ordered contact keys per member. Inclusive vector syntax: pin1..pin8. '
         'Omit on targets only to use the identical source keys.'))
@@ -85,6 +86,35 @@ def compile_links(parts, arrays, links, power):
         capability = end.capability
         if not capability:
             return _keys(end)
+        if capability in {'contacts', 'required_inputs', 'required_outputs'}:
+            members = groups.get(end.owner)
+            if end.ports or not members:
+                raise ValueError(f'{end.owner}: expected a local bank without explicit ports')
+            # Arrays are expanded from one template. contacts() still checks
+            # every member for aliases, collisions and actual contact authority.
+            owner = members[0]
+            catalog = catalog_for(owner)
+            if not catalog or catalog.source == 'declared':
+                raise ValueError(f'{owner}: allocation requires a registered contact contract')
+            if capability == 'contacts':
+                if by_id[owner].role != 'connector' or not catalog.lowerer or not 1 <= width <= 512:
+                    raise ValueError(f'{owner}: allocation requires a numbered connector and a known peer width')
+                banks = 1 if link.mode == 'shared' and not source else len(members)
+                if width % banks:
+                    raise ValueError(f'{owner}: {width} lanes cannot be divided over {banks} identical connectors')
+                keys = [f'pin{i+1}' for i in range(width // banks)]
+                if not all((resolved := _resolve_port(by_id[owner], catalog, key))
+                           and resolved[1] in {'bidirectional', 'passive'} for key in keys):
+                    raise ValueError(f'{owner}: connector cannot expose this many numbered passive contacts')
+                return keys
+            direction = 'output' if source else 'input'
+            if capability != f'required_{direction}s' or not catalog.recipe:
+                raise ValueError(f'{owner}: requested bank does not match recipe direction')
+            keys = [p.name for p in catalog.recipe.definition.ports
+                    if p.direction == direction and p.required and not p.default_tie]
+            if not keys:
+                raise ValueError(f'{owner}: no required {direction} bank')
+            return keys
         if end.ports or end.owner not in by_id:
             raise ValueError(f'{end.owner}: allocate on one local controller without explicit ports')
         catalog = catalog_for(end.owner)
@@ -144,10 +174,11 @@ def compile_links(parts, arrays, links, power):
             raise ValueError(f'{link.id}: duplicate link ID')
         seen.add(link.id)
         width = 0
-        if link.source.capability and link.source.capability != 'i2c_controller':
-            peer = next((end for end in link.targets if end.ports and not end.capability), None)
+        if link.source.capability in {'output', 'pwm', 'contacts'}:
+            peer = next((end for end in link.targets if (end.ports and not end.capability)
+                         or end.capability == 'required_inputs'), None)
             if peer is not None:
-                width = len(_keys(peer))
+                width = len(allocate(peer, 0, False))
                 if link.mode == 'parallel':
                     width *= len(groups.get(peer.owner, ()))
         keys = allocate(link.source, width, True)

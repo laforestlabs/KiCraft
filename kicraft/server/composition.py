@@ -348,13 +348,17 @@ def _bind_port(draft, scope, port):
             owners.append(row)
     if len(owners) != 1 or len(owners[0].functional_blocks) != 1:
         return None
-    owner, = owners
+    return _attach_fact(draft, scope, port, owners[0])
+
+
+def _attach_fact(draft, scope, fact, owner):
+    arch = draft.architecture
     block, = owner.functional_blocks
     if sum(b.name == block for b in draft.spec.blocks) != 1:
         return None
 
     def attach(row):
-        return row.model_copy(update={"obligation_ids": [*row.obligation_ids, port.original_obligation_id]})
+        return row.model_copy(update={"obligation_ids": [*row.obligation_ids, fact.original_obligation_id]})
 
     return ReviewedDraft(
         draft.spec.model_copy(update={
@@ -366,6 +370,45 @@ def _bind_port(draft, scope, port):
             "obligations": scope.obligations,
         }),
     )
+
+
+def _contact_dimensions(scope):
+    """Separate widths from part counts only when the physical owner is unique."""
+    from kicraft.design.part_identity import class_key
+
+    physical = [o for o in scope.obligations if o.kind == 'physical']
+    dimensions = []
+    for fact in scope.obligations:
+        if fact.kind != 'quantitative' or fact.relation != 'equal':
+            continue
+        unit = class_key(fact.unit)
+        if unit not in {'contact', 'position', 'pin'} or not fact.value.is_integer() or fact.value <= 0:
+            continue
+        subject, _, suffix = class_key(fact.quantity).rpartition('-')
+        matches = [o for o in physical if class_key(o.component_class) == subject]
+        if suffix == unit and len(matches) == 1:
+            dimensions.append((fact, matches[0]))
+    return dimensions
+
+
+def _bind_dimensions(draft, scope, dimensions):
+    """An exact order and a complete contact inventory must witness each width."""
+    for fact, physical in dimensions:
+        owners = [r for r in draft.architecture.requirements
+                  if physical.original_obligation_id in r.obligation_ids]
+        if len(owners) != 1 or len(owners[0].functional_blocks) != 1:
+            return None
+        owner, = owners
+        record = reviewed_part(owner.exact_part or '')
+        if not reviewed_record_realizes_class(record, physical.component_class) or not record.contacts:
+            return None
+        if len(set(record.contacts)) != fact.value:
+            raise ValueError(f'{fact.original_obligation_id}: {record.identity} has '
+                             f'{len(set(record.contacts))} contacts, not {fact.value:g}.')
+        draft = _attach_fact(draft, scope, fact, owner)
+        if draft is None:
+            return None
+    return draft
 
 
 def resolve_composition(source: IntentSlot) -> Composition:
@@ -425,6 +468,21 @@ def resolve_composition(source: IntentSlot) -> Composition:
             candidates.append(_closed_fragment(source, draft, contract, passive))
         if len(candidates) != before:
             continue
+        dimensions = _contact_dimensions(scope)
+        if dimensions:
+            widths = {fact.original_obligation_id for fact, _ in dimensions}
+            core = scope.model_copy(update={'obligations': [
+                o for o in scope.obligations if o.original_obligation_id not in widths
+            ]})
+            for build, contract, passive in builders:
+                try:
+                    draft = build(core)
+                except ValueError:
+                    continue
+                if bound := _bind_dimensions(draft, scope, dimensions):
+                    candidates.append(_closed_fragment(source, bound, contract, passive))
+            if len(candidates) != before:
+                continue
         # Interface claims can be independent of the core constructor. Keep
         # numerical limits, topology, exact parts and exclusions in the core.
         protocols = Counter(o.protocol for o in scope.obligations if o.kind == "external_interface")

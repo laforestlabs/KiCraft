@@ -611,6 +611,37 @@ def _topology_repair_feedback(feedback, origins):
     return result
 
 
+def _complete_constructors(raw, forced):
+    """Bind immutable selections before fragment expansion, including replay."""
+    if not forced:
+        return raw
+    seen = set()
+
+    def bind(part):
+        if not isinstance(part, dict) or not isinstance(part.get('obligation_ids'), list):
+            return part
+        owners = [k for k in part['obligation_ids'] if isinstance(k, str) and k in forced]
+        if not owners:
+            return part
+        if len(owners) != 1:
+            raise ValueError('A forced constructor must have exactly one selected physical owner.')
+        owner, = owners
+        seen.add(owner)
+        cap = forced[owner]
+        if part.get('family') not in (None, cap.key, cap.definition.family):
+            raise ValueError(f'{owner}: compiler owns {cap.key}; cannot replace it with {part.get("family")}.')
+        if part.get('exact_part') not in (None, cap.definition.exact_part):
+            raise ValueError(f'{owner}: compiler owns exact selector {cap.definition.exact_part}.')
+        return {**part, 'family': cap.key}
+
+    if not isinstance(raw.get('requirements'), list):
+        return raw
+    rows = [bind(row) for row in raw['requirements']]
+    if missing := forced.keys() - seen:
+        raise ValueError(f'Provide interface bindings for compiler-owned demands {sorted(missing)}.')
+    return {**raw, 'requirements': rows}
+
+
 def resolve_topology(source, brief, proposals, runtime=None, *, selection=None, autonomous=False, project_root=None):
     """Restore accepted proposals without a model; never regenerate a failed proof."""
     selection = selection or resolve_composition(source)
@@ -619,7 +650,7 @@ def resolve_topology(source, brief, proposals, runtime=None, *, selection=None, 
             raise ValueError('stale proposal overlaps compiler ownership')
         return selection
     from kicraft.design.engineering_ir import engineering_ir
-    from kicraft.design.topology_solver import project_power, solve
+    from kicraft.design.topology_solver import forced_constructors, project_power, solve
 
     ir = engineering_ir(source, selection.remaining)
     independent = {s.owner for s in ir.services if s.function == 'independent'}
@@ -689,9 +720,10 @@ def resolve_topology(source, brief, proposals, runtime=None, *, selection=None, 
             return solved
         selection = solved
         ir = engineering_ir(source, selection.remaining)
+    forced = forced_constructors(ir)
     if 'topology' in proposals:
-        return _merge(source, selection, Fragment.model_validate(proposals['topology']), brief,
-                      autonomous=autonomous)
+        fragment = Fragment.model_validate(_complete_constructors(proposals['topology'], forced))
+        return _merge(source, selection, fragment, brief, autonomous=autonomous)
     if runtime is None:
         raise ValueError('unresolved proposal boundary')
     data = source.model_dump(exclude_none=True)
@@ -736,6 +768,19 @@ def resolve_topology(source, brief, proposals, runtime=None, *, selection=None, 
             "Rails must be within ±24 V. Retain all unowned obligations by exact ID."
         )
     schema = _topology_schema(selection.remaining)
+    if forced:
+        scope['compiler_assignments'] = {
+            owner: {'recipe': cap.key, 'ports': dict(cap.directions),
+                    'required_parameters': sorted(cap.required_parameters)}
+            for owner, cap in forced.items()
+        }
+        scope['assignment_policy'] = (
+            'These physical demands already have immutable constructors. Include each owner ID in '
+            'the implementing requirement obligation_ids. Omit family and exact_part for these rows. '
+            'Supply only their integration with unresolved circuitry. Other rows require family.'
+        )
+        part = schema['$defs']['ProposedPart']
+        part['required'] = [key for key in part['required'] if key != 'family']
     feedback = None
     base_feedback = None
     malformed = set()
@@ -745,7 +790,7 @@ def resolve_topology(source, brief, proposals, runtime=None, *, selection=None, 
                        context=scope, feedback=feedback)
         fragment = None
         try:
-            fragment = Fragment.model_validate(raw)
+            fragment = Fragment.model_validate(_complete_constructors(raw, forced))
             candidate = _merge(source, selection, fragment, brief, autonomous=autonomous)
         except ValueError as exc:
             feedback = _topology_feedback(exc)

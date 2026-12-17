@@ -7318,7 +7318,16 @@ def realizable_physical_features(component_class: str) -> frozenset[str]:
     at BOM, `E_PHYSICAL_REALIZATION` at commit) and must be re-worded by the stage that
     wrote it, not discovered later as an unrepairable work-unit defect.
     """
-    return canonical_physical_features(component_class) & reviewed_feature_vocabulary()
+    features = canonical_physical_features(component_class) & reviewed_feature_vocabulary()
+    if features:
+        return features
+    # Match the exact-family branch of reviewed_record_realizes_class.
+    # Do not rename a specific registered family to a broader feature or
+    # add its name to the token vocabulary used for approximate suggestions.
+    key = component_class.strip().casefold()
+    if key and any(record.family == key and record.is_portable_candidate for record in reviewed_inventory()):
+        return frozenset((key,))
+    return features
 
 
 #: Demanded classes whose reviewed parts are an array of interchangeable *positions* rather
