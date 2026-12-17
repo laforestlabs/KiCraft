@@ -154,6 +154,13 @@ def _intent_operands(schema, operands):
 
 
 def _project_operands(rows, operands):
+    from collections import Counter
+
+    # A source reference is a compiler-owned measurement, not a model
+    # selection. Give it its own identity when a different row uses the
+    # same label. Never coalesce facts or retarget a physical service.
+    labels = Counter(row['original_obligation_id'] for row in rows if isinstance(row, dict)
+                     and isinstance(row.get('original_obligation_id'), str))
     claimed = set()
     for row in rows:
         if isinstance(row, dict) and row.get("kind") == "source":
@@ -161,7 +168,14 @@ def _project_operands(rows, operands):
             if selection.ref not in operands or selection.ref in claimed:
                 raise ValueError(f"Unknown or repeated brief operand: {selection.ref}")
             claimed.add(selection.ref)
-            yield {**operands[selection.ref]["row"], "original_obligation_id": selection.original_obligation_id}
+            fact = operands[selection.ref]["row"]
+            name = selection.original_obligation_id
+            if labels[name] > 1 and fact['kind'] == 'quantitative':
+                name = f'operand_{selection.ref}'
+                while name in labels:
+                    name = f'{name}_'
+                labels[name] = 1
+            yield {**fact, "original_obligation_id": name}
         elif isinstance(row, dict) and row.get("kind") == "transfer":
             term = _Transfer.model_validate(row)
             yield dict(kind="conversion", original_obligation_id=term.original_obligation_id,

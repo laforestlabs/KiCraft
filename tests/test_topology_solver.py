@@ -260,6 +260,21 @@ def test_novel_extension_cannot_change_forced_principal_order():
         _complete_constructors(proposal, fixed)
 
 
+def test_collision_with_source_operand_retains_both_constraints():
+    from kicraft.server.stage_contracts import _project_operands
+
+    operands = {'q4': {'row': dict(kind='quantitative', quantity='switch', relation='equal', value=3, unit='items')}}
+    rows = [dict(kind='source', original_obligation_id='devices', ref='q4'),
+            dict(kind='quantity', original_obligation_id='devices', subject='switch', minimum=4),
+            dict(kind='physical', original_obligation_id='operand_q4', component_class='switch')]
+    result = list(_project_operands(rows, operands))
+    assert len({r['original_obligation_id'] for r in result}) == 3
+    assert result[0]['value'] == 3 and result[1:] == rows[1:]
+    assert list(_project_operands(rows[::-1], operands)) == result[::-1]
+    with pytest.raises(ValueError, match='repeated brief operand'):
+        list(_project_operands(rows + [rows[0]], operands))
+
+
 def test_reject_contradiction_before_candidate_or_model():
     source = intent(('power_indicator', 'led-0603', 1))
     source.obligations.append(source.obligations[0].model_copy(update={'original_obligation_id': 'other', 'value': 12}))
