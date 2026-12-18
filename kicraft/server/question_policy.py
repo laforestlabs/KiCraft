@@ -66,6 +66,32 @@ def design_assumption(text: str, choice: str, rationale: str, implication: str) 
     return f"{text} → {choice}. Reason: {rationale}. Limit: {implication} (defaulted)"
 
 
+def permits_switched_bus(source, brief: str) -> bool:
+    """A controller bus doesn't imply permission to time-share or add switching.
+
+    Only the bound brief can grant this choice. An inferred assumption, proposal
+    or default cannot overrule exclusions or a direct/simultaneous requirement.
+    """
+    if (any(o.kind == 'negative' for o in source.obligations)
+            or source.evidence and (source.evidence.exclusions or source.evidence.contradictions)):
+        return False
+    terms = (r'(?:(?:i[²2]c|bus)[- ])?(?:segments?|segmentation|mux(?:es)?|multiplexers?)'
+             r'|(?:i[²2]c|bus)[- ]switch(?:es|ing)?')
+    if not re.search(
+        rf'\b(?:(?:{terms}) (?:is |are )?(?:allowed|permitted|acceptable|ok)|'
+        rf'(?:allow|permit|may use|can use|use) (?:an? )?(?:{terms}))\b', brief, re.I,
+    ):
+        return False
+    constraints = '\n'.join([brief, source.goal, *source.constraints])
+    return not re.search(
+        r"\b(?:no|not|never|without|avoid|forbid\w*|prohibit\w*|disallow\w*|don.t|cannot|can.t|"
+        r"direct(?:ly)?|unswitched|simultaneous\w*|concurrent\w*|parallel|off[- ]?board|external cable|"
+        r"same (?:physical )?(?:i[²2]c )?bus|(?:single|one) (?:shared )?(?:i[²2]c )?(?:segment|bus)|"
+        r"spi|fast[- ]mode|(?!100\s*khz)\d+(?:\.\d+)?\s*[km]?hz|"
+        r"(?!100\s*pf)\d+(?:\.\d+)?\s*pf)\b", constraints, re.I,
+    )
+
+
 def validate_profile(source, selection, brief: str) -> None:
     """Reject incompatible use even if the interpreter omitted it from obligations."""
     from .composition import (

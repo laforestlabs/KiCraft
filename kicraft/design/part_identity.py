@@ -84,7 +84,7 @@ _REVIEWED_SUPPLIER_MANUFACTURERS = {
         ("Amphenol", "Amphenol ICC", "C5119948 C178289 C3172723"),
         ("Ckmtw", "Ckmtw(Shenzhen Cankemeng)", "C124378 C124376"),
         ("XFCN", "XFCN", "C46595973"),
-        ("MICROCHIP", "Microchip Tech", "C116490 C39051 C616056 C5458"),
+        ("MICROCHIP", "Microchip Tech", "C116490 C39051 C616056 C5458 C481364"),
         ("YAGEO", "YAGEO",
          "C95204 C723637 C116692 C5370002 C105580 C126359 C114928 C98220 C107701 C114668 C60490 "
          "C106235 C854236 C137714 C137752 C163425 C185343 C246015 C114610 C105579 C14675"),
@@ -103,6 +103,8 @@ _REVIEWED_SUPPLIER_MANUFACTURERS = {
         ("MAXIM", "Analog Devices Inc./Maxim Integrated", "C19738"),
         ("ADI", "Analog Devices", "C22261"),
         ("TI", "Texas Instruments", "C55266 C12084 C40256 C131941 C10425 C2864845 C89347"),
+        # Vendored EasyEDA symbol manufacturer's label; archived assembly brand.
+        ("TI(德州仪器)", "Texas Instruments", "C130026"),
         ("Korean Hroparts Elec", "Korean Hroparts Elec", "C530629 C165948"),
         ("LITEON", "Lite-On", "C125094"),
         ("DreamLNK", "DreamLNK", "C2844472"),
@@ -945,13 +947,38 @@ REVIEWED_PARTS: tuple[ReviewedPart, ...] = (
         },
     ),
     ReviewedPart(
+        identity="tca9548apwr",
+        family="tca9548a-i2c-switch",
+        package="TI PW TSSOP-24",
+        bundle="tca9548a",
+        symbol="tca9548a:TCA9548APWR",
+        footprint="tca9548a:TSSOP-24_L7.8-W4.4-P0.65-LS6.4-BL",
+        physical_features=frozenset({"tca9548a-i2c-switch", "i2c-switch", "i2c-multiplexer"}),
+        contacts=tuple(str(number) for number in range(1, 25)),
+        manufacturer_sources=(
+            "https://www.ti.com/lit/ds/symlink/tca9548a.pdf",
+            "https://e2e.ti.com/support/interface-group/interface/f/interface-forum/1539559/tca9548a-unused-channels-state",
+        ),
+        lcsc="C130026",
+        # TI SCPS207H §4 PW column and §5.3 (PW orderable ambient through 85 °C).
+        operating_limits={"vdd_min_v": 1.65, "vdd_max_v": 5.5},
+        port_pins={
+            "a0": "1", "a1": "2", "reset": "3",
+            "sd0": "4", "sc0": "5", "sd1": "6", "sc1": "7",
+            "sd2": "8", "sc2": "9", "sd3": "10", "sc3": "11",
+            "gnd": "12", "sd4": "13", "sc4": "14", "sd5": "15", "sc5": "16",
+            "sd6": "17", "sc6": "18", "sd7": "19", "sc7": "20",
+            "a2": "21", "scl": "22", "sda": "23", "vdd": "24",
+        },
+    ),
+    ReviewedPart(
         identity="bme280",
         family="environmental-sensor",
         package="Bosch 8-pad LGA, 2.5 x 2.5 mm",
         bundle="bme280-bosch-sensor",
         symbol="bme280-bosch-sensor:BME280",
         footprint="bme280-bosch-sensor:LGA-8_BME280_BL",
-        physical_features=frozenset({"environmental-sensor", "i2c-sensor"}),
+        physical_features=frozenset({"bme280", "environmental-sensor", "i2c-sensor"}),
         contacts=tuple(str(number) for number in range(1, 9)),
         manufacturer_sources=(
             "https://www.bosch-sensortec.com/media/boschsensortec/downloads/datasheets/bst-bme280-ds002.pdf",
@@ -962,6 +989,7 @@ REVIEWED_PARTS: tuple[ReviewedPart, ...] = (
         support_network={
             "address_strap": {
                 "pin": "5",
+                "binary_ports": ("sdo",),
                 "straps": ("ground", "vddio"),
                 "mode_tie": ("chip_select", "vddio"),
                 "addresses": {"ground": 0x76, "vddio": 0x77},
@@ -4186,6 +4214,9 @@ REVIEWED_PARTS: tuple[ReviewedPart, ...] = (
         ),
         lcsc="C5458",
         operating_limits={"supply_min_v": 2.5, "supply_max_v": 5.5, "storage_bits": 262144},
+        # Microchip DS20001203V, Device Addressing: A2:A0 select the low
+        # three bits of the seven-bit address. WP is not an address bit.
+        support_network={"address_strap": {"binary_ports": ("a0", "a1", "a2"), "base": 0x50}},
         port_pins={
             "a0": "1", "a1": "2", "a2": "3", "ground": "4",
             "sda": "5", "scl": "6", "wp": "7", "vdd": "8",
@@ -8089,6 +8120,8 @@ _DEVICE_MEMBERS: dict[str, frozenset[str]] = {
     "nrf52840": frozenset({"nrf52840-qiaa-r", "nrf52840-qiaa-r7"}),
     "attiny402": frozenset({"attiny402-ssn", "attiny402-ssnr"}),
     "tps5430": frozenset({"tps5430dda", "tps5430ddar"}),
+    # TI SCPS207H orderable addendum: only the PW reel code is qualified here.
+    "tca9548a": frozenset({"tca9548apwr"}),
     # TI's device is the ULN2003A; "ULN2003" is the brief's unqualified series
     # designation (see the sourcing comment above). A group naming either the
     # series or the A-variant is the same reviewed device, so both own the

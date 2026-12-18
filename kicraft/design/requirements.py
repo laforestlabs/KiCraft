@@ -752,6 +752,20 @@ def _missing_decisions(brief, quantities, facts):
         for subject, text, alternatives in decisions:
             if not alternatives & bound:
                 yield _decision(subject, "missing", text, _span(brief, *match.span()))
+    # An onboard RC envelope cannot be applied to an unknown cable. Rebuild
+    # this decision from user evidence, never an interpreter's proposed answer.
+    for offset, clause in _clauses(brief):
+        remote = re.search(r"\b(?:off[- ]?board|remote|cabled)\b", clause, re.I)
+        if not remote or not re.search(r"\bi[²2]c\b", clause, re.I) or _NEGATION.search(clause[:remote.start()]):
+            continue
+        limits = (r"\b\d+(?:\.\d+)?\s*(?:mm|cm|m|meters?|metres?)\b",
+                  r"\b\d+(?:\.\d+)?\s*(?:pF|nF)\b",
+                  r"\b(?:inside|outside|internal|external|enclosed|exposed|indoor|outdoor)\b")
+        if not all(re.search(pattern, brief, re.I) for pattern in limits):
+            yield _decision("i2c-cable-loading", "missing",
+                            "What are the maximum I2C cable length and capacitance, and will it run outside the enclosure?",
+                            _span(brief, offset + remote.start(), offset + remote.end()))
+        break
     if (match := re.search(r"\bLoRa\b[^.;]*\bscrew[- ]terminal sensor input\b", brief, re.I)) and not re.search(
         r"\b(?:analog|digital|contact closure|4\s*[-–]\s*20\s*mA|[01]\s*[-–]\s*10\s*V|I2C|SPI|RS[- ]?485|thermocouple)\b",
         brief, re.I,
@@ -1046,6 +1060,9 @@ def canonicalize_intent(source: IntentSlot, brief: str) -> IntentSlot:
     device_roles = {class_key(p.name): p.physical_class for p in parts if p.source
                     and p.strength == "required" and p.kind in {"device", "exact_order"}
                     and p.physical_class and p.name.casefold() in requested}
+    # Keep a service's exact reviewed class when it already names a physical
+    # feature. Widening it to the family also detaches its quantity subject.
+    service_owners = {service.owner for service in source.services}
     # Only narrow a generic transceiver if a single explicit reviewed
     # transceiver module is named. Never reinterpret a bare RF chip as a module.
     radio_module = (
@@ -1084,7 +1101,10 @@ def canonicalize_intent(source: IntentSlot, brief: str) -> IntentSlot:
             elif radio_module and key == "rf-transceiver-module":
                 obligation = obligation.model_copy(update={"component_class": "radio-module"})
             elif key in device_roles and device_roles[key] != key:
-                obligation = obligation.model_copy(update={"component_class": device_roles[key]})
+                record = _inventory().get(key)
+                if (obligation.original_obligation_id not in service_owners
+                        or not record or key not in record.physical_features):
+                    obligation = obligation.model_copy(update={"component_class": device_roles[key]})
             elif qwiic_header and key == "pin-header":
                 obligation = obligation.model_copy(update={"component_class": "qwiic-connector"})
             elif servo_bank and key == "servo-header":

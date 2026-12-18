@@ -1380,14 +1380,7 @@ def test_supply_must_name_a_declared_rail():
 
 
 def test_uncurated_part_without_a_declared_interface_is_refused_once():
-    """A part nothing implements is a missing feature, not an unproven one.
-
-    §4.3 A's table lists this code as RECORD; §4.1's boundary overrides it, and the reason is
-    mechanical: with no curated recipe and no declared interface the requirement has no catalog,
-    so it never enters the architecture — the design would ship with the part absent from the
-    netlist (measured 2026-09-20: three production drafts whose only advisory was this code died
-    on the ownership check one validation later instead). The refusal names the repair, once.
-    """
+    """Without a recipe or declared interface, do not commit a missing part."""
     intent = _hub75_intent()
     intent["sheets"].append(
         {
@@ -1402,8 +1395,8 @@ def test_uncurated_part_without_a_declared_interface_is_refused_once():
             "id": "bme",
             "sheet": "SENSOR",
             "role": "sensor",
-            "family": "bme280",
-            "exact_part": "BME280",
+            "family": "bme680",
+            "exact_part": "BME680",
             "supply": "+3V3",
             "functional_blocks": ["SENSOR"],
         }
@@ -1419,7 +1412,7 @@ def test_uncurated_part_without_a_declared_interface_is_refused_once():
     with pytest.raises(ArchitectureIntentError) as excinfo:
         derive_architecture(intent)
     assert [row.code for row in excinfo.value.diagnostics] == ["unknown_part_refused"]
-    assert "bme280" in excinfo.value.diagnostics[0].message
+    assert "bme680" in excinfo.value.diagnostics[0].message
 
     for row in intent["requirements"]:
         if row["id"] == "bme":

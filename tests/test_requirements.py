@@ -218,6 +218,11 @@ def test_named_component_exclusion_is_never_a_positive_order():
     ("A USB-C PD trigger with switchable 9 V, 12 V, or 20 V outputs. Required output current 500 mA.", set()),
     ("A relay board. Relay contacts: 30 VDC, 5 A maximum.", set()),
     ("A USB-C input to a dual USB-A power splitter with per-port current limiting.", set()),
+    ("An off-board sensor via I2C.", {"intent.i2c-cable-loading"}),
+    ("An I²C sensor on a remote board, cable up to 10 cm, inside the enclosure.",
+     {"intent.i2c-cable-loading"}),
+    ("Remote I2C sensor. Cable 10 cm, maximum 80 pF, inside the enclosure.", set()),
+    ("I2C with no external off-board targets.", set()),
 ])
 def test_clarification_only_when_a_material_fact_is_missing(brief, missing):
     assert _questions(brief) == missing

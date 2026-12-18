@@ -1,0 +1,197 @@
+{
+  "prior_solver": {
+    "I3": {
+      "outcome": "construct",
+      "verified": true,
+      "passed": true,
+      "reason": "",
+      "graph_sha256": "caf7a5f2efb76168932b92e83e6906ba67bf059965d9bfe059829030420e922c"
+    },
+    "I5": {
+      "outcome": "reject",
+      "verified": false,
+      "passed": true,
+      "reason": "unsatisfied_pin_capability: unsatisfied_pin_capability: no joint assignment; group 'input_channel_0_3' needs 1 legal pins including 'input'",
+      "graph_sha256": null
+    },
+    "I6": {
+      "outcome": "unsupported",
+      "verified": false,
+      "passed": false,
+      "reason": "Shared I2C requires proven non-overlapping target addresses.",
+      "graph_sha256": null
+    },
+    "I7": {
+      "outcome": "unsupported",
+      "verified": false,
+      "passed": false,
+      "reason": "Shared I2C requires proven non-overlapping target addresses.",
+      "graph_sha256": null
+    },
+    "E1": {
+      "outcome": "construct",
+      "verified": true,
+      "passed": true,
+      "reason": "",
+      "graph_sha256": "e1941164c6d0fe710b000cfc2f02127ad119c618388a9ca67593dac68cee1bf6"
+    },
+    "E2": {
+      "outcome": "unsupported",
+      "verified": false,
+      "passed": true,
+      "reason": "Shared I2C requires proven non-overlapping target addresses.",
+      "graph_sha256": null
+    },
+    "E3": {
+      "outcome": "construct",
+      "verified": true,
+      "passed": true,
+      "reason": "",
+      "graph_sha256": "900865b79401bb0abf0be76f58a1fd259b3688eb6798049c6fee659612891a42"
+    },
+    "mixed": {
+      "outcome": "unsupported",
+      "verified": false,
+      "passed": false,
+      "reason": "Shared I2C requires proven non-overlapping target addresses.",
+      "graph_sha256": null
+    },
+    "dual": {
+      "outcome": "unsupported",
+      "verified": false,
+      "passed": false,
+      "reason": "Shared I2C requires proven non-overlapping target addresses.",
+      "graph_sha256": null
+    }
+  },
+  "without_bme_recipe": {
+    "I3": {
+      "outcome": "construct",
+      "verified": true,
+      "passed": true,
+      "reason": "",
+      "graph_sha256": "caf7a5f2efb76168932b92e83e6906ba67bf059965d9bfe059829030420e922c"
+    },
+    "I5": {
+      "outcome": "reject",
+      "verified": false,
+      "passed": true,
+      "reason": "unsatisfied_pin_capability: unsatisfied_pin_capability: no joint assignment; group 'input_channel_0_3' needs 1 legal pins including 'input'",
+      "graph_sha256": null
+    },
+    "I6": {
+      "outcome": "construct",
+      "verified": true,
+      "passed": true,
+      "reason": "",
+      "graph_sha256": "83b7bb4c0b5b6fed95b939f16408fa2ec146482ed23eec927c1e49e4017e95a9"
+    },
+    "I7": {
+      "outcome": "construct",
+      "verified": true,
+      "passed": true,
+      "reason": "",
+      "graph_sha256": "77ddf78548edb7ac3d89e0c890c13cf8ef1a5d344690e12906e68bb48c036b06"
+    },
+    "E1": {
+      "outcome": "unsupported",
+      "verified": false,
+      "passed": false,
+      "reason": "unresolved proposal boundary",
+      "graph_sha256": null
+    },
+    "E2": {
+      "outcome": "unsupported",
+      "verified": false,
+      "passed": false,
+      "reason": "unresolved proposal boundary",
+      "graph_sha256": null
+    },
+    "E3": {
+      "outcome": "unsupported",
+      "verified": false,
+      "passed": false,
+      "reason": "unresolved proposal boundary",
+      "graph_sha256": null
+    },
+    "mixed": {
+      "outcome": "unsupported",
+      "verified": false,
+      "passed": false,
+      "reason": "unresolved proposal boundary",
+      "graph_sha256": null
+    },
+    "dual": {
+      "outcome": "unsupported",
+      "verified": false,
+      "passed": false,
+      "reason": "unresolved proposal boundary",
+      "graph_sha256": null
+    }
+  },
+  "combined": {
+    "I3": {
+      "outcome": "construct",
+      "verified": true,
+      "passed": true,
+      "reason": "",
+      "graph_sha256": "caf7a5f2efb76168932b92e83e6906ba67bf059965d9bfe059829030420e922c"
+    },
+    "I5": {
+      "outcome": "reject",
+      "verified": false,
+      "passed": true,
+      "reason": "unsatisfied_pin_capability: unsatisfied_pin_capability: no joint assignment; group 'input_channel_0_3' needs 1 legal pins including 'input'",
+      "graph_sha256": null
+    },
+    "I6": {
+      "outcome": "construct",
+      "verified": true,
+      "passed": true,
+      "reason": "",
+      "graph_sha256": "83b7bb4c0b5b6fed95b939f16408fa2ec146482ed23eec927c1e49e4017e95a9"
+    },
+    "I7": {
+      "outcome": "construct",
+      "verified": true,
+      "passed": true,
+      "reason": "",
+      "graph_sha256": "77ddf78548edb7ac3d89e0c890c13cf8ef1a5d344690e12906e68bb48c036b06"
+    },
+    "E1": {
+      "outcome": "construct",
+      "verified": true,
+      "passed": true,
+      "reason": "",
+      "graph_sha256": "e1941164c6d0fe710b000cfc2f02127ad119c618388a9ca67593dac68cee1bf6"
+    },
+    "E2": {
+      "outcome": "unsupported",
+      "verified": false,
+      "passed": true,
+      "reason": "environment: Shared I2C requires proven non-overlapping target addresses; the direct bus has no remaining legal strap. Use a separate qualified segment.",
+      "graph_sha256": null
+    },
+    "E3": {
+      "outcome": "construct",
+      "verified": true,
+      "passed": true,
+      "reason": "",
+      "graph_sha256": "900865b79401bb0abf0be76f58a1fd259b3688eb6798049c6fee659612891a42"
+    },
+    "mixed": {
+      "outcome": "construct",
+      "verified": true,
+      "passed": true,
+      "reason": "",
+      "graph_sha256": "32c664142529198c1a2bd48a55f8105df4f22767fc063f0084d0ffb4f8cc8397"
+    },
+    "dual": {
+      "outcome": "construct",
+      "verified": true,
+      "passed": true,
+      "reason": "",
+      "graph_sha256": "b77e6a9dc4e4a83a34935f31ccb78fe7ab945d06225d48d790e42070d9aa101e"
+    }
+  }
+}

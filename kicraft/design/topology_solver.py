@@ -15,8 +15,10 @@ from .models import BlockConnection
 from .part_identity import (
     class_counts_contacts, lowerer_witnesses_physical_class, matches_emitted_part, reviewed_record_realizes_class,
 )
+from .power_range import INPUT_VOLTAGE_SUBJECTS, input_voltage_range_unqualified
+from .recipes.i2c import AddressExhausted, allocate_bus, local_bias, strap_options
 from .recipes.registry import registered_recipes
-from .recipes.resolver import converter_recipe_facts, qualified_converter_alternatives
+from .recipes.resolver import converter_electrical_candidates, converter_recipe_facts
 
 
 @dataclass(frozen=True)
@@ -29,7 +31,8 @@ class Choice:
     ceiling: float | None = None
     protocols: tuple = ()
     contacts: tuple = ()
-    address: int | None = None
+    addresses: tuple = ()
+    bias: tuple = ()
     capacity: tuple = ()
     programming_header: str | None = None
 
@@ -50,9 +53,13 @@ class Conflict:
 
 
 class ConstraintFailure(ValueError):
-    def __init__(self, reason, *owners):
+    def __init__(self, reason, *owners, address_domains=None):
         super().__init__(reason)
         self.conflict = Conflict(frozenset(owners), reason)
+        self.address_domains = address_domains
+
+
+SWITCH = 'tca9548a-i2c-switch@1'
 
 
 # Direction and capacity are checked again using the actual recipe, not this
@@ -70,7 +77,7 @@ def _facts(ir):
     """Use normalized SI evidence; an unscoped voltage is not an inlet."""
     values = defaultdict(set)
     claims = defaultdict(list)
-    axes = {'input-voltage': 'vin', 'regulator-input-voltage': 'vin',
+    axes = {**dict.fromkeys(INPUT_VOLTAGE_SUBJECTS, 'vin'),
             'output-voltage': 'vout', 'load-voltage': 'vout',
             'output-current': 'amps', 'load-current': 'amps'}
     for row in ir.limits:
@@ -81,16 +88,29 @@ def _facts(ir):
             if row.normalized_unit in {'V', 'A'}:
                 return {}, {}
             continue
-        if row.relation != 'equal' and not (axis == 'amps' and row.relation == 'minimum'):
+        if axis == 'vin' and row.relation == 'range':
+            axis = 'vin_range'
+        elif row.relation != 'equal' and not (axis == 'amps' and row.relation == 'minimum'):
             return {}, {}
         if row.normalized_unit != ('A' if axis == 'amps' else 'V'):
             return {}, {}
-        values[axis].add(row.normalized_values[0])
+        values[axis].add(row.normalized_values)
         if row.id in ir.open_ids:
             claims[axis].append(row.id)
-    if any(len(v) != 1 or min(v) <= 0 for v in values.values()):
-        raise ConstraintFailure('Conflicting or nonpositive electrical operating points; specify each domain separately.')
-    return {k: next(iter(v)) for k, v in values.items()}, claims
+    if any(len(v) != 1 or min(v)[0] <= 0 for v in values.values()):
+        raise ConstraintFailure('Conflicting or nonpositive electrical operating points; specify each domain separately.',
+                                *(identifier for ids in claims.values() for identifier in ids))
+    points = {k: next(iter(v)) for k, v in values.items()}
+    bounds = points.pop('vin_range', None)
+    levels = {k: v[0] for k, v in points.items()}
+    if bounds is not None:
+        nominal = levels.get('vin')
+        claims['vin'].extend(claims.pop('vin_range', ()))
+        if nominal is not None and not bounds[0] <= nominal <= bounds[1]:
+            raise ConstraintFailure('The nominal input voltage is outside the required input voltage range.',
+                                    *claims['vin'])
+        levels['vin'] = bounds
+    return levels, claims
 
 
 def _matches(cap, demand):
@@ -132,9 +152,10 @@ def forced_constructors(ir):
 
 def _options(function, demand, registry, vin, rail, amps, obligations):
     if function == 'regulation':
-        eligible = qualified_converter_alternatives(
-            registered_recipes(), input_v=vin, output_v=rail,
-            bound_ports=dict(input='power', output='power', gnd='power'), obligations=obligations,
+        eligible = converter_electrical_candidates(
+            registered_recipes(), input_bounds_v=vin if isinstance(vin, tuple) else (vin, vin),
+            output_v=rail, bound_ports=dict(input='power', output='power', gnd='power'),
+            obligations=obligations,
         )
         accepted = {c.key for c in registry if c.kind == 'recipe' and _matches(c, demand)}
         for part in eligible:
@@ -202,6 +223,7 @@ def _options(function, demand, registry, vin, rail, amps, obligations):
             continue
         needed = cap.required - {supply, 'gnd'} - {p.name for p in definition.ports if p.default_tie}
         header = None
+        addresses = bias = ()
         if function == 'controller':
             if not definition.allocatable_pins or needed or cap.parameter_defaults.get('logic_voltage_v', rail) != rail:
                 continue
@@ -214,8 +236,12 @@ def _options(function, demand, registry, vin, rail, amps, obligations):
             if not {'sda', 'scl'} <= cap.directions.keys() or needed - {'sda', 'scl'}:
                 continue
             ports = ('sda', 'scl')
+            addresses = strap_options(definition)
+            bias = local_bias(definition, supply)
+            if not addresses or not bias:
+                continue
         yield Choice(cap.key, definition.exact_part, supply=supply, current=cap.reservations.get(supply),
-                     protocols=cap.external_protocols, contacts=ports, address=cap.fixed_i2c_address,
+                     protocols=cap.external_protocols, contacts=ports, addresses=addresses, bias=bias,
                      capacity=tuple(cap.capacity.items()), programming_header=header)
 
 
@@ -260,7 +286,27 @@ def _fit_channels(variables):
         variables[i] = replace(v, choices=tuple(legal))
 
 
-def _bind(variables, choices, vin, rail, interface_ids):
+def _switched_bus(targets, segments, switch, rail):
+    from .recipes.tca9548a import SWITCH_ADDRESS, check_switched_bias
+
+    upstream = local_bias(switch.definition, 'vdd')
+    if not upstream:
+        raise ValueError('Missing switch bias evidence.')
+    bus = []
+    for channel, size in enumerate(segments):
+        group = targets[len(bus):len(bus) + size]
+        addresses = allocate_bus(group, rail)
+        for lane, name in enumerate(('SDA', 'SCL')):
+            check_switched_bias(name, [upstream[lane]], [bias[lane] for _, bias in group], rail)
+        for index in range(size):
+            address, high = addresses[index]
+            if address == SWITCH_ADDRESS:
+                raise ValueError('Target aliases the upstream switch address.')
+            bus.append((address, high, channel))
+    return bus
+
+
+def _bind(variables, choices, vin, rail, interface_ids, switch, segments):
     blocks, parts, links = [], [], []
     roles = {row.function: row.owner for row in variables}
     # Use deterministic local identifiers, independent of provider labels.
@@ -275,10 +321,23 @@ def _bind(variables, choices, vin, rail, interface_ids):
         rails[load] = {'voltage': rail, 'from': f'{ids[converter]}.output'}
     controller = ids[roles['controller']] if 'controller' in roles else None
     peripherals = []
-    if sum(v.count for v in variables if v.function == 'i2c_peripheral') > 1 and any(
-            choices[v.owner].address is None for v in variables if v.function == 'i2c_peripheral'):
-        raise ConstraintFailure('Shared I2C requires proven non-overlapping target addresses.',
-                                *(v.owner for v in variables if v.function == 'i2c_peripheral'))
+    targets = [v for v in variables if v.function == 'i2c_peripheral']
+    if targets:
+        try:
+            domains = [(choices[v.owner].addresses, choices[v.owner].bias)
+                       for v in targets for _ in range(v.count)]
+            if switch:
+                bus = _switched_bus(domains, segments, switch, rail)
+            else:
+                assigned = allocate_bus(domains, rail)
+                bus = [(*assigned[i], None) for i in range(len(domains))]
+        except ValueError as exc:
+            owners = [v.owner for v in targets]
+            conflict = None
+            if isinstance(exc, AddressExhausted) and not switch and rail == 3.3:
+                conflict = [dict(owner=v.owner, count=v.count, order=choices[v.owner].exact,
+                                 addresses=[a for a, _ in choices[v.owner].addresses]) for v in targets]
+            raise ConstraintFailure(f'{", ".join(owners)}: {exc}', *owners, address_domains=conflict) from exc
     conditions = []
     for index, v in enumerate(variables):
         choice = choices[v.owner]
@@ -302,7 +361,19 @@ def _bind(variables, choices, vin, rail, interface_ids):
         elif v.function == 'power_indicator':
             part['ties'] = {'drive': load, 'gnd': 'GND'}
         elif v.function == 'i2c_peripheral':
-            peripherals.append({'owner': part['id']})
+            # Identical-part arrays share their ties. Materialize each target
+            # separately so its actual pin map carries the chosen address.
+            for n in range(1, v.count + 1):
+                identifier = part['id'] if v.count == 1 else f"{part['id']}{n}"
+                address, high, channel = bus[len(peripherals)]
+                target = dict(part, id=identifier, instances=1)
+                if high:
+                    target['ties'] = {port: load for port in high}
+                parts.append(target)
+                peripherals.append({'owner': identifier})
+                path = '' if channel is None else f'channel {channel}, '
+                conditions.append(f'{identifier}: {path}I2C 7-bit address {address:#04x}.')
+            continue
         elif v.function in {'digital_output', 'digital_input_bank', 'digital_input', 'logic_indicator'}:
             if len(choice.contacts) == 2:
                 part['ties'] = {choice.contacts[1]: 'GND'}
@@ -316,6 +387,23 @@ def _bind(variables, choices, vin, rail, interface_ids):
         if v.function == 'digital_input':
             conditions.append(f'{name}: external pull for a defined idle state; account for polarity in firmware.')
         parts.append(part)
+    if switch:
+        name = 'BUS SELECT'
+        blocks.append(dict(name=name, category='interface', purpose='Select independent I2C segments'))
+        parts.append(dict(id='selector', sheet=name, role='bus_interface', family=switch.key,
+                          exact_part=switch.definition.exact_part, functional_blocks=[name],
+                          parameters={'channels': len(segments)}, supply_bindings={'vdd': load}))
+        offset = 0
+        for index, size in enumerate(segments):
+            links.append(dict(id=f'SEGMENT_{index}', mode='shared', signal_type='bus',
+                              source=dict(owner='selector', ports=[f'sd{index}', f'sc{index}']),
+                              targets=[dict(row, ports=['sda', 'scl'])
+                                       for row in peripherals[offset:offset + size]]))
+            offset += size
+        peripherals = [dict(owner='selector')]
+        conditions.append('I2C switch 0x70: firmware must write all-off (0) then a one-hot mask '
+                          '(1 << channel), each with STOP. Never enable multiple channels. '
+                          'Include switch and upstream wiring in each active path capacitance budget.')
     if peripherals:
         conditions.append('I2C standard mode, 100 kHz with total bus capacitance at most 100 pF; '
                           'check rise time and pull-up loading before use.')
@@ -325,7 +413,7 @@ def _bind(variables, choices, vin, rail, interface_ids):
                 operating_conditions=conditions, comms_protocols=['i2c'] if peripherals else [])
 
 
-def solve(source, ir, validate):
+def solve(source, ir, validate, *, segments=None):
     """Finite-domain search. None means unknown engineering, not an invalid solution.
 
     Once a complete domain exists, failure is terminal, never permission to
@@ -354,9 +442,19 @@ def solve(source, ir, validate):
     if set(ir.unresolved).intersection(ir.open_ids):
         return None
     levels, claims = _facts(ir)
-    if 'vin' not in levels or (counts['regulation'] and 'vout' not in levels):
+    if 'vin' not in levels:
         return None
     vin = levels['vin']
+    vin_range = isinstance(vin, tuple)
+    vin_low, vin_high = vin if vin_range else (vin, vin)
+    range_scope = (' The input endpoint exceeds the deterministic ±24 V scope.'
+                   if vin_range and max(abs(vin_low), abs(vin_high)) > 24 else '')
+    if 'vout' not in levels:
+        if vin_range:
+            raise ConstraintFailure(input_voltage_range_unqualified(vin) + range_scope,
+                                    *claims['vin'], *(o for o, f in services.items() if f == 'dc_entry'))
+        if counts['regulation']:
+            return None
     rail = levels.get('vout', vin)
     if rail != vin and not counts['regulation']:
         if counts['dc_delivery'] != 1 or ir.transfers:
@@ -369,12 +467,16 @@ def solve(source, ir, validate):
            or t.behavior not in {'step down', 'step up', 'DC-DC conversion'} for t in ir.transfers):
         return None
     for transfer in ir.transfers:
-        if ((transfer.behavior == 'step down' and vin <= rail)
-                or (transfer.behavior == 'step up' and vin >= rail)):
-            raise ConstraintFailure(f'{transfer.id}: conversion direction contradicts the input and output limits.')
+        if ((transfer.behavior == 'step down' and vin_low <= rail)
+                or (transfer.behavior == 'step up' and vin_high >= rail)):
+            raise ConstraintFailure(f'{transfer.id}: conversion direction contradicts the input and output limits.',
+                                    transfer.id, *claims['vin'], *claims['vout'])
     if 'amps' in levels and counts['dc_delivery'] != 1:
         return None
-    if max(vin, rail) > 24:
+    if abs(rail) > 24 or (not vin_range and abs(vin) > 24):
+        if vin_range:
+            raise ConstraintFailure(f'Output rail {rail:g} V exceeds the deterministic ±24 V scope.' + range_scope,
+                                    *claims['vin'], *claims['vout'])
         return None
     registry = tuple(c for c in capabilities() if c.selectable)
     claimed = set()
@@ -404,15 +506,17 @@ def solve(source, ir, validate):
             ids.extend(claims.get('amps', ()))
         options = tuple(_options(function, node, registry, vin, rail, levels.get('amps', 0), source.obligations))
         if not options:
+            if vin_range and function == 'regulation':
+                raise ConstraintFailure(
+                    f'{owner}: no reviewed converter covers the full {vin_low:g}–{vin_high:g} V input '
+                    f'for {rail:g} V output at the stated load.' + range_scope, owner, *ids, *claims['vin'],
+                )
+            if vin_range and function == 'dc_entry':
+                raise ConstraintFailure(
+                    f'{owner}: no reviewed inlet covers the full {vin_low:g}–{vin_high:g} V input.' + range_scope,
+                    owner, *claims['vin'],
+                )
             return None
-        if function == 'i2c_peripheral':
-            # A target's pull-ups are a physical part of the bus, not an
-            # assumed property of the external environment.
-            fitted = {c.key for c in registry if c.kind == 'recipe'
-                      and {'scl_pullup', 'sda_pullup'} <= {part.role for part in c.definition.parts}}
-            options = tuple(c for c in options if c.key in fitted)
-            if not options:
-                return None
         variables.append(Variable(owner, function, tuple(dict.fromkeys(ids)), count, options))
         claimed.update(ids)
     if sum(v.count for v in variables) > 256:
@@ -426,18 +530,36 @@ def solve(source, ir, validate):
         options = {v.owner: tuple(c for c in v.choices if c.exact and matches_emitted_part(name, c.exact))
                    for v in variables}
         if not any(options.values()):
+            if vin_range:
+                regulator = next(v for v in variables if v.function == 'regulation')
+                if any(c.kind == 'recipe' and _matches(c, demands.get(regulator.owner))
+                       and matches_emitted_part(name, c.definition.exact_part or '') for c in registry):
+                    raise ConstraintFailure(
+                        f'Required {name} has no reviewed recipe covering the full {vin_low:g}–{vin_high:g} V '
+                        f'input for {rail:g} V output at the stated load.' + range_scope,
+                        regulator.owner, *regulator.ids, *claims['vin'],
+                    )
             return None
         variables = [replace(v, choices=options[v.owner]) if options[v.owner] else v for v in variables]
     for v in variables:
         if v.function == 'regulation' and any(c.current is None for other in variables
                 if other.function not in {'regulation', 'dc_entry', 'dc_delivery'} for c in other.choices):
             return None
+    switch = None
+    if segments is not None:
+        count = sum(v.count for v in variables if v.function == 'i2c_peripheral')
+        if (not 2 <= len(segments) <= 8 or any(type(n) is not int or not 1 <= n <= 2 for n in segments)
+                or sum(segments) != count):
+            raise ConstraintFailure('Use 2–8 channels with 1–2 targets each, preserving every target.')
+        switch = next((c for c in registry if c.key == SWITCH), None)
+        if rail != 3.3 or not switch or 'vdd' not in switch.reservations:
+            raise ConstraintFailure('No qualified 3.3 V I2C switch with a bounded supply load.')
     _fit_channels(variables)
     order = sorted(variables, key=lambda v: (len(v.choices), v.owner))
     assignment = {}
     steps = 0
 
-    def search(index):
+    def search(index, total=0):
         nonlocal steps
         if index == len(order):
             ports = defaultdict(list)
@@ -449,7 +571,17 @@ def solve(source, ir, validate):
                 if len(owners) != 1:
                     raise ConstraintFailure(f'{port.id}: expected one physical owner for {port.protocol}', *services)
                 ports[owners[0]].append(port.id)
-            raw = _bind(variables, assignment, vin, rail, ports)
+            if vin_range:
+                regulator = next(v for v in variables if v.function == 'regulation')
+                inlet = next(v for v in variables if v.function == 'dc_entry')
+                converter = assignment[regulator.owner]
+                raise ConstraintFailure(
+                    f'{converter.key} covers the input endpoints and {total:g} A of required load fits '
+                    f'its {converter.ceiling:g} A electrical ceiling. '
+                    + input_voltage_range_unqualified(vin) + range_scope,
+                    regulator.owner, inlet.owner, *regulator.ids, *claims['vin'],
+                )
+            raw = _bind(variables, assignment, vin, rail, ports, switch, segments)
             try:
                 return validate(raw)
             except ValueError as exc:
@@ -474,25 +606,21 @@ def solve(source, ir, validate):
             try:
                 powered = [v for v in variables if v.owner in assignment and assignment[v.owner].current is not None]
                 total = fsum(assignment[v.owner].current * v.count for v in powered) + levels.get('amps', 0)
-                addresses = {}
+                if switch:
+                    total += switch.reservations['vdd']
                 for v in order[:index+1]:
                     part = assignment[v.owner]
                     if part.ceiling is not None and total > part.ceiling:
                         raise ConstraintFailure(f'{v.owner}: {total:g} A demand exceeds {part.key} ceiling {part.ceiling:g} A',
                                                 v.owner, *(p.owner for p in powered))
-                    if part.address is not None:
-                        if v.count > 1 or part.address in addresses:
-                            raise ConstraintFailure(f'{v.owner}: duplicate fixed address {part.address:#x}',
-                                                    v.owner, addresses.get(part.address, v.owner))
-                        addresses[part.address] = v.owner
-                return search(index + 1)
+                return search(index + 1, total)
             except ConstraintFailure as exc:
                 if variable.owner not in exc.conflict.owners:
                     raise
                 causes.update(exc.conflict.owners)
-                last = exc.conflict.reason
+                last = exc
             finally:
                 del assignment[variable.owner]
-        raise ConstraintFailure(last, *causes)
+        raise ConstraintFailure(last.conflict.reason, *causes, address_domains=last.address_domains)
 
     return search(0)

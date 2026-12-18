@@ -1,0 +1,1203 @@
+{
+  "receipts": [
+    {
+      "slug": "usb-a-power-splitter",
+      "graph_sha256": "ba608abf4ec3fc1ec71e2fbe27bfbe7dfa5812edbd7487c089cd210413c3d889",
+      "policy_digest": "e0b2d64b7692658893e36a9ae0eba9617b440440e1c67855a841dfd4ef5cbb0e",
+      "holds": [],
+      "proposals": {},
+      "versions": [
+        "usb-a-power-only-distribution@1",
+        "usb-c-5v-sink@2"
+      ],
+      "orders": [
+        "C105580",
+        "C116692",
+        "C125094",
+        "C126359",
+        "C165948",
+        "C530629",
+        "C5370002",
+        "C55266",
+        "C66501"
+      ]
+    },
+    {
+      "slug": "rs485-terminal",
+      "graph_sha256": "81f05cf9f06e1bf3b6743bbf5b4f622305c3c1c74140e4ab4f75e95eeb3a8e84",
+      "policy_digest": "d277f74312449511d4f06f4ff94be9a76a1b44f9994e67e2d46f3e0a1f3cb00c",
+      "holds": [],
+      "proposals": {},
+      "versions": [
+        "isolated-half-duplex-rs485@1",
+        "pin-header@1",
+        "screw-terminal@1"
+      ],
+      "orders": [
+        "C124378",
+        "C19738",
+        "C22261",
+        "C25804",
+        "C66501",
+        "C6680974",
+        "C7402729",
+        "C8401",
+        "C8404"
+      ]
+    },
+    {
+      "slug": "rp2040-min",
+      "graph_sha256": "5ad2b44114d207f46fe67826b72a2453c9d8f05507a136b399a71aa9933fadf7",
+      "policy_digest": "43886029bbbbe1e4d784d20d89e2e5be41d0b4c878aecc40feebdeb5dab78c6d",
+      "holds": [
+        "RP2040 placement, USB routing and plated edge banks need physical qualification."
+      ],
+      "proposals": {},
+      "versions": [
+        "mcp1700-3v3@4",
+        "rp2040-castellated@1",
+        "usb-c-usb2-device@2"
+      ],
+      "orders": [
+        "C105580",
+        "C106235",
+        "C1591",
+        "C161530",
+        "C165948",
+        "C179173",
+        "C2040",
+        "C20625731",
+        "C221681",
+        "C23630",
+        "C39051",
+        "C408142",
+        "C5370002",
+        "C60490",
+        "C71629",
+        "C7519",
+        "C77096",
+        "C854236"
+      ]
+    },
+    {
+      "slug": "highside-switch-10a",
+      "graph_sha256": "ac4e0a3e3396b7eb0a47d572444fe2c4d5563f08d363164e3120a71be9431a57",
+      "policy_digest": "e87fa4934c947f4515adae4db0f284e77cac8ef2103609f28c21b4817308b0fc",
+      "holds": [
+        "The assembled high-side current path has not been qualified for 10 A."
+      ],
+      "proposals": {},
+      "versions": [
+        "protected-resistive-highside@1",
+        "screw-terminal@1"
+      ],
+      "orders": [
+        "C116692",
+        "C173431",
+        "C25804",
+        "C431196",
+        "C81464",
+        "C8404"
+      ]
+    },
+    {
+      "slug": "dual-rail-supply",
+      "graph_sha256": "6db511c6462fe9ebf086cf9f864b88dccd733e959ea559edf4923f4daab04806",
+      "policy_digest": "7f5ea679a0ed1e2cc6d21265876e0c9ff1f5b33ad2b8e8295f4c4d750bc5cca6",
+      "holds": [],
+      "proposals": {},
+      "versions": [
+        "resine-isolated-dual-rail@1",
+        "screw-terminal@1"
+      ],
+      "orders": [
+        "C20617261",
+        "C3911753",
+        "C5370002",
+        "C72482",
+        "C729678",
+        "C8401",
+        "C8404",
+        "C970664"
+      ]
+    },
+    {
+      "slug": "can-node",
+      "graph_sha256": "50a33cf86686d9d88047805c3fb0fecd3d4c606ac1c7475a04e67c1d1d62ac5a",
+      "policy_digest": "b4d038a6222f81157f12dec1f2706355aa479255ced1efd973cf86196762211b",
+      "holds": [],
+      "proposals": {},
+      "versions": [
+        "reviewed-de9-connector@1",
+        "screw-terminal@1",
+        "sn65hvd230-can-node@2",
+        "stm32f103c8t6-minimal@3"
+      ],
+      "orders": [
+        "C114928",
+        "C12084",
+        "C178289",
+        "C21390358",
+        "C2682774",
+        "C5370002",
+        "C66501",
+        "C77831",
+        "C8404",
+        "C86038",
+        "C8734",
+        "C98220"
+      ]
+    },
+    {
+      "slug": "servo-driver-16",
+      "graph_sha256": "5a19a35fd392ac53b9ef671fd9f0d8923ea86e95aeddcde849640930262a358b",
+      "policy_digest": "16ad80e98f15d9e3a3764af710505227416931a2230e895c53a8b1487b10d713",
+      "holds": [
+        "Servo header edge access has not been verified on the assembled board."
+      ],
+      "proposals": {},
+      "versions": [
+        "pca9685-servo-bank@2",
+        "pin-header@1",
+        "screw-terminal@1"
+      ],
+      "orders": [
+        "C124376",
+        "C124378",
+        "C2678753",
+        "C66501",
+        "C8404"
+      ]
+    },
+    {
+      "slug": "hex-env-sensor",
+      "graph_sha256": "ded25cb2773391cf8ac5e4e4c984ac863d3abcbd5fd986eedf99df5e41aea812",
+      "policy_digest": "eda71e4862fabf28a821f66511d542002ca0347b3b9d38c78257c3e2b9134491",
+      "holds": [],
+      "proposals": {},
+      "versions": [
+        "bme280-i2c-target@1",
+        "qwiic-i2c-connector@1"
+      ],
+      "orders": [
+        "C116692",
+        "C125094",
+        "C160404",
+        "C66501",
+        "C92489"
+      ]
+    },
+    {
+      "slug": "star-ornament",
+      "graph_sha256": "8b6de860947c9fb6dd65b6534a6cea395dd1106d933e2d4b207814ea31416dfc",
+      "policy_digest": "b499d4f2cc975c3a2e50b9e575950de6459e9c3eb8032a95b2b21451ae784c97",
+      "holds": [],
+      "proposals": {},
+      "versions": [
+        "coin-cell-pulsed-emitter-array@1"
+      ],
+      "orders": [
+        "C105579",
+        "C114610",
+        "C114668",
+        "C124376",
+        "C14675",
+        "C15850",
+        "C20917",
+        "C23848",
+        "C2979167",
+        "C49066",
+        "C54741550",
+        "C616056",
+        "C66501"
+      ]
+    },
+    {
+      "slug": "snowman-ornament",
+      "graph_sha256": "a94d52d17c1dd49e8bc702115aa2f450b5fefdd80c6fd41a15301a5a979a25b7",
+      "policy_digest": "b499d4f2cc975c3a2e50b9e575950de6459e9c3eb8032a95b2b21451ae784c97",
+      "holds": [],
+      "proposals": {},
+      "versions": [
+        "coin-cell-pulsed-emitter-array@1"
+      ],
+      "orders": [
+        "C105579",
+        "C114610",
+        "C114668",
+        "C124376",
+        "C14675",
+        "C15850",
+        "C20917",
+        "C23848",
+        "C2979167",
+        "C49066",
+        "C54741550",
+        "C616056",
+        "C66501"
+      ]
+    }
+  ],
+  "orders": {
+    "C105580": {
+      "assembly": {
+        "model": "RC0603FR-075K1L",
+        "brand": "YAGEO",
+        "package": "0603",
+        "stock": 4665525
+      },
+      "retail": {
+        "checked_at": "2026-12-17T16:03:28.288970+00:00",
+        "manufacturer": "YAGEO",
+        "product_model": "RC0603FR-075K1L",
+        "min_buy": 100,
+        "stock": 4438700
+      }
+    },
+    "C116692": {
+      "assembly": {
+        "model": "AC0603FR-071KL",
+        "brand": "YAGEO",
+        "package": "0603",
+        "stock": 3965404
+      },
+      "retail": {
+        "checked_at": "2026-12-17T15:58:04.105181+00:00",
+        "manufacturer": "YAGEO",
+        "product_model": "AC0603FR-071KL",
+        "min_buy": 100,
+        "stock": 3769900
+      }
+    },
+    "C125094": {
+      "assembly": {
+        "model": "LTST-C190KGKT",
+        "brand": "Lite-On",
+        "package": "0603",
+        "stock": 14027
+      },
+      "retail": {
+        "checked_at": "2026-12-17T15:58:03.620350+00:00",
+        "manufacturer": "LITEON",
+        "product_model": "LTST-C190KGKT",
+        "min_buy": 50,
+        "stock": 4700
+      }
+    },
+    "C126359": {
+      "assembly": {
+        "model": "RC0603FR-0733KL",
+        "brand": "YAGEO",
+        "package": "0603",
+        "stock": 1247660
+      },
+      "retail": {
+        "checked_at": "2026-12-17T16:03:30.555792+00:00",
+        "manufacturer": "YAGEO",
+        "product_model": "RC0603FR-0733KL",
+        "min_buy": 100,
+        "stock": 1224400
+      }
+    },
+    "C165948": {
+      "assembly": {
+        "model": "TYPE-C-31-M-12",
+        "brand": "Korean Hroparts Elec",
+        "package": "SMD",
+        "stock": 171747
+      },
+      "retail": {
+        "checked_at": "2026-12-17T16:03:27.356444+00:00",
+        "manufacturer": "Korean Hroparts Elec",
+        "product_model": "TYPE-C-31-M-12",
+        "min_buy": 5,
+        "stock": 153950
+      }
+    },
+    "C530629": {
+      "assembly": {
+        "model": "U-A-24SS-W-2",
+        "brand": "Korean Hroparts Elec",
+        "package": "SMD",
+        "stock": 980
+      },
+      "retail": {
+        "checked_at": "2026-12-17T16:03:29.406387+00:00",
+        "manufacturer": "Korean Hroparts Elec",
+        "product_model": "U-A-24SS-W-2",
+        "min_buy": 5,
+        "stock": 970
+      }
+    },
+    "C5370002": {
+      "assembly": {
+        "model": "CC0805KKX7R0BB105",
+        "brand": "YAGEO",
+        "package": "0805",
+        "stock": 96630
+      },
+      "retail": {
+        "checked_at": "2026-12-17T15:55:18.444318+00:00",
+        "manufacturer": "YAGEO",
+        "product_model": "CC0805KKX7R0BB105",
+        "min_buy": 10,
+        "stock": 60530
+      }
+    },
+    "C55266": {
+      "assembly": {
+        "model": "TPS2553DBVR",
+        "brand": "Texas Instruments",
+        "package": "SOT-23-6",
+        "stock": 12300
+      },
+      "retail": {
+        "checked_at": "2026-12-17T16:03:28.663742+00:00",
+        "manufacturer": "TI",
+        "product_model": "TPS2553DBVR",
+        "min_buy": 1,
+        "stock": 10937
+      }
+    },
+    "C66501": {
+      "assembly": {
+        "model": "CL10B104KO8NNNC",
+        "brand": "Samsung Electro-Mechanics",
+        "package": "0603",
+        "stock": 1568314
+      },
+      "retail": {
+        "checked_at": "2026-12-17T15:52:00.703552+00:00",
+        "manufacturer": "Samsung Electro-Mechanics",
+        "product_model": "CL10B104KO8NNNC",
+        "min_buy": 20,
+        "stock": 1168520
+      }
+    },
+    "C124378": {
+      "assembly": {
+        "model": "B-2100S04P-A110",
+        "brand": "Ckmtw(Shenzhen Cankemeng)",
+        "package": "Plugin,P=2.54mm",
+        "stock": 64322
+      },
+      "retail": {
+        "checked_at": "2026-12-17T15:56:10.015355+00:00",
+        "manufacturer": "Ckmtw",
+        "product_model": "B-2100S04P-A110",
+        "min_buy": 10,
+        "stock": 52890
+      }
+    },
+    "C19738": {
+      "assembly": {
+        "model": "MAX485ESA+T",
+        "brand": "Analog Devices Inc./Maxim Integrated",
+        "package": "SOIC-8",
+        "stock": 148905
+      },
+      "retail": {
+        "checked_at": "2026-12-17T16:03:29.793862+00:00",
+        "manufacturer": "MAXIM",
+        "product_model": "MAX485ESA+T",
+        "min_buy": 1,
+        "stock": 148262
+      }
+    },
+    "C22261": {
+      "assembly": {
+        "model": "ADUM1301ARWZ-RL",
+        "brand": "Analog Devices",
+        "package": "SOIC-16-300mil",
+        "stock": 627
+      },
+      "retail": {
+        "checked_at": "2026-12-17T16:03:30.983851+00:00",
+        "manufacturer": "ADI",
+        "product_model": "ADUM1301ARWZ-RL",
+        "min_buy": 1,
+        "stock": 582
+      }
+    },
+    "C25804": {
+      "assembly": {
+        "model": "0603WAF1002T5E",
+        "brand": "UNI-ROYAL(Uniroyal Elec)",
+        "package": "0603",
+        "stock": 42312511
+      },
+      "retail": {
+        "checked_at": "2026-12-17T16:03:32.613872+00:00",
+        "manufacturer": "UNI-ROYAL",
+        "product_model": "0603WAF1002T5E",
+        "min_buy": 100,
+        "stock": 2801800
+      }
+    },
+    "C6680974": {
+      "assembly": {
+        "model": "SNT-100-BL-G",
+        "brand": "Samtec",
+        "package": null,
+        "stock": 100
+      },
+      "retail": {
+        "checked_at": "2026-12-17T16:03:33.360633+00:00",
+        "manufacturer": "Samtec",
+        "product_model": "SNT-100-BL-G",
+        "min_buy": 1,
+        "stock": 100
+      }
+    },
+    "C7402729": {
+      "assembly": {
+        "model": "TSW-102-07-G-S",
+        "brand": "Samtec",
+        "package": "Plugin,P=2.54mm",
+        "stock": 9206
+      },
+      "retail": {
+        "checked_at": "2026-12-17T16:03:31.375022+00:00",
+        "manufacturer": "Samtec",
+        "product_model": "TSW-102-07-G-S",
+        "min_buy": 5,
+        "stock": 9175
+      }
+    },
+    "C8401": {
+      "assembly": {
+        "model": "WJ126V-5.0-03P-14-00A",
+        "brand": "Ningbo Kangnex Elec",
+        "package": "Plugin,P=5mm",
+        "stock": 7138
+      },
+      "retail": {
+        "checked_at": "2026-12-17T16:03:29.050880+00:00",
+        "manufacturer": "KANGNEX",
+        "product_model": "WJ126V-5.0-03P-14-00A",
+        "min_buy": 5,
+        "stock": 7120
+      }
+    },
+    "C8404": {
+      "assembly": {
+        "model": "WJ126V-5.0-02P-14-00A",
+        "brand": "Ningbo Kangnex Elec",
+        "package": "Plugin,P=5mm",
+        "stock": 55845
+      },
+      "retail": {
+        "checked_at": "2026-12-17T15:55:18.837104+00:00",
+        "manufacturer": "KANGNEX",
+        "product_model": "WJ126V-5.0-02P-14-00A",
+        "min_buy": 5,
+        "stock": 52410
+      }
+    },
+    "C106235": {
+      "assembly": {
+        "model": "RC0402FR-071KL",
+        "brand": "YAGEO",
+        "package": "0402",
+        "stock": 7005329
+      },
+      "retail": {
+        "checked_at": "2026-12-17T16:03:35.342245+00:00",
+        "manufacturer": "YAGEO",
+        "product_model": "RC0402FR-071KL",
+        "min_buy": 100,
+        "stock": 5960800
+      }
+    },
+    "C1591": {
+      "assembly": {
+        "model": "CL10B104KB8NNNC",
+        "brand": "Samsung Electro-Mechanics",
+        "package": "0603",
+        "stock": 2503355
+      },
+      "retail": {
+        "checked_at": "2026-12-17T16:03:38.918848+00:00",
+        "manufacturer": "Samsung Electro-Mechanics",
+        "product_model": "CL10B104KB8NNNC",
+        "min_buy": 100,
+        "stock": 212700
+      }
+    },
+    "C161530": {
+      "assembly": {
+        "model": "GRM1555C1H150FA01D",
+        "brand": "Murata Electronics",
+        "package": "0402",
+        "stock": 25225
+      },
+      "retail": {
+        "checked_at": "2026-12-17T16:03:37.763772+00:00",
+        "manufacturer": "muRata",
+        "product_model": "GRM1555C1H150FA01D",
+        "min_buy": 50,
+        "stock": 24750
+      }
+    },
+    "C179173": {
+      "assembly": {
+        "model": "W25Q32JVSSIQ",
+        "brand": "Winbond Elec",
+        "package": "SOIC-8-208mil",
+        "stock": 3408
+      },
+      "retail": {
+        "checked_at": "2026-12-17T16:03:34.117287+00:00",
+        "manufacturer": "Winbond",
+        "product_model": "W25Q32JVSSIQ",
+        "min_buy": 1,
+        "stock": 2790
+      }
+    },
+    "C2040": {
+      "assembly": {
+        "model": "RP2040",
+        "brand": "Raspberry Pi",
+        "package": "LQFN-56(7x7)",
+        "stock": 72831
+      },
+      "retail": {
+        "checked_at": "2026-12-17T16:03:33.743000+00:00",
+        "manufacturer": "Raspberry Pi",
+        "product_model": "RP2040",
+        "min_buy": 1,
+        "stock": 64537
+      }
+    },
+    "C20625731": {
+      "assembly": {
+        "model": "ABM8-272-T3",
+        "brand": "Abracon LLC",
+        "package": "SMD3225-4P",
+        "stock": 6906
+      },
+      "retail": {
+        "checked_at": "2026-12-17T16:03:34.929830+00:00",
+        "manufacturer": "ABRACON",
+        "product_model": "ABM8-272-T3",
+        "min_buy": 5,
+        "stock": 5780
+      }
+    },
+    "C221681": {
+      "assembly": {
+        "model": "KMR232NGULCLFS",
+        "brand": "C&K",
+        "package": "SMD",
+        "stock": 5433
+      },
+      "retail": {
+        "checked_at": "2026-12-17T16:03:36.073029+00:00",
+        "manufacturer": "C&K",
+        "product_model": "KMR232NGULCLFS",
+        "min_buy": 1,
+        "stock": 5433
+      }
+    },
+    "C23630": {
+      "assembly": {
+        "model": "CL10A225KO8NNNC",
+        "brand": "Samsung Electro-Mechanics",
+        "package": "0603",
+        "stock": 2783012
+      },
+      "retail": {
+        "checked_at": "2026-12-17T16:03:32.235175+00:00",
+        "manufacturer": "Samsung Electro-Mechanics",
+        "product_model": "CL10A225KO8NNNC",
+        "min_buy": 50,
+        "stock": 625950
+      }
+    },
+    "C39051": {
+      "assembly": {
+        "model": "MCP1700T-3302E/TT",
+        "brand": "Microchip Tech",
+        "package": "SOT-23",
+        "stock": 31659
+      },
+      "retail": {
+        "checked_at": "2026-12-17T16:03:31.801089+00:00",
+        "manufacturer": "MICROCHIP",
+        "product_model": "MCP1700T-3302E/TT",
+        "min_buy": 1,
+        "stock": 31601
+      }
+    },
+    "C408142": {
+      "assembly": {
+        "model": "GRM21BR71C106KE51L",
+        "brand": "Murata Electronics",
+        "package": "0805",
+        "stock": 34669
+      },
+      "retail": {
+        "checked_at": "2026-12-17T16:03:37.323071+00:00",
+        "manufacturer": "muRata",
+        "product_model": "GRM21BR71C106KE51L",
+        "min_buy": 5,
+        "stock": 19725
+      }
+    },
+    "C60490": {
+      "assembly": {
+        "model": "RC0402FR-0710KL",
+        "brand": "YAGEO",
+        "package": "0402",
+        "stock": 15627756
+      },
+      "retail": {
+        "checked_at": "2026-12-17T16:03:36.506745+00:00",
+        "manufacturer": "YAGEO",
+        "product_model": "RC0402FR-0710KL",
+        "min_buy": 100,
+        "stock": 9612800
+      }
+    },
+    "C71629": {
+      "assembly": {
+        "model": "GRM155R71C104KA88D",
+        "brand": "Murata Electronics",
+        "package": "0402",
+        "stock": 1205452
+      },
+      "retail": {
+        "checked_at": "2026-12-17T16:03:36.891064+00:00",
+        "manufacturer": "muRata",
+        "product_model": "GRM155R71C104KA88D",
+        "min_buy": 100,
+        "stock": 1000000
+      }
+    },
+    "C7519": {
+      "assembly": {
+        "model": "USBLC6-2SC6",
+        "brand": "STMicroelectronics",
+        "package": "SOT-23-6L",
+        "stock": 18500
+      },
+      "retail": {
+        "checked_at": "2026-12-17T16:03:38.525771+00:00",
+        "manufacturer": "ST",
+        "product_model": "USBLC6-2SC6",
+        "min_buy": 5,
+        "stock": 12470
+      }
+    },
+    "C77096": {
+      "assembly": {
+        "model": "GRM31CR71H475KA12L",
+        "brand": "Murata Electronics",
+        "package": "1206",
+        "stock": 880667
+      },
+      "retail": {
+        "checked_at": "2026-12-17T16:03:33.003999+00:00",
+        "manufacturer": "muRata",
+        "product_model": "GRM31CR71H475KA12L",
+        "min_buy": 10,
+        "stock": 838110
+      }
+    },
+    "C854236": {
+      "assembly": {
+        "model": "RT0402FRE0727RL",
+        "brand": "YAGEO",
+        "package": "0402",
+        "stock": 6994
+      },
+      "retail": {
+        "checked_at": "2026-12-17T16:03:38.163757+00:00",
+        "manufacturer": "YAGEO",
+        "product_model": "RT0402FRE0727RL",
+        "min_buy": 50,
+        "stock": 6950
+      }
+    },
+    "C173431": {
+      "assembly": {
+        "model": "BZT52C10",
+        "brand": "MDD(Microdiode Semiconductor)",
+        "package": "SOD-123",
+        "stock": 118688
+      },
+      "retail": {
+        "checked_at": "2026-12-17T16:04:12.598305+00:00",
+        "manufacturer": "MDD(Microdiode Semiconductor)",
+        "product_model": "BZT52C10",
+        "min_buy": 50,
+        "stock": 118400
+      }
+    },
+    "C431196": {
+      "assembly": {
+        "model": "AONR21357",
+        "brand": "Alpha & Omega Semicon",
+        "package": "DFN-8(3x3)",
+        "stock": 41068
+      },
+      "retail": {
+        "checked_at": "2026-12-17T16:04:12.169442+00:00",
+        "manufacturer": "AOS",
+        "product_model": "AONR21357",
+        "min_buy": 5,
+        "stock": 39690
+      }
+    },
+    "C81464": {
+      "assembly": {
+        "model": "MMBT3904LT1G",
+        "brand": "onsemi",
+        "package": "SOT-23",
+        "stock": 1064214
+      },
+      "retail": {
+        "checked_at": "2026-12-17T16:04:13.230942+00:00",
+        "manufacturer": "onsemi",
+        "product_model": "MMBT3904LT1G",
+        "min_buy": 50,
+        "stock": 1051250
+      }
+    },
+    "C20617261": {
+      "assembly": {
+        "model": "WRA2412S-3WR2",
+        "brand": "ReSine PS",
+        "package": "SIP,22x9.5mm",
+        "stock": 272
+      },
+      "retail": {
+        "checked_at": "2026-12-17T15:58:54.179114+00:00",
+        "manufacturer": "ReSine PS",
+        "product_model": "WRA2412S-3WR2",
+        "min_buy": 1,
+        "stock": 272
+      }
+    },
+    "C3911753": {
+      "assembly": {
+        "model": "XAL7070-682MEC",
+        "brand": "Coilcraft",
+        "package": "SMD",
+        "stock": 159
+      },
+      "retail": {
+        "checked_at": "2026-12-17T15:58:54.992123+00:00",
+        "manufacturer": "Coilcraft",
+        "product_model": "XAL7070-682MEC",
+        "min_buy": 1,
+        "stock": 143
+      }
+    },
+    "C72482": {
+      "assembly": {
+        "model": "RVT2A100M0607",
+        "brand": "ROQANG",
+        "package": "SMD,D6.3xL7.7mm",
+        "stock": 51123
+      },
+      "retail": {
+        "checked_at": "2026-12-17T15:58:54.596350+00:00",
+        "manufacturer": "ROQANG",
+        "product_model": "RVT2A100M0607",
+        "min_buy": 20,
+        "stock": 50580
+      }
+    },
+    "C729678": {
+      "assembly": {
+        "model": "UCM1E101MCL1GS",
+        "brand": "Nichicon",
+        "package": "SMD,D6.3xL5.8mm",
+        "stock": 2168
+      },
+      "retail": {
+        "checked_at": "2026-12-17T15:58:55.837328+00:00",
+        "manufacturer": "Nichicon",
+        "product_model": "UCM1E101MCL1GS",
+        "min_buy": 5,
+        "stock": 2165
+      }
+    },
+    "C970664": {
+      "assembly": {
+        "model": "RVT1H220M0605 22UF 50V",
+        "brand": "DMBJ",
+        "package": "SMD,D6.3xL5.4mm",
+        "stock": 4029
+      },
+      "retail": {
+        "checked_at": "2026-12-17T15:58:55.387110+00:00",
+        "manufacturer": "DMBJ",
+        "product_model": "RVT1H220M0605 22UF 50V",
+        "min_buy": 20,
+        "stock": 3640
+      }
+    },
+    "C114928": {
+      "assembly": {
+        "model": "RC1206FR-07120RL",
+        "brand": "YAGEO",
+        "package": "1206",
+        "stock": 591149
+      },
+      "retail": {
+        "checked_at": "2026-12-17T15:55:16.072325+00:00",
+        "manufacturer": "YAGEO",
+        "product_model": "RC1206FR-07120RL",
+        "min_buy": 100,
+        "stock": 570900
+      }
+    },
+    "C12084": {
+      "assembly": {
+        "model": "SN65HVD230DR",
+        "brand": "Texas Instruments",
+        "package": "SOIC-8",
+        "stock": 61970
+      },
+      "retail": {
+        "checked_at": "2026-12-17T15:55:15.172793+00:00",
+        "manufacturer": "TI",
+        "product_model": "SN65HVD230DR",
+        "min_buy": 1,
+        "stock": 11349
+      }
+    },
+    "C178289": {
+      "assembly": {
+        "model": "68000-406HLF",
+        "brand": "Amphenol ICC",
+        "package": "Plugin,P=2.54mm",
+        "stock": 5897
+      },
+      "retail": {
+        "checked_at": "2026-12-17T15:55:16.845894+00:00",
+        "manufacturer": "Amphenol",
+        "product_model": "68000-406HLF",
+        "min_buy": 5,
+        "stock": 4765
+      }
+    },
+    "C21390358": {
+      "assembly": {
+        "model": "C0603C330J5GACTU",
+        "brand": "KEMET",
+        "package": "0603",
+        "stock": 3075
+      },
+      "retail": {
+        "checked_at": "2026-12-17T15:55:17.628003+00:00",
+        "manufacturer": "KEMET",
+        "product_model": "C0603C330J5GACTU",
+        "min_buy": 50,
+        "stock": 3050
+      }
+    },
+    "C2682774": {
+      "assembly": {
+        "model": "X32258MSB4SI",
+        "brand": "YXC Crystal Oscillators",
+        "package": "SMD3225-4P",
+        "stock": 184545
+      },
+      "retail": {
+        "checked_at": "2026-12-17T15:55:17.224483+00:00",
+        "manufacturer": "YXC Crystal Oscillators",
+        "product_model": "X32258MSB4SI",
+        "min_buy": 5,
+        "stock": 151290
+      }
+    },
+    "C77831": {
+      "assembly": {
+        "model": "DS1034-09FUNSi44",
+        "brand": "CONNFLY Elec",
+        "package": "Plugin",
+        "stock": 8653
+      },
+      "retail": {
+        "checked_at": "2026-12-17T15:55:19.200804+00:00",
+        "manufacturer": "CONNFLY Elec",
+        "product_model": "DS1034-09FUNSi44",
+        "min_buy": 1,
+        "stock": 7893
+      }
+    },
+    "C86038": {
+      "assembly": {
+        "model": "GRM21BR71A106KE51L",
+        "brand": "Murata Electronics",
+        "package": "0805",
+        "stock": 10133
+      },
+      "retail": {
+        "checked_at": "2026-12-17T15:55:18.056506+00:00",
+        "manufacturer": "muRata",
+        "product_model": "GRM21BR71A106KE51L",
+        "min_buy": 10,
+        "stock": 22240
+      }
+    },
+    "C8734": {
+      "assembly": {
+        "model": "STM32F103C8T6",
+        "brand": "STMicroelectronics",
+        "package": "LQFP-48(7x7)",
+        "stock": 208396
+      },
+      "retail": {
+        "checked_at": "2026-12-17T15:55:16.467433+00:00",
+        "manufacturer": "ST",
+        "product_model": "STM32F103C8T6",
+        "min_buy": 1,
+        "stock": 39829
+      }
+    },
+    "C98220": {
+      "assembly": {
+        "model": "RC0603FR-0710KL",
+        "brand": "YAGEO",
+        "package": "0603",
+        "stock": 14013333
+      },
+      "retail": {
+        "checked_at": "2026-12-17T15:55:15.649539+00:00",
+        "manufacturer": "YAGEO",
+        "product_model": "RC0603FR-0710KL",
+        "min_buy": 100,
+        "stock": 9763000
+      }
+    },
+    "C124376": {
+      "assembly": {
+        "model": "B-2100S03P-A110",
+        "brand": "Ckmtw(Shenzhen Cankemeng)",
+        "package": "Plugin,P=2.54mm",
+        "stock": 52403
+      },
+      "retail": {
+        "checked_at": "2026-12-17T16:02:13.118695+00:00",
+        "manufacturer": "Ckmtw",
+        "product_model": "B-2100S03P-A110",
+        "min_buy": 20,
+        "stock": 50700
+      }
+    },
+    "C2678753": {
+      "assembly": {
+        "model": "PCA9685PW,118",
+        "brand": "NXP Semicon",
+        "package": "TSSOP-28",
+        "stock": 2608
+      },
+      "retail": {
+        "checked_at": "2026-12-17T15:50:25.388193+00:00",
+        "manufacturer": "NXP",
+        "product_model": "PCA9685PW,118",
+        "min_buy": 1,
+        "stock": 2590
+      }
+    },
+    "C160404": {
+      "assembly": {
+        "model": "SM04B-SRSS-TB(LF)(SN)",
+        "brand": "JST",
+        "package": "SMD,P=1mm,Surface Mount，Right Angle",
+        "stock": 86839
+      },
+      "retail": {
+        "checked_at": "2026-12-17T15:51:38.868248+00:00",
+        "manufacturer": "JST",
+        "product_model": "SM04B-SRSS-TB(LF)(SN)",
+        "min_buy": 5,
+        "stock": 85405
+      }
+    },
+    "C92489": {
+      "assembly": {
+        "model": "BME280",
+        "brand": "Bosch Sensortec",
+        "package": "LGA-8(2.5x2.5)",
+        "stock": 3364
+      },
+      "retail": {
+        "checked_at": "2026-12-17T15:58:03.208439+00:00",
+        "manufacturer": "Bosch",
+        "product_model": "BME280",
+        "min_buy": 1,
+        "stock": 2407
+      }
+    },
+    "C105579": {
+      "assembly": {
+        "model": "RC0603FR-0747KL",
+        "brand": "YAGEO",
+        "package": "0603",
+        "stock": 10215113
+      },
+      "retail": {
+        "checked_at": "2026-12-17T16:02:15.438306+00:00",
+        "manufacturer": "YAGEO",
+        "product_model": "RC0603FR-0747KL",
+        "min_buy": 100,
+        "stock": 10124200
+      }
+    },
+    "C114610": {
+      "assembly": {
+        "model": "RC0603FR-0718KL",
+        "brand": "YAGEO",
+        "package": "0603",
+        "stock": 418676
+      },
+      "retail": {
+        "checked_at": "2026-12-17T16:02:12.027416+00:00",
+        "manufacturer": "YAGEO",
+        "product_model": "RC0603FR-0718KL",
+        "min_buy": 100,
+        "stock": 408900
+      }
+    },
+    "C114668": {
+      "assembly": {
+        "model": "RC0603FR-071K5L",
+        "brand": "YAGEO",
+        "package": "0603",
+        "stock": 1648375
+      },
+      "retail": {
+        "checked_at": "2026-12-17T15:57:27.333616+00:00",
+        "manufacturer": "YAGEO",
+        "product_model": "RC0603FR-071K5L",
+        "min_buy": 100,
+        "stock": 1574900
+      }
+    },
+    "C14675": {
+      "assembly": {
+        "model": "RC0603FR-07100KL",
+        "brand": "YAGEO",
+        "package": "0603",
+        "stock": 10819254
+      },
+      "retail": {
+        "checked_at": "2026-12-17T16:02:14.365314+00:00",
+        "manufacturer": "YAGEO",
+        "product_model": "RC0603FR-07100KL",
+        "min_buy": 100,
+        "stock": 9685900
+      }
+    },
+    "C15850": {
+      "assembly": {
+        "model": "CL21A106KAYNNNE",
+        "brand": "Samsung Electro-Mechanics",
+        "package": "0805",
+        "stock": 5189019
+      },
+      "retail": {
+        "checked_at": "2026-12-17T15:58:04.503611+00:00",
+        "manufacturer": "Samsung Electro-Mechanics",
+        "product_model": "CL21A106KAYNNNE",
+        "min_buy": 20,
+        "stock": 3880
+      }
+    },
+    "C20917": {
+      "assembly": {
+        "model": "AO3400A",
+        "brand": "Alpha & Omega Semicon",
+        "package": "SOT-23",
+        "stock": 1380374
+      },
+      "retail": {
+        "checked_at": "2026-12-17T16:02:13.966347+00:00",
+        "manufacturer": "AOS",
+        "product_model": "AO3400A",
+        "min_buy": 5,
+        "stock": 777210
+      }
+    },
+    "C23848": {
+      "assembly": {
+        "model": "MBR0520LT1G",
+        "brand": "onsemi",
+        "package": "SOD-123",
+        "stock": 210174
+      },
+      "retail": {
+        "checked_at": "2026-12-17T16:02:13.587128+00:00",
+        "manufacturer": "onsemi",
+        "product_model": "MBR0520LT1G",
+        "min_buy": 10,
+        "stock": 167260
+      }
+    },
+    "C2979167": {
+      "assembly": {
+        "model": "BS-07-A1BJ001",
+        "brand": "MYOUNG",
+        "package": null,
+        "stock": 1768
+      },
+      "retail": {
+        "checked_at": "2026-12-17T15:57:59.818272+00:00",
+        "manufacturer": "MYOUNG",
+        "product_model": "BS-07-A1BJ001",
+        "min_buy": 5,
+        "stock": 1540
+      }
+    },
+    "C49066": {
+      "assembly": {
+        "model": "CL32A107MQVNNNE",
+        "brand": "Samsung Electro-Mechanics",
+        "package": "1210",
+        "stock": 104903
+      },
+      "retail": {
+        "checked_at": "2026-12-17T16:02:12.406765+00:00",
+        "manufacturer": "Samsung Electro-Mechanics",
+        "product_model": "CL32A107MQVNNNE",
+        "min_buy": 1,
+        "stock": 79902
+      }
+    },
+    "C54741550": {
+      "assembly": {
+        "model": "CT-1005UNWC-P4-D",
+        "brand": "CHONGTIAN",
+        "package": "0402",
+        "stock": 39242
+      },
+      "retail": {
+        "checked_at": "2026-12-17T16:02:14.722412+00:00",
+        "manufacturer": "CHONGTIAN",
+        "product_model": "CT-1005UNWC-P4-D",
+        "min_buy": 50,
+        "stock": 39200
+      }
+    },
+    "C616056": {
+      "assembly": {
+        "model": "ATTINY402-SSNR",
+        "brand": "Microchip Tech",
+        "package": "SOIC-8",
+        "stock": 3208
+      },
+      "retail": {
+        "checked_at": "2026-12-17T16:02:12.769402+00:00",
+        "manufacturer": "MICROCHIP",
+        "product_model": "ATTINY402-SSNR",
+        "min_buy": 1,
+        "stock": 2789
+      }
+    }
+  }
+}

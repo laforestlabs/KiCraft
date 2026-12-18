@@ -187,19 +187,30 @@ def _receipt(root, source, selection, result, brief, proposals, decisions):
     )
     from kicraft.design.synthesis import validation
     from . import reviewed_filter, stage_contracts, stage_work_units
-    from kicraft.design import architecture_intent, reviewed_composition
+    from kicraft.design import architecture_intent, power_range, reviewed_composition
+    from kicraft.design.recipes import resolver
 
     implementations = [
         lowering, part_identity, sourcing_policy, cli_app, inventory, lcsc_retail,
         validation, reviewed_filter, architecture_intent, reviewed_composition,
-        stage_contracts, stage_work_units,
+        stage_contracts, stage_work_units, resolver, power_range,
     ]
     implementations.extend((composition, resolution, requirements, stage_semantics, *selection.contracts))
     if selection.synthesized or proposals.get('topology'):
         from kicraft.design import capability_index, engineering_ir, interface_graph, topology_solver
 
         implementations.extend((capability_index, engineering_ir, interface_graph, topology_solver))
-    if _autonomous_decision(decisions):
+    if 'i2c' in architecture.comms_protocols:
+        from kicraft.design import qwiic
+        from kicraft.design.recipes import i2c, pin_allocator
+
+        implementations.extend((i2c, qwiic, pin_allocator))
+    switched = 'arrangement' in proposals.get('assignment', {})
+    if switched:
+        from kicraft.design.recipes import tca9548a
+
+        implementations.append(tca9548a)
+    if switched or _autonomous_decision(decisions):
         from . import question_policy
 
         implementations.append(question_policy)

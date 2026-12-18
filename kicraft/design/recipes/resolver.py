@@ -34,6 +34,7 @@ from kicraft.design.part_identity import (
     physical_inventory_record,
     reviewed_part,
 )
+from kicraft.design.power_range import input_voltage_range_unqualified, required_input_voltage_ranges
 from kicraft.design.recipe_versions import (
     K7803M_PRODUCTION_RECIPE,
     K7803M_REVERSE_BLOCKED_RECIPE,
@@ -42,8 +43,9 @@ from kicraft.design.recipe_versions import (
     RP2040_PINNED_RECIPE,
     RP2040_RECIPE_IDS,
 )
-from kicraft.design.synthesis.validation import _net_voltage, named_part_tokens
+from kicraft.design.synthesis.validation import _net_is_ground, _net_voltage, named_part_tokens
 
+from .i2c import strap_options
 from .models import RecipeDefinition, RegisteredRecipe
 from .pin_allocator import (
     PinAllocationError,
@@ -53,6 +55,7 @@ from .pin_allocator import (
 )
 from .registry import get_recipe, migrate_recipe_selections, protected_identities, registered_recipes
 from .rp2040_minimal_v2 import effective_rp2040_definition
+from .tca9548a import TCA9548A_I2C_SWITCH, switch_ports
 
 _PROGRAMMING_PEER_PORTS = {
     "uart_tx": "rx",
@@ -208,6 +211,19 @@ def qualified_converter_alternatives(
     bound_ports: dict[str, str], obligations: Iterable = (),
     selected_recipe: str | None = None, mandated_part: str | None = None,
 ) -> list[RecipeDefinition]:
+    return converter_electrical_candidates(
+        recipes, input_bounds_v=(input_v, input_v), output_v=output_v, bound_ports=bound_ports,
+        obligations=obligations, selected_recipe=selected_recipe, mandated_part=mandated_part,
+    )
+
+
+def converter_electrical_candidates(
+    recipes: Iterable[RegisteredRecipe], *, input_bounds_v: tuple[float, float], output_v: float,
+    bound_ports: dict[str, str], obligations: Iterable = (),
+    selected_recipe: str | None = None, mandated_part: str | None = None,
+) -> list[RecipeDefinition]:
+    """Screen the full interval electrically; this does not qualify the installed power path."""
+    low, high = input_bounds_v
     demand = max((amps for _, _, amps in _output_current_demands(obligations)), default=0)
     candidates = []
     for registered in recipes:
@@ -231,10 +247,12 @@ def qualified_converter_alternatives(
             continue
         window = facts["input_operating_range_v"]
         ceiling = facts["output_current_ceiling_a"]
+        topology = facts["topology"]
+        limiting_input = high if topology == "step-up" else low
         if (
-            window and window[0] <= input_v <= window[1]
+            window and window[0] <= low <= high <= window[1]
             and any(abs(v - output_v) <= 0.05 for v in facts["output_voltages_v"])
-            and _converter_direction_ok(facts["topology"], input_v, output_v)
+            and _converter_direction_ok(topology, limiting_input, output_v)
             and ceiling is not None and ceiling >= demand
         ):
             candidates.append(definition)
@@ -944,7 +962,11 @@ def _port_bindings(
     requirement: CircuitRequirement,
     architecture: Architecture,
 ) -> tuple[dict[str, str], list[ResolutionDiagnostic]]:
+    if definition.recipe == TCA9548A_I2C_SWITCH.recipe:
+        return _switch_bindings(definition, requirement, architecture)
     declared = {port.name: port for port in definition.ports}
+    addresses = strap_options(definition)
+    strap_ports = {port for _, high_ports in addresses for port in high_ports}
     bindings = {name: net for name, net in requirement.ports.items() if name in declared}
     if definition.fixed_port_pins is not None:
         for alias, canonical in _MCU_FIXED_PORT_ALIASES.items():
@@ -965,8 +987,8 @@ def _port_bindings(
     }
     claimed_nets = set(requirement.ports.values()) | set(bindings.values())
     for port_name, port in declared.items():
-        if port.direction == "power" or port_name in bindings:
-            continue
+        if port.direction == "power" or port_name in bindings or port_name in strap_ports:
+            continue  # A strap uses its default or explicit tie, never an inferred signal.
         if "auto_reset" in definition.parameter_defaults and port_name in _PROGRAMMING_PEER_PORTS:
             continue  # Programming polarity needs explicit typed ownership, not label matching.
         # A net label is not ownership, and a peer's TX label is not our TX.
@@ -1005,6 +1027,36 @@ def _port_bindings(
     context = (
         f"requirement {requirement.id!r}, recipe {definition.recipe}, sheet {requirement.sheet!r}"
     )
+    if strap_ports and (vdd := bindings.get("vdd")) is not None:
+        gnd = bindings["gnd"]
+        high = {port for port in strap_ports if bindings.get(port) == vdd}
+        if (
+            vdd == gnd
+            or any(bindings.get(port) not in (vdd, gnd) for port in strap_ports)
+            or not any(len(high) == len(ports) and high.issuperset(ports) for _, ports in addresses)
+        ):
+            diagnostics.append(ResolutionDiagnostic(
+                code="invalid_i2c_address_strap",
+                requirement_id=requirement.id,
+                recipe=definition.recipe,
+                sheet=requirement.sheet,
+                message=f"{context}: address straps must select a reviewed address using "
+                        f"only the local supply {vdd!r} and return {gnd!r}.",
+                evidence=[f"{port}={bindings.get(port)!r}" for port in sorted(strap_ports)],
+            ))
+        if limits := declared["vdd"].supply_voltage_range_v:
+            voltage = _bound_rail_voltage(architecture, vdd)
+            low, high_v = limits
+            if voltage is None or not low <= voltage <= high_v:
+                diagnostics.append(ResolutionDiagnostic(
+                    code="conflicting_recipe_supply",
+                    requirement_id=requirement.id,
+                    recipe=definition.recipe,
+                    sheet=requirement.sheet,
+                    message=f"{context}: vdd requires {low:g}–{high_v:g} V; "
+                            f"the bound rail {vdd!r} has {voltage!r} V.",
+                    evidence=[vdd],
+                ))
     power_bindings = {
         name
         for name, net in bindings.items()
@@ -1016,8 +1068,10 @@ def _port_bindings(
             and net == bindings.get(declared[name].default_tie)
         )
     }
+    # Strap ports are already checked against their two exact local rails above.
     illegal_ties = {name: net for name, net in bindings.items()
-                    if name not in power_bindings and net in architecture.power_nets}
+                    if name not in power_bindings and name not in strap_ports
+                    and net in architecture.power_nets}
     if illegal_ties:
         signal_power_nets = sorted(set(illegal_ties.values()))
         contacts = ", ".join(f"{requirement.id}.{name}={net}" for name, net in sorted(illegal_ties.items()))
@@ -1034,6 +1088,49 @@ def _port_bindings(
             )
         )
     return dict(sorted(bindings.items())), diagnostics
+
+
+def _switch_bindings(
+    definition: RecipeDefinition, requirement: CircuitRequirement, architecture: Architecture,
+) -> tuple[dict[str, str], list[ResolutionDiagnostic]]:
+    """A switch channel and its rail must be bound by the composition, never guessed by label."""
+    def blocked(code: str, message: str) -> tuple[dict[str, str], list[ResolutionDiagnostic]]:
+        return {}, [ResolutionDiagnostic(
+            code=code, requirement_id=requirement.id, recipe=definition.recipe,
+            sheet=requirement.sheet, message=message,
+        )]
+
+    if (requirement.role != "bus_interface" or requirement.family != definition.family
+            or (requirement.exact_part or "").casefold() != definition.exact_part.casefold()):
+        return blocked(
+            "unsupported_i2c_switch_requirement",
+            "The switch requires an explicit bus_interface owner, tca9548a-i2c-switch family "
+            "and the exact TCA9548APWR order code.",
+        )
+    unknown = requirement.parameters.keys() - definition.parameter_defaults.keys()
+    if unknown:
+        return blocked("conflicting_recipe_parameter", f"Unsupported switch parameters: {sorted(unknown)}.")
+    try:
+        switch_ports(requirement.parameters.get("channels"), requirement.ports)
+    except ValueError as exc:
+        return blocked("invalid_i2c_switch_bindings", str(exc))
+
+    bindings = requirement.ports
+    vdd, gnd = bindings["vdd"], bindings["gnd"]
+    power_nets = set(architecture.power_nets)
+    voltage = architecture.rail_voltages.get(vdd)
+    if (voltage != 3.3 or not {vdd, gnd} <= power_nets or not _net_is_ground(gnd)
+            or architecture.rail_voltages.get(gnd, 0.0) != 0.0):
+        return blocked(
+            "conflicting_recipe_supply",
+            f"Switch requires a committed nominal 3.3 V supply and common return, "
+            f"got {vdd!r}={voltage!r} V and return {gnd!r}.",
+        )
+    rails = power_nets | architecture.rail_voltages.keys()
+    if any(net in rails or is_power_or_ground_name(net)
+           for port, net in bindings.items() if port not in {"vdd", "gnd"}):
+        return blocked("recipe_signal_in_power_nets", "Switch SDA/SCL contacts cannot be tied to rails.")
+    return bindings, []
 
 
 def _bound_rail_voltage(architecture: Architecture, net: str | None) -> float | None:
@@ -2432,7 +2529,26 @@ def resolve_architecture_recipes(
     """Resolve supported requirements stably; protected misses are blocking."""
     from kicraft.design.bench_power import BENCH_RECIPE, prepare_bench_power
 
-    architecture_model = prepare_bench_power(Architecture.model_validate(architecture), intent)
+    architecture_model = Architecture.model_validate(architecture)
+    input_ranges = dict(required_input_voltage_ranges(architecture_model.obligations))
+    range_owners = {}
+    for requirement in architecture_model.requirements:
+        for identifier, bounds in required_input_voltage_ranges(requirement.obligations):
+            input_ranges[identifier] = bounds
+            range_owners[identifier] = requirement
+    if input_ranges:
+        return ResolutionResult(blocking=[
+            ResolutionDiagnostic(
+                code="input_voltage_range_unqualified",
+                requirement_id=owner.id if owner else None,
+                sheet=owner.sheet if owner else None,
+                message=input_voltage_range_unqualified(bounds),
+                evidence=[f"obligation={identifier}"],
+            )
+            for identifier, bounds in input_ranges.items()
+            for owner in (range_owners.get(identifier),)
+        ], protected_identities=sorted(protected_identities()))
+    architecture_model = prepare_bench_power(architecture_model, intent)
     architecture_model = architecture_model.model_copy(update={
         "recipe_selections": migrate_recipe_selections(architecture_model.recipe_selections),
     })

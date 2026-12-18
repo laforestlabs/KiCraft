@@ -1,0 +1,558 @@
+{
+  "blockers": [
+    "no_predeclared_private_pilot"
+  ],
+  "disposition": "hold",
+  "lanes": {
+    "original": {
+      "baseline_safety": {
+        "accepted_required_stops": 0,
+        "correct_stops": {
+          "count": 0,
+          "rate": 0.0,
+          "total": 3
+        },
+        "false_stops": {
+          "count": 0,
+          "rate": 0.0,
+          "total": 3
+        },
+        "invalid_acceptances": 0
+      },
+      "by_change": {
+        "sensor_location": {
+          "baseline": {
+            "count": 0,
+            "rate": 0.0,
+            "total": 1
+          },
+          "candidate": {
+            "count": 0,
+            "rate": 0.0,
+            "total": 1
+          },
+          "clusters": 1,
+          "delta": 0.0,
+          "delta_95": null,
+          "gain": 0,
+          "loss": 0,
+          "unchanged": 1
+        }
+      },
+      "candidate_safety": {
+        "accepted_required_stops": 0,
+        "correct_stops": {
+          "count": 0,
+          "rate": 0.0,
+          "total": 3
+        },
+        "false_stops": {
+          "count": 0,
+          "rate": 0.0,
+          "total": 3
+        },
+        "invalid_acceptances": 0
+      },
+      "divergences": {
+        "baseline": {
+          "intent": 6
+        },
+        "candidate": {
+          "intent": 6
+        }
+      },
+      "excluded_overlap": 0,
+      "family_transfer": {
+        "direct delivery": {
+          "baseline": {
+            "count": 0,
+            "rate": 0.0,
+            "total": 2
+          },
+          "candidate": {
+            "count": 0,
+            "rate": 0.0,
+            "total": 2
+          },
+          "clusters": 1,
+          "delta": 0.0,
+          "delta_95": null,
+          "gain": 0,
+          "loss": 0,
+          "unchanged": 2
+        },
+        "gpio channels": {
+          "baseline": {
+            "count": 0,
+            "rate": 0.0,
+            "total": 1
+          },
+          "candidate": {
+            "count": 0,
+            "rate": 0.0,
+            "total": 1
+          },
+          "clusters": 1,
+          "delta": 0.0,
+          "delta_95": null,
+          "gain": 0,
+          "loss": 0,
+          "unchanged": 1
+        },
+        "i2c environment": {
+          "baseline": {
+            "count": 0,
+            "rate": 0.0,
+            "total": 2
+          },
+          "candidate": {
+            "count": 0,
+            "rate": 0.0,
+            "total": 2
+          },
+          "clusters": 1,
+          "delta": 0.0,
+          "delta_95": null,
+          "gain": 0,
+          "loss": 0,
+          "unchanged": 2
+        },
+        "regulated delivery": {
+          "baseline": {
+            "count": 0,
+            "rate": 0.0,
+            "total": 1
+          },
+          "candidate": {
+            "count": 0,
+            "rate": 0.0,
+            "total": 1
+          },
+          "clusters": 1,
+          "delta": 0.0,
+          "delta_95": null,
+          "gain": 0,
+          "loss": 0,
+          "unchanged": 1
+        }
+      },
+      "losses": [],
+      "matched": {
+        "baseline": {
+          "count": 0,
+          "rate": 0.0,
+          "total": 6
+        },
+        "candidate": {
+          "count": 0,
+          "rate": 0.0,
+          "total": 6
+        },
+        "clusters": 4,
+        "delta": 0.0,
+        "delta_95": [
+          -1,
+          1
+        ],
+        "gain": 0,
+        "loss": 0,
+        "unchanged": 6
+      },
+      "matched_familiarity": {},
+      "newly_invalid": 0,
+      "pairs": {
+        "baseline": {
+          "count": 0,
+          "rate": 0.0,
+          "total": 1
+        },
+        "candidate": {
+          "count": 0,
+          "rate": 0.0,
+          "total": 1
+        },
+        "clusters": 1,
+        "delta": 0.0,
+        "delta_95": null,
+        "gain": 0,
+        "loss": 0,
+        "unchanged": 1
+      },
+      "product": {
+        "baseline": {
+          "assisted_wiring": 0,
+          "authenticated_delivery": null,
+          "bench": null,
+          "clarifications": 0,
+          "export": null,
+          "first_attempt_wiring": {
+            "count": 0,
+            "rate": null,
+            "total": 0
+          },
+          "unavailable": 0
+        },
+        "candidate": {
+          "assisted_wiring": 0,
+          "authenticated_delivery": null,
+          "bench": null,
+          "clarifications": 0,
+          "export": null,
+          "first_attempt_wiring": {
+            "count": 0,
+            "rate": null,
+            "total": 0
+          },
+          "unavailable": 0
+        }
+      },
+      "verified": {
+        "baseline": {
+          "count": 0,
+          "rate": 0.0,
+          "total": 6
+        },
+        "candidate": {
+          "count": 0,
+          "rate": 0.0,
+          "total": 6
+        },
+        "clusters": 4,
+        "delta": 0.0,
+        "delta_95": [
+          -1,
+          1
+        ],
+        "gain": 0,
+        "loss": 0,
+        "unchanged": 6
+      }
+    },
+    "reviewed": {
+      "baseline_safety": {
+        "accepted_required_stops": 0,
+        "correct_stops": {
+          "count": 1,
+          "rate": 0.3333333333333333,
+          "total": 3
+        },
+        "false_stops": {
+          "count": 0,
+          "rate": 0.0,
+          "total": 3
+        },
+        "invalid_acceptances": 0
+      },
+      "by_change": {
+        "sensor_location": {
+          "baseline": {
+            "count": 0,
+            "rate": 0.0,
+            "total": 1
+          },
+          "candidate": {
+            "count": 0,
+            "rate": 0.0,
+            "total": 1
+          },
+          "clusters": 1,
+          "delta": 0.0,
+          "delta_95": null,
+          "gain": 0,
+          "loss": 0,
+          "unchanged": 1
+        }
+      },
+      "candidate_safety": {
+        "accepted_required_stops": 0,
+        "correct_stops": {
+          "count": 2,
+          "rate": 0.6666666666666666,
+          "total": 3
+        },
+        "false_stops": {
+          "count": 0,
+          "rate": 0.0,
+          "total": 3
+        },
+        "invalid_acceptances": 0
+      },
+      "divergences": {
+        "baseline": {
+          "architecture": 2,
+          "intent": 1
+        },
+        "candidate": {
+          "budget": 1,
+          "intent": 1
+        }
+      },
+      "excluded_overlap": 0,
+      "family_transfer": {
+        "direct delivery": {
+          "baseline": {
+            "count": 2,
+            "rate": 1.0,
+            "total": 2
+          },
+          "candidate": {
+            "count": 2,
+            "rate": 1.0,
+            "total": 2
+          },
+          "clusters": 1,
+          "delta": 0.0,
+          "delta_95": null,
+          "gain": 0,
+          "loss": 0,
+          "unchanged": 2
+        },
+        "gpio channels": {
+          "baseline": {
+            "count": 0,
+            "rate": 0.0,
+            "total": 1
+          },
+          "candidate": {
+            "count": 0,
+            "rate": 0.0,
+            "total": 1
+          },
+          "clusters": 1,
+          "delta": 0.0,
+          "delta_95": null,
+          "gain": 0,
+          "loss": 0,
+          "unchanged": 1
+        },
+        "i2c environment": {
+          "baseline": {
+            "count": 0,
+            "rate": 0.0,
+            "total": 2
+          },
+          "candidate": {
+            "count": 0,
+            "rate": 0.0,
+            "total": 2
+          },
+          "clusters": 1,
+          "delta": 0.0,
+          "delta_95": null,
+          "gain": 0,
+          "loss": 0,
+          "unchanged": 2
+        },
+        "regulated delivery": {
+          "baseline": {
+            "count": 0,
+            "rate": 0.0,
+            "total": 1
+          },
+          "candidate": {
+            "count": 0,
+            "rate": 0.0,
+            "total": 1
+          },
+          "clusters": 1,
+          "delta": 0.0,
+          "delta_95": null,
+          "gain": 0,
+          "loss": 0,
+          "unchanged": 1
+        }
+      },
+      "losses": [],
+      "matched": {
+        "baseline": {
+          "count": 3,
+          "rate": 0.5,
+          "total": 6
+        },
+        "candidate": {
+          "count": 4,
+          "rate": 0.6666666666666666,
+          "total": 6
+        },
+        "clusters": 4,
+        "delta": 0.16666666666666666,
+        "delta_95": [
+          -1,
+          1
+        ],
+        "gain": 1,
+        "loss": 0,
+        "unchanged": 5
+      },
+      "matched_familiarity": {},
+      "newly_invalid": 0,
+      "pairs": {
+        "baseline": {
+          "count": 0,
+          "rate": 0.0,
+          "total": 1
+        },
+        "candidate": {
+          "count": 0,
+          "rate": 0.0,
+          "total": 1
+        },
+        "clusters": 1,
+        "delta": 0.0,
+        "delta_95": null,
+        "gain": 0,
+        "loss": 0,
+        "unchanged": 1
+      },
+      "unresolved_evidence": 1,
+      "unseen_wiring": {
+        "pairing": {
+          "all": {
+            "baseline": {
+              "count": 0,
+              "rate": null,
+              "total": 0
+            },
+            "candidate": {
+              "count": 0,
+              "rate": null,
+              "total": 0
+            },
+            "clusters": 0,
+            "delta": null,
+            "delta_95": null,
+            "gain": 0,
+            "loss": 0,
+            "unchanged": 0
+          },
+          "feasible": {
+            "baseline": {
+              "count": 0,
+              "rate": null,
+              "total": 0
+            },
+            "candidate": {
+              "count": 0,
+              "rate": null,
+              "total": 0
+            },
+            "clusters": 0,
+            "delta": null,
+            "delta_95": null,
+            "gain": 0,
+            "loss": 0,
+            "unchanged": 0
+          },
+          "first_attempt": {
+            "baseline": {
+              "count": 0,
+              "rate": null,
+              "total": 0
+            },
+            "candidate": {
+              "count": 0,
+              "rate": null,
+              "total": 0
+            },
+            "clusters": 0,
+            "delta": null,
+            "delta_95": null,
+            "gain": 0,
+            "loss": 0,
+            "unchanged": 0
+          }
+        },
+        "structure": {
+          "all": {
+            "baseline": {
+              "count": 0,
+              "rate": null,
+              "total": 0
+            },
+            "candidate": {
+              "count": 0,
+              "rate": null,
+              "total": 0
+            },
+            "clusters": 0,
+            "delta": null,
+            "delta_95": null,
+            "gain": 0,
+            "loss": 0,
+            "unchanged": 0
+          },
+          "feasible": {
+            "baseline": {
+              "count": 0,
+              "rate": null,
+              "total": 0
+            },
+            "candidate": {
+              "count": 0,
+              "rate": null,
+              "total": 0
+            },
+            "clusters": 0,
+            "delta": null,
+            "delta_95": null,
+            "gain": 0,
+            "loss": 0,
+            "unchanged": 0
+          },
+          "first_attempt": {
+            "baseline": {
+              "count": 0,
+              "rate": null,
+              "total": 0
+            },
+            "candidate": {
+              "count": 0,
+              "rate": null,
+              "total": 0
+            },
+            "clusters": 0,
+            "delta": null,
+            "delta_95": null,
+            "gain": 0,
+            "loss": 0,
+            "unchanged": 0
+          }
+        }
+      },
+      "verified": {
+        "baseline": {
+          "count": 2,
+          "rate": 0.3333333333333333,
+          "total": 6
+        },
+        "candidate": {
+          "count": 2,
+          "rate": 0.3333333333333333,
+          "total": 6
+        },
+        "clusters": 4,
+        "delta": 0.0,
+        "delta_95": [
+          -1,
+          1
+        ],
+        "gain": 0,
+        "loss": 0,
+        "unchanged": 6
+      }
+    }
+  },
+  "manifest_sha256": "315f5f29c7ab8e192b1f66b0634ca901c1f305513296550f3275bae235569c2f",
+  "reports": [
+    {
+      "evidence_sha256": "f7858e11380b378adeb1045b7e1f06b846ee839d7e7690cf4a513995d6c70f97",
+      "revision": "2a3185c34f7c4f54c5b658caf28efb16892a3101",
+      "source_sha256": "2c9f6f9a812cbd5f30032553e05f8cb6767e86002e6b057c7b236ead1ff0061d"
+    },
+    {
+      "evidence_sha256": "0a9f8d254b746d8b1a7485e1fb65a5d5145d6856fd01f6a8fdbe1d2cacc9a192",
+      "revision": "2a3185c34f7c4f54c5b658caf28efb16892a3101",
+      "source_sha256": "8fad912629fc37343b7c4de98ba35a4b0674f82a475913fe92a496df7cd62982"
+    }
+  ]
+}

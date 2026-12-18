@@ -63,6 +63,7 @@ from .models import (
     obligation_requires_requirement_owner,
 )
 from .part_identity import class_key
+from .power_range import input_voltage_range_unqualified, required_input_voltage_ranges
 from .recipe_versions import MCU_OWNED_USB_SERIES_RECIPES
 from .recipes.actuator_interfaces import A4988_COIL_PORTS, A4988_MODE_PORTS, STEPPER_MOTOR_OUTPUT_PROTOCOL
 from .recipes.models import RegisteredRecipe
@@ -2849,8 +2850,20 @@ def derive_architecture(
     Raises `ArchitectureIntentError` carrying *every* blocking refusal at once, so a rejected draft
     names all the parts, ports and rails it could not derive wiring from in a single answer.
     """
-    intent = ArchitectureIntent.model_validate(intent).model_copy(deep=True)
-    intent = _complete_pd_power_paths(intent)
+    intent = ArchitectureIntent.model_validate(intent)
+    range_diagnostics = []
+    for identifier, bounds in required_input_voltage_ranges(intent.obligations):
+        owner = next((row for row in intent.requirements if identifier in row.obligation_ids), None)
+        range_diagnostics.append(IntentDiagnostic(
+            code="input_voltage_range_unqualified",
+            message=input_voltage_range_unqualified(bounds),
+            requirement_id=owner.id if owner else None,
+            sheet=owner.sheet if owner else None,
+            evidence=[f"obligation={identifier}"],
+        ))
+    if range_diagnostics:
+        raise ArchitectureIntentError(range_diagnostics)
+    intent = _complete_pd_power_paths(intent.model_copy(deep=True))
     intent, storage_diagnostic = _append_data_logger_storage(intent, functional_spec)
     recipes = tuple(registered_recipes())
     lowerers = {family: row for row in registered_lowerers() for family in row.families}

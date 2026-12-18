@@ -62,8 +62,10 @@ def fabrication_holds(architecture) -> tuple[str, ...]:
     }
     if 'usb-c-usb2-device' in families:
         held['stm32f103c8'] = reviewed_stm
-    return tuple(sorted(contract.FABRICATION_HOLD for family, contract in held.items()
-                        if family in families))
+    holds = [contract.FABRICATION_HOLD for family, contract in held.items() if family in families]
+    if 'tca9548a-i2c-switch' in families:
+        holds.append('Switched I2C: verify one-hot firmware and measure each active path before fabrication.')
+    return tuple(sorted(holds))
 
 
 @dataclass(frozen=True)

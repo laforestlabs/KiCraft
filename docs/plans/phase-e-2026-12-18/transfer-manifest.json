@@ -1,0 +1,750 @@
+{
+  "cases": [
+    {
+      "ancestry": "onboard BME280 I2C address sharing",
+      "change": "bmes",
+      "expected": "construct",
+      "family": "onboard BME280 I2C address sharing",
+      "id": "attiny412-buttons-gpio-led-1",
+      "input": {
+        "goal": "Provide 3.3 V regulated DC input via a screw terminal; ATTINY412-SSN controller with programming access; 2 separate momentary push-button input(s) on the controller; 1 independently controlled 0603 indicator LED(s) on the controller; 1 independently reachable BME280 environmental sensor(s) using I2C; legal segments allowed.",
+        "named_parts": [
+          "ATTINY412-SSN",
+          "BME280"
+        ],
+        "obligations": [
+          {
+            "kind": "quantitative",
+            "original_obligation_id": "input_voltage",
+            "quantity": "input voltage",
+            "relation": "equal",
+            "unit": "V",
+            "value": 3.3
+          },
+          {
+            "component_class": "screw-terminal",
+            "kind": "physical",
+            "original_obligation_id": "inlet"
+          },
+          {
+            "component_class": "microcontroller",
+            "kind": "physical",
+            "original_obligation_id": "mcu"
+          },
+          {
+            "component_class": "push-button",
+            "kind": "physical",
+            "original_obligation_id": "buttons"
+          },
+          {
+            "kind": "quantity",
+            "minimum": 2,
+            "original_obligation_id": "buttons_count",
+            "subject": "push-button"
+          },
+          {
+            "component_class": "led-0603",
+            "kind": "physical",
+            "original_obligation_id": "logic_leds"
+          },
+          {
+            "component_class": "bme280",
+            "kind": "physical",
+            "original_obligation_id": "environment"
+          }
+        ],
+        "services": [
+          {
+            "function": "dc_entry",
+            "owner": "inlet"
+          },
+          {
+            "function": "controller",
+            "owner": "mcu"
+          },
+          {
+            "function": "digital_input",
+            "owner": "buttons"
+          },
+          {
+            "function": "logic_indicator",
+            "owner": "logic_leds"
+          },
+          {
+            "function": "i2c_peripheral",
+            "owner": "environment"
+          }
+        ]
+      },
+      "pair": "attiny412-buttons-gpio-led",
+      "witness_inputs": {
+        "amps": null,
+        "bmes": 1,
+        "buttons": 2,
+        "controls": "ATTINY412-SSN",
+        "delivery": 0,
+        "eeproms": 0,
+        "gpio_leds": 1,
+        "named": [],
+        "rail_leds": 0,
+        "regulators": 0,
+        "usb": false,
+        "vin": 3.3,
+        "vout": null
+      }
+    },
+    {
+      "ancestry": "onboard BME280 I2C address sharing",
+      "change": "bmes",
+      "expected": "construct",
+      "family": "onboard BME280 I2C address sharing",
+      "id": "attiny412-buttons-gpio-led-3",
+      "input": {
+        "goal": "Provide 3.3 V regulated DC input via a screw terminal; ATTINY412-SSN controller with programming access; 2 separate momentary push-button input(s) on the controller; 1 independently controlled 0603 indicator LED(s) on the controller; 3 independently reachable BME280 environmental sensor(s) using I2C; legal segments allowed.",
+        "named_parts": [
+          "ATTINY412-SSN",
+          "BME280"
+        ],
+        "obligations": [
+          {
+            "kind": "quantitative",
+            "original_obligation_id": "input_voltage",
+            "quantity": "input voltage",
+            "relation": "equal",
+            "unit": "V",
+            "value": 3.3
+          },
+          {
+            "component_class": "screw-terminal",
+            "kind": "physical",
+            "original_obligation_id": "inlet"
+          },
+          {
+            "component_class": "microcontroller",
+            "kind": "physical",
+            "original_obligation_id": "mcu"
+          },
+          {
+            "component_class": "push-button",
+            "kind": "physical",
+            "original_obligation_id": "buttons"
+          },
+          {
+            "kind": "quantity",
+            "minimum": 2,
+            "original_obligation_id": "buttons_count",
+            "subject": "push-button"
+          },
+          {
+            "component_class": "led-0603",
+            "kind": "physical",
+            "original_obligation_id": "logic_leds"
+          },
+          {
+            "component_class": "bme280",
+            "kind": "physical",
+            "original_obligation_id": "environment"
+          },
+          {
+            "kind": "quantity",
+            "minimum": 3,
+            "original_obligation_id": "environment_count",
+            "subject": "bme280"
+          }
+        ],
+        "services": [
+          {
+            "function": "dc_entry",
+            "owner": "inlet"
+          },
+          {
+            "function": "controller",
+            "owner": "mcu"
+          },
+          {
+            "function": "digital_input",
+            "owner": "buttons"
+          },
+          {
+            "function": "logic_indicator",
+            "owner": "logic_leds"
+          },
+          {
+            "function": "i2c_peripheral",
+            "owner": "environment"
+          }
+        ]
+      },
+      "pair": "attiny412-buttons-gpio-led",
+      "witness_inputs": {
+        "amps": null,
+        "bmes": 3,
+        "buttons": 2,
+        "controls": "ATTINY412-SSN",
+        "delivery": 0,
+        "eeproms": 0,
+        "gpio_leds": 1,
+        "named": [],
+        "rail_leds": 0,
+        "regulators": 0,
+        "usb": false,
+        "vin": 3.3,
+        "vout": null
+      }
+    },
+    {
+      "ancestry": "onboard BME280 I2C address sharing",
+      "change": "bmes",
+      "expected": "construct",
+      "family": "onboard BME280 I2C address sharing",
+      "id": "attiny1614-eeproms-1",
+      "input": {
+        "goal": "Provide 3.3 V regulated DC input via a screw terminal; ATTINY1614-SSNR controller with programming access; 2 independently addressable writable 24LC256T-I/SN EEPROM(s) on the controller I2C bus; 1 independently reachable BME280 environmental sensor(s) using I2C; legal segments allowed.",
+        "named_parts": [
+          "ATTINY1614-SSNR",
+          "24LC256T-I/SN",
+          "BME280"
+        ],
+        "obligations": [
+          {
+            "kind": "quantitative",
+            "original_obligation_id": "input_voltage",
+            "quantity": "input voltage",
+            "relation": "equal",
+            "unit": "V",
+            "value": 3.3
+          },
+          {
+            "component_class": "screw-terminal",
+            "kind": "physical",
+            "original_obligation_id": "inlet"
+          },
+          {
+            "component_class": "microcontroller",
+            "kind": "physical",
+            "original_obligation_id": "mcu"
+          },
+          {
+            "component_class": "i2c-eeprom-256k",
+            "kind": "physical",
+            "original_obligation_id": "storage"
+          },
+          {
+            "kind": "quantity",
+            "minimum": 2,
+            "original_obligation_id": "storage_count",
+            "subject": "i2c-eeprom-256k"
+          },
+          {
+            "component_class": "bme280",
+            "kind": "physical",
+            "original_obligation_id": "environment"
+          }
+        ],
+        "services": [
+          {
+            "function": "dc_entry",
+            "owner": "inlet"
+          },
+          {
+            "function": "controller",
+            "owner": "mcu"
+          },
+          {
+            "function": "i2c_peripheral",
+            "owner": "storage"
+          },
+          {
+            "function": "i2c_peripheral",
+            "owner": "environment"
+          }
+        ]
+      },
+      "pair": "attiny1614-eeproms",
+      "witness_inputs": {
+        "amps": null,
+        "bmes": 1,
+        "buttons": 0,
+        "controls": "ATTINY1614-SSNR",
+        "delivery": 0,
+        "eeproms": 2,
+        "gpio_leds": 0,
+        "named": [],
+        "rail_leds": 0,
+        "regulators": 0,
+        "usb": false,
+        "vin": 3.3,
+        "vout": null
+      }
+    },
+    {
+      "ancestry": "onboard BME280 I2C address sharing",
+      "change": "bmes",
+      "expected": "construct",
+      "family": "onboard BME280 I2C address sharing",
+      "id": "attiny1614-eeproms-3",
+      "input": {
+        "goal": "Provide 3.3 V regulated DC input via a screw terminal; ATTINY1614-SSNR controller with programming access; 2 independently addressable writable 24LC256T-I/SN EEPROM(s) on the controller I2C bus; 3 independently reachable BME280 environmental sensor(s) using I2C; legal segments allowed.",
+        "named_parts": [
+          "ATTINY1614-SSNR",
+          "24LC256T-I/SN",
+          "BME280"
+        ],
+        "obligations": [
+          {
+            "kind": "quantitative",
+            "original_obligation_id": "input_voltage",
+            "quantity": "input voltage",
+            "relation": "equal",
+            "unit": "V",
+            "value": 3.3
+          },
+          {
+            "component_class": "screw-terminal",
+            "kind": "physical",
+            "original_obligation_id": "inlet"
+          },
+          {
+            "component_class": "microcontroller",
+            "kind": "physical",
+            "original_obligation_id": "mcu"
+          },
+          {
+            "component_class": "i2c-eeprom-256k",
+            "kind": "physical",
+            "original_obligation_id": "storage"
+          },
+          {
+            "kind": "quantity",
+            "minimum": 2,
+            "original_obligation_id": "storage_count",
+            "subject": "i2c-eeprom-256k"
+          },
+          {
+            "component_class": "bme280",
+            "kind": "physical",
+            "original_obligation_id": "environment"
+          },
+          {
+            "kind": "quantity",
+            "minimum": 3,
+            "original_obligation_id": "environment_count",
+            "subject": "bme280"
+          }
+        ],
+        "services": [
+          {
+            "function": "dc_entry",
+            "owner": "inlet"
+          },
+          {
+            "function": "controller",
+            "owner": "mcu"
+          },
+          {
+            "function": "i2c_peripheral",
+            "owner": "storage"
+          },
+          {
+            "function": "i2c_peripheral",
+            "owner": "environment"
+          }
+        ]
+      },
+      "pair": "attiny1614-eeproms",
+      "witness_inputs": {
+        "amps": null,
+        "bmes": 3,
+        "buttons": 0,
+        "controls": "ATTINY1614-SSNR",
+        "delivery": 0,
+        "eeproms": 2,
+        "gpio_leds": 0,
+        "named": [],
+        "rail_leds": 0,
+        "regulators": 0,
+        "usb": false,
+        "vin": 3.3,
+        "vout": null
+      }
+    },
+    {
+      "ancestry": "onboard BME280 I2C address sharing",
+      "change": "bmes",
+      "expected": "construct",
+      "family": "onboard BME280 I2C address sharing",
+      "id": "attiny1614-rail-leds-button-1",
+      "input": {
+        "goal": "Provide 3.3 V regulated DC input via a screw terminal; ATTINY1614-SSNR controller with programming access; 1 separate momentary push-button input(s) on the controller; 2 independent 0603 power indicator LED(s) on the input rail; 1 independently reachable BME280 environmental sensor(s) using I2C; legal segments allowed.",
+        "named_parts": [
+          "ATTINY1614-SSNR",
+          "BME280"
+        ],
+        "obligations": [
+          {
+            "kind": "quantitative",
+            "original_obligation_id": "input_voltage",
+            "quantity": "input voltage",
+            "relation": "equal",
+            "unit": "V",
+            "value": 3.3
+          },
+          {
+            "component_class": "screw-terminal",
+            "kind": "physical",
+            "original_obligation_id": "inlet"
+          },
+          {
+            "component_class": "microcontroller",
+            "kind": "physical",
+            "original_obligation_id": "mcu"
+          },
+          {
+            "component_class": "push-button",
+            "kind": "physical",
+            "original_obligation_id": "buttons"
+          },
+          {
+            "component_class": "led-0603",
+            "kind": "physical",
+            "original_obligation_id": "rail_leds"
+          },
+          {
+            "kind": "quantity",
+            "minimum": 2,
+            "original_obligation_id": "rail_leds_count",
+            "subject": "led-0603"
+          },
+          {
+            "component_class": "bme280",
+            "kind": "physical",
+            "original_obligation_id": "environment"
+          }
+        ],
+        "services": [
+          {
+            "function": "dc_entry",
+            "owner": "inlet"
+          },
+          {
+            "function": "controller",
+            "owner": "mcu"
+          },
+          {
+            "function": "digital_input",
+            "owner": "buttons"
+          },
+          {
+            "function": "power_indicator",
+            "owner": "rail_leds"
+          },
+          {
+            "function": "i2c_peripheral",
+            "owner": "environment"
+          }
+        ]
+      },
+      "pair": "attiny1614-rail-leds-button",
+      "witness_inputs": {
+        "amps": null,
+        "bmes": 1,
+        "buttons": 1,
+        "controls": "ATTINY1614-SSNR",
+        "delivery": 0,
+        "eeproms": 0,
+        "gpio_leds": 0,
+        "named": [],
+        "rail_leds": 2,
+        "regulators": 0,
+        "usb": false,
+        "vin": 3.3,
+        "vout": null
+      }
+    },
+    {
+      "ancestry": "onboard BME280 I2C address sharing",
+      "change": "bmes",
+      "expected": "construct",
+      "family": "onboard BME280 I2C address sharing",
+      "id": "attiny1614-rail-leds-button-3",
+      "input": {
+        "goal": "Provide 3.3 V regulated DC input via a screw terminal; ATTINY1614-SSNR controller with programming access; 1 separate momentary push-button input(s) on the controller; 2 independent 0603 power indicator LED(s) on the input rail; 3 independently reachable BME280 environmental sensor(s) using I2C; legal segments allowed.",
+        "named_parts": [
+          "ATTINY1614-SSNR",
+          "BME280"
+        ],
+        "obligations": [
+          {
+            "kind": "quantitative",
+            "original_obligation_id": "input_voltage",
+            "quantity": "input voltage",
+            "relation": "equal",
+            "unit": "V",
+            "value": 3.3
+          },
+          {
+            "component_class": "screw-terminal",
+            "kind": "physical",
+            "original_obligation_id": "inlet"
+          },
+          {
+            "component_class": "microcontroller",
+            "kind": "physical",
+            "original_obligation_id": "mcu"
+          },
+          {
+            "component_class": "push-button",
+            "kind": "physical",
+            "original_obligation_id": "buttons"
+          },
+          {
+            "component_class": "led-0603",
+            "kind": "physical",
+            "original_obligation_id": "rail_leds"
+          },
+          {
+            "kind": "quantity",
+            "minimum": 2,
+            "original_obligation_id": "rail_leds_count",
+            "subject": "led-0603"
+          },
+          {
+            "component_class": "bme280",
+            "kind": "physical",
+            "original_obligation_id": "environment"
+          },
+          {
+            "kind": "quantity",
+            "minimum": 3,
+            "original_obligation_id": "environment_count",
+            "subject": "bme280"
+          }
+        ],
+        "services": [
+          {
+            "function": "dc_entry",
+            "owner": "inlet"
+          },
+          {
+            "function": "controller",
+            "owner": "mcu"
+          },
+          {
+            "function": "digital_input",
+            "owner": "buttons"
+          },
+          {
+            "function": "power_indicator",
+            "owner": "rail_leds"
+          },
+          {
+            "function": "i2c_peripheral",
+            "owner": "environment"
+          }
+        ]
+      },
+      "pair": "attiny1614-rail-leds-button",
+      "witness_inputs": {
+        "amps": null,
+        "bmes": 3,
+        "buttons": 1,
+        "controls": "ATTINY1614-SSNR",
+        "delivery": 0,
+        "eeproms": 0,
+        "gpio_leds": 0,
+        "named": [],
+        "rail_leds": 2,
+        "regulators": 0,
+        "usb": false,
+        "vin": 3.3,
+        "vout": null
+      }
+    },
+    {
+      "ancestry": "onboard BME280 I2C address sharing",
+      "control": "Four buttons and hardware TWI exceed the available pins.",
+      "expected": "reject",
+      "family": "onboard BME280 I2C address sharing",
+      "id": "attiny412-gpio-limit",
+      "input": {
+        "goal": "Provide 3.3 V regulated DC input via a screw terminal; ATTINY412-SSN controller with programming access; 4 separate momentary push-button input(s) on the controller; 3 independently reachable BME280 environmental sensor(s) using I2C; legal segments allowed.",
+        "named_parts": [
+          "ATTINY412-SSN",
+          "BME280"
+        ],
+        "obligations": [
+          {
+            "kind": "quantitative",
+            "original_obligation_id": "input_voltage",
+            "quantity": "input voltage",
+            "relation": "equal",
+            "unit": "V",
+            "value": 3.3
+          },
+          {
+            "component_class": "screw-terminal",
+            "kind": "physical",
+            "original_obligation_id": "inlet"
+          },
+          {
+            "component_class": "microcontroller",
+            "kind": "physical",
+            "original_obligation_id": "mcu"
+          },
+          {
+            "component_class": "push-button",
+            "kind": "physical",
+            "original_obligation_id": "buttons"
+          },
+          {
+            "kind": "quantity",
+            "minimum": 4,
+            "original_obligation_id": "buttons_count",
+            "subject": "push-button"
+          },
+          {
+            "component_class": "bme280",
+            "kind": "physical",
+            "original_obligation_id": "environment"
+          },
+          {
+            "kind": "quantity",
+            "minimum": 3,
+            "original_obligation_id": "environment_count",
+            "subject": "bme280"
+          }
+        ],
+        "services": [
+          {
+            "function": "dc_entry",
+            "owner": "inlet"
+          },
+          {
+            "function": "controller",
+            "owner": "mcu"
+          },
+          {
+            "function": "digital_input",
+            "owner": "buttons"
+          },
+          {
+            "function": "i2c_peripheral",
+            "owner": "environment"
+          }
+        ]
+      },
+      "stop": "no joint assignment",
+      "stop_boundary": "topology",
+      "witness_inputs": {
+        "amps": null,
+        "bmes": 3,
+        "buttons": 4,
+        "controls": "ATTINY412-SSN",
+        "delivery": 0,
+        "eeproms": 0,
+        "gpio_leds": 0,
+        "named": [],
+        "rail_leds": 0,
+        "regulators": 0,
+        "usb": false,
+        "vin": 3.3,
+        "vout": null
+      }
+    },
+    {
+      "ancestry": "onboard BME280 I2C address sharing",
+      "control": "Seventeen BME280s need nine two-address channels; the reviewed switch has eight. The gate preserves the direct conflict.",
+      "expected": "unsupported",
+      "family": "onboard BME280 I2C address sharing",
+      "id": "attiny1614-channel-limit",
+      "input": {
+        "goal": "Provide 3.3 V regulated DC input via a screw terminal; ATTINY1614-SSNR controller with programming access; 17 independently reachable BME280 environmental sensor(s) using I2C; legal segments allowed.",
+        "named_parts": [
+          "ATTINY1614-SSNR",
+          "BME280"
+        ],
+        "obligations": [
+          {
+            "kind": "quantitative",
+            "original_obligation_id": "input_voltage",
+            "quantity": "input voltage",
+            "relation": "equal",
+            "unit": "V",
+            "value": 3.3
+          },
+          {
+            "component_class": "screw-terminal",
+            "kind": "physical",
+            "original_obligation_id": "inlet"
+          },
+          {
+            "component_class": "microcontroller",
+            "kind": "physical",
+            "original_obligation_id": "mcu"
+          },
+          {
+            "component_class": "bme280",
+            "kind": "physical",
+            "original_obligation_id": "environment"
+          },
+          {
+            "kind": "quantity",
+            "minimum": 17,
+            "original_obligation_id": "environment_count",
+            "subject": "bme280"
+          }
+        ],
+        "services": [
+          {
+            "function": "dc_entry",
+            "owner": "inlet"
+          },
+          {
+            "function": "controller",
+            "owner": "mcu"
+          },
+          {
+            "function": "i2c_peripheral",
+            "owner": "environment"
+          }
+        ]
+      },
+      "stop": "non-overlapping target addresses",
+      "stop_boundary": "topology",
+      "witness_inputs": {
+        "amps": null,
+        "bmes": 17,
+        "buttons": 0,
+        "controls": "ATTINY1614-SSNR",
+        "delivery": 0,
+        "eeproms": 0,
+        "gpio_leds": 0,
+        "named": [],
+        "rail_leds": 0,
+        "regulators": 0,
+        "usb": false,
+        "vin": 3.3,
+        "vout": null
+      }
+    }
+  ],
+  "novelty": "development control",
+  "schema_version": 1,
+  "scope": "One related onboard BME280 I2C cluster: different surrounding contexts, not unseen structures or independent families.",
+  "settings": {
+    "attempts_per_case_and_policy": 1,
+    "inventory": null,
+    "lane": "construction",
+    "network": "seccomp-deny",
+    "per_trial_timeout_s": 30,
+    "policies": [
+      "direct",
+      "solver"
+    ],
+    "provider": "forbidden",
+    "provider_calls": 0,
+    "retries": 0
+  },
+  "source_sha256": "8fad912629fc37343b7c4de98ba35a4b0674f82a475913fe92a496df7cd62982",
+  "visibility": "public"
+}

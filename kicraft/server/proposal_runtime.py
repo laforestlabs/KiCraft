@@ -333,14 +333,20 @@ class ProposalRuntime:
         extras = extras or {}
         unit_index = None
         if unit is None:
-            contract_name = "topology" if stage == "architecture" else stage
+            arrangement = stage == "architecture" and scope == "i2c_arrangement"
+            contract_name = "i2c_arrangement" if arrangement else "topology" if stage == "architecture" else stage
             contract = StageResponseContract(stage, schema, f"kicraft_{contract_name}_proposal_v1")
             system = (
                 "Propose only the requested design fragment for KiCraft. Return exactly one JSON "
                 "object matching the schema. The compiler owns the rest of the design; do not "
                 "emit a full stage slot or revise facts and accepted work outside this scope."
             )
-            if stage == "architecture":
+            if arrangement:
+                system += (
+                    "\nPropose segment sizes for the ordered targets, preserving each instance exactly once. "
+                    "Use only eligible primitives. Never provide a circuit, ratings, sourcing or approvals."
+                )
+            elif stage == "architecture":
                 if "rejected_fragment" in context:
                     system += (
                         "\nRepair rejected_fragment by returning only changed top-level fields. "
@@ -360,8 +366,8 @@ class ProposalRuntime:
                     )
                 system += f"\n\n{_TOPOLOGY_INSTRUCTIONS}"
             system += f"\n\nRESPONSE SCHEMA (JSON):\n{json.dumps(schema, separators=(',', ':'))}"
-            user = f"PROJECT BRIEF:\n{self._brief}"
-            if stage == "architecture" and self._core_defaults_block:
+            user = "" if arrangement else f"PROJECT BRIEF:\n{self._brief}"
+            if stage == "architecture" and not arrangement and self._core_defaults_block:
                 user += (
                     "\n\nTOPOLOGY REFERENCE DATA (JSON):\n"
                     + json.dumps({"core_defaults_block": self._core_defaults_block})

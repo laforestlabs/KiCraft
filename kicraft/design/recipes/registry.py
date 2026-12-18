@@ -85,6 +85,8 @@ _COMPOSITION_REFERENCES = {
     "stm32f103c8t6-minimal@3": "stm32f103c8t6-minimal@2",
     "mcp1700-3v3@4": "mcp1700-3v3@3",
     "rp2040-castellated@1": None,
+    "bme280-i2c@1": None,
+    "tca9548a-i2c-switch@1": None,
     "esp32-s3-wroom-1-environment-uart@1": None,
     "tps62162-usb-bench-buck@2": None,
     "tps22918-usb-bench-entry@1": None,
@@ -273,6 +275,16 @@ def expand_static_definition(
 ) -> RecipeExpansion:
     """Expand one ordinary definition; custom builders may vary a frozen copy."""
     selection = resolved.selection
+    from .i2c import strap_options
+
+    if addresses := strap_options(definition):
+        ports = selection.port_bindings
+        contacts = {ports.get(name) for name in ("vdd", "gnd", "sda", "scl")}
+        if None in contacts or len(contacts) != 4:
+            raise ValueError(f"{definition.recipe}: vdd, gnd, sda and scl must be distinct nets")
+        for port in sorted({port for _, high in addresses for port in high}):
+            if ports.get(port, ports["gnd"]) not in (ports["vdd"], ports["gnd"]):
+                raise ValueError(f"{definition.recipe}: {port} must be strapped to local vdd or gnd")
     refs_by_role: dict[str, list[str]] = {}
     next_number: dict[str, int] = defaultdict(lambda: 1)
     parts: list[BomPart] = []

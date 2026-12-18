@@ -1,0 +1,655 @@
+{
+  "as_of": 1797523453.2309415,
+  "assembly_floor": 100,
+  "catalog": {
+    "age_days": 0.4833205481287506,
+    "mtime_ns": 1797481694335583214,
+    "size": 3020009472
+  },
+  "catalog_sha256": "fd5e0a34cfe1c2ff2086ea2c1856ba0225354f5c4f0a326325a4d6eff0626e0a",
+  "orders": {
+    "C105579": {
+      "assembly_stock": 10215113,
+      "checked_at": "2026-12-17T16:02:15.438306+00:00",
+      "manufacturer_reviewed": true,
+      "minimum_buy": 100,
+      "mpn": "RC0603FR-0747KL",
+      "quantity": 1,
+      "retail_stock": 10124200,
+      "status": "ready"
+    },
+    "C105580": {
+      "assembly_stock": 4665525,
+      "checked_at": "2026-12-17T16:03:28.288970+00:00",
+      "manufacturer_reviewed": true,
+      "minimum_buy": 100,
+      "mpn": "RC0603FR-075K1L",
+      "quantity": 1,
+      "retail_stock": 4438700,
+      "status": "ready"
+    },
+    "C106235": {
+      "assembly_stock": 7005329,
+      "checked_at": "2026-12-17T16:03:35.342245+00:00",
+      "manufacturer_reviewed": true,
+      "minimum_buy": 100,
+      "mpn": "RC0402FR-071KL",
+      "quantity": 1,
+      "retail_stock": 5960800,
+      "status": "ready"
+    },
+    "C114610": {
+      "assembly_stock": 418676,
+      "checked_at": "2026-12-17T16:02:12.027416+00:00",
+      "manufacturer_reviewed": true,
+      "minimum_buy": 100,
+      "mpn": "RC0603FR-0718KL",
+      "quantity": 1,
+      "retail_stock": 408900,
+      "status": "ready"
+    },
+    "C114668": {
+      "assembly_stock": 1648375,
+      "checked_at": "2026-12-17T15:57:27.333616+00:00",
+      "manufacturer_reviewed": true,
+      "minimum_buy": 100,
+      "mpn": "RC0603FR-071K5L",
+      "quantity": 1,
+      "retail_stock": 1574900,
+      "status": "ready"
+    },
+    "C114928": {
+      "assembly_stock": 591149,
+      "checked_at": "2026-12-17T15:55:16.072325+00:00",
+      "manufacturer_reviewed": true,
+      "minimum_buy": 100,
+      "mpn": "RC1206FR-07120RL",
+      "quantity": 1,
+      "retail_stock": 570900,
+      "status": "ready"
+    },
+    "C116692": {
+      "assembly_stock": 3965404,
+      "checked_at": "2026-12-17T15:58:04.105181+00:00",
+      "manufacturer_reviewed": true,
+      "minimum_buy": 100,
+      "mpn": "AC0603FR-071KL",
+      "quantity": 1,
+      "retail_stock": 3769900,
+      "status": "ready"
+    },
+    "C12084": {
+      "assembly_stock": 61970,
+      "checked_at": "2026-12-17T15:55:15.172793+00:00",
+      "manufacturer_reviewed": true,
+      "minimum_buy": 1,
+      "mpn": "SN65HVD230DR",
+      "quantity": 1,
+      "retail_stock": 11349,
+      "status": "ready"
+    },
+    "C124376": {
+      "assembly_stock": 52403,
+      "checked_at": "2026-12-17T16:02:13.118695+00:00",
+      "manufacturer_reviewed": true,
+      "minimum_buy": 20,
+      "mpn": "B-2100S03P-A110",
+      "quantity": 1,
+      "retail_stock": 50700,
+      "status": "ready"
+    },
+    "C124378": {
+      "assembly_stock": 64322,
+      "checked_at": "2026-12-17T15:56:10.015355+00:00",
+      "manufacturer_reviewed": true,
+      "minimum_buy": 10,
+      "mpn": "B-2100S04P-A110",
+      "quantity": 1,
+      "retail_stock": 52890,
+      "status": "ready"
+    },
+    "C125094": {
+      "assembly_stock": 14027,
+      "checked_at": "2026-12-17T15:58:03.620350+00:00",
+      "manufacturer_reviewed": true,
+      "minimum_buy": 50,
+      "mpn": "LTST-C190KGKT",
+      "quantity": 1,
+      "retail_stock": 4700,
+      "status": "ready"
+    },
+    "C126359": {
+      "assembly_stock": 1247660,
+      "checked_at": "2026-12-17T16:03:30.555792+00:00",
+      "manufacturer_reviewed": true,
+      "minimum_buy": 100,
+      "mpn": "RC0603FR-0733KL",
+      "quantity": 1,
+      "retail_stock": 1224400,
+      "status": "ready"
+    },
+    "C14675": {
+      "assembly_stock": 10819254,
+      "checked_at": "2026-12-17T16:02:14.365314+00:00",
+      "manufacturer_reviewed": true,
+      "minimum_buy": 100,
+      "mpn": "RC0603FR-07100KL",
+      "quantity": 1,
+      "retail_stock": 9685900,
+      "status": "ready"
+    },
+    "C15850": {
+      "assembly_stock": 5189019,
+      "checked_at": "2026-12-17T15:58:04.503611+00:00",
+      "manufacturer_reviewed": true,
+      "minimum_buy": 20,
+      "mpn": "CL21A106KAYNNNE",
+      "quantity": 1,
+      "retail_stock": 3880,
+      "status": "ready"
+    },
+    "C1591": {
+      "assembly_stock": 2503355,
+      "checked_at": "2026-12-17T16:03:38.918848+00:00",
+      "manufacturer_reviewed": true,
+      "minimum_buy": 100,
+      "mpn": "CL10B104KB8NNNC",
+      "quantity": 1,
+      "retail_stock": 212700,
+      "status": "ready"
+    },
+    "C160404": {
+      "assembly_stock": 86839,
+      "checked_at": "2026-12-17T15:51:38.868248+00:00",
+      "manufacturer_reviewed": true,
+      "minimum_buy": 5,
+      "mpn": "SM04B-SRSS-TB(LF)(SN)",
+      "quantity": 1,
+      "retail_stock": 85405,
+      "status": "ready"
+    },
+    "C161530": {
+      "assembly_stock": 25225,
+      "checked_at": "2026-12-17T16:03:37.763772+00:00",
+      "manufacturer_reviewed": true,
+      "minimum_buy": 50,
+      "mpn": "GRM1555C1H150FA01D",
+      "quantity": 1,
+      "retail_stock": 24750,
+      "status": "ready"
+    },
+    "C165948": {
+      "assembly_stock": 171747,
+      "checked_at": "2026-12-17T16:03:27.356444+00:00",
+      "manufacturer_reviewed": true,
+      "minimum_buy": 5,
+      "mpn": "TYPE-C-31-M-12",
+      "quantity": 1,
+      "retail_stock": 153950,
+      "status": "ready"
+    },
+    "C173431": {
+      "assembly_stock": 118688,
+      "checked_at": "2026-12-17T16:04:12.598305+00:00",
+      "manufacturer_reviewed": true,
+      "minimum_buy": 50,
+      "mpn": "BZT52C10",
+      "quantity": 1,
+      "retail_stock": 118400,
+      "status": "ready"
+    },
+    "C178289": {
+      "assembly_stock": 5897,
+      "checked_at": "2026-12-17T15:55:16.845894+00:00",
+      "manufacturer_reviewed": true,
+      "minimum_buy": 5,
+      "mpn": "68000-406HLF",
+      "quantity": 1,
+      "retail_stock": 4765,
+      "status": "ready"
+    },
+    "C179173": {
+      "assembly_stock": 3408,
+      "checked_at": "2026-12-17T16:03:34.117287+00:00",
+      "manufacturer_reviewed": true,
+      "minimum_buy": 1,
+      "mpn": "W25Q32JVSSIQ",
+      "quantity": 1,
+      "retail_stock": 2790,
+      "status": "ready"
+    },
+    "C19738": {
+      "assembly_stock": 148905,
+      "checked_at": "2026-12-17T16:03:29.793862+00:00",
+      "manufacturer_reviewed": true,
+      "minimum_buy": 1,
+      "mpn": "MAX485ESA+T",
+      "quantity": 1,
+      "retail_stock": 148262,
+      "status": "ready"
+    },
+    "C2040": {
+      "assembly_stock": 72831,
+      "checked_at": "2026-12-17T16:03:33.743000+00:00",
+      "manufacturer_reviewed": true,
+      "minimum_buy": 1,
+      "mpn": "RP2040",
+      "quantity": 1,
+      "retail_stock": 64537,
+      "status": "ready"
+    },
+    "C20617261": {
+      "assembly_stock": 272,
+      "checked_at": "2026-12-17T15:58:54.179114+00:00",
+      "manufacturer_reviewed": true,
+      "minimum_buy": 1,
+      "mpn": "WRA2412S-3WR2",
+      "quantity": 1,
+      "retail_stock": 272,
+      "status": "ready"
+    },
+    "C20625731": {
+      "assembly_stock": 6906,
+      "checked_at": "2026-12-17T16:03:34.929830+00:00",
+      "manufacturer_reviewed": true,
+      "minimum_buy": 5,
+      "mpn": "ABM8-272-T3",
+      "quantity": 1,
+      "retail_stock": 5780,
+      "status": "ready"
+    },
+    "C20917": {
+      "assembly_stock": 1380374,
+      "checked_at": "2026-12-17T16:02:13.966347+00:00",
+      "manufacturer_reviewed": true,
+      "minimum_buy": 5,
+      "mpn": "AO3400A",
+      "quantity": 1,
+      "retail_stock": 777210,
+      "status": "ready"
+    },
+    "C21390358": {
+      "assembly_stock": 3075,
+      "checked_at": "2026-12-17T15:55:17.628003+00:00",
+      "manufacturer_reviewed": true,
+      "minimum_buy": 50,
+      "mpn": "C0603C330J5GACTU",
+      "quantity": 1,
+      "retail_stock": 3050,
+      "status": "ready"
+    },
+    "C221681": {
+      "assembly_stock": 5433,
+      "checked_at": "2026-12-17T16:03:36.073029+00:00",
+      "manufacturer_reviewed": true,
+      "minimum_buy": 1,
+      "mpn": "KMR232NGULCLFS",
+      "quantity": 1,
+      "retail_stock": 5433,
+      "status": "ready"
+    },
+    "C22261": {
+      "assembly_stock": 627,
+      "checked_at": "2026-12-17T16:03:30.983851+00:00",
+      "manufacturer_reviewed": true,
+      "minimum_buy": 1,
+      "mpn": "ADUM1301ARWZ-RL",
+      "quantity": 1,
+      "retail_stock": 582,
+      "status": "ready"
+    },
+    "C23630": {
+      "assembly_stock": 2783012,
+      "checked_at": "2026-12-17T16:03:32.235175+00:00",
+      "manufacturer_reviewed": true,
+      "minimum_buy": 50,
+      "mpn": "CL10A225KO8NNNC",
+      "quantity": 1,
+      "retail_stock": 625950,
+      "status": "ready"
+    },
+    "C23848": {
+      "assembly_stock": 210174,
+      "checked_at": "2026-12-17T16:02:13.587128+00:00",
+      "manufacturer_reviewed": true,
+      "minimum_buy": 10,
+      "mpn": "MBR0520LT1G",
+      "quantity": 1,
+      "retail_stock": 167260,
+      "status": "ready"
+    },
+    "C25804": {
+      "assembly_stock": 42312511,
+      "checked_at": "2026-12-17T16:03:32.613872+00:00",
+      "manufacturer_reviewed": true,
+      "minimum_buy": 100,
+      "mpn": "0603WAF1002T5E",
+      "quantity": 1,
+      "retail_stock": 2801800,
+      "status": "ready"
+    },
+    "C2678753": {
+      "assembly_stock": 2608,
+      "checked_at": "2026-12-17T15:50:25.388193+00:00",
+      "manufacturer_reviewed": true,
+      "minimum_buy": 1,
+      "mpn": "PCA9685PW,118",
+      "quantity": 1,
+      "retail_stock": 2590,
+      "status": "ready"
+    },
+    "C2682774": {
+      "assembly_stock": 184545,
+      "checked_at": "2026-12-17T15:55:17.224483+00:00",
+      "manufacturer_reviewed": true,
+      "minimum_buy": 5,
+      "mpn": "X32258MSB4SI",
+      "quantity": 1,
+      "retail_stock": 151290,
+      "status": "ready"
+    },
+    "C2979167": {
+      "assembly_stock": 1768,
+      "checked_at": "2026-12-17T15:57:59.818272+00:00",
+      "manufacturer_reviewed": true,
+      "minimum_buy": 5,
+      "mpn": "BS-07-A1BJ001",
+      "quantity": 1,
+      "retail_stock": 1540,
+      "status": "ready"
+    },
+    "C39051": {
+      "assembly_stock": 31659,
+      "checked_at": "2026-12-17T16:03:31.801089+00:00",
+      "manufacturer_reviewed": true,
+      "minimum_buy": 1,
+      "mpn": "MCP1700T-3302E/TT",
+      "quantity": 1,
+      "retail_stock": 31601,
+      "status": "ready"
+    },
+    "C3911753": {
+      "assembly_stock": 159,
+      "checked_at": "2026-12-17T15:58:54.992123+00:00",
+      "manufacturer_reviewed": true,
+      "minimum_buy": 1,
+      "mpn": "XAL7070-682MEC",
+      "quantity": 1,
+      "retail_stock": 143,
+      "status": "ready"
+    },
+    "C408142": {
+      "assembly_stock": 34669,
+      "checked_at": "2026-12-17T16:03:37.323071+00:00",
+      "manufacturer_reviewed": true,
+      "minimum_buy": 5,
+      "mpn": "GRM21BR71C106KE51L",
+      "quantity": 1,
+      "retail_stock": 19725,
+      "status": "ready"
+    },
+    "C431196": {
+      "assembly_stock": 41068,
+      "checked_at": "2026-12-17T16:04:12.169442+00:00",
+      "manufacturer_reviewed": true,
+      "minimum_buy": 5,
+      "mpn": "AONR21357",
+      "quantity": 1,
+      "retail_stock": 39690,
+      "status": "ready"
+    },
+    "C49066": {
+      "assembly_stock": 104903,
+      "checked_at": "2026-12-17T16:02:12.406765+00:00",
+      "manufacturer_reviewed": true,
+      "minimum_buy": 1,
+      "mpn": "CL32A107MQVNNNE",
+      "quantity": 1,
+      "retail_stock": 79902,
+      "status": "ready"
+    },
+    "C530629": {
+      "assembly_stock": 980,
+      "checked_at": "2026-12-17T16:03:29.406387+00:00",
+      "manufacturer_reviewed": true,
+      "minimum_buy": 5,
+      "mpn": "U-A-24SS-W-2",
+      "quantity": 1,
+      "retail_stock": 970,
+      "status": "ready"
+    },
+    "C5370002": {
+      "assembly_stock": 96630,
+      "checked_at": "2026-12-17T15:55:18.444318+00:00",
+      "manufacturer_reviewed": true,
+      "minimum_buy": 10,
+      "mpn": "CC0805KKX7R0BB105",
+      "quantity": 1,
+      "retail_stock": 60530,
+      "status": "ready"
+    },
+    "C54741550": {
+      "assembly_stock": 39242,
+      "checked_at": "2026-12-17T16:02:14.722412+00:00",
+      "manufacturer_reviewed": true,
+      "minimum_buy": 50,
+      "mpn": "CT-1005UNWC-P4-D",
+      "quantity": 1,
+      "retail_stock": 39200,
+      "status": "ready"
+    },
+    "C55266": {
+      "assembly_stock": 12300,
+      "checked_at": "2026-12-17T16:03:28.663742+00:00",
+      "manufacturer_reviewed": true,
+      "minimum_buy": 1,
+      "mpn": "TPS2553DBVR",
+      "quantity": 1,
+      "retail_stock": 10937,
+      "status": "ready"
+    },
+    "C60490": {
+      "assembly_stock": 15627756,
+      "checked_at": "2026-12-17T16:03:36.506745+00:00",
+      "manufacturer_reviewed": true,
+      "minimum_buy": 100,
+      "mpn": "RC0402FR-0710KL",
+      "quantity": 1,
+      "retail_stock": 9612800,
+      "status": "ready"
+    },
+    "C616056": {
+      "assembly_stock": 3208,
+      "checked_at": "2026-12-17T16:02:12.769402+00:00",
+      "manufacturer_reviewed": true,
+      "minimum_buy": 1,
+      "mpn": "ATTINY402-SSNR",
+      "quantity": 1,
+      "retail_stock": 2789,
+      "status": "ready"
+    },
+    "C66501": {
+      "assembly_stock": 1568314,
+      "checked_at": "2026-12-17T15:52:00.703552+00:00",
+      "manufacturer_reviewed": true,
+      "minimum_buy": 20,
+      "mpn": "CL10B104KO8NNNC",
+      "quantity": 1,
+      "retail_stock": 1168520,
+      "status": "ready"
+    },
+    "C6680974": {
+      "assembly_stock": 100,
+      "checked_at": "2026-12-17T16:03:33.360633+00:00",
+      "manufacturer_reviewed": true,
+      "minimum_buy": 1,
+      "mpn": "SNT-100-BL-G",
+      "quantity": 1,
+      "retail_stock": 100,
+      "status": "ready"
+    },
+    "C71629": {
+      "assembly_stock": 1205452,
+      "checked_at": "2026-12-17T16:03:36.891064+00:00",
+      "manufacturer_reviewed": true,
+      "minimum_buy": 100,
+      "mpn": "GRM155R71C104KA88D",
+      "quantity": 1,
+      "retail_stock": 1000000,
+      "status": "ready"
+    },
+    "C72482": {
+      "assembly_stock": 51123,
+      "checked_at": "2026-12-17T15:58:54.596350+00:00",
+      "manufacturer_reviewed": true,
+      "minimum_buy": 20,
+      "mpn": "RVT2A100M0607",
+      "quantity": 1,
+      "retail_stock": 50580,
+      "status": "ready"
+    },
+    "C729678": {
+      "assembly_stock": 2168,
+      "checked_at": "2026-12-17T15:58:55.837328+00:00",
+      "manufacturer_reviewed": true,
+      "minimum_buy": 5,
+      "mpn": "UCM1E101MCL1GS",
+      "quantity": 1,
+      "retail_stock": 2165,
+      "status": "ready"
+    },
+    "C7402729": {
+      "assembly_stock": 9206,
+      "checked_at": "2026-12-17T16:03:31.375022+00:00",
+      "manufacturer_reviewed": true,
+      "minimum_buy": 5,
+      "mpn": "TSW-102-07-G-S",
+      "quantity": 1,
+      "retail_stock": 9175,
+      "status": "ready"
+    },
+    "C7519": {
+      "assembly_stock": 18500,
+      "checked_at": "2026-12-17T16:03:38.525771+00:00",
+      "manufacturer_reviewed": true,
+      "minimum_buy": 5,
+      "mpn": "USBLC6-2SC6",
+      "quantity": 1,
+      "retail_stock": 12470,
+      "status": "ready"
+    },
+    "C77096": {
+      "assembly_stock": 880667,
+      "checked_at": "2026-12-17T16:03:33.003999+00:00",
+      "manufacturer_reviewed": true,
+      "minimum_buy": 10,
+      "mpn": "GRM31CR71H475KA12L",
+      "quantity": 1,
+      "retail_stock": 838110,
+      "status": "ready"
+    },
+    "C77831": {
+      "assembly_stock": 8653,
+      "checked_at": "2026-12-17T15:55:19.200804+00:00",
+      "manufacturer_reviewed": true,
+      "minimum_buy": 1,
+      "mpn": "DS1034-09FUNSi44",
+      "quantity": 1,
+      "retail_stock": 7893,
+      "status": "ready"
+    },
+    "C81464": {
+      "assembly_stock": 1064214,
+      "checked_at": "2026-12-17T16:04:13.230942+00:00",
+      "manufacturer_reviewed": true,
+      "minimum_buy": 50,
+      "mpn": "MMBT3904LT1G",
+      "quantity": 1,
+      "retail_stock": 1051250,
+      "status": "ready"
+    },
+    "C8401": {
+      "assembly_stock": 7138,
+      "checked_at": "2026-12-17T16:03:29.050880+00:00",
+      "manufacturer_reviewed": true,
+      "minimum_buy": 5,
+      "mpn": "WJ126V-5.0-03P-14-00A",
+      "quantity": 1,
+      "retail_stock": 7120,
+      "status": "ready"
+    },
+    "C8404": {
+      "assembly_stock": 55845,
+      "checked_at": "2026-12-17T15:55:18.837104+00:00",
+      "manufacturer_reviewed": true,
+      "minimum_buy": 5,
+      "mpn": "WJ126V-5.0-02P-14-00A",
+      "quantity": 1,
+      "retail_stock": 52410,
+      "status": "ready"
+    },
+    "C854236": {
+      "assembly_stock": 6994,
+      "checked_at": "2026-12-17T16:03:38.163757+00:00",
+      "manufacturer_reviewed": true,
+      "minimum_buy": 50,
+      "mpn": "RT0402FRE0727RL",
+      "quantity": 1,
+      "retail_stock": 6950,
+      "status": "ready"
+    },
+    "C86038": {
+      "assembly_stock": 10133,
+      "checked_at": "2026-12-17T15:55:18.056506+00:00",
+      "manufacturer_reviewed": true,
+      "minimum_buy": 10,
+      "mpn": "GRM21BR71A106KE51L",
+      "quantity": 1,
+      "retail_stock": 22240,
+      "status": "ready"
+    },
+    "C8734": {
+      "assembly_stock": 208396,
+      "checked_at": "2026-12-17T15:55:16.467433+00:00",
+      "manufacturer_reviewed": true,
+      "minimum_buy": 1,
+      "mpn": "STM32F103C8T6",
+      "quantity": 1,
+      "retail_stock": 39829,
+      "status": "ready"
+    },
+    "C92489": {
+      "assembly_stock": 3364,
+      "checked_at": "2026-12-17T15:58:03.208439+00:00",
+      "manufacturer_reviewed": true,
+      "minimum_buy": 1,
+      "mpn": "BME280",
+      "quantity": 1,
+      "retail_stock": 2407,
+      "status": "ready"
+    },
+    "C970664": {
+      "assembly_stock": 4029,
+      "checked_at": "2026-12-17T15:58:55.387110+00:00",
+      "manufacturer_reviewed": true,
+      "minimum_buy": 20,
+      "mpn": "RVT1H220M0605 22UF 50V",
+      "quantity": 1,
+      "retail_stock": 3640,
+      "status": "ready"
+    },
+    "C98220": {
+      "assembly_stock": 14013333,
+      "checked_at": "2026-12-17T15:55:15.649539+00:00",
+      "manufacturer_reviewed": true,
+      "minimum_buy": 100,
+      "mpn": "RC0603FR-0710KL",
+      "quantity": 1,
+      "retail_stock": 9763000,
+      "status": "ready"
+    }
+  },
+  "ready": true,
+  "retail_floor": 100,
+  "retail_sha256": "8901d0f7ca3d75b105004c6ea630a002c4dcf56ff21c2635f3d6381a0e9baa69"
+}

@@ -1,0 +1,348 @@
+{
+  "cases": [
+    {
+      "assisted": false,
+      "boundary": "architecture",
+      "elapsed_s": 0.8359,
+      "family": "GPIO channels",
+      "graph_sha256": null,
+      "id": "G8",
+      "input_sha256": "2bfe85896b87ade270dc621a8a0b5603881cea5e9667b28897e3a76ebfa421d7",
+      "interpretation_divergence": null,
+      "lane": "reviewed",
+      "orders": {},
+      "outcome": "reject",
+      "passed": true,
+      "reason": "mcu: no compatible controller provides {'input': 6}.. Review the conflicting requirement or exact order. Saved design unchanged.",
+      "route": "solver_assignment",
+      "verified": false,
+      "witness": {}
+    },
+    {
+      "assisted": false,
+      "boundary": "architecture",
+      "elapsed_s": 1.5329,
+      "family": "I2C environment",
+      "graph_sha256": null,
+      "id": "E1",
+      "input_sha256": "5c7dc91977f62f24bbf2f437a5f313df7aea6f9d0d099cb4b14772183c577cee",
+      "interpretation_divergence": null,
+      "lane": "reviewed",
+      "orders": {},
+      "outcome": "proposal_required",
+      "passed": false,
+      "reason": "A topology proposal is required; none may be replayed. Saved design unchanged.",
+      "route": "proposal",
+      "verified": false,
+      "witness": {}
+    },
+    {
+      "assisted": false,
+      "boundary": "intent",
+      "elapsed_s": 0.0423,
+      "family": "regulated delivery",
+      "graph_sha256": null,
+      "id": "P7",
+      "input_sha256": "677eaaa3d483d4cf41548ebcdfbbb06a10da1a9d5a956c644837bfbf92d23bdf",
+      "interpretation_divergence": null,
+      "lane": "reviewed",
+      "orders": {},
+      "outcome": "clarify",
+      "passed": false,
+      "reason": "What output current should the design support? The interpreted value was not established by the brief.",
+      "route": null,
+      "verified": false,
+      "witness": {}
+    },
+    {
+      "assisted": false,
+      "boundary": "architecture",
+      "elapsed_s": 1.5301,
+      "family": "I2C environment",
+      "graph_sha256": null,
+      "id": "E4",
+      "input_sha256": "20f94911ea6b4f24b9d0a2782ece92867a683a133e4caac2e1cec6c736fc82cb",
+      "interpretation_divergence": null,
+      "lane": "reviewed",
+      "orders": {},
+      "outcome": "proposal_required",
+      "passed": false,
+      "reason": "A topology proposal is required; none may be replayed. Saved design unchanged.",
+      "route": "proposal",
+      "verified": false,
+      "witness": {}
+    },
+    {
+      "assisted": true,
+      "boundary": "wiring",
+      "elapsed_s": 11.5689,
+      "family": "direct delivery",
+      "graph_sha256": "0835433e4ff7785805a5354cd1ca07704476d90ab1fd29c7b647cb87190c2c2d",
+      "id": "D1",
+      "input_sha256": "ec4b35e625234b4995f5ad3838582b20a9cf39a539ab28651ce15d316df709ff",
+      "interpretation_divergence": null,
+      "lane": "reviewed",
+      "orders": {
+        "C8404": "WJ126V-5.0-02P-14-00A"
+      },
+      "outcome": "construct",
+      "passed": true,
+      "reason": "Wiring receipt, sourcing and independent contact evidence agree",
+      "route": "solver_assignment",
+      "verified": true,
+      "witness": {
+        "devices": {
+          "delivery": [
+            "J2"
+          ],
+          "inlet": "J1",
+          "inlet_kind": "screw-terminal"
+        },
+        "obligations": [
+          "device_0",
+          "device_1",
+          "volts"
+        ],
+        "rails": {
+          "ground": "GND",
+          "input": [
+            "VIN",
+            5
+          ],
+          "output": [
+            [
+              "VIN"
+            ],
+            5
+          ]
+        },
+        "service_counts": {
+          "dc_delivery": 1,
+          "dc_entry": 1
+        }
+      }
+    },
+    {
+      "assisted": true,
+      "boundary": "wiring",
+      "elapsed_s": 8.0997,
+      "family": "direct delivery",
+      "graph_sha256": "0835433e4ff7785805a5354cd1ca07704476d90ab1fd29c7b647cb87190c2c2d",
+      "id": "D2",
+      "input_sha256": "541954035607a48cec4c49433bde18400ebdd3a681d51763167b73a4e23ec97b",
+      "interpretation_divergence": null,
+      "lane": "reviewed",
+      "orders": {
+        "C8404": "WJ126V-5.0-02P-14-00A"
+      },
+      "outcome": "construct",
+      "passed": true,
+      "reason": "Wiring receipt, sourcing and independent contact evidence agree",
+      "route": "solver_assignment",
+      "verified": true,
+      "witness": {
+        "devices": {
+          "delivery": [
+            "J2"
+          ],
+          "inlet": "J1",
+          "inlet_kind": "screw-terminal"
+        },
+        "obligations": [
+          "device_0",
+          "device_1",
+          "volts"
+        ],
+        "rails": {
+          "ground": "GND",
+          "input": [
+            "VIN",
+            12
+          ],
+          "output": [
+            [
+              "VIN"
+            ],
+            12
+          ]
+        },
+        "service_counts": {
+          "dc_delivery": 1,
+          "dc_entry": 1
+        }
+      }
+    },
+    {
+      "assisted": false,
+      "boundary": "intent",
+      "elapsed_s": 0.0004,
+      "family": "GPIO channels",
+      "graph_sha256": null,
+      "id": "G8",
+      "input_sha256": "2bfe85896b87ade270dc621a8a0b5603881cea5e9667b28897e3a76ebfa421d7",
+      "interpretation_divergence": null,
+      "lane": "original",
+      "orders": {},
+      "outcome": "unavailable",
+      "passed": false,
+      "reason": "no sanitized original interpretation was retained",
+      "route": null,
+      "verified": false,
+      "witness": {}
+    },
+    {
+      "assisted": false,
+      "boundary": "intent",
+      "elapsed_s": 0.0003,
+      "family": "I2C environment",
+      "graph_sha256": null,
+      "id": "E1",
+      "input_sha256": "5c7dc91977f62f24bbf2f437a5f313df7aea6f9d0d099cb4b14772183c577cee",
+      "interpretation_divergence": null,
+      "lane": "original",
+      "orders": {},
+      "outcome": "unavailable",
+      "passed": false,
+      "reason": "no sanitized original interpretation was retained",
+      "route": null,
+      "verified": false,
+      "witness": {}
+    },
+    {
+      "assisted": false,
+      "boundary": "intent",
+      "elapsed_s": 0.0003,
+      "family": "regulated delivery",
+      "graph_sha256": null,
+      "id": "P7",
+      "input_sha256": "677eaaa3d483d4cf41548ebcdfbbb06a10da1a9d5a956c644837bfbf92d23bdf",
+      "interpretation_divergence": null,
+      "lane": "original",
+      "orders": {},
+      "outcome": "unavailable",
+      "passed": false,
+      "reason": "no sanitized original interpretation was retained",
+      "route": null,
+      "verified": false,
+      "witness": {}
+    },
+    {
+      "assisted": false,
+      "boundary": "intent",
+      "elapsed_s": 0.0003,
+      "family": "I2C environment",
+      "graph_sha256": null,
+      "id": "E4",
+      "input_sha256": "20f94911ea6b4f24b9d0a2782ece92867a683a133e4caac2e1cec6c736fc82cb",
+      "interpretation_divergence": null,
+      "lane": "original",
+      "orders": {},
+      "outcome": "unavailable",
+      "passed": false,
+      "reason": "no sanitized original interpretation was retained",
+      "route": null,
+      "verified": false,
+      "witness": {}
+    },
+    {
+      "assisted": false,
+      "boundary": "intent",
+      "elapsed_s": 0.0003,
+      "family": "direct delivery",
+      "graph_sha256": null,
+      "id": "D1",
+      "input_sha256": "ec4b35e625234b4995f5ad3838582b20a9cf39a539ab28651ce15d316df709ff",
+      "interpretation_divergence": null,
+      "lane": "original",
+      "orders": {},
+      "outcome": "unavailable",
+      "passed": false,
+      "reason": "no sanitized original interpretation was retained",
+      "route": null,
+      "verified": false,
+      "witness": {}
+    },
+    {
+      "assisted": false,
+      "boundary": "intent",
+      "elapsed_s": 0.0002,
+      "family": "direct delivery",
+      "graph_sha256": null,
+      "id": "D2",
+      "input_sha256": "541954035607a48cec4c49433bde18400ebdd3a681d51763167b73a4e23ec97b",
+      "interpretation_divergence": null,
+      "lane": "original",
+      "orders": {},
+      "outcome": "unavailable",
+      "passed": false,
+      "reason": "no sanitized original interpretation was retained",
+      "route": null,
+      "verified": false,
+      "witness": {}
+    }
+  ],
+  "manifest_sha256": "315f5f29c7ab8e192b1f66b0634ca901c1f305513296550f3275bae235569c2f",
+  "pairs": {
+    "original": [
+      {
+        "pair": "sensor-location",
+        "passed": false,
+        "reason": "E1: expected outcome not met"
+      }
+    ],
+    "reviewed": [
+      {
+        "pair": "sensor-location",
+        "passed": false,
+        "reason": "E1: expected outcome not met"
+      }
+    ]
+  },
+  "settings": {
+    "inventory": "8ac2650b48cfbf33bb0a7406bde259f419e51c96a6d6b9229c0148b19b7a8f71",
+    "lanes": [
+      "reviewed",
+      "original"
+    ],
+    "network": "seccomp-deny",
+    "observations_sha256": null,
+    "provider": "forbidden",
+    "retries": 0,
+    "timeout_s": 30
+  },
+  "source_revision": "2a3185c34f7c4f54c5b658caf28efb16892a3101",
+  "source_sha256": "2c9f6f9a812cbd5f30032553e05f8cb6767e86002e6b057c7b236ead1ff0061d",
+  "summary": {
+    "original": {
+      "expected": 0,
+      "outcomes": {
+        "unavailable": 6
+      },
+      "pairs": 1,
+      "pairs_passed": 0,
+      "routes": {
+        "not_reached": 6
+      },
+      "total": 6,
+      "verified": 0
+    },
+    "reviewed": {
+      "expected": 3,
+      "outcomes": {
+        "clarify": 1,
+        "construct": 2,
+        "proposal_required": 2,
+        "reject": 1
+      },
+      "pairs": 1,
+      "pairs_passed": 0,
+      "routes": {
+        "not_reached": 1,
+        "proposal": 2,
+        "solver_assignment": 3
+      },
+      "total": 6,
+      "verified": 2
+    }
+  }
+}

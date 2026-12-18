@@ -97,6 +97,17 @@ def test_part_scope_preserves_operating_behavior_and_distinct_voltage_domains():
     assert "i2c_target" in target.protocols and target.fixed_i2c_address == 0x48
 
 
+def test_onboard_bme280_capability_has_one_logic_domain_and_no_external_interface():
+    target = _entry("recipe", "bme280-i2c@1")
+    assert target.selectable and "bme280" in target.features
+    assert target.orders == ("bme280",) and target.part_evidence[0].lcsc == "C92489"
+    assert "i2c" in target.protocols and not target.external_protocols
+    assert target.supplies == ("vdd",) and target.returns == ("gnd",)
+    low, high = target.voltage_ranges["vdd"]
+    assert low <= 3.3 <= high < 5
+    assert target.default_ties["sdo"] == "gnd" and target.fixed_i2c_address is None
+
+
 def test_new_registrations_are_visible_without_building_or_claiming_muxed_capacity(monkeypatch):
     initial = capabilities()
     monkeypatch.setattr(recipes, "_REGISTRY", dict(recipes._REGISTRY))

@@ -1,0 +1,820 @@
+{
+  "architecture": {
+    "advisories": [
+      {
+        "code": "unreviewed_exact_part",
+        "evidence": [
+          "requirement=node_0_",
+          "sheet=CIRCUIT 1",
+          "exact_part=USB-C-5V-SINK",
+          "12401610e4#2a",
+          "12401610e4-2a",
+          "type-c-31-m-12",
+          "usb4085-gf-a"
+        ],
+        "message": "requirement 'node_0_' pins exact_part 'USB-C-5V-SINK', which the reviewed library does not hold, while its 'usb-c-receptacle' obligation must be realized by a reviewed part; recorded (not refused) — the part is shipped as chosen and the reviewed alternatives are listed for review"
+      }
+    ],
+    "assumptions": [
+      "CIRCUIT 2: 1 mA nominal indicator target with E24 series limiting; check brightness and forward drop before use.",
+      "node_0_: physical obligation 'inlet' assigned to its unique reviewed physical owner (derived)",
+      "advisory [unreviewed_exact_part]: requirement 'node_0_' pins exact_part 'USB-C-5V-SINK', which the reviewed library does not hold, while its 'usb-c-receptacle' obligation must be realized by a reviewed part; recorded (not refused) — the part is shipped as chosen and the reviewed alternatives are listed for review"
+    ],
+    "comms_protocols": [],
+    "declared_interfaces": [],
+    "external_adc_contracts": [],
+    "i2c_bus_contracts": [],
+    "inter_sheet_nets": [
+      {
+        "endpoints": [
+          {
+            "direction": "bidirectional",
+            "sheet": "CIRCUIT 1"
+          },
+          {
+            "direction": "bidirectional",
+            "sheet": "CIRCUIT 2"
+          }
+        ],
+        "name": "GND"
+      },
+      {
+        "endpoints": [
+          {
+            "direction": "output",
+            "sheet": "CIRCUIT 1"
+          },
+          {
+            "direction": "input",
+            "sheet": "CIRCUIT 2"
+          }
+        ],
+        "name": "VIN"
+      }
+    ],
+    "mcu_present": false,
+    "obligations": [
+      {
+        "kind": "quantitative",
+        "original_obligation_id": "input_voltage",
+        "quantity": "input voltage",
+        "relation": "equal",
+        "unit": "V",
+        "value": 5.0
+      },
+      {
+        "component_class": "usb-c-receptacle",
+        "kind": "physical",
+        "original_obligation_id": "inlet"
+      },
+      {
+        "component_class": "led-0603",
+        "kind": "physical",
+        "original_obligation_id": "rail_leds"
+      }
+    ],
+    "power_nets": [
+      "GND",
+      "VIN"
+    ],
+    "power_output_header_contracts": [],
+    "protected_identities": [
+      "24lc256",
+      "24lc256tisn",
+      "3wpowerled",
+      "4digit7segmentdisplay",
+      "a4988carriersocket",
+      "a4988driversocket",
+      "ads1115i2cadc",
+      "ads1115idgsr",
+      "ah49entrg1",
+      "al88603wpowerled",
+      "al8860externalledcurrent",
+      "ams111733",
+      "ams11173v3",
+      "aonr21357",
+      "ap632033v3",
+      "ap63203wu7",
+      "ap632055v",
+      "ap63205wu7",
+      "attiny1604",
+      "attiny1604ssn",
+      "attiny1614",
+      "attiny1614ssnr",
+      "attiny402",
+      "attiny402ssn",
+      "attiny402ssnr",
+      "attiny402ssnrattiny402ssnr",
+      "attiny412",
+      "attiny412ssn",
+      "cannode3v3",
+      "ch224k",
+      "ch32v003",
+      "ch32v003f4p6",
+      "ch32v003f4p6ch32v003f4p6",
+      "ch32v003f4u6",
+      "ch32v003f4u6ch32v003f4u6",
+      "ch32v003j4m6",
+      "ch32v003j4m6ch32v003j4m6",
+      "ch340c",
+      "ch340cusbuartbridge",
+      "cp2102n",
+      "cp2102nusbuartbridge",
+      "drv8833pwpr",
+      "dualdcmotordriver",
+      "dualsourcebatterypower",
+      "esp32c3",
+      "esp32c3mini1h4x",
+      "esp32c3mini1h4xesp32c3mini1h4x",
+      "esp32c3mini1module",
+      "esp32c3mini1n4",
+      "esp32c3mini1n4esp32c3mini1n4",
+      "esp32c3module",
+      "esp32s3",
+      "esp32s3mini1",
+      "esp32s3mini1esp32s3mini1n8",
+      "esp32s3mini1n8",
+      "esp32s3mini1un4r2",
+      "esp32s3mini1un4r2esp32s3mini1un4r2",
+      "esp32s3module",
+      "esp32s3wroom1environmentuart",
+      "esp32s3wroom1esp32s3wroom1",
+      "esp32s3wroom1module",
+      "esp32s3wroom1n16r8",
+      "esp32s3wroom1n16r8esp32s3wroom1",
+      "esp32s3wroom1n8r8",
+      "esp32wroom32emodule",
+      "esp32wroom32en4",
+      "esp32wroom32en4esp32wroom32e",
+      "externalledconstantcurrent",
+      "fourdigitsevensegment",
+      "halleffect",
+      "hub75ledmatrix",
+      "hub75levelshiftinterface",
+      "hub75sn74hct245",
+      "i2ceeprom256k",
+      "k7803m1000r3",
+      "k7803m3v3reverseblocked",
+      "ledmatrix",
+      "lm2577tadj12vboost",
+      "lm2577tadj2s12vboost",
+      "lm2577tadjnopb",
+      "max3485",
+      "max72194digitcc",
+      "mcp17003v3",
+      "mcp1700t3302ett",
+      "mcp6001follower",
+      "mcp6001tiot",
+      "mcumicrochipattinyattiny1604ss",
+      "mcumicrochipattinyattiny1614ss",
+      "mcumicrochipattinyattiny402ss",
+      "mcumicrochipattinyattiny412ss",
+      "mcuraspberrypirp2040",
+      "mcuststm32g0stm32g030f6px",
+      "mcuststm32g0stm32g030k6tx",
+      "me62113v3",
+      "me6211c33m5gn",
+      "pam8302aadcr",
+      "pca9685pw118",
+      "pca9685servobank",
+      "pwmpassivespeakerdriver",
+      "raspberrypirp2040",
+      "reversepolaritypmos",
+      "rp2040",
+      "rp2040usbccastellated",
+      "rs485node3v3",
+      "singlecellliioncharger",
+      "sn65hvd230",
+      "stm32f103c8",
+      "stm32f103c8t6",
+      "stm32f103c8t6stm32f103c8t6",
+      "stm32g0",
+      "stm32g030",
+      "stm32g030f6p6",
+      "stm32g030k6t6",
+      "tca9555gpioexpander",
+      "tca9555pwrumw",
+      "tinyavr",
+      "tlv625693v3",
+      "tlv62569dbvr",
+      "tp4056",
+      "tp405642esop8",
+      "tps2113a",
+      "tps2113apwr",
+      "tps22918dbvr",
+      "tps22918usbbenchentry",
+      "tps26631pdpowerpath",
+      "tps26631rger",
+      "tps5433112v1a",
+      "tps543313v3shuntcontrols",
+      "tps54331adjustable",
+      "tps54331ddar",
+      "tps552892autonomous5vbuckboost",
+      "tps552892autonomousbuckboost",
+      "tps552892ryqr",
+      "tps610882s12v1a",
+      "tps61088host512v1a",
+      "tps61088rhlr",
+      "tps62162dsgr",
+      "tps62162usbbenchbuck",
+      "typec31m12",
+      "usbc5vsink",
+      "usbccurrentgrantedpowerinput",
+      "usbcpdreceptacle",
+      "usbcpowersink",
+      "usbcrpgated5v",
+      "usbcusb2device",
+      "usblc62sc6",
+      "usbpdfixedtrigger",
+      "usbpdselectabletrigger",
+      "usbuartbridge",
+      "ws2812addressableledstrip",
+      "ws2812bbt",
+      "ws2812externalstrip",
+      "ws2812externalstripheader",
+      "ws2812output",
+      "ylpteck7803m1000r3"
+    ],
+    "rail_voltages": {
+      "GND": 0.0,
+      "VIN": 5.0
+    },
+    "recipe_resolution": [
+      {
+        "assumptions": [],
+        "exact_part": "USB-C-5V-SINK",
+        "recipe": "usb-c-5v-sink@2",
+        "requirement_id": "node_0_"
+      }
+    ],
+    "recipe_selections": [
+      {
+        "instance": "node_0_",
+        "parameters": {},
+        "pin_allocations": [],
+        "port_bindings": {
+          "gnd": "GND",
+          "vbus": "VIN"
+        },
+        "recipe": "usb-c-5v-sink@2",
+        "requirement_ids": [
+          "node_0_"
+        ],
+        "sheets": {
+          "power": "CIRCUIT 1"
+        }
+      }
+    ],
+    "requirements": [
+      {
+        "exact_part": "USB-C-5V-SINK",
+        "family": "usb-c-power-sink",
+        "functional_blocks": [
+          "CIRCUIT 1"
+        ],
+        "id": "node_0_",
+        "interfaces": [],
+        "obligations": [
+          {
+            "kind": "quantitative",
+            "original_obligation_id": "input_voltage",
+            "quantity": "input voltage",
+            "relation": "equal",
+            "unit": "V",
+            "value": 5.0
+          },
+          {
+            "component_class": "usb-c-receptacle",
+            "kind": "physical",
+            "original_obligation_id": "inlet"
+          }
+        ],
+        "parameters": {},
+        "ports": {
+          "gnd": "GND",
+          "vbus": "VIN"
+        },
+        "role": "power_input",
+        "sheet": "CIRCUIT 1"
+      },
+      {
+        "exact_part": "LTST-C190KGKT",
+        "family": "led-0603",
+        "functional_blocks": [
+          "CIRCUIT 2"
+        ],
+        "id": "node_1_",
+        "interfaces": [],
+        "obligations": [
+          {
+            "component_class": "led-0603",
+            "kind": "physical",
+            "original_obligation_id": "rail_leds"
+          }
+        ],
+        "parameters": {
+          "led_vf": 2.0,
+          "rail_voltage": 5.0,
+          "target_current_ma": 1.0
+        },
+        "ports": {
+          "drive": "VIN",
+          "gnd": "GND"
+        },
+        "role": "driver",
+        "sheet": "CIRCUIT 2"
+      }
+    ],
+    "sheets": [
+      {
+        "function": "dc entry",
+        "name": "CIRCUIT 1",
+        "stem": "CIRCUIT_1"
+      },
+      {
+        "function": "power indicator",
+        "name": "CIRCUIT 2",
+        "stem": "CIRCUIT_2"
+      }
+    ],
+    "topologies": {},
+    "unresolved_requirement_ids": [
+      "node_1_"
+    ]
+  },
+  "graph": {
+    "arrays": [],
+    "assumptions": [],
+    "component_zones": {},
+    "connections": [
+      {
+        "endpoints": [
+          {
+            "pin": "A4B9",
+            "ref": "J1"
+          },
+          {
+            "pin": "B4A9",
+            "ref": "J1"
+          }
+        ],
+        "net_name": "VIN",
+        "sheet": "CIRCUIT 1"
+      },
+      {
+        "endpoints": [
+          {
+            "pin": "A1B12",
+            "ref": "J1"
+          },
+          {
+            "pin": "B1A12",
+            "ref": "J1"
+          },
+          {
+            "pin": "2",
+            "ref": "R1"
+          },
+          {
+            "pin": "2",
+            "ref": "R2"
+          }
+        ],
+        "net_name": "GND",
+        "sheet": "CIRCUIT 1"
+      },
+      {
+        "endpoints": [
+          {
+            "pin": "A5",
+            "ref": "J1"
+          },
+          {
+            "pin": "1",
+            "ref": "R1"
+          }
+        ],
+        "net_name": "__KICRAFT_RECIPE__usb_c_5v_sink__node_0___cc1",
+        "sheet": "CIRCUIT 1"
+      },
+      {
+        "endpoints": [
+          {
+            "pin": "B5",
+            "ref": "J1"
+          },
+          {
+            "pin": "1",
+            "ref": "R2"
+          }
+        ],
+        "net_name": "__KICRAFT_RECIPE__usb_c_5v_sink__node_0___cc2",
+        "sheet": "CIRCUIT 1"
+      },
+      {
+        "endpoints": [
+          {
+            "pin": "1",
+            "ref": "J1"
+          },
+          {
+            "pin": "2",
+            "ref": "J1"
+          },
+          {
+            "pin": "3",
+            "ref": "J1"
+          },
+          {
+            "pin": "4",
+            "ref": "J1"
+          }
+        ],
+        "net_name": "__KICRAFT_RECIPE__usb_c_5v_sink__node_0___shield",
+        "sheet": "CIRCUIT 1"
+      },
+      {
+        "endpoints": [
+          {
+            "pin": "1",
+            "ref": "R3"
+          }
+        ],
+        "net_name": "VIN",
+        "sheet": "CIRCUIT 2"
+      },
+      {
+        "endpoints": [
+          {
+            "pin": "2",
+            "ref": "R3"
+          },
+          {
+            "pin": "2",
+            "ref": "D1"
+          }
+        ],
+        "net_name": "__lowerer__node_1___led_anode",
+        "sheet": "CIRCUIT 2"
+      },
+      {
+        "endpoints": [
+          {
+            "pin": "1",
+            "ref": "D1"
+          }
+        ],
+        "net_name": "GND",
+        "sheet": "CIRCUIT 2"
+      }
+    ],
+    "edge_interfaces": [],
+    "group_labels": {},
+    "ic_groups": {},
+    "lowerer_ownership": [
+      {
+        "net": "VIN",
+        "owner": "lowerer",
+        "owner_id": "led-current-resistor@1",
+        "pin": "1",
+        "ref": "R3",
+        "requirement_id": "node_1_"
+      },
+      {
+        "net": "__lowerer__node_1___led_anode",
+        "owner": "lowerer",
+        "owner_id": "led-current-resistor@1",
+        "pin": "2",
+        "ref": "R3",
+        "requirement_id": "node_1_"
+      },
+      {
+        "net": "GND",
+        "owner": "lowerer",
+        "owner_id": "led-current-resistor@1",
+        "pin": "1",
+        "ref": "D1",
+        "requirement_id": "node_1_"
+      },
+      {
+        "net": "__lowerer__node_1___led_anode",
+        "owner": "lowerer",
+        "owner_id": "led-current-resistor@1",
+        "pin": "2",
+        "ref": "D1",
+        "requirement_id": "node_1_"
+      }
+    ],
+    "no_connect_pins": [
+      {
+        "pin": "A6",
+        "ref": "J1"
+      },
+      {
+        "pin": "A7",
+        "ref": "J1"
+      },
+      {
+        "pin": "A8",
+        "ref": "J1"
+      },
+      {
+        "pin": "B6",
+        "ref": "J1"
+      },
+      {
+        "pin": "B7",
+        "ref": "J1"
+      },
+      {
+        "pin": "B8",
+        "ref": "J1"
+      }
+    ],
+    "parts": [
+      {
+        "accessories": [],
+        "assembly": true,
+        "footprint": "usb-c-16p:USB-C_SMD-TYPE-C-31-M-12_1",
+        "mpn": "TYPE-C-31-M-12",
+        "recipe_id": "usb-c-5v-sink@2",
+        "recipe_instance": "node_0_",
+        "recipe_role": "connector",
+        "reconcile_added": false,
+        "ref": "J1",
+        "resolution_id": "usb-c-5v-sink@2",
+        "resolution_source": "recipe",
+        "sheet": "CIRCUIT 1",
+        "sourcing_note": "curated recipe usb-c-5v-sink@2 ships TYPE-C-31-M-12 for identity USB-C-5V-SINK",
+        "symbol": "usb-c-16p:TYPE-C-31-M-12",
+        "value": "TYPE-C-31-M-12"
+      },
+      {
+        "accessories": [],
+        "assembly": true,
+        "footprint": "Resistor_SMD:R_0603_1608Metric",
+        "mpn": "RC0603FR-075K1L",
+        "recipe_id": "usb-c-5v-sink@2",
+        "recipe_instance": "node_0_",
+        "recipe_role": "cc_pulldown",
+        "reconcile_added": false,
+        "ref": "R1",
+        "resolution_id": "usb-c-5v-sink@2",
+        "resolution_source": "recipe",
+        "sheet": "CIRCUIT 1",
+        "symbol": "Device:R",
+        "value": "5.1k 1%"
+      },
+      {
+        "accessories": [],
+        "assembly": true,
+        "footprint": "Resistor_SMD:R_0603_1608Metric",
+        "mpn": "RC0603FR-075K1L",
+        "recipe_id": "usb-c-5v-sink@2",
+        "recipe_instance": "node_0_",
+        "recipe_role": "cc_pulldown",
+        "reconcile_added": false,
+        "ref": "R2",
+        "resolution_id": "usb-c-5v-sink@2",
+        "resolution_source": "recipe",
+        "sheet": "CIRCUIT 1",
+        "symbol": "Device:R",
+        "value": "5.1k 1%"
+      },
+      {
+        "accessories": [],
+        "assembly": true,
+        "footprint": "Resistor_SMD:R_0603_1608Metric",
+        "lowering_index": 0,
+        "lowering_requirement_id": "node_1_",
+        "lowering_role": "resistor",
+        "reconcile_added": false,
+        "ref": "R3",
+        "resolution_id": "led-current-resistor@1",
+        "resolution_source": "lowerer",
+        "sheet": "CIRCUIT 2",
+        "symbol": "Device:R",
+        "value": "3k"
+      },
+      {
+        "accessories": [],
+        "assembly": true,
+        "footprint": "LED_SMD:LED_0603_1608Metric",
+        "lowering_index": 0,
+        "lowering_requirement_id": "node_1_",
+        "lowering_role": "led",
+        "mpn": "LTST-C190KGKT",
+        "reconcile_added": false,
+        "ref": "D1",
+        "resolution_id": "led-current-resistor@1",
+        "resolution_source": "lowerer",
+        "sheet": "CIRCUIT 2",
+        "symbol": "Device:LED",
+        "value": "LTST-C190KGKT"
+      }
+    ],
+    "placement_hints": [],
+    "recipe_ownership": [
+      {
+        "assertions": [
+          "usb_c_sink_cc_resistors"
+        ],
+        "instance": "node_0_",
+        "internal_nets": [
+          "__KICRAFT_RECIPE__usb_c_5v_sink__node_0___cc1",
+          "__KICRAFT_RECIPE__usb_c_5v_sink__node_0___cc2",
+          "__KICRAFT_RECIPE__usb_c_5v_sink__node_0___shield"
+        ],
+        "pin_allocations": [],
+        "pins": [
+          {
+            "net": "VIN",
+            "owner": "recipe",
+            "owner_id": "usb-c-5v-sink@2",
+            "pin": "A4B9",
+            "ref": "J1",
+            "requirement_id": "node_0_"
+          },
+          {
+            "net": "VIN",
+            "owner": "recipe",
+            "owner_id": "usb-c-5v-sink@2",
+            "pin": "B4A9",
+            "ref": "J1",
+            "requirement_id": "node_0_"
+          },
+          {
+            "net": "GND",
+            "owner": "recipe",
+            "owner_id": "usb-c-5v-sink@2",
+            "pin": "A1B12",
+            "ref": "J1",
+            "requirement_id": "node_0_"
+          },
+          {
+            "net": "GND",
+            "owner": "recipe",
+            "owner_id": "usb-c-5v-sink@2",
+            "pin": "B1A12",
+            "ref": "J1",
+            "requirement_id": "node_0_"
+          },
+          {
+            "net": "__KICRAFT_RECIPE__usb_c_5v_sink__node_0___cc1",
+            "owner": "recipe",
+            "owner_id": "usb-c-5v-sink@2",
+            "pin": "A5",
+            "ref": "J1",
+            "requirement_id": "node_0_"
+          },
+          {
+            "net": "__KICRAFT_RECIPE__usb_c_5v_sink__node_0___cc2",
+            "owner": "recipe",
+            "owner_id": "usb-c-5v-sink@2",
+            "pin": "B5",
+            "ref": "J1",
+            "requirement_id": "node_0_"
+          },
+          {
+            "net": "__KICRAFT_RECIPE__usb_c_5v_sink__node_0___cc1",
+            "owner": "recipe",
+            "owner_id": "usb-c-5v-sink@2",
+            "pin": "1",
+            "ref": "R1",
+            "requirement_id": "node_0_"
+          },
+          {
+            "net": "GND",
+            "owner": "recipe",
+            "owner_id": "usb-c-5v-sink@2",
+            "pin": "2",
+            "ref": "R1",
+            "requirement_id": "node_0_"
+          },
+          {
+            "net": "__KICRAFT_RECIPE__usb_c_5v_sink__node_0___cc2",
+            "owner": "recipe",
+            "owner_id": "usb-c-5v-sink@2",
+            "pin": "1",
+            "ref": "R2",
+            "requirement_id": "node_0_"
+          },
+          {
+            "net": "GND",
+            "owner": "recipe",
+            "owner_id": "usb-c-5v-sink@2",
+            "pin": "2",
+            "ref": "R2",
+            "requirement_id": "node_0_"
+          },
+          {
+            "net": "__KICRAFT_RECIPE__usb_c_5v_sink__node_0___shield",
+            "owner": "recipe",
+            "owner_id": "usb-c-5v-sink@2",
+            "pin": "1",
+            "ref": "J1",
+            "requirement_id": "node_0_"
+          },
+          {
+            "net": "__KICRAFT_RECIPE__usb_c_5v_sink__node_0___shield",
+            "owner": "recipe",
+            "owner_id": "usb-c-5v-sink@2",
+            "pin": "2",
+            "ref": "J1",
+            "requirement_id": "node_0_"
+          },
+          {
+            "net": "__KICRAFT_RECIPE__usb_c_5v_sink__node_0___shield",
+            "owner": "recipe",
+            "owner_id": "usb-c-5v-sink@2",
+            "pin": "3",
+            "ref": "J1",
+            "requirement_id": "node_0_"
+          },
+          {
+            "net": "__KICRAFT_RECIPE__usb_c_5v_sink__node_0___shield",
+            "owner": "recipe",
+            "owner_id": "usb-c-5v-sink@2",
+            "pin": "4",
+            "ref": "J1",
+            "requirement_id": "node_0_"
+          },
+          {
+            "owner": "recipe",
+            "owner_id": "usb-c-5v-sink@2",
+            "pin": "A6",
+            "ref": "J1",
+            "requirement_id": "node_0_"
+          },
+          {
+            "owner": "recipe",
+            "owner_id": "usb-c-5v-sink@2",
+            "pin": "A7",
+            "ref": "J1",
+            "requirement_id": "node_0_"
+          },
+          {
+            "owner": "recipe",
+            "owner_id": "usb-c-5v-sink@2",
+            "pin": "B6",
+            "ref": "J1",
+            "requirement_id": "node_0_"
+          },
+          {
+            "owner": "recipe",
+            "owner_id": "usb-c-5v-sink@2",
+            "pin": "B7",
+            "ref": "J1",
+            "requirement_id": "node_0_"
+          },
+          {
+            "owner": "recipe",
+            "owner_id": "usb-c-5v-sink@2",
+            "pin": "A8",
+            "ref": "J1",
+            "requirement_id": "node_0_"
+          },
+          {
+            "owner": "recipe",
+            "owner_id": "usb-c-5v-sink@2",
+            "pin": "B8",
+            "ref": "J1",
+            "requirement_id": "node_0_"
+          }
+        ],
+        "placement_constraints": [
+          {
+            "kind": "power_loop",
+            "parameters": {
+              "minimize_loop_area": true
+            },
+            "role": "connector"
+          },
+          {
+            "kind": "decoupling_proximity",
+            "parameters": {
+              "max_mm": 3.0
+            },
+            "role": "connector"
+          }
+        ],
+        "port_bindings": {
+          "gnd": "GND",
+          "vbus": "VIN"
+        },
+        "recipe": "usb-c-5v-sink@2",
+        "refs": [
+          "J1",
+          "R1",
+          "R2"
+        ],
+        "requirement_ids": [
+          "node_0_"
+        ]
+      }
+    ],
+    "signal_flow_order": [],
+    "substitutions": [],
+    "thermal_refs": []
+  }
+}

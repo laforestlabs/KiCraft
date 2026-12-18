@@ -315,7 +315,9 @@ class _RejectedGraph:
         return False
 
 
-def _merge(source, selection, fragment, brief, *, autonomous=False):
+def _merge(source, selection, fragment, brief, *, autonomous=False, switched=False):
+    if not switched and any(r.family == 'tca9548a-i2c-switch' for r in fragment.requirements):
+        raise ValueError('A bus switch requires a qualified segment allocation, not a free-form topology.')
     result = bind_fragment(source, selection, fragment)
     state = normalized_draft(source, result.draft)
     fragment.check_selections(state["architecture"])
@@ -642,7 +644,50 @@ def _complete_constructors(raw, forced):
     return {**raw, 'requirements': rows}
 
 
-def resolve_topology(source, brief, proposals, runtime=None, *, selection=None, autonomous=False, project_root=None):
+def _arrange_bus(source, brief, failure, policy, runtime, pinned):
+    """One local trial after exhausted direct assignment. No topology-edit authority."""
+    from kicraft.design.topology_solver import SWITCH
+    from .question_policy import permits_switched_bus
+
+    domains = failure.address_domains
+    if not domains or policy == 'direct' or not permits_switched_bus(source, brief):
+        raise failure
+    count = sum(target['count'] for target in domains)
+    if not 3 <= count <= 16:
+        raise failure
+    context = dict(conflict='i2c_address_exhausted', service='i2c_peripheral', targets=domains,
+                   eligible=[SWITCH], voltage_v=3.3, frequency_hz=100000, max_active_pf=100,
+                   mode='one-hot, all-off between channels')
+    if pinned is not None:
+        saved = pinned.get('arrangement')
+        if not isinstance(saved, dict) or saved.get('origin') not in ('proposal', 'solver'):
+            raise ValueError('Missing saved I2C arrangement.')
+        policy = saved['origin']
+    if policy == 'solver':
+        # All supported target domains have at least two possible addresses.
+        # Two per branch minimizes channels without searching partitions.
+        raw = dict(strategy=SWITCH, segments=[2] * (count // 2) + [1] * (count % 2))
+    elif pinned is not None:
+        raw = saved.get('choice')
+    else:
+        if policy != 'proposal' or runtime is None:
+            raise ValueError('An explicit proposer is required for an assisted arrangement.')
+        schema = dict(type='object', additionalProperties=False, required=['strategy', 'segments'],
+                      properties=dict(strategy=dict(type='string', enum=[SWITCH]),
+                                      segments=dict(type='array', minItems=2, maxItems=8,
+                                                    items=dict(type='integer', minimum=1, maximum=2))))
+        raw = runtime.request('architecture', scope='i2c_arrangement', schema=schema, context=context)
+    if not isinstance(raw, dict) or set(raw) != {'strategy', 'segments'}:
+        raise ProposalFailure('invalid_arrangement', 'Only strategy and ordered segment sizes are permitted.')
+    if raw['strategy'] != SWITCH:
+        raise ProposalFailure('qualification_required', 'Unqualified circuit or changed protocol; separate review required.')
+    if not isinstance(raw['segments'], list):
+        raise ProposalFailure('invalid_arrangement', 'Expected an array of target counts.')
+    return dict(origin=policy, choice=raw, context_sha256=_digest(context))
+
+
+def resolve_topology(source, brief, proposals, runtime=None, *, selection=None, autonomous=False,
+                     project_root=None, arrangement_policy='solver'):
     """Restore accepted proposals without a model; never regenerate a failed proof."""
     selection = selection or resolve_composition(source)
     if selection.complete:
@@ -661,9 +706,12 @@ def resolve_topology(source, brief, proposals, runtime=None, *, selection=None, 
 
     pinned = proposals.get('assignment')
     accepted = {}
+    arrangement = None
 
     def compile_assignment(candidate):
-        fingerprint = {'digest': _digest(candidate)}
+        fingerprint = {'digest': _digest([candidate, arrangement] if arrangement else candidate)}
+        if arrangement:
+            fingerprint['arrangement'] = arrangement
         if pinned is not None and pinned != fingerprint:
             raise ValueError('Saved selection no longer belongs to these engineering domains.')
         fragment = Fragment.model_validate(candidate)
@@ -679,7 +727,8 @@ def resolve_topology(source, brief, proposals, runtime=None, *, selection=None, 
             return replace(result, synthesized=True,
                            protected=tuple(r.id for r in fragment.requirements),
                            remaining=tuple(k for k in selection.remaining if k in independent))
-        result = replace(_merge(source, selection, fragment, brief, autonomous=autonomous), synthesized=True)
+        result = replace(_merge(source, selection, fragment, brief, autonomous=autonomous,
+                                switched=arrangement is not None), synthesized=True)
         if project_root is not None and pinned is None and 'topology' not in proposals:
             from .reviewed_filter import assess_reviewed
 
@@ -700,15 +749,29 @@ def resolve_topology(source, brief, proposals, runtime=None, *, selection=None, 
                     'findings': [{'requirement_id': owner} for owner in sorted(owners)],
                 })
             accepted.update(fingerprint)
+        elif arrangement and pinned is None:
+            accepted.update(fingerprint)
         return result
+
+    def assign():
+        from kicraft.design.topology_solver import ConstraintFailure
+
+        nonlocal arrangement
+        try:
+            return solve(source, active, compile_assignment)
+        except ConstraintFailure as exc:
+            if active is not ir or 'topology' in proposals or selection.draft:
+                raise
+            arrangement = _arrange_bus(source, brief, exc, arrangement_policy, runtime, pinned)
+        return solve(source, active, compile_assignment, segments=arrangement['choice']['segments'])
 
     if project_root is not None and active.services and pinned is None:
         from kicraft.parts_library.inventory import InventoryContext
 
         with InventoryContext().session() as inventory:
-            solved = solve(source, active, compile_assignment)
+            solved = assign()
     else:
-        solved = solve(source, active, compile_assignment)
+        solved = assign()
     if pinned is not None and (solved is None or not solved.complete):
         raise ValueError('Saved selection no longer belongs to these engineering domains.')
     if solved is not None:
