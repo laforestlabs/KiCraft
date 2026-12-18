@@ -1,0 +1,297 @@
+{
+  "baseline": "e4038c1b6103a209992befe50a8c59fe0d4270d0",
+  "build_seconds": 180,
+  "candidate": "83a9c3ba754aa9a9b56a06a331c2560b7ad81993",
+  "cases": [
+    {
+      "approved_replay": false,
+      "assisted": false,
+      "boundary": "architecture",
+      "downstream": {
+        "authenticated_delivery": "unattempted",
+        "bench": "unattempted",
+        "drc": "unattempted",
+        "erc": "unattempted",
+        "export": "unattempted",
+        "placement": "unattempted",
+        "promotion": "unattempted",
+        "routing": "unattempted",
+        "synthesis": "unattempted"
+      },
+      "elapsed_s": 0.283,
+      "failure_kind": "electrical_unsupported",
+      "family": "GPIO channels",
+      "fulfilled": false,
+      "graph_sha256": null,
+      "id": "G8",
+      "interpretation_divergence": null,
+      "lane": "reviewed",
+      "orders": {},
+      "outcome": "reject",
+      "passed": true,
+      "previous_outcome": "reject",
+      "reason": "mcu: no compatible controller provides {'input': 6}.. Review the conflicting requirement or exact order. Saved design unchanged.",
+      "receipt_sha256": null,
+      "route": "solver_assignment",
+      "verified": false,
+      "wiring_committed": false,
+      "witness": {}
+    },
+    {
+      "approved_replay": false,
+      "assisted": false,
+      "boundary": "architecture",
+      "downstream": {
+        "authenticated_delivery": "unattempted",
+        "bench": "unattempted",
+        "drc": "unattempted",
+        "erc": "unattempted",
+        "export": "unattempted",
+        "placement": "unattempted",
+        "promotion": "unattempted",
+        "routing": "unattempted",
+        "synthesis": "unattempted"
+      },
+      "elapsed_s": 10.544,
+      "failure_kind": "electrical_unsupported",
+      "family": "I2C environment",
+      "fulfilled": false,
+      "graph_sha256": null,
+      "id": "E1",
+      "interpretation_divergence": null,
+      "lane": "reviewed",
+      "orders": {},
+      "outcome": "unsupported",
+      "passed": false,
+      "previous_outcome": "timeout",
+      "reason": "U1: no orderable variant of 'ATTINY412-SSN': ATTINY412-SSN (C615546) JLC stock 0 < 100; ATTINY412-SSN (C1338223) JLC stock 0 < 100 \u2014 pick a different part (a pick must be in stock at BOTH JLCPCB assembly and the lcsc.com retail storefront) and record the swap in bom.substitutions ({\"wanted\": \"ATTINY412-SSN\", \"got\": \"<new pick>\", \"reason\": \"not orderable\"}). Review the conflicting requirement or exact order. Saved design unchanged.",
+      "receipt_sha256": null,
+      "route": "solver_assignment",
+      "verified": false,
+      "wiring_committed": false,
+      "witness": {}
+    },
+    {
+      "approved_replay": false,
+      "assisted": false,
+      "boundary": "architecture",
+      "downstream": {
+        "authenticated_delivery": "unattempted",
+        "bench": "unattempted",
+        "drc": "unattempted",
+        "erc": "unattempted",
+        "export": "unattempted",
+        "placement": "unattempted",
+        "promotion": "unattempted",
+        "routing": "unattempted",
+        "synthesis": "unattempted"
+      },
+      "elapsed_s": 0.224,
+      "failure_kind": "electrical_unsupported",
+      "family": "regulated delivery",
+      "fulfilled": false,
+      "graph_sha256": null,
+      "id": "P7",
+      "interpretation_divergence": null,
+      "lane": "reviewed",
+      "orders": {},
+      "outcome": "reject",
+      "passed": true,
+      "previous_outcome": "clarify",
+      "reason": "regulator: 1.00534 A demand exceeds ap63203-3v3@2 ceiling 1 A. Review the conflicting requirement or exact order. Saved design unchanged.",
+      "receipt_sha256": null,
+      "route": "solver_assignment",
+      "verified": false,
+      "wiring_committed": false,
+      "witness": {}
+    },
+    {
+      "approved_replay": false,
+      "assisted": false,
+      "boundary": "intent",
+      "downstream": {
+        "authenticated_delivery": "unattempted",
+        "bench": "unattempted",
+        "drc": "unattempted",
+        "erc": "unattempted",
+        "export": "unattempted",
+        "placement": "unattempted",
+        "promotion": "unattempted",
+        "routing": "unattempted",
+        "synthesis": "unattempted"
+      },
+      "elapsed_s": 0.018,
+      "failure_kind": null,
+      "family": "I2C environment",
+      "fulfilled": false,
+      "graph_sha256": null,
+      "id": "E4",
+      "interpretation_divergence": null,
+      "lane": "reviewed",
+      "orders": {},
+      "outcome": "clarify",
+      "passed": true,
+      "previous_outcome": "clarify",
+      "reason": "What are the maximum I2C cable length and capacitance, and will it run outside the enclosure?",
+      "receipt_sha256": null,
+      "route": null,
+      "verified": false,
+      "wiring_committed": false,
+      "witness": {}
+    },
+    {
+      "approved_replay": true,
+      "assisted": true,
+      "boundary": "wiring",
+      "build_elapsed_s": 1.017,
+      "build_rc": -31,
+      "downstream": {
+        "authenticated_delivery": "unattempted",
+        "bench": "unattempted",
+        "drc": "unattempted",
+        "erc": "unverified",
+        "export": "unattempted",
+        "placement": "unattempted",
+        "promotion": "unattempted",
+        "routing": "unattempted",
+        "synthesis": "unverified"
+      },
+      "elapsed_s": 6.079,
+      "failure_kind": null,
+      "family": "direct delivery",
+      "fulfilled": false,
+      "graph_sha256": "0835433e4ff7785805a5354cd1ca07704476d90ab1fd29c7b647cb87190c2c2d",
+      "graph_unchanged": true,
+      "id": "D1",
+      "interpretation_divergence": null,
+      "lane": "reviewed",
+      "log_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "native_reasons": [],
+      "orders": {
+        "C8404": "WJ126V-5.0-02P-14-00A"
+      },
+      "outcome": "construct",
+      "passed": true,
+      "previous_outcome": "construct",
+      "reason": "Wiring receipt, sourcing and independent contact evidence agree",
+      "receipt_sha256": "80a7db33e5e2d02778356e32fcac70fdd83b74d024aec585278638d69c7e6dcc",
+      "route": "solver_assignment",
+      "verified": true,
+      "wiring_committed": true,
+      "witness": {
+        "devices": {
+          "delivery": [
+            "J2"
+          ],
+          "inlet": "J1",
+          "inlet_kind": "screw-terminal"
+        },
+        "obligations": [
+          "device_0",
+          "device_1",
+          "volts"
+        ],
+        "rails": {
+          "ground": "GND",
+          "input": [
+            "VIN",
+            5
+          ],
+          "output": [
+            [
+              "VIN"
+            ],
+            5
+          ]
+        },
+        "service_counts": {
+          "dc_delivery": 1,
+          "dc_entry": 1
+        }
+      }
+    },
+    {
+      "approved_replay": true,
+      "assisted": true,
+      "boundary": "wiring",
+      "build_elapsed_s": 1.019,
+      "build_rc": -31,
+      "downstream": {
+        "authenticated_delivery": "unattempted",
+        "bench": "unattempted",
+        "drc": "unattempted",
+        "erc": "unverified",
+        "export": "unattempted",
+        "placement": "unattempted",
+        "promotion": "unattempted",
+        "routing": "unattempted",
+        "synthesis": "unverified"
+      },
+      "elapsed_s": 5.688,
+      "failure_kind": null,
+      "family": "direct delivery",
+      "fulfilled": false,
+      "graph_sha256": "0835433e4ff7785805a5354cd1ca07704476d90ab1fd29c7b647cb87190c2c2d",
+      "graph_unchanged": true,
+      "id": "D2",
+      "interpretation_divergence": null,
+      "lane": "reviewed",
+      "log_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "native_reasons": [],
+      "orders": {
+        "C8404": "WJ126V-5.0-02P-14-00A"
+      },
+      "outcome": "construct",
+      "passed": true,
+      "previous_outcome": "construct",
+      "reason": "Wiring receipt, sourcing and independent contact evidence agree",
+      "receipt_sha256": "6f6af0b7caf1829f0ec7110e5cb86161134379449c583cb11ee08de23dc2fcaf",
+      "route": "solver_assignment",
+      "verified": true,
+      "wiring_committed": true,
+      "witness": {
+        "devices": {
+          "delivery": [
+            "J2"
+          ],
+          "inlet": "J1",
+          "inlet_kind": "screw-terminal"
+        },
+        "obligations": [
+          "device_0",
+          "device_1",
+          "volts"
+        ],
+        "rails": {
+          "ground": "GND",
+          "input": [
+            "VIN",
+            12
+          ],
+          "output": [
+            [
+              "VIN"
+            ],
+            12
+          ]
+        },
+        "service_counts": {
+          "dc_delivery": 1,
+          "dc_entry": 1
+        }
+      }
+    }
+  ],
+  "eligible": [
+    "D1",
+    "D2"
+  ],
+  "inventory_as_of": 1797523453.2309415,
+  "pins": {
+    "phase-b-2026-12-18/inventory.json": "81ed2a4a6f302cf88ab60112224670de93252f29c73b05ecb113f8be2b2e159a",
+    "phase-b-2026-12-18/session-manifest.json": "1279942bc85b85dc123e7bfe604ff1a7524224493657c9bb07e9613bcc341681",
+    "phase-e-2026-12-18/sessions.json": "b78b03d607f14b6e7742540a1b411c6f5a3a94f0aef2a18b7bfd3d93c5774b6f"
+  },
+  "quality": "fast",
+  "scope": "public reviewed diagnostic"
+}

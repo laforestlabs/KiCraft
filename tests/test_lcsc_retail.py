@@ -46,6 +46,9 @@ def _isolated(tmp_path, monkeypatch):
     suite-wide conftest disables it, which is irrelevant here — enabled() is
     only consulted by callers, not by stock() itself)."""
     monkeypatch.setenv(lcsc_retail.ENV_PATH, str(tmp_path / "retail.json"))
+    # Transport tests exercise the live adapter against a locally replaced
+    # urlopen even when the surrounding test process is offline.
+    monkeypatch.setenv("KICRAFT_LLM_MODE", "live")
     monkeypatch.setattr(lcsc_retail, "_GAP_S", 0.0)  # no politeness sleeps
     lcsc_retail.clear_cache()
     yield

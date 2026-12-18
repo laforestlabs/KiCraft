@@ -66,12 +66,52 @@ def _stage_extra(stage: str) -> str:
             "original requirement; constraints/named_parts prose cannot replace these "
             "obligations. A BNC is not a header, a binding post is not a banana socket, "
             "and a trim potentiometer is not a fixed resistor. "
+            "Interpret requirements, not a proposed solution. Do not decompose a function into "
+            "imagined parts or add a second physical part for a function served by a stated one. "
+            "Support parts, channel allocation and unstated connector dimensions belong to synthesis. "
             "A board-mounted RGB LED (including an RGB status indicator) is the physical "
             "class `rgb-led`, not `led`; use `rgb-led` for its quantity subject, too. "
             "Physical classes name placeable hardware, not composite functions: a protected "
             "output needs its actual fuse/connector classes, retained output quantity and "
             "protection constraints, not an invented physical output class. Do not invent "
             "a fuse count from an output count. "
+            "A `quantity` counts independently installed items only when stated; use the same "
+            "subject as component_class. Plural contacts, rails, channels, signals or terminal "
+            "positions do not establish the number of connector housings. Preserve the stated "
+            "count and counted noun as a quantitative property instead. Do not convert a load "
+            "rating to a supply rating. Preserve the signs on individual rails. "
+            "Use one quantitative row per measurement, not synonyms for the same fact. "
+            "When only a connector's voltage is stated, say 'terminal voltage'; do not "
+            "assume it is the voltage at a connected motor, logic device or load. "
+            "\n- Use kind=source with ref from _source_operands for matching measurements and "
+            "onboard hardware. Do NOT copy the row or emit it again. These are candidate mentions, "
+            "not mandatory parts: never promote off-board loads, signals or examples to hardware. "
+            "If the operand is ambiguous or lacks necessary qualifiers use a full typed row instead. "
+            "Retain all exact names separately. "
+            "\n- Describe electrical services by their owner obligation ID when the brief states their roles. "
+            "One role per physical demand (regulation may instead name a DC conversion). "
+            "dc_entry/dc_delivery are the supply inlet and load outlet, not a data connector; "
+            "power_indicator follows the rail, logic_indicator is individually controlled. "
+            "digital_input is an onboard input device; digital_input_bank and digital_output are "
+            "external signal contacts. Use i2c_peripheral for a controlled bus device. "
+            "Use independent only for a separate circuit explicitly disconnected from the rest "
+            "of the board, including its supplies. Do not assume isolation. "
+            "Never guess a role from a part name alone. Keep all quantity, interface, transfer, "
+            "operating and mechanical constraints in obligations. Do not propose wiring. "
+            "Use kind=transfer with the schema's operator whenever it expresses the exact function. "
+            "Choose the most specific stated source and sink types, retaining the actual interface "
+            "standard at both ends. Never substitute a generic electrical domain for a stated interface. "
+            "Do not restate this as a conversion. Operators describe behavior, not circuit selections. "
+            "Never pick a nearest approximation. For any other or additionally qualified function use "
+            "kind=conversion with input_kind, output_kind and behavior. Preserve every stated "
+            "qualifier, including isolation, signal direction and switching method. "
+            "Record control mechanisms as adjustability rather than burying them in behavior. "
+            "Separate transformations from connectivity. For ordinary onboard control or an internal "
+            "bus, keep the exact endpoint relationship and protocol in constraints; do not invent a "
+            "conversion from the fact that one part controls another. Keep any specified transfer "
+            "function as an obligation. An explicit external bus or load remains an external interface. "
+            "Do not convert the source and sink domains of a transfer into invented protocols. "
+            "Record the requested physical contacts and quantities independently. "
             "An external load is not a board-mounted component: use `external_interface` with its protocol for a "
             "board-side interface to that load; use `physical` only when the component "
             "itself belongs on the board. DC power and voltage are not protocol names. "
@@ -578,8 +618,7 @@ _WORKED_EXAMPLES = {
         'breadboard project", "constraints": ["Input: 5V DC barrel jack", '
         '"Output: 3.3V at up to 100 mA", "Single rectangular board"], '
         '"named_parts": [], "inferred_expertise": "beginner", '
-        '"assumptions": ["Linear regulator assumed for the low current '
-        '(defaulted)"], "project_stem": "REG_3V3"}'
+        '"assumptions": [], "project_stem": "REG_3V3"}'
     ),
     "functional_spec": (
         '{"blocks": ['
@@ -699,7 +738,7 @@ def _bounded_output_contract(stage: str, bounds: tuple[CollectionBound, ...] | N
     )
 
 
-def _clarifying_questions_block(allow_questions: bool) -> str:
+def _clarifying_questions_block(stage: str, allow_questions: bool, *, autonomous=False) -> str:
     """The clarify instruction for the contract's shape.
 
     When questions are allowed the schema carries a required ``questions`` array
@@ -708,13 +747,57 @@ def _clarifying_questions_block(allow_questions: bool) -> str:
     """
     if not allow_questions:
         return (
-            "\n- CLARIFYING QUESTIONS ARE DISABLED for this call: apply sensible "
-            "defaults, record each choice in `assumptions` ending with "
-            '"(defaulted)", and return the slot.'
+            "\n- CLARIFYING QUESTIONS ARE DISABLED for this call. Never infer a material "
+            "requirement or consent. Preserve unresolved facts; cosmetic defaults alone "
+            'may be recorded in `assumptions` ending with "(defaulted)".'
+        )
+    if stage == "intent":
+        recommendation = (
+            "For missing information the compiler prefers reviewed operating profiles. "
+            "Offer concrete, conservative bench design targets in options; place the most "
+            "defensible recommendation first, with a short reason, not a request to check "
+            "specifications or approve. Leave assumptions empty. Never claim an external "
+            "measurement. For conflicts describe what would need to change, without changing it. "
+            if autonomous else "For unknown external facts recommend checking the actual specification first. "
+        )
+        return (
+            "\n- INTERPRETATION AND CLARIFICATION: report what the user asked for; "
+            "do not design the circuit in this stage. Leave unspecified implementation "
+            "choices for the compiler to propose and review later. Do not ask the user to "
+            "select a topology, an orderable part, or a connector the compiler can choose "
+            "within the brief. Preserve any such choice the user explicitly requires. "
+            "A shape alone does not imply an enclosure, a fixed size, or a mating pattern. "
+            "Ask about fit only for an actual external constraint. Do not ask for equipment specs "
+            "the brief does not imply. Distinguish a required output from what a source can supply. "
+            "Keep generic component descriptors in typed obligations, not in named_parts. "
+            "For repeated loads on a limited energy source clarify required simultaneous operation "
+            "or duty cycle if unknown and material to feasibility; never assume intermittent use."
+            "\n- Always flag missing, ambiguous, or conflicting user constraints needed to "
+            "define the board's required operating or fit envelope (such as the available "
+            "supply voltage, external load rating, or mating interface), or to resolve a "
+            "conflict with an expressly required part. Do not invent an answer or ask about "
+            "facts already supplied. Ask one decision per question. Use `material: true` "
+            "and `blocking: true` for electrical, safety, sourcing and fit decisions. "
+            "Only harmless preferences may use `material: false`. Give 2–4 distinct choices "
+            "in `options`, recommended default first, and allow a freeform answer. "
+            f"{recommendation}"
+            "A recommendation is never a user requirement, approval or consent. "
+            "Tag each question with `topics` from the schema: e.g. supply for the proposed "
+            "power supply, usb-role for data versus power, cell for battery format, "
+            "span for DAC output range, logic for digital levels, filter-loading for "
+            "source/load impedance. Include every topic. Use other for unlisted decisions, "
+            "fixed equipment facts, safety or compliance ratings and conflicts. Do not ask "
+            "whether to change a required component just because it needs support circuitry."
+            "\n- Return the flat intent fields with every known fact and typed obligation "
+            "even when asking questions. Leave unknown facts unset; add the unanswered "
+            "questions to `questions` alongside the interpretation. Use `questions: []` "
+            "when no user constraint needs clarification."
         )
     return (
-        "\n- CLARIFYING QUESTIONS: always produce the complete slot using safe "
-        "engineering defaults; a question never replaces the slot. Ask only when "
+        "\n- CLARIFYING QUESTIONS: preserve every supplied fact, including exact orders, "
+        "exclusions, units, mechanical constraints and counts. Do not invent electrical "
+        "limits, source or return paths, protocol roles, package or user consent. "
+        "A question parks the draft, not an instruction to guess. Ask only when "
         "no safe default exists and a wrong answer would materially change the "
         "manufactured board. Mark such decisions `material: true` and `blocking: true`. "
         "Never ask to confirm a default or a fact already "
@@ -730,6 +813,7 @@ def build_system(
     collection_bounds: tuple[CollectionBound, ...] | None = None,
     *,
     work_unit_instructions: str | None = None,
+    autonomous: bool = False,
 ) -> str:
     stage = contract.stage
     spec = _spec_text(stage)
@@ -760,7 +844,7 @@ def build_system(
         "- Use only allowed enum values; honor every naming pattern and uniqueness/reference "
         "constraint.\n"
         '- Every "assumptions" entry must end with "(defaulted)".\n'
-        f"{_clarifying_questions_block(contract.allow_questions)}"
+        f"{_clarifying_questions_block(stage, contract.allow_questions, autonomous=autonomous)}"
         f"{_stage_extra(stage)}"
     )
 

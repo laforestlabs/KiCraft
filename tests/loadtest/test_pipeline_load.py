@@ -82,13 +82,47 @@ def _kicad_available() -> bool:
 
 
 @pytest.mark.skipif(not _kicad_available(), reason="kicad-cli / pcbnew not available")
-def test_real_mock_pipeline_runs_concurrently_at_zero_cost(tmp_path, monkeypatch):
-    """Two concurrent mock designs both commit every stage, no spend -- the
-    concurrency proof for the design pipeline (build skipped: it is the heavy,
-    separately-tested part)."""
-    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
-    transcript = load_transcript(_FIXTURE)
+def test_real_mock_pipeline_runs_concurrently_at_zero_cost(tmp_path, reviewed_replay):
+    """Both isolated compiler transactions finish after explicit consent."""
+    from kicraft.design.stage_state import DESIGN_STAGES
+    from kicraft.loadtest.mockllm import MockClient
+    from kicraft.server.electrical_session import CONFIRM
+    from kicraft.server.session import read_state, remaining_stages, run_session
+
+    brief, transcript = reviewed_replay
+
+    def run(ws, text, recording):
+        client = MockClient(transcript=recording)
+        parked = run_session(ws, text, DESIGN_STAGES, client=client)
+        assert parked["status"] == "awaiting_input"
+        decision = parked["questions"][0]
+        assert read_state(ws)["open_questions"][0]["answer"] is None
+        result = run_session(
+            ws, text, DESIGN_STAGES[1:], client=client,
+            answers=[{"text": decision["text"], "answer": CONFIRM, "decision_id": decision["decision_id"]}],
+        )
+        assert result["status"] == "ok", result.get("message")
+        assert not remaining_stages(read_state(ws)) and result["receipt"] is not None
+        assert result["guard"]["spent_total_usd"] == 0.0
+        return result
+
     summary = pipeline_load.run_pipeline_load(
-        ["a passive RC low-pass filter breakout"] * 2, parallel=2, build_slots=1, transcript=transcript,
-        work_root=tmp_path / "w", do_build=False)
-    assert summary["design_ok"] == 2 and summary["errors"] == 0
+        [brief] * 2, parallel=2, build_slots=1, transcript=transcript,
+        work_root=tmp_path / "w", do_build=False, design_fn=run,
+    )
+    assert summary["errors"] == 0, "\n".join(str(row["error"]) for row in summary["records"])
+    assert summary["design_ok"] == 2
+
+
+def test_historical_whole_stage_recording_is_not_a_unified_completion(tmp_path, monkeypatch):
+    from kicraft.server.session import read_state, remaining_stages
+
+    monkeypatch.setenv("KICRAFT_LLM_MODE", "replay")
+    work_root = tmp_path / "w"
+    summary = pipeline_load.run_pipeline_load(
+        ["a passive RC low-pass filter breakout"], transcript=load_transcript(_FIXTURE),
+        work_root=work_root, do_build=True,
+        build_fn=lambda *_: pytest.fail("build dispatched without validated milestones"),
+    )
+    assert summary["design_ok"] == summary["build_ok"] == summary["errors"] == 0
+    assert "wiring" in remaining_stages(read_state(work_root / "design_000"))

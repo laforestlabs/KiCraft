@@ -1,104 +1,19 @@
-"""Stage-chain, replay, budget-client, and full-pipeline sequencing."""
+"""Budgeted CLI adapters for design sessions, build recovery, and replay."""
 
 from __future__ import annotations
 
 import json
 import os
-import shutil
 import tempfile
 from pathlib import Path
 
-from kicraft.design.stage_state import DESIGN_STAGES
+from kicraft.design.stage_state import DESIGN_STAGES, stage_done
 
 from .client import CappedOpenRouterClient, make_client
 from .config import Settings
 from .spend_guard import BudgetExceeded, SpendGuard
-from .stage_runtime import (
-    NONINTERACTIVE_DEFAULTS_INSTRUCTION,
-    _stage_max_retries,
-    _stage_max_tokens,
-    drive_stage,
-)
 from .stage_state_io import KICRAFT, run_design_cli
 from .storage import _state_path
-
-SUPPORTED_STAGES = DESIGN_STAGES
-
-
-def drive_chain(
-    stages,
-    brief,
-    workspace,
-    max_tokens=4096,
-    max_retries=2,
-    on_stage=None,
-    progress=None,
-    client=None,
-    answers=None,
-    instruction=None,
-    run_id=None,
-    core_defaults=None,
-    attempt_observer=None,
-    auto_default_questions: bool | None = None,
-):
-    ws = Path(workspace).resolve()
-    (ws / ".kicraft").mkdir(parents=True, exist_ok=True)
-    state_path = ws / ".kicraft" / "state.json"
-    if client is None:
-        # make_client() builds Settings.from_env() itself for the live client, and
-        # skips it entirely for the mock (which needs no OPENROUTER_API_KEY).
-        client = make_client()
-    base_ctx = {"run_id": run_id} if run_id else {}
-    results = []
-    noninteractive_defaults = instruction == NONINTERACTIVE_DEFAULTS_INSTRUCTION
-    for i, stage in enumerate(stages):
-        # User answers/instructions belong only to the stage being resumed or
-        # edited. The internal self-eval policy applies to every stage so the
-        # fixed corpus cannot park for input.
-        stage_instruction = instruction if i == 0 or noninteractive_defaults else None
-        r = drive_stage(
-            client,
-            stage,
-            brief,
-            state_path,
-            ws,
-            _stage_max_tokens(stage, max_tokens),
-            _stage_max_retries(stage, max_retries),
-            progress=progress,
-            answers=(answers if i == 0 else None),
-            instruction=stage_instruction,
-            meta_ctx=base_ctx,
-            core_defaults=core_defaults,
-            attempt_observer=attempt_observer,
-            auto_default_questions=auto_default_questions,
-        )
-        results.append(r)
-        if on_stage:
-            on_stage(r)
-        cost = r.get("cost_usd")
-        cstr = f"${cost:.6f}" if isinstance(cost, (int, float)) else "n/a"
-        tag = "ok  " if r.get("commit_ok") else "FAIL"
-        extra = f" rounds={r['rounds']}" if r.get("rounds") else ""
-        if r.get("tool_calls") is not None:
-            extra += f" tools={r['tool_calls']}"
-        if r.get("drafts") is not None:
-            usage = (
-                f"{r['execution_source']} drafts={r['drafts']} repairs={r['repair_attempts']} "
-                f"audits={r['audit_calls']} reconciliations={r['reconciliation_calls']}"
-            )
-        else:
-            usage = f"legacy attempts={r['attempts']}" if r.get("attempts") is not None else ""
-        line = f"  [{tag}] {stage:<16} cost={cstr}{'  ' + usage if usage else ''}{extra}"
-        if not r.get("commit_ok"):
-            line += f"\n         -> {r.get('error') or r.get('commit')}"
-            if r.get("reply_head"):
-                line += f"\n         reply_head: {r['reply_head']!r}"
-        if r.get("needs_input"):
-            line += "\n         -> parked: awaiting a clarifying answer from the user"
-        print(line)
-        if not r.get("commit_ok") or r.get("needs_input"):
-            break
-    return results, client.guard.status(), str(state_path)
 
 
 class _BudgetGuard:
@@ -153,6 +68,18 @@ def make_budget_client(budget_usd: float = 0.25):
     return CappedOpenRouterClient(settings, guard=guard)
 
 
+def assumption_review(state: dict, *, intent_draft: dict | None = None) -> dict:
+    """Separate assumptions and automatic decisions from any user approvals."""
+    intent = intent_draft if intent_draft is not None else state.get("intent")
+    decisions = (state.get("electrical_plan") or {}).get("decisions") or ()
+    return {
+        "assumptions": (intent or {}).get("assumptions") or [],
+        "autonomous_decisions": [
+            decision for decision in decisions if decision.get("source") == "autonomous"
+        ],
+    }
+
+
 def run_pipeline(
     brief,
     workspace,
@@ -165,10 +92,14 @@ def run_pipeline(
     progress=None,
     core_defaults=None,
     client=None,
+    on_stage=None,
+    *,
+    auto_default_questions: bool | None = None,
 ) -> dict:
-    """Full end-to-end run: drive the LLM design stages (budget-capped), then —
-    if every stage committed — run the deterministic build. This is the harness
-    for testing LLM-prompt / guardrail changes against a real board."""
+    """Drive the requested milestones, building only a complete durable design."""
+    from .session import read_state, remaining_stages, run_build_recovery, run_session
+
+    ws = Path(workspace).resolve()
     stages = tuple(stages)
 
     def capped_client():
@@ -177,102 +108,74 @@ def run_pipeline(
             client = make_budget_client(budget_usd)
         return client
 
-    session_fields = {}
-    if stages == DESIGN_STAGES:
-        # The full run owns the same interpretation/consent boundary as the web.
-        # Import locally because session builds on drive_chain.
-        from .session import read_state, remaining_stages, run_session
-
-        ws = Path(workspace).resolve()
-        outcome = run_session(
-            ws,
-            brief,
-            stages,
-            client_factory=capped_client,
-            max_tokens=max_tokens,
-            max_retries=max_retries,
-            client=client,
-            progress=progress,
-            core_defaults=core_defaults,
-        )
-        results, guard = outcome["results"], outcome.get("guard")
-        state_path = outcome.get("state_path") or _state_path(ws)
-        all_committed = outcome["status"] == "ok" and not remaining_stages(read_state(ws))
-        session_fields = {
-            key: outcome.get(key) for key in (
-                "status", "questions", "last_stage", "failure_kind", "message"
-            )
-        }
-    else:
-        results, guard, state_path = drive_chain(
-            list(stages),
-            brief,
-            workspace,
-            max_tokens=max_tokens,
-            max_retries=max_retries,
-            client=capped_client(),
-            progress=progress,
-            core_defaults=core_defaults,
-        )
-        all_committed = len(results) == len(stages) and all(r.get("commit_ok") for r in results)
+    outcome = run_session(
+        ws,
+        brief,
+        stages,
+        client_factory=capped_client,
+        max_tokens=max_tokens,
+        max_retries=max_retries,
+        client=client,
+        progress=progress,
+        core_defaults=core_defaults,
+        on_stage=on_stage,
+        auto_default_questions=auto_default_questions,
+    )
+    state = read_state(ws)
+    all_committed = outcome["status"] == "ok" and all(stage_done(s, state) for s in stages)
     build_rc = None
     recovery = None
-    if build and all_committed:
-        # Same shared build-to-design policy as the web worker and the batch
-        # driver: the deterministic build returns evidence; this session owner
-        # decides whether to revise the design and rebuild. Imported here
-        # because kicraft.server.session builds on this module.
-        from .session import run_build_recovery
+    if build and all_committed and not remaining_stages(state):
 
         def _build() -> int:
             return run_design_cli(
                 KICRAFT
                 + ["build", ".kicraft/state.json", "generated", "--no-archive", "--quality", quality],
-                cwd=Path(workspace),
+                cwd=ws,
             ).returncode
 
-        def _redrive(stage_list, instruction: str):
-            rows, _guard, _path = drive_chain(
-                list(stage_list),
-                brief,
-                workspace,
-                max_tokens=max_tokens,
-                max_retries=max_retries,
-                client=client,
-                progress=progress,
-                instruction=instruction,
-                core_defaults=core_defaults,
-            )
-            ok = bool(rows) and all(row.get("commit_ok") for row in rows)
-            return {"status": "ok" if ok else "failed", "results": rows}
-
         recovery = run_build_recovery(
-            workspace,
+            ws,
             brief,
             _build,
             progress=progress,
             client=client,
             core_defaults=core_defaults,
-            redrive=_redrive,
+            client_factory=capped_client,
+            max_tokens=max_tokens,
+            max_retries=max_retries,
+            on_stage=on_stage,
+            auto_default_questions=auto_default_questions,
         )
-        build_rc = recovery.get("rc")
+        build_rc = recovery["rc"]
+    recovery_summary = None
+    if recovery is not None:
+        recovery_summary = {key: recovery.get(key) for key in (
+            "status", "attempts", "max_attempts", "failure_kind"
+        )}
+        if auto_default_questions and build_rc != 0:
+            events = recovery.get("events") or ()
+            recovery_summary.update({
+                "message": recovery.get("message") or (events[-1].get("reason") if events else None),
+                "last_stage": recovery.get("last_stage"),
+                "retry_action": recovery.get("retry_action"),
+                "questions": recovery.get("questions"),
+            })
+    guard = outcome.get("guard")
+    if recovery is not None and getattr(client, "guard", None) is not None:
+        guard = client.guard.status()
     return {
-        **session_fields,
-        "stages": results,
+        **{key: outcome.get(key) for key in (
+            "status", "questions", "last_stage", "failure_kind", "message", "retry_action"
+        )},
+        "stages": outcome["results"],
         "all_committed": all_committed,
         "guard": guard,
-        "state_path": str(state_path),
+        "state_path": str(outcome.get("state_path") or _state_path(ws)),
         "build_rc": build_rc,
-        "build_recovery": (
-            {
-                "status": recovery.get("status"),
-                "attempts": recovery.get("attempts"),
-                "max_attempts": recovery.get("max_attempts"),
-                "failure_kind": recovery.get("failure_kind"),
-            }
-            if recovery is not None
-            else None
-        ),
+        "build_recovery": recovery_summary,
+        **(assumption_review(read_state(ws) if recovery is not None else state)
+           if auto_default_questions else {}),
     }
 
 
@@ -286,54 +189,76 @@ def drive_replay(
     client=None,
     attempt_observer=None,
     instruction=None,
+    on_stage=None,
+    *,
+    auto_default_questions: bool | None = None,
 ) -> dict:
-    """Re-run ONE design stage from a frozen, already-committed state.json — the
-    LLM-side repro harness for prompt/guardrail changes (mirrors ``cli_app
-    replay`` for the deterministic place/route stages). Copies the state into a
-    temp workspace (the source is never mutated), reads the brief from it, and
-    drives ``stage`` with a budget-capped client.
+    """Replay a milestone against a private copy of state and its original brief."""
+    from .session import read_state, run_session
 
-    ``instruction`` is the caller's instruction for the driven stage; the
-    non-interactive defaults instruction is how an unattended driver states that
-    no user is present to answer a question."""
     src = Path(state_path).expanduser().resolve()
-    if not src.is_file():
-        return {"error": f"state.json not found: {src}"}
     try:
-        state = json.loads(src.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as e:
-        return {"error": f"could not read {src}: {e}"}
-    brief = ((state.get("intent") or {}).get("goal") or "").strip()
-    if not brief:
-        brief_txt = src.parent.parent / "brief.txt"
-        if brief_txt.is_file():
-            brief = brief_txt.read_text(encoding="utf-8").strip()
-    if not brief:
-        return {"error": f"no brief recoverable from {src} (intent.goal or brief.txt)"}
-    if stage not in SUPPORTED_STAGES:
-        return {"error": f"unsupported stage {stage!r}; supported: {list(SUPPORTED_STAGES)}"}
+        snapshot = src.read_bytes()
+        state = json.loads(snapshot)
+    except FileNotFoundError:
+        return {"error": f"state.json not found: {src}"}
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        return {"error": f"could not read {src}: {exc}"}
+    if not isinstance(state, dict):
+        return {"error": f"state.json must contain a design object: {src}"}
+    if stage not in DESIGN_STAGES:
+        return {"error": f"unsupported stage {stage!r}; supported: {list(DESIGN_STAGES)}"}
+
+    root = src.parent.parent if src.parent.name == ".kicraft" else src.parent
+    brief_path = root / "brief.txt"
+    try:
+        original = brief_path.read_bytes()
+        brief = original.decode("utf-8")
+    except FileNotFoundError:
+        # Detached historical snapshots may lack the original brief.
+        original = None
+        brief = (state.get("intent") or {}).get("goal") or ""
+    except (OSError, UnicodeError) as exc:
+        return {"error": f"could not read {brief_path}: {exc}"}
+    if not brief.strip():
+        return {"error": f"no brief recoverable from {src} (brief.txt or intent.goal)"}
 
     tmp = Path(tempfile.mkdtemp(prefix="kc-replay-"))
-    (tmp / ".kicraft").mkdir(parents=True, exist_ok=True)
-    shutil.copy2(src, tmp / ".kicraft" / "state.json")
+    replay_state = _state_path(tmp)
+    replay_state.parent.mkdir()
+    replay_state.write_bytes(snapshot)
+    if original is not None:
+        (tmp / "brief.txt").write_bytes(original)
 
-    client = client or make_budget_client(budget_usd)
-    results, guard, spath = drive_chain(
-        [stage],
-        brief,
+    outcome = run_session(
         tmp,
+        brief,
+        [stage],
         max_retries=max_retries,
         client=client,
+        client_factory=lambda: make_budget_client(budget_usd),
         progress=progress,
         core_defaults=core_defaults,
         attempt_observer=attempt_observer,
         instruction=instruction,
+        on_stage=on_stage,
+        auto_default_questions=auto_default_questions,
     )
+    ok = outcome["status"] == "ok"
+    state = read_state(tmp) if ok or auto_default_questions else None
     return {
         "brief": brief,
+        "brief_source": "brief.txt" if original is not None else "intent.goal",
         "workspace": str(tmp),
-        "state_path": str(spath),
-        "stage": results[0] if results else None,
-        "guard": guard,
-        "all_committed": bool(results) and results[0].get("commit_ok"),
+        "state_path": str(replay_state),
+        "stage": next((r for r in reversed(outcome["results"]) if r.get("stage") == stage), None),
+        "guard": outcome.get("guard"),
+        "status": outcome["status"],
+        "questions": outcome.get("questions"),
+        "message": outcome.get("message"),
+        "failure_kind": outcome.get("failure_kind"),
+        "last_stage": outcome.get("last_stage"),
+        "retry_action": outcome.get("retry_action"),
+        "all_committed": ok and stage_done(stage, state),
+        **(assumption_review(state) if auto_default_questions else {}),
     }

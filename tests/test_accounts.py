@@ -1100,7 +1100,8 @@ def test_badge_filter(store):
     assert store.count_public_projects(badge="fab_ready") == 1
 
 
-def test_migration_adds_project_columns_to_legacy_db(tmp_path):
+@pytest.mark.parametrize("legacy_defaults", [False, True])
+def test_migration_adds_project_columns_to_legacy_db(tmp_path, legacy_defaults):
     """A projects table created before the browser feature gains the columns on
     open; a free user's rows stay public, a paid user's rows backfill to private
     (no retroactive exposure of paid work). Idempotent on re-open."""
@@ -1120,6 +1121,9 @@ def test_migration_adds_project_columns_to_legacy_db(tmp_path):
             "user_id INTEGER NOT NULL, brief TEXT NOT NULL, project_stem TEXT,"
             "status TEXT NOT NULL DEFAULT 'running', created_at TEXT NOT NULL,"
             "finished_at TEXT, cost_usd REAL, dir_path TEXT, zip_path TEXT)")
+        if legacy_defaults:
+            conn.execute("ALTER TABLE projects ADD COLUMN auto_default_questions "
+                         "INTEGER NOT NULL DEFAULT 1")
         conn.execute("INSERT INTO projects (user_id, brief, status, created_at) "
                      "VALUES (1,'free board','ok','2026-01-02T00:00:00+00:00')")
         conn.execute("INSERT INTO projects (user_id, brief, status, created_at) "
@@ -1133,18 +1137,21 @@ def test_migration_adds_project_columns_to_legacy_db(tmp_path):
     reopened = AccountStore(db, tmp_path / "projects")  # idempotent
     assert reopened.list_projects(2)[0].is_public is False
     assert reopened.list_projects(1)[0].brief == "free board"
-    assert reopened.list_projects(1)[0].auto_default_questions is True
-    assert reopened.list_projects(2)[0].auto_default_questions is True
+    assert reopened.list_projects(1)[0].auto_default_questions is False
+    assert reopened.list_projects(2)[0].auto_default_questions is False
 
 
-def test_interactive_project_policy_survives_reopen(store):
+def test_only_explicit_project_opt_in_survives_reopen(store):
     user = store.create_user("questions@e.st", "pw")
-    pid = seed_project(store, user.id, "interactive board", auto_default_questions=False)
-    store.update_project_status(pid, "awaiting_input")
+    store.consume_verification_token(store.create_verification_token(user.id))
+    store.set_tier(user.email, "max")
+    interactive = store.create_project(user.id, "interactive board")
+    autonomous = store.create_project(user.id, "autonomous board", auto_default_questions=True)
+    store.update_project_status(interactive, "awaiting_input")
     reopened = AccountStore(store.path, store.projects_dir)
-    project = reopened.get_project(pid)
-    assert project.auto_default_questions is False
-    assert project.status == "awaiting_input"
+    assert reopened.get_project(interactive).auto_default_questions is False
+    assert reopened.get_project(interactive).status == "awaiting_input"
+    assert reopened.get_project(autonomous).auto_default_questions is True
 
 
 def test_delete_user_purges_likes_and_keeps_others(store):

@@ -17,11 +17,12 @@ import importlib
 import json
 import sys
 import zipfile
+from pathlib import Path
 
 import pytest
 from nicegui.testing.user_simulation import user_simulation
 
-from account_fixtures import seed_project
+from account_fixtures import seed_legacy_release, seed_project
 
 from kicraft.build_outcome import REVIEW_REQUIRED_RC, USB_REVIEW_WARNING
 from kicraft.server.accounts import AccountStore
@@ -437,13 +438,16 @@ async def test_fab_button_from_previous_attempt_cannot_offer_old_package(harness
     from nicegui import ui
 
     u, _, store, acct = harness
-    pid, root, _, _, _, _ = _review_project(store, acct.id)
-    fab = root / "kicraft_project.zip"
-    fab.write_bytes(b"previous fabrication package")
-    store.finish_project(pid, "ok", stem="USB", dir_path=str(root), zip_path=str(fab))
+    pid, root, board, _, _, _ = _review_project(store, acct.id)
+    fab = seed_legacy_release(root, board.parent)
+    store.finish_project(pid, "ok", stem="USB", dir_path=str(root), zip_path=fab)
     await _login(u)
     await u.open("/projects")
     button = u.find("Download", kind=ui.button)
+    button.click()
+    response = await u.download.next()
+    assert response.status_code == 200
+    assert response.content == Path(fab).read_bytes()
     store.begin_project_attempt(pid)
     store.finish_project(pid, "review_required", dir_path=str(root))
     button.click()

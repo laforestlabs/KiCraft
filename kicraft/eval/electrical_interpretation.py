@@ -1,7 +1,7 @@
 """Compare sanitized IntentSlot snapshots only after an independently paired milestone.
 
-No model dispatch or brief reconstruction. The input goal must be byte-identical
-with one frozen prompt; the report contains identifiers and digests, not prose.
+No model dispatch or brief reconstruction. The saved project's brief.txt must
+match one frozen prompt. IntentSlot.goal may be a paraphrase.
 """
 
 from __future__ import annotations
@@ -16,10 +16,11 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from .electrical_baseline import ROOT, STAGES, compare, controls, digest, inventory
-from .electrical_candidate import sha
+from .electrical_candidate import sha, witness_passed
 from .electrical_offline import isolate
 from .electrical_pilot import probe_project
-from .electrical_qualification import cached_retail
+from kicraft.parts_library.inventory import AS_OF_ENV, observation_time
+from kicraft.parts_library.lcsc_retail import frozen_observations
 
 
 def _bounds(fact):
@@ -78,20 +79,21 @@ def score(reference, observed):
     ]
     required = Counter(name.casefold() for name in reference.named_parts)
     extracted = Counter(name.casefold() for name in observed.named_parts)
+    reference_constraints = Counter(" ".join(item.split()).casefold() for item in reference.constraints)
+    observed_constraints = Counter(" ".join(item.split()).casefold() for item in observed.constraints)
     return dict(
         missing=[f.original_obligation_id for f in missing],
         invented=[f.original_obligation_id for f in invented],
         contradictions=conflicts,
         missing_named_parts=sum((required - extracted).values()),
         extra_named_parts=sum((extracted - required).values()),
+        unmatched_reviewed_constraints=sum((reference_constraints - observed_constraints).values()),
+        unmatched_saved_constraints=sum((observed_constraints - reference_constraints).values()),
         changed_form_factor=reference.form_factor != observed.form_factor,
     )
 
 
 def checked_pair(first, second, baseline, stock):
-    from kicraft.design.models import ConversationState
-    from kicraft.server.electrical_session import graph_digest
-
     if first.samefile(second):
         raise ValueError("two independent workspaces required")
     reports = [json.loads(path.read_bytes()) for path in (first, second)]
@@ -112,7 +114,7 @@ def checked_pair(first, second, baseline, stock):
             or report["summary"]["losses"]
         ):
             raise ValueError("incompatible evidence or regression")
-        for row, (identity, *_), old in zip(
+        for row, (identity, brief, *_), old in zip(
             report["cases"], frozen, original["cases"], strict=True
         ):
             if (
@@ -123,30 +125,16 @@ def checked_pair(first, second, baseline, stock):
                 raise ValueError("case identity or witness changed")
             if row["support"] != "reviewed_feasible":
                 continue
-            if (
-                row["outcome"] != "validated_wiring"
-                or row["procurement"] != "verified"
-                or row["committed_stages"] != list(STAGES)
-                or not row["resumed"]
-            ):
-                raise ValueError(f"milestone incomplete: {row['slug']}")
             state_path = path.parent / row["slug"] / ".kicraft/state.json"
-            state = ConversationState.model_validate_json(state_path.read_bytes())
-            if (
-                not state.bom
-                or not row["graph_sha256"]
-                or row["receipt"] != state.electrical_plan
-                or graph_digest(state.bom.model_dump()) != row["graph_sha256"]
-                or row["receipt"]["graph"] != row["graph_sha256"]
-            ):
-                raise ValueError(f"saved graph differs: {row['slug']}")
+            if not witness_passed(row, state_path, brief):
+                raise ValueError(f"milestone incomplete: {row['slug']}")
     return {r["brief_sha256"]: r for r in a["cases"]}
 
 
-def _run(source):
+def _run(source, brief):
     with TemporaryDirectory() as tmp:
         row = {}
-        result = probe_project(source, Path(tmp), row)
+        result = probe_project(source, Path(tmp), row, brief=brief)
         return dict(
             status=result["status"],
             boundary=result.get("last_stage"),
@@ -160,34 +148,48 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for key in ("first", "second", "baseline", "catalog", "retail", "output"):
         parser.add_argument("--" + key, type=Path, required=True)
-    parser.add_argument("saved", type=Path, nargs="+")
+    parser.add_argument("--as-of", type=float, help="original Unix observation time of archived stock")
+    parser.add_argument("saved", type=Path, nargs="+", help="saved project directories")
     args = parser.parse_args()
     isolate()
     from kicraft.design.models import IntentSlot
 
     os.environ["KICRAFT_JLCPARTS_DB"] = str(args.catalog.resolve(strict=True))
     os.environ["KICRAFT_LCSC_RETAIL_CACHE"] = str(args.retail.resolve(strict=True))
+    if args.as_of is not None:
+        os.environ[AS_OF_ENV] = str(args.as_of)
     stock = [sha(args.catalog), sha(args.retail)]
     pair = checked_pair(args.first, args.second, args.baseline, stock)
     frozen = {f["brief_sha256"]: (brief, req, shape) for f, brief, req, _, shape in inventory()}
     samples = []
-    with cached_retail(json.loads(args.retail.read_bytes())):
+    with frozen_observations(json.loads(args.retail.read_bytes())):
         for path in args.saved:
-            saved = IntentSlot.model_validate_json(path.read_bytes())
-            key = hashlib.sha256(saved.goal.encode()).hexdigest()
+            source_path = path / ".kicraft/state.json"
+            state = json.loads(source_path.read_bytes())
+            brief_bytes = (path / "brief.txt").read_bytes()
+            key = hashlib.sha256(brief_bytes).hexdigest()
             if key not in frozen or pair[key]["support"] != "reviewed_feasible":
                 raise ValueError("saved input is not an exact supported brief")
             brief, req, shape = frozen[key]
+            if brief_bytes != brief.encode():
+                raise ValueError("saved brief differs from frozen bytes")
+            saved = IntentSlot.model_validate(state["intent"])
             reference = IntentSlot(
                 goal=brief,
                 form_factor={"shape": shape} if shape else None,
                 **{k: req[k] for k in ("constraints", "obligations", "named_parts")},
             )
             differences = score(reference, saved)
-            reviewed = _run(reference)
+            reviewed = _run(reference, brief)
             if reviewed["graph"] != pair[key]["graph_sha256"]:
                 raise ValueError("reviewed control no longer reproduces")
-            observed = _run(saved)
+            # The historical interpretation is not an approved engineering
+            # scenario. Never answer a decision or invent a proposal for it.
+            from .electrical_differential import _replay
+            replay = _replay(brief, state)
+            observed = dict(status=replay['status'], boundary=replay.get('boundary'),
+                            failure_kind=replay.get('failure'), graph=replay.get('graph'),
+                            stages=[s for s, result in replay.get('stages', {}).items() if result['committed']])
             first = (
                 "intent"
                 if any(differences.values())
@@ -199,7 +201,7 @@ def main():
             samples.append(
                 dict(
                     brief_sha256=key,
-                    saved_sha256=sha(path),
+                    saved_sha256=sha(source_path),
                     score=differences,
                     reviewed=reviewed,
                     observed=observed,
@@ -211,6 +213,7 @@ def main():
             dict(
                 samples=samples,
                 stock=stock,
+                inventory_as_of=observation_time() if AS_OF_ENV in os.environ else None,
                 provider_attempts=0,
                 reports=[sha(args.first), sha(args.second)],
             ),

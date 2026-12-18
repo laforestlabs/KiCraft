@@ -1,0 +1,2895 @@
+{
+  "cases": [
+    {
+      "boundary": "witness",
+      "elapsed_s": 4.6996,
+      "family": "rail indicator",
+      "graph_sha256": "e54c649cbef8e7718032de5a741f3f8e19d33784f8fe7ac1a94027f9f2ae405e",
+      "id": "L1",
+      "input_sha256": "a8cf0559254864b3e44e5e62ec6ff046b49e0b27b7f6b2159c22921661a27d75",
+      "lane": "construction",
+      "outcome": "construct",
+      "passed": true,
+      "reason": "",
+      "route": "solver_assignment",
+      "verified": true,
+      "witness": {
+        "devices": {
+          "indicators": [
+            {
+              "drive": "VIN",
+              "nominal_ma": 1.0,
+              "ohms": 3000.0,
+              "order": "LTST-C190KGKT",
+              "ref": "D1",
+              "resistor": "R1",
+              "upper_ma": 1.7543859649122808
+            }
+          ],
+          "inlet": "J1",
+          "inlet_kind": "screw-terminal"
+        },
+        "obligations": [
+          "inlet",
+          "input_voltage",
+          "rail_leds"
+        ],
+        "rails": {
+          "ground": "GND",
+          "input": [
+            "VIN",
+            5
+          ]
+        },
+        "service_counts": {
+          "dc_entry": 1,
+          "power_indicator": 1
+        }
+      }
+    },
+    {
+      "boundary": "witness",
+      "elapsed_s": 1.7783,
+      "family": "rail indicator",
+      "graph_sha256": "2266dc6d72067661fc203f439583e34f42d79adc375ffb37042a8fc4c557ee6b",
+      "id": "L2",
+      "input_sha256": "d51d52382e7b44c456f81ea73ae76e155646d1bf8aa5c6bfcda552f21d0ac88b",
+      "lane": "construction",
+      "outcome": "construct",
+      "passed": true,
+      "reason": "",
+      "route": "solver_assignment",
+      "verified": true,
+      "witness": {
+        "devices": {
+          "indicators": [
+            {
+              "drive": "VIN",
+              "nominal_ma": 0.9999999999999998,
+              "ohms": 1300.0,
+              "order": "LTST-C190KGKT",
+              "ref": "D1",
+              "resistor": "R1",
+              "upper_ma": 2.672064777327935
+            }
+          ],
+          "inlet": "J1",
+          "inlet_kind": "screw-terminal"
+        },
+        "obligations": [
+          "inlet",
+          "input_voltage",
+          "rail_leds"
+        ],
+        "rails": {
+          "ground": "GND",
+          "input": [
+            "VIN",
+            3.3
+          ]
+        },
+        "service_counts": {
+          "dc_entry": 1,
+          "power_indicator": 1
+        }
+      }
+    },
+    {
+      "boundary": "witness",
+      "elapsed_s": 1.5189,
+      "family": "rail indicator",
+      "graph_sha256": "50e957f3aee6a7b3a7aed6691331089894060fddf67ad099601bd7679f36df29",
+      "id": "L3",
+      "input_sha256": "00642ad153fc00aff06f1562bb37d1241be9466bb397a953529948a85feb5943",
+      "lane": "construction",
+      "outcome": "construct",
+      "passed": true,
+      "reason": "",
+      "route": "solver_assignment",
+      "verified": true,
+      "witness": {
+        "devices": {
+          "indicators": [
+            {
+              "drive": "VIN",
+              "nominal_ma": 1.0,
+              "ohms": 3000.0,
+              "order": "LTST-C190KGKT",
+              "ref": "D1",
+              "resistor": "R3",
+              "upper_ma": 1.7543859649122808
+            }
+          ],
+          "inlet": "J1",
+          "inlet_cc_resistors": [
+            "R1",
+            "R2"
+          ],
+          "inlet_kind": "usb-c-receptacle"
+        },
+        "obligations": [
+          "inlet",
+          "input_voltage",
+          "rail_leds"
+        ],
+        "rails": {
+          "ground": "GND",
+          "input": [
+            "VIN",
+            5
+          ]
+        },
+        "service_counts": {
+          "dc_entry": 1,
+          "power_indicator": 1
+        }
+      }
+    },
+    {
+      "boundary": "witness",
+      "elapsed_s": 2.0849,
+      "family": "rail indicator",
+      "graph_sha256": "7e6c189822c66fd666953a6c72b6e91a1360755ddfed5a0039c97f2e2d8fadd2",
+      "id": "L4",
+      "input_sha256": "0fcb35585a7d932f22591d6422a892b3eda3281473258f011106d6524194bdda",
+      "lane": "construction",
+      "outcome": "construct",
+      "passed": true,
+      "reason": "",
+      "route": "solver_assignment",
+      "verified": true,
+      "witness": {
+        "devices": {
+          "indicators": [
+            {
+              "drive": "VIN",
+              "nominal_ma": 1.0,
+              "ohms": 3000.0,
+              "order": "LTST-C190KGKT",
+              "ref": "D1",
+              "resistor": "R1",
+              "upper_ma": 1.7543859649122808
+            },
+            {
+              "drive": "VIN",
+              "nominal_ma": 1.0,
+              "ohms": 3000.0,
+              "order": "LTST-C190KGKT",
+              "ref": "D2",
+              "resistor": "R2",
+              "upper_ma": 1.7543859649122808
+            },
+            {
+              "drive": "VIN",
+              "nominal_ma": 1.0,
+              "ohms": 3000.0,
+              "order": "LTST-C190KGKT",
+              "ref": "D3",
+              "resistor": "R3",
+              "upper_ma": 1.7543859649122808
+            }
+          ],
+          "inlet": "J1",
+          "inlet_kind": "screw-terminal"
+        },
+        "obligations": [
+          "inlet",
+          "input_voltage",
+          "rail_leds",
+          "rail_leds_count"
+        ],
+        "rails": {
+          "ground": "GND",
+          "input": [
+            "VIN",
+            5
+          ]
+        },
+        "service_counts": {
+          "dc_entry": 1,
+          "power_indicator": 3
+        }
+      }
+    },
+    {
+      "boundary": "witness",
+      "elapsed_s": 2.7977,
+      "family": "GPIO channels",
+      "graph_sha256": "029657bc9ff8d10149fbae19a646c5703e0aec5b46b677cdf5552c44cb9c5112",
+      "id": "G1",
+      "input_sha256": "7864e9fab9b3c9271bab3469e8ac0fb640b4ba24a86a0daad024fbd5f9f1272a",
+      "lane": "construction",
+      "outcome": "construct",
+      "passed": true,
+      "reason": "",
+      "route": "solver_assignment",
+      "verified": true,
+      "witness": {
+        "devices": {
+          "buttons": [
+            {
+              "gpio": "2",
+              "net": "CHANNEL_0",
+              "order": "KMR232NGULCLFS",
+              "pullup": "R1",
+              "ref": "SW1"
+            }
+          ],
+          "controller": {
+            "decoupling": "C1",
+            "header": "J1",
+            "order": "ATTINY412-SSN",
+            "program_pin": "6",
+            "ref": "U1",
+            "used_gpio": {
+              "2": [
+                "button",
+                "CHANNEL_0"
+              ]
+            }
+          },
+          "inlet": "J2",
+          "inlet_kind": "screw-terminal"
+        },
+        "obligations": [
+          "buttons",
+          "inlet",
+          "input_voltage",
+          "mcu"
+        ],
+        "rails": {
+          "ground": "GND",
+          "input": [
+            "VIN",
+            3.3
+          ]
+        },
+        "service_counts": {
+          "controller": 1,
+          "dc_entry": 1,
+          "digital_input": 1
+        }
+      }
+    },
+    {
+      "boundary": "witness",
+      "elapsed_s": 2.8746,
+      "family": "GPIO channels",
+      "graph_sha256": "f4a13f19572ee1872d0ac19be67f556e8a74d095fc7e73f4e16b340290e3c409",
+      "id": "G2",
+      "input_sha256": "063a46e23ee87229653d826aacd508731c2aeb8cffca36eb942ee13c6914e163",
+      "lane": "construction",
+      "outcome": "construct",
+      "passed": true,
+      "reason": "",
+      "route": "solver_assignment",
+      "verified": true,
+      "witness": {
+        "devices": {
+          "controller": {
+            "decoupling": "C1",
+            "header": "J1",
+            "order": "ATTINY412-SSN",
+            "program_pin": "6",
+            "ref": "U1",
+            "used_gpio": {
+              "2": [
+                "indicator",
+                "CHANNEL_1"
+              ]
+            }
+          },
+          "indicators": [
+            {
+              "drive": "CHANNEL_1",
+              "nominal_ma": 0.9999999999999998,
+              "ohms": 1300.0,
+              "order": "LTST-C190KGKT",
+              "ref": "D1",
+              "resistor": "R1",
+              "upper_ma": 2.672064777327935
+            }
+          ],
+          "inlet": "J2",
+          "inlet_kind": "screw-terminal"
+        },
+        "obligations": [
+          "inlet",
+          "input_voltage",
+          "logic_leds",
+          "mcu"
+        ],
+        "rails": {
+          "ground": "GND",
+          "input": [
+            "VIN",
+            3.3
+          ]
+        },
+        "service_counts": {
+          "controller": 1,
+          "dc_entry": 1,
+          "logic_indicator": 1
+        }
+      }
+    },
+    {
+      "boundary": "witness",
+      "elapsed_s": 3.1473,
+      "family": "GPIO channels",
+      "graph_sha256": "3f658741dbeb5eea12c3740252abb701bcab8025720d82bd0aca6eb159553207",
+      "id": "G3",
+      "input_sha256": "b67caebf1b7b629054614c46c8b9b7aff85ef5f9d8b923915cc1e92b4b83ddd7",
+      "lane": "construction",
+      "outcome": "construct",
+      "passed": true,
+      "reason": "",
+      "route": "solver_assignment",
+      "verified": true,
+      "witness": {
+        "devices": {
+          "buttons": [
+            {
+              "gpio": "11",
+              "net": "CHANNEL_0",
+              "order": "KMR232NGULCLFS",
+              "pullup": "R1",
+              "ref": "SW1"
+            }
+          ],
+          "controller": {
+            "decoupling": "C1",
+            "header": "J1",
+            "order": "ATTINY1614-SSNR",
+            "program_pin": "10",
+            "ref": "U1",
+            "used_gpio": {
+              "11": [
+                "button",
+                "CHANNEL_0"
+              ],
+              "12": [
+                "indicator",
+                "CHANNEL_2"
+              ]
+            }
+          },
+          "indicators": [
+            {
+              "drive": "CHANNEL_2",
+              "nominal_ma": 0.9999999999999998,
+              "ohms": 1300.0,
+              "order": "LTST-C190KGKT",
+              "ref": "D1",
+              "resistor": "R2",
+              "upper_ma": 2.672064777327935
+            }
+          ],
+          "inlet": "J2",
+          "inlet_kind": "screw-terminal"
+        },
+        "obligations": [
+          "buttons",
+          "inlet",
+          "input_voltage",
+          "logic_leds",
+          "mcu"
+        ],
+        "rails": {
+          "ground": "GND",
+          "input": [
+            "VIN",
+            3.3
+          ]
+        },
+        "service_counts": {
+          "controller": 1,
+          "dc_entry": 1,
+          "digital_input": 1,
+          "logic_indicator": 1
+        }
+      }
+    },
+    {
+      "boundary": "topology",
+      "elapsed_s": 1.3491,
+      "family": "GPIO channels",
+      "graph_sha256": null,
+      "id": "G4",
+      "input_sha256": "141685e38e2855f58c1e554e31439f243b08de19e5c5755c6d580a10a1e46c74",
+      "lane": "construction",
+      "outcome": "reject",
+      "passed": false,
+      "reason": "An explicit user requirement was incorrectly labeled as a default.",
+      "route": "solver_assignment",
+      "verified": false,
+      "witness": {}
+    },
+    {
+      "boundary": "witness",
+      "elapsed_s": 3.5031,
+      "family": "GPIO channels",
+      "graph_sha256": "8d6befaac0223b1cab0651517160effd991cfbef2dcaaf9d95bf64c876a16a6f",
+      "id": "G5",
+      "input_sha256": "a4957b9ebedef867c68f8b06bb7f0e9f6920425b97678bff2daa9245cbe244ad",
+      "lane": "construction",
+      "outcome": "construct",
+      "passed": true,
+      "reason": "",
+      "route": "solver_assignment",
+      "verified": true,
+      "witness": {
+        "devices": {
+          "buttons": [
+            {
+              "gpio": "2",
+              "net": "CHANNEL_0_0",
+              "order": "KMR232NGULCLFS",
+              "pullup": "R1",
+              "ref": "SW1"
+            },
+            {
+              "gpio": "3",
+              "net": "CHANNEL_0_1",
+              "order": "KMR232NGULCLFS",
+              "pullup": "R2",
+              "ref": "SW2"
+            },
+            {
+              "gpio": "4",
+              "net": "CHANNEL_0_2",
+              "order": "KMR232NGULCLFS",
+              "pullup": "R3",
+              "ref": "SW3"
+            },
+            {
+              "gpio": "5",
+              "net": "CHANNEL_0_3",
+              "order": "KMR232NGULCLFS",
+              "pullup": "R4",
+              "ref": "SW4"
+            },
+            {
+              "gpio": "7",
+              "net": "CHANNEL_0_4",
+              "order": "KMR232NGULCLFS",
+              "pullup": "R5",
+              "ref": "SW5"
+            }
+          ],
+          "controller": {
+            "decoupling": "C1",
+            "header": "J1",
+            "order": "ATTINY412-SSN",
+            "program_pin": "6",
+            "ref": "U1",
+            "used_gpio": {
+              "2": [
+                "button",
+                "CHANNEL_0_0"
+              ],
+              "3": [
+                "button",
+                "CHANNEL_0_1"
+              ],
+              "4": [
+                "button",
+                "CHANNEL_0_2"
+              ],
+              "5": [
+                "button",
+                "CHANNEL_0_3"
+              ],
+              "7": [
+                "button",
+                "CHANNEL_0_4"
+              ]
+            }
+          },
+          "inlet": "J2",
+          "inlet_kind": "screw-terminal"
+        },
+        "obligations": [
+          "buttons",
+          "buttons_count",
+          "inlet",
+          "input_voltage",
+          "mcu"
+        ],
+        "rails": {
+          "ground": "GND",
+          "input": [
+            "VIN",
+            3.3
+          ]
+        },
+        "service_counts": {
+          "controller": 1,
+          "dc_entry": 1,
+          "digital_input": 5
+        }
+      }
+    },
+    {
+      "boundary": "witness",
+      "elapsed_s": 3.8913,
+      "family": "GPIO channels",
+      "graph_sha256": "77e2bdd52285ed350f3b019a69e8d6c516e7c2f34202fe9035919a543e9850ef",
+      "id": "G6",
+      "input_sha256": "f5ae587e5b2fe6b4edb7e36d4b345ae7a93a842dada7836e2c75ae2009f6db96",
+      "lane": "construction",
+      "outcome": "construct",
+      "passed": true,
+      "reason": "",
+      "route": "solver_assignment",
+      "verified": true,
+      "witness": {
+        "devices": {
+          "buttons": [
+            {
+              "gpio": "2",
+              "net": "CHANNEL_0_0",
+              "order": "KMR232NGULCLFS",
+              "pullup": "R1",
+              "ref": "SW1"
+            },
+            {
+              "gpio": "3",
+              "net": "CHANNEL_0_1",
+              "order": "KMR232NGULCLFS",
+              "pullup": "R2",
+              "ref": "SW2"
+            },
+            {
+              "gpio": "4",
+              "net": "CHANNEL_0_2",
+              "order": "KMR232NGULCLFS",
+              "pullup": "R3",
+              "ref": "SW3"
+            }
+          ],
+          "controller": {
+            "decoupling": "C1",
+            "header": "J1",
+            "order": "ATTINY412-SSN",
+            "program_pin": "6",
+            "ref": "U1",
+            "used_gpio": {
+              "2": [
+                "button",
+                "CHANNEL_0_0"
+              ],
+              "3": [
+                "button",
+                "CHANNEL_0_1"
+              ],
+              "4": [
+                "button",
+                "CHANNEL_0_2"
+              ],
+              "5": [
+                "indicator",
+                "CHANNEL_2_0"
+              ],
+              "7": [
+                "indicator",
+                "CHANNEL_2_1"
+              ]
+            }
+          },
+          "indicators": [
+            {
+              "drive": "CHANNEL_2_0",
+              "nominal_ma": 0.9999999999999998,
+              "ohms": 1300.0,
+              "order": "LTST-C190KGKT",
+              "ref": "D1",
+              "resistor": "R4",
+              "upper_ma": 2.672064777327935
+            },
+            {
+              "drive": "CHANNEL_2_1",
+              "nominal_ma": 0.9999999999999998,
+              "ohms": 1300.0,
+              "order": "LTST-C190KGKT",
+              "ref": "D2",
+              "resistor": "R5",
+              "upper_ma": 2.672064777327935
+            }
+          ],
+          "inlet": "J2",
+          "inlet_kind": "screw-terminal"
+        },
+        "obligations": [
+          "buttons",
+          "buttons_count",
+          "inlet",
+          "input_voltage",
+          "logic_leds",
+          "logic_leds_count",
+          "mcu"
+        ],
+        "rails": {
+          "ground": "GND",
+          "input": [
+            "VIN",
+            3.3
+          ]
+        },
+        "service_counts": {
+          "controller": 1,
+          "dc_entry": 1,
+          "digital_input": 3,
+          "logic_indicator": 2
+        }
+      }
+    },
+    {
+      "boundary": "topology",
+      "elapsed_s": 1.4049,
+      "family": "GPIO channels",
+      "graph_sha256": null,
+      "id": "G7",
+      "input_sha256": "389fcccabcabadf1893ee7dc108412dc2bc7d03e3a06ed608a0946b5e8b35593",
+      "lane": "construction",
+      "outcome": "reject",
+      "passed": true,
+      "reason": "unsatisfied_pin_capability: unsatisfied_pin_capability: no joint assignment; group 'output_channel_2_2' needs 1 legal pins including 'output'",
+      "route": "solver_assignment",
+      "verified": false,
+      "witness": {}
+    },
+    {
+      "boundary": "topology",
+      "elapsed_s": 0.9685,
+      "family": "GPIO channels",
+      "graph_sha256": null,
+      "id": "G8",
+      "input_sha256": "2bfe85896b87ade270dc621a8a0b5603881cea5e9667b28897e3a76ebfa421d7",
+      "lane": "construction",
+      "outcome": "reject",
+      "passed": true,
+      "reason": "mcu: no compatible controller provides {'input': 6}.",
+      "route": "solver_assignment",
+      "verified": false,
+      "witness": {}
+    },
+    {
+      "boundary": "witness",
+      "elapsed_s": 3.4849,
+      "family": "I2C EEPROM",
+      "graph_sha256": "ca56edf79e3d529d02155f369328e623bc28ab152d6441bacaa60206a81eabd5",
+      "id": "I1",
+      "input_sha256": "8a62ecd27022ef09c18c7ce5c199b3308a2484f7aa4786c21771390b104adfbe",
+      "lane": "construction",
+      "outcome": "construct",
+      "passed": true,
+      "reason": "",
+      "route": "solver_assignment",
+      "verified": true,
+      "witness": {
+        "devices": {
+          "controller": {
+            "decoupling": "C2",
+            "header": "J1",
+            "order": "ATTINY412-SSN",
+            "program_pin": "6",
+            "ref": "U2",
+            "used_gpio": {
+              "4": [
+                "SDA",
+                "CONTROL_0"
+              ],
+              "5": [
+                "SCL",
+                "CONTROL_1"
+              ]
+            }
+          },
+          "eeproms": [
+            {
+              "address": "0x50",
+              "bus": [
+                "CONTROL_0",
+                "CONTROL_1"
+              ],
+              "bypass": "C1",
+              "order": "24LC256T-I/SN",
+              "pullups": [
+                [
+                  "R1"
+                ],
+                [
+                  "R2"
+                ]
+              ],
+              "ref": "U1",
+              "straps": [
+                "GND",
+                "GND",
+                "GND"
+              ],
+              "wp": "GND"
+            }
+          ],
+          "i2c_segments": {
+            "main": {
+              "capacitance_limit_pf": 100,
+              "controller_path": [
+                "U2",
+                "4",
+                "5"
+              ],
+              "pullups": {
+                "SCL": {
+                  "refs": [
+                    "R2"
+                  ],
+                  "rise_time_upper_s": 4.0221331e-07,
+                  "sink_current_upper_a": 0.0006232538147431764
+                },
+                "SDA": {
+                  "refs": [
+                    "R1"
+                  ],
+                  "rise_time_upper_s": 4.0221331e-07,
+                  "sink_current_upper_a": 0.0006232538147431764
+                }
+              },
+              "signals": {
+                "SCL": "CONTROL_1",
+                "SDA": "CONTROL_0"
+              },
+              "speed_limit_hz": 100000
+            }
+          },
+          "inlet": "J2",
+          "inlet_kind": "screw-terminal"
+        },
+        "obligations": [
+          "inlet",
+          "input_voltage",
+          "mcu",
+          "storage"
+        ],
+        "rails": {
+          "ground": "GND",
+          "input": [
+            "VIN",
+            3.3
+          ]
+        },
+        "service_counts": {
+          "controller": 1,
+          "dc_entry": 1,
+          "i2c_peripheral": 1
+        }
+      }
+    },
+    {
+      "boundary": "witness",
+      "elapsed_s": 3.2069,
+      "family": "I2C EEPROM",
+      "graph_sha256": "ca56edf79e3d529d02155f369328e623bc28ab152d6441bacaa60206a81eabd5",
+      "id": "I2",
+      "input_sha256": "d925c876f4accb0541c15b8fad72e3558fd958fcf4ba9a7a3d0df6a0437ab76b",
+      "lane": "construction",
+      "outcome": "construct",
+      "passed": true,
+      "reason": "",
+      "route": "solver_assignment",
+      "verified": true,
+      "witness": {
+        "devices": {
+          "controller": {
+            "decoupling": "C2",
+            "header": "J1",
+            "order": "ATTINY412-SSN",
+            "program_pin": "6",
+            "ref": "U2",
+            "used_gpio": {
+              "4": [
+                "SDA",
+                "CONTROL_0"
+              ],
+              "5": [
+                "SCL",
+                "CONTROL_1"
+              ]
+            }
+          },
+          "eeproms": [
+            {
+              "address": "0x50",
+              "bus": [
+                "CONTROL_0",
+                "CONTROL_1"
+              ],
+              "bypass": "C1",
+              "order": "24LC256T-I/SN",
+              "pullups": [
+                [
+                  "R1"
+                ],
+                [
+                  "R2"
+                ]
+              ],
+              "ref": "U1",
+              "straps": [
+                "GND",
+                "GND",
+                "GND"
+              ],
+              "wp": "GND"
+            }
+          ],
+          "i2c_segments": {
+            "main": {
+              "capacitance_limit_pf": 100,
+              "controller_path": [
+                "U2",
+                "4",
+                "5"
+              ],
+              "pullups": {
+                "SCL": {
+                  "refs": [
+                    "R2"
+                  ],
+                  "rise_time_upper_s": 4.0221331e-07,
+                  "sink_current_upper_a": 0.000988609499247797
+                },
+                "SDA": {
+                  "refs": [
+                    "R1"
+                  ],
+                  "rise_time_upper_s": 4.0221331e-07,
+                  "sink_current_upper_a": 0.000988609499247797
+                }
+              },
+              "signals": {
+                "SCL": "CONTROL_1",
+                "SDA": "CONTROL_0"
+              },
+              "speed_limit_hz": 100000
+            }
+          },
+          "inlet": "J2",
+          "inlet_kind": "screw-terminal"
+        },
+        "obligations": [
+          "inlet",
+          "input_voltage",
+          "mcu",
+          "storage"
+        ],
+        "rails": {
+          "ground": "GND",
+          "input": [
+            "VIN",
+            5
+          ]
+        },
+        "service_counts": {
+          "controller": 1,
+          "dc_entry": 1,
+          "i2c_peripheral": 1
+        }
+      }
+    },
+    {
+      "boundary": "witness",
+      "elapsed_s": 3.2402,
+      "family": "I2C EEPROM",
+      "graph_sha256": "caf7a5f2efb76168932b92e83e6906ba67bf059965d9bfe059829030420e922c",
+      "id": "I3",
+      "input_sha256": "b35b040044d4b401964c6d90b72649a288ee38599fb08bcc23d4e7fb129c6b0a",
+      "lane": "construction",
+      "outcome": "construct",
+      "passed": true,
+      "reason": "",
+      "route": "solver_assignment",
+      "verified": true,
+      "witness": {
+        "devices": {
+          "controller": {
+            "decoupling": "C2",
+            "header": "J1",
+            "order": "ATTINY1614-SSNR",
+            "program_pin": "10",
+            "ref": "U2",
+            "used_gpio": {
+              "8": [
+                "SDA",
+                "CONTROL_0"
+              ],
+              "9": [
+                "SCL",
+                "CONTROL_1"
+              ]
+            }
+          },
+          "eeproms": [
+            {
+              "address": "0x50",
+              "bus": [
+                "CONTROL_0",
+                "CONTROL_1"
+              ],
+              "bypass": "C1",
+              "order": "24LC256T-I/SN",
+              "pullups": [
+                [
+                  "R1"
+                ],
+                [
+                  "R2"
+                ]
+              ],
+              "ref": "U1",
+              "straps": [
+                "GND",
+                "GND",
+                "GND"
+              ],
+              "wp": "GND"
+            }
+          ],
+          "i2c_segments": {
+            "main": {
+              "capacitance_limit_pf": 100,
+              "controller_path": [
+                "U2",
+                "8",
+                "9"
+              ],
+              "pullups": {
+                "SCL": {
+                  "refs": [
+                    "R2"
+                  ],
+                  "rise_time_upper_s": 4.0221331e-07,
+                  "sink_current_upper_a": 0.0006232538147431764
+                },
+                "SDA": {
+                  "refs": [
+                    "R1"
+                  ],
+                  "rise_time_upper_s": 4.0221331e-07,
+                  "sink_current_upper_a": 0.0006232538147431764
+                }
+              },
+              "signals": {
+                "SCL": "CONTROL_1",
+                "SDA": "CONTROL_0"
+              },
+              "speed_limit_hz": 100000
+            }
+          },
+          "inlet": "J2",
+          "inlet_kind": "screw-terminal"
+        },
+        "obligations": [
+          "inlet",
+          "input_voltage",
+          "mcu",
+          "storage"
+        ],
+        "rails": {
+          "ground": "GND",
+          "input": [
+            "VIN",
+            3.3
+          ]
+        },
+        "service_counts": {
+          "controller": 1,
+          "dc_entry": 1,
+          "i2c_peripheral": 1
+        }
+      }
+    },
+    {
+      "boundary": "witness",
+      "elapsed_s": 4.1679,
+      "family": "I2C EEPROM",
+      "graph_sha256": "13d12cc2d6b189a4b82fabf104d9419a98d5d57163150f605efc5a4329f6235f",
+      "id": "I4",
+      "input_sha256": "bd04e43fc46a3d1974c43fdd1f84e684468465ae267f334bff8f27cfe16b3ad8",
+      "lane": "construction",
+      "outcome": "construct",
+      "passed": true,
+      "reason": "",
+      "route": "solver_assignment",
+      "verified": true,
+      "witness": {
+        "devices": {
+          "buttons": [
+            {
+              "gpio": "2",
+              "net": "CHANNEL_0_0",
+              "order": "KMR232NGULCLFS",
+              "pullup": "R3",
+              "ref": "SW1"
+            },
+            {
+              "gpio": "3",
+              "net": "CHANNEL_0_1",
+              "order": "KMR232NGULCLFS",
+              "pullup": "R4",
+              "ref": "SW2"
+            },
+            {
+              "gpio": "7",
+              "net": "CHANNEL_0_2",
+              "order": "KMR232NGULCLFS",
+              "pullup": "R5",
+              "ref": "SW3"
+            }
+          ],
+          "controller": {
+            "decoupling": "C2",
+            "header": "J1",
+            "order": "ATTINY412-SSN",
+            "program_pin": "6",
+            "ref": "U2",
+            "used_gpio": {
+              "2": [
+                "button",
+                "CHANNEL_0_0"
+              ],
+              "3": [
+                "button",
+                "CHANNEL_0_1"
+              ],
+              "4": [
+                "SDA",
+                "CONTROL_0"
+              ],
+              "5": [
+                "SCL",
+                "CONTROL_1"
+              ],
+              "7": [
+                "button",
+                "CHANNEL_0_2"
+              ]
+            }
+          },
+          "eeproms": [
+            {
+              "address": "0x50",
+              "bus": [
+                "CONTROL_0",
+                "CONTROL_1"
+              ],
+              "bypass": "C1",
+              "order": "24LC256T-I/SN",
+              "pullups": [
+                [
+                  "R1"
+                ],
+                [
+                  "R2"
+                ]
+              ],
+              "ref": "U1",
+              "straps": [
+                "GND",
+                "GND",
+                "GND"
+              ],
+              "wp": "GND"
+            }
+          ],
+          "i2c_segments": {
+            "main": {
+              "capacitance_limit_pf": 100,
+              "controller_path": [
+                "U2",
+                "4",
+                "5"
+              ],
+              "pullups": {
+                "SCL": {
+                  "refs": [
+                    "R2"
+                  ],
+                  "rise_time_upper_s": 4.0221331e-07,
+                  "sink_current_upper_a": 0.0006232538147431764
+                },
+                "SDA": {
+                  "refs": [
+                    "R1"
+                  ],
+                  "rise_time_upper_s": 4.0221331e-07,
+                  "sink_current_upper_a": 0.0006232538147431764
+                }
+              },
+              "signals": {
+                "SCL": "CONTROL_1",
+                "SDA": "CONTROL_0"
+              },
+              "speed_limit_hz": 100000
+            }
+          },
+          "inlet": "J2",
+          "inlet_kind": "screw-terminal"
+        },
+        "obligations": [
+          "buttons",
+          "buttons_count",
+          "inlet",
+          "input_voltage",
+          "mcu",
+          "storage"
+        ],
+        "rails": {
+          "ground": "GND",
+          "input": [
+            "VIN",
+            3.3
+          ]
+        },
+        "service_counts": {
+          "controller": 1,
+          "dc_entry": 1,
+          "digital_input": 3,
+          "i2c_peripheral": 1
+        }
+      }
+    },
+    {
+      "boundary": "topology",
+      "elapsed_s": 1.3056,
+      "family": "I2C EEPROM",
+      "graph_sha256": null,
+      "id": "I5",
+      "input_sha256": "0762b8d3d31f9df1cd4557f6b224c82d6236f8c60ff62227f5e41b77e19613fb",
+      "lane": "construction",
+      "outcome": "reject",
+      "passed": true,
+      "reason": "unsatisfied_pin_capability: unsatisfied_pin_capability: no joint assignment; group 'input_channel_0_3' needs 1 legal pins including 'input'",
+      "route": "solver_assignment",
+      "verified": false,
+      "witness": {}
+    },
+    {
+      "boundary": "witness",
+      "elapsed_s": 4.0387,
+      "family": "I2C EEPROM",
+      "graph_sha256": "83b7bb4c0b5b6fed95b939f16408fa2ec146482ed23eec927c1e49e4017e95a9",
+      "id": "I6",
+      "input_sha256": "d21677df445fe41d868d6eb94c9297941698a25c6aa90b0f61b8f103e1a74420",
+      "lane": "construction",
+      "outcome": "construct",
+      "passed": true,
+      "reason": "",
+      "route": "solver_assignment",
+      "verified": true,
+      "witness": {
+        "devices": {
+          "controller": {
+            "decoupling": "C3",
+            "header": "J1",
+            "order": "ATTINY412-SSN",
+            "program_pin": "6",
+            "ref": "U3",
+            "used_gpio": {
+              "4": [
+                "SDA",
+                "CONTROL_0"
+              ],
+              "5": [
+                "SCL",
+                "CONTROL_1"
+              ]
+            }
+          },
+          "eeproms": [
+            {
+              "address": "0x50",
+              "bus": [
+                "CONTROL_0",
+                "CONTROL_1"
+              ],
+              "bypass": "C1",
+              "order": "24LC256T-I/SN",
+              "pullups": [
+                [
+                  "R1",
+                  "R3"
+                ],
+                [
+                  "R2",
+                  "R4"
+                ]
+              ],
+              "ref": "U1",
+              "straps": [
+                "GND",
+                "GND",
+                "GND"
+              ],
+              "wp": "GND"
+            },
+            {
+              "address": "0x51",
+              "bus": [
+                "CONTROL_0",
+                "CONTROL_1"
+              ],
+              "bypass": "C2",
+              "order": "24LC256T-I/SN",
+              "pullups": [
+                [
+                  "R1",
+                  "R3"
+                ],
+                [
+                  "R2",
+                  "R4"
+                ]
+              ],
+              "ref": "U2",
+              "straps": [
+                "VIN",
+                "GND",
+                "GND"
+              ],
+              "wp": "GND"
+            }
+          ],
+          "i2c_segments": {
+            "main": {
+              "capacitance_limit_pf": 100,
+              "controller_path": [
+                "U3",
+                "4",
+                "5"
+              ],
+              "pullups": {
+                "SCL": {
+                  "refs": [
+                    "R2",
+                    "R4"
+                  ],
+                  "rise_time_upper_s": 2.01106655e-07,
+                  "sink_current_upper_a": 0.0012465076294863528
+                },
+                "SDA": {
+                  "refs": [
+                    "R1",
+                    "R3"
+                  ],
+                  "rise_time_upper_s": 2.01106655e-07,
+                  "sink_current_upper_a": 0.0012465076294863528
+                }
+              },
+              "signals": {
+                "SCL": "CONTROL_1",
+                "SDA": "CONTROL_0"
+              },
+              "speed_limit_hz": 100000
+            }
+          },
+          "inlet": "J2",
+          "inlet_kind": "screw-terminal"
+        },
+        "obligations": [
+          "inlet",
+          "input_voltage",
+          "mcu",
+          "storage",
+          "storage_count"
+        ],
+        "rails": {
+          "ground": "GND",
+          "input": [
+            "VIN",
+            3.3
+          ]
+        },
+        "service_counts": {
+          "controller": 1,
+          "dc_entry": 1,
+          "i2c_peripheral": 2
+        }
+      }
+    },
+    {
+      "boundary": "witness",
+      "elapsed_s": 4.1205,
+      "family": "I2C EEPROM",
+      "graph_sha256": "77ddf78548edb7ac3d89e0c890c13cf8ef1a5d344690e12906e68bb48c036b06",
+      "id": "I7",
+      "input_sha256": "a9699bbbf11d0a239f38f876cf7f2eb6c4c39e086f2cde8469a3b34059213b25",
+      "lane": "construction",
+      "outcome": "construct",
+      "passed": true,
+      "reason": "",
+      "route": "solver_assignment",
+      "verified": true,
+      "witness": {
+        "devices": {
+          "controller": {
+            "decoupling": "C3",
+            "header": "J1",
+            "order": "ATTINY1614-SSNR",
+            "program_pin": "10",
+            "ref": "U3",
+            "used_gpio": {
+              "8": [
+                "SDA",
+                "CONTROL_0"
+              ],
+              "9": [
+                "SCL",
+                "CONTROL_1"
+              ]
+            }
+          },
+          "eeproms": [
+            {
+              "address": "0x50",
+              "bus": [
+                "CONTROL_0",
+                "CONTROL_1"
+              ],
+              "bypass": "C1",
+              "order": "24LC256T-I/SN",
+              "pullups": [
+                [
+                  "R1",
+                  "R3"
+                ],
+                [
+                  "R2",
+                  "R4"
+                ]
+              ],
+              "ref": "U1",
+              "straps": [
+                "GND",
+                "GND",
+                "GND"
+              ],
+              "wp": "GND"
+            },
+            {
+              "address": "0x51",
+              "bus": [
+                "CONTROL_0",
+                "CONTROL_1"
+              ],
+              "bypass": "C2",
+              "order": "24LC256T-I/SN",
+              "pullups": [
+                [
+                  "R1",
+                  "R3"
+                ],
+                [
+                  "R2",
+                  "R4"
+                ]
+              ],
+              "ref": "U2",
+              "straps": [
+                "VIN",
+                "GND",
+                "GND"
+              ],
+              "wp": "GND"
+            }
+          ],
+          "i2c_segments": {
+            "main": {
+              "capacitance_limit_pf": 100,
+              "controller_path": [
+                "U3",
+                "8",
+                "9"
+              ],
+              "pullups": {
+                "SCL": {
+                  "refs": [
+                    "R2",
+                    "R4"
+                  ],
+                  "rise_time_upper_s": 2.01106655e-07,
+                  "sink_current_upper_a": 0.0012465076294863528
+                },
+                "SDA": {
+                  "refs": [
+                    "R1",
+                    "R3"
+                  ],
+                  "rise_time_upper_s": 2.01106655e-07,
+                  "sink_current_upper_a": 0.0012465076294863528
+                }
+              },
+              "signals": {
+                "SCL": "CONTROL_1",
+                "SDA": "CONTROL_0"
+              },
+              "speed_limit_hz": 100000
+            }
+          },
+          "inlet": "J2",
+          "inlet_kind": "screw-terminal"
+        },
+        "obligations": [
+          "inlet",
+          "input_voltage",
+          "mcu",
+          "storage",
+          "storage_count"
+        ],
+        "rails": {
+          "ground": "GND",
+          "input": [
+            "VIN",
+            3.3
+          ]
+        },
+        "service_counts": {
+          "controller": 1,
+          "dc_entry": 1,
+          "i2c_peripheral": 2
+        }
+      }
+    },
+    {
+      "boundary": "witness",
+      "elapsed_s": 2.897,
+      "family": "I2C environment",
+      "graph_sha256": "e1941164c6d0fe710b000cfc2f02127ad119c618388a9ca67593dac68cee1bf6",
+      "id": "E1",
+      "input_sha256": "5c7dc91977f62f24bbf2f437a5f313df7aea6f9d0d099cb4b14772183c577cee",
+      "lane": "construction",
+      "outcome": "construct",
+      "passed": true,
+      "reason": "",
+      "route": "solver_assignment",
+      "verified": true,
+      "witness": {
+        "devices": {
+          "controller": {
+            "decoupling": "C1",
+            "header": "J1",
+            "order": "ATTINY412-SSN",
+            "program_pin": "6",
+            "ref": "U1",
+            "used_gpio": {
+              "4": [
+                "SDA",
+                "CONTROL_0"
+              ],
+              "5": [
+                "SCL",
+                "CONTROL_1"
+              ]
+            }
+          },
+          "i2c_segments": {
+            "main": {
+              "capacitance_limit_pf": 100,
+              "controller_path": [
+                "U1",
+                "4",
+                "5"
+              ],
+              "pullups": {
+                "SCL": {
+                  "refs": [
+                    "R2"
+                  ],
+                  "rise_time_upper_s": 4.0221331e-07,
+                  "sink_current_upper_a": 0.0006232538147431764
+                },
+                "SDA": {
+                  "refs": [
+                    "R1"
+                  ],
+                  "rise_time_upper_s": 4.0221331e-07,
+                  "sink_current_upper_a": 0.0006232538147431764
+                }
+              },
+              "signals": {
+                "SCL": "CONTROL_1",
+                "SDA": "CONTROL_0"
+              },
+              "speed_limit_hz": 100000
+            }
+          },
+          "inlet": "J2",
+          "inlet_kind": "screw-terminal",
+          "sensors": [
+            {
+              "address": "0x76",
+              "bypasses": [
+                "C2",
+                "C3"
+              ],
+              "csb": "VIN",
+              "location": "onboard",
+              "order": "BME280",
+              "protocol": "i2c",
+              "ref": "U2",
+              "return": "GND",
+              "sdo": "GND",
+              "segment": "main",
+              "signals": {
+                "SCL": "CONTROL_1",
+                "SDA": "CONTROL_0"
+              },
+              "supply": "VIN",
+              "supply_v": 3.3
+            }
+          ]
+        },
+        "obligations": [
+          "environment",
+          "inlet",
+          "input_voltage",
+          "mcu"
+        ],
+        "rails": {
+          "ground": "GND",
+          "input": [
+            "VIN",
+            3.3
+          ]
+        },
+        "service_counts": {
+          "controller": 1,
+          "dc_entry": 1,
+          "i2c_peripheral": 1
+        }
+      }
+    },
+    {
+      "arrangement": {
+        "choice": {
+          "segments": [
+            2,
+            2
+          ],
+          "strategy": "tca9548a-i2c-switch@1"
+        },
+        "context_sha256": "c0b438a600e74f2c89857455f34726ba73188ab63bd701174391ca189032877d",
+        "origin": "solver"
+      },
+      "boundary": "witness",
+      "elapsed_s": 4.9533,
+      "family": "I2C environment",
+      "graph_sha256": "de61d56cfa27f3ca5c3f8e1314634a27cd441fbdd261d28eb43bfeb0db5fe2d3",
+      "id": "E2",
+      "input_sha256": "478f0437ab3229d2fac887d96eedd36767468970caf781b62006882591c9488f",
+      "lane": "construction",
+      "outcome": "construct",
+      "passed": true,
+      "reason": "",
+      "route": "solver_assignment",
+      "verified": true,
+      "witness": {
+        "devices": {
+          "controller": {
+            "decoupling": "C1",
+            "header": "J1",
+            "order": "ATTINY1614-SSNR",
+            "program_pin": "10",
+            "ref": "U1",
+            "used_gpio": {
+              "8": [
+                "SDA",
+                "CONTROL_0"
+              ],
+              "9": [
+                "SCL",
+                "CONTROL_1"
+              ]
+            }
+          },
+          "i2c_segments": {
+            "channel-0": {
+              "capacitance_limit_pf": 100,
+              "channel": 0,
+              "controller_path": [
+                "U1",
+                "8",
+                "9",
+                "U6",
+                "23",
+                "22",
+                "4",
+                "5"
+              ],
+              "pullups": {
+                "SCL": {
+                  "refs": [
+                    "R2",
+                    "R4"
+                  ],
+                  "rise_time_upper_s": 2.01106655e-07,
+                  "sink_current_upper_a": 0.0013174296153019556
+                },
+                "SDA": {
+                  "refs": [
+                    "R1",
+                    "R3"
+                  ],
+                  "rise_time_upper_s": 2.01106655e-07,
+                  "sink_current_upper_a": 0.0013174296153019556
+                }
+              },
+              "selected_path_pullups": {
+                "SCL": {
+                  "refs": [
+                    "R11",
+                    "R2",
+                    "R4"
+                  ],
+                  "remote_low_voltage_upper_v": 0.45928433268858804,
+                  "rise_time_upper_s": 4.0475520999999997e-07,
+                  "sink_current_upper_a": 0.0019761444229529335
+                },
+                "SDA": {
+                  "refs": [
+                    "R10",
+                    "R1",
+                    "R3"
+                  ],
+                  "remote_low_voltage_upper_v": 0.45928433268858804,
+                  "rise_time_upper_s": 4.0475520999999997e-07,
+                  "sink_current_upper_a": 0.0019761444229529335
+                }
+              },
+              "signals": {
+                "SCL": "SEGMENT_0_1",
+                "SDA": "SEGMENT_0_0"
+              },
+              "speed_limit_hz": 100000
+            },
+            "channel-1": {
+              "capacitance_limit_pf": 100,
+              "channel": 1,
+              "controller_path": [
+                "U1",
+                "8",
+                "9",
+                "U6",
+                "23",
+                "22",
+                "6",
+                "7"
+              ],
+              "pullups": {
+                "SCL": {
+                  "refs": [
+                    "R6",
+                    "R8"
+                  ],
+                  "rise_time_upper_s": 2.01106655e-07,
+                  "sink_current_upper_a": 0.0013174296153019556
+                },
+                "SDA": {
+                  "refs": [
+                    "R5",
+                    "R7"
+                  ],
+                  "rise_time_upper_s": 2.01106655e-07,
+                  "sink_current_upper_a": 0.0013174296153019556
+                }
+              },
+              "selected_path_pullups": {
+                "SCL": {
+                  "refs": [
+                    "R11",
+                    "R6",
+                    "R8"
+                  ],
+                  "remote_low_voltage_upper_v": 0.45928433268858804,
+                  "rise_time_upper_s": 4.0475520999999997e-07,
+                  "sink_current_upper_a": 0.0019761444229529335
+                },
+                "SDA": {
+                  "refs": [
+                    "R10",
+                    "R5",
+                    "R7"
+                  ],
+                  "remote_low_voltage_upper_v": 0.45928433268858804,
+                  "rise_time_upper_s": 4.0475520999999997e-07,
+                  "sink_current_upper_a": 0.0019761444229529335
+                }
+              },
+              "signals": {
+                "SCL": "SEGMENT_1_1",
+                "SDA": "SEGMENT_1_0"
+              },
+              "speed_limit_hz": 100000
+            }
+          },
+          "i2c_switch": {
+            "address": "0x70",
+            "bypass": "C10",
+            "order": "TCA9548APWR",
+            "pullups": {
+              "SCL": {
+                "refs": [
+                  "R11"
+                ],
+                "rise_time_upper_s": 4.0221331e-07,
+                "sink_current_upper_a": 0.0006587148076509778
+              },
+              "SDA": {
+                "refs": [
+                  "R10"
+                ],
+                "rise_time_upper_s": 4.0221331e-07,
+                "sink_current_upper_a": 0.0006587148076509778
+              }
+            },
+            "ref": "U6",
+            "reset": "__KICRAFT_RECIPE__tca9548a_i2c_switch__selector__reset",
+            "reset_pullup": "R9",
+            "return_net": "GND",
+            "selection": {
+              "all_off_between_channels": true,
+              "one_hot": true,
+              "stop_after_each_write": true
+            },
+            "signals": {
+              "SCL": "CONTROL_1",
+              "SDA": "CONTROL_0"
+            },
+            "straps": [
+              "GND",
+              "GND",
+              "GND"
+            ],
+            "supply": "VIN"
+          },
+          "inlet": "J2",
+          "inlet_kind": "screw-terminal",
+          "sensors": [
+            {
+              "address": "0x76",
+              "bypasses": [
+                "C2",
+                "C3"
+              ],
+              "csb": "VIN",
+              "location": "onboard",
+              "order": "BME280",
+              "protocol": "i2c",
+              "ref": "U2",
+              "return": "GND",
+              "sdo": "GND",
+              "segment": "channel-0",
+              "signals": {
+                "SCL": "SEGMENT_0_1",
+                "SDA": "SEGMENT_0_0"
+              },
+              "supply": "VIN",
+              "supply_v": 3.3
+            },
+            {
+              "address": "0x77",
+              "bypasses": [
+                "C4",
+                "C5"
+              ],
+              "csb": "VIN",
+              "location": "onboard",
+              "order": "BME280",
+              "protocol": "i2c",
+              "ref": "U3",
+              "return": "GND",
+              "sdo": "VIN",
+              "segment": "channel-0",
+              "signals": {
+                "SCL": "SEGMENT_0_1",
+                "SDA": "SEGMENT_0_0"
+              },
+              "supply": "VIN",
+              "supply_v": 3.3
+            },
+            {
+              "address": "0x76",
+              "bypasses": [
+                "C6",
+                "C7"
+              ],
+              "csb": "VIN",
+              "location": "onboard",
+              "order": "BME280",
+              "protocol": "i2c",
+              "ref": "U4",
+              "return": "GND",
+              "sdo": "GND",
+              "segment": "channel-1",
+              "signals": {
+                "SCL": "SEGMENT_1_1",
+                "SDA": "SEGMENT_1_0"
+              },
+              "supply": "VIN",
+              "supply_v": 3.3
+            },
+            {
+              "address": "0x77",
+              "bypasses": [
+                "C8",
+                "C9"
+              ],
+              "csb": "VIN",
+              "location": "onboard",
+              "order": "BME280",
+              "protocol": "i2c",
+              "ref": "U5",
+              "return": "GND",
+              "sdo": "VIN",
+              "segment": "channel-1",
+              "signals": {
+                "SCL": "SEGMENT_1_1",
+                "SDA": "SEGMENT_1_0"
+              },
+              "supply": "VIN",
+              "supply_v": 3.3
+            }
+          ]
+        },
+        "obligations": [
+          "environment",
+          "environment_count",
+          "inlet",
+          "input_voltage",
+          "mcu"
+        ],
+        "rails": {
+          "ground": "GND",
+          "input": [
+            "VIN",
+            3.3
+          ]
+        },
+        "service_counts": {
+          "controller": 1,
+          "dc_entry": 1,
+          "i2c_peripheral": 4
+        }
+      }
+    },
+    {
+      "boundary": "witness",
+      "elapsed_s": 1.6393,
+      "family": "regulated delivery",
+      "graph_sha256": "80fc2d1d231d085f8d63e2e80ff1428544c713481b8da43093a0a911306e8c9c",
+      "id": "P1",
+      "input_sha256": "aa9802f05554d3225a6d234ce78b12ed181ab16974f6ee6c2ef32b8eefbd8cb8",
+      "lane": "construction",
+      "outcome": "construct",
+      "passed": true,
+      "reason": "",
+      "route": "solver_assignment",
+      "verified": true,
+      "witness": {
+        "current_bound_a": 0.25,
+        "current_bounds_a": {
+          "VOUT": 0.25
+        },
+        "devices": {
+          "converters": [
+            {
+              "capacitors": [
+                "C1",
+                "C2",
+                "C3",
+                "C4",
+                "C5",
+                "C6",
+                "C7"
+              ],
+              "inductor": "L1",
+              "order": "AP63203WU-7",
+              "outlet": "J1",
+              "pins": [
+                "VOUT",
+                "VIN",
+                "VIN",
+                "GND",
+                "__KICRAFT_RECIPE__ap63203_3v3__node_2___switch",
+                "__KICRAFT_RECIPE__ap63203_3v3__node_2___bootstrap"
+              ],
+              "ref": "U1"
+            }
+          ],
+          "delivery": [
+            "J1"
+          ],
+          "inlet": "J2",
+          "inlet_kind": "screw-terminal"
+        },
+        "obligations": [
+          "delivery",
+          "inlet",
+          "input_voltage",
+          "load_current",
+          "output_voltage",
+          "regulator"
+        ],
+        "rails": {
+          "ground": "GND",
+          "input": [
+            "VIN",
+            5
+          ],
+          "output": [
+            [
+              "VOUT"
+            ],
+            3.3
+          ]
+        },
+        "service_counts": {
+          "dc_delivery": 1,
+          "dc_entry": 1,
+          "regulation": 1
+        }
+      }
+    },
+    {
+      "boundary": "witness",
+      "elapsed_s": 1.9078,
+      "family": "regulated delivery",
+      "graph_sha256": "7768c34add157bffe579542f964e5149208c5232373ea28151df79cdfc4b30b2",
+      "id": "P2",
+      "input_sha256": "25277b8c0658fb9dfb0f8a633bda62107f26ea298d274fcddfbf7a36ef78d4e8",
+      "lane": "construction",
+      "outcome": "construct",
+      "passed": true,
+      "reason": "",
+      "route": "solver_assignment",
+      "verified": true,
+      "witness": {
+        "current_bound_a": 0.25267206477732795,
+        "current_bounds_a": {
+          "VOUT": 0.25267206477732795
+        },
+        "devices": {
+          "converters": [
+            {
+              "capacitors": [
+                "C1",
+                "C2",
+                "C3",
+                "C4",
+                "C5",
+                "C6",
+                "C7"
+              ],
+              "inductor": "L1",
+              "order": "AP63203WU-7",
+              "outlet": "J1",
+              "pins": [
+                "VOUT",
+                "VIN",
+                "VIN",
+                "GND",
+                "__KICRAFT_RECIPE__ap63203_3v3__node_3___switch",
+                "__KICRAFT_RECIPE__ap63203_3v3__node_3___bootstrap"
+              ],
+              "ref": "U1"
+            }
+          ],
+          "delivery": [
+            "J1"
+          ],
+          "indicators": [
+            {
+              "drive": "VOUT",
+              "nominal_ma": 0.9999999999999998,
+              "ohms": 1300.0,
+              "order": "LTST-C190KGKT",
+              "ref": "D1",
+              "resistor": "R1",
+              "upper_ma": 2.672064777327935
+            }
+          ],
+          "inlet": "J2",
+          "inlet_kind": "screw-terminal"
+        },
+        "obligations": [
+          "delivery",
+          "inlet",
+          "input_voltage",
+          "load_current",
+          "output_voltage",
+          "rail_leds",
+          "regulator"
+        ],
+        "rails": {
+          "ground": "GND",
+          "input": [
+            "VIN",
+            24
+          ],
+          "output": [
+            [
+              "VOUT"
+            ],
+            3.3
+          ]
+        },
+        "service_counts": {
+          "dc_delivery": 1,
+          "dc_entry": 1,
+          "power_indicator": 1,
+          "regulation": 1
+        }
+      }
+    },
+    {
+      "boundary": "topology",
+      "elapsed_s": 0.7133,
+      "family": "regulated delivery",
+      "graph_sha256": null,
+      "id": "P3",
+      "input_sha256": "dabe6a65f95b8916696f29746a16386201f337836a07a870cb101449b0fb5b61",
+      "lane": "construction",
+      "outcome": "reject",
+      "passed": false,
+      "reason": "ap63203-3v3@2 covers the input endpoints and 0.252672 A of required load fits its 1 A electrical ceiling. The required 21.6\u201326.4 V input range lacks whole-path qualification: the rated inlet and connected loads, steady-state protection conditions, and worst-case dissipation under the full load must be established together. A single nominal voltage does not satisfy this requirement. The input endpoint exceeds the deterministic \u00b124 V scope.",
+      "route": "solver_assignment",
+      "verified": false,
+      "witness": {}
+    },
+    {
+      "boundary": "topology",
+      "elapsed_s": 0.7274,
+      "family": "regulated delivery",
+      "graph_sha256": null,
+      "id": "P4",
+      "input_sha256": "2d1f6c55f34385909dbba6e49ec9c61ad9385123c5897a76df877ffc0e51fd6f",
+      "lane": "construction",
+      "outcome": "unsupported",
+      "passed": false,
+      "reason": "unresolved proposal boundary",
+      "route": "proposal",
+      "verified": false,
+      "witness": {}
+    },
+    {
+      "boundary": "witness",
+      "elapsed_s": 2.2245,
+      "family": "regulated delivery",
+      "graph_sha256": "7253e4f962b5df72e1453ed84a623842f9469906eeca66209b5efda5f80ddf94",
+      "id": "P5",
+      "input_sha256": "b310f4a6dd7863a5ea880f4aca118992532e111eca04cb68ac6b174cf44f57e5",
+      "lane": "construction",
+      "outcome": "construct",
+      "passed": true,
+      "reason": "",
+      "route": "solver_assignment",
+      "verified": true,
+      "witness": {
+        "current_bound_a": 0.9953441295546559,
+        "current_bounds_a": {
+          "VOUT": 0.9953441295546559
+        },
+        "devices": {
+          "converters": [
+            {
+              "capacitors": [
+                "C1",
+                "C2",
+                "C3",
+                "C4",
+                "C5",
+                "C6",
+                "C7"
+              ],
+              "inductor": "L1",
+              "order": "AP63203WU-7",
+              "outlet": "J1",
+              "pins": [
+                "VOUT",
+                "VIN",
+                "VIN",
+                "GND",
+                "__KICRAFT_RECIPE__ap63203_3v3__node_3___switch",
+                "__KICRAFT_RECIPE__ap63203_3v3__node_3___bootstrap"
+              ],
+              "ref": "U1"
+            }
+          ],
+          "delivery": [
+            "J1"
+          ],
+          "indicators": [
+            {
+              "drive": "VOUT",
+              "nominal_ma": 0.9999999999999998,
+              "ohms": 1300.0,
+              "order": "LTST-C190KGKT",
+              "ref": "D1",
+              "resistor": "R1",
+              "upper_ma": 2.672064777327935
+            },
+            {
+              "drive": "VOUT",
+              "nominal_ma": 0.9999999999999998,
+              "ohms": 1300.0,
+              "order": "LTST-C190KGKT",
+              "ref": "D2",
+              "resistor": "R2",
+              "upper_ma": 2.672064777327935
+            }
+          ],
+          "inlet": "J2",
+          "inlet_kind": "screw-terminal"
+        },
+        "obligations": [
+          "delivery",
+          "inlet",
+          "input_voltage",
+          "load_current",
+          "output_voltage",
+          "rail_leds",
+          "rail_leds_count",
+          "regulator"
+        ],
+        "rails": {
+          "ground": "GND",
+          "input": [
+            "VIN",
+            5
+          ],
+          "output": [
+            [
+              "VOUT"
+            ],
+            3.3
+          ]
+        },
+        "service_counts": {
+          "dc_delivery": 1,
+          "dc_entry": 1,
+          "power_indicator": 2,
+          "regulation": 1
+        }
+      }
+    },
+    {
+      "boundary": "witness",
+      "elapsed_s": 1.4351,
+      "family": "regulated delivery",
+      "graph_sha256": "80fc2d1d231d085f8d63e2e80ff1428544c713481b8da43093a0a911306e8c9c",
+      "id": "P6",
+      "input_sha256": "520923342d0e74f189d972c98d610381c09195805126e953ad6aebf7da1645ee",
+      "lane": "construction",
+      "outcome": "construct",
+      "passed": true,
+      "reason": "",
+      "route": "solver_assignment",
+      "verified": true,
+      "witness": {
+        "current_bound_a": 1.0,
+        "current_bounds_a": {
+          "VOUT": 1.0
+        },
+        "devices": {
+          "converters": [
+            {
+              "capacitors": [
+                "C1",
+                "C2",
+                "C3",
+                "C4",
+                "C5",
+                "C6",
+                "C7"
+              ],
+              "inductor": "L1",
+              "order": "AP63203WU-7",
+              "outlet": "J1",
+              "pins": [
+                "VOUT",
+                "VIN",
+                "VIN",
+                "GND",
+                "__KICRAFT_RECIPE__ap63203_3v3__node_2___switch",
+                "__KICRAFT_RECIPE__ap63203_3v3__node_2___bootstrap"
+              ],
+              "ref": "U1"
+            }
+          ],
+          "delivery": [
+            "J1"
+          ],
+          "inlet": "J2",
+          "inlet_kind": "screw-terminal"
+        },
+        "obligations": [
+          "delivery",
+          "inlet",
+          "input_voltage",
+          "load_current",
+          "output_voltage",
+          "regulator"
+        ],
+        "rails": {
+          "ground": "GND",
+          "input": [
+            "VIN",
+            5
+          ],
+          "output": [
+            [
+              "VOUT"
+            ],
+            3.3
+          ]
+        },
+        "service_counts": {
+          "dc_delivery": 1,
+          "dc_entry": 1,
+          "regulation": 1
+        }
+      }
+    },
+    {
+      "boundary": "topology",
+      "elapsed_s": 0.7663,
+      "family": "regulated delivery",
+      "graph_sha256": null,
+      "id": "P7",
+      "input_sha256": "677eaaa3d483d4cf41548ebcdfbbb06a10da1a9d5a956c644837bfbf92d23bdf",
+      "lane": "construction",
+      "outcome": "reject",
+      "passed": true,
+      "reason": "regulator: 1.00534 A demand exceeds ap63203-3v3@2 ceiling 1 A",
+      "route": "solver_assignment",
+      "verified": false,
+      "witness": {}
+    },
+    {
+      "boundary": "witness",
+      "elapsed_s": 1.1486,
+      "family": "rail indicator",
+      "graph_sha256": "e54c649cbef8e7718032de5a741f3f8e19d33784f8fe7ac1a94027f9f2ae405e",
+      "id": "L5",
+      "input_sha256": "56f7d10212e84471a7e81124d5ec4c569d836693532e56b225b265709ccac20d",
+      "lane": "construction",
+      "outcome": "construct",
+      "passed": true,
+      "reason": "",
+      "route": "solver_assignment",
+      "verified": true,
+      "witness": {
+        "devices": {
+          "indicators": [
+            {
+              "drive": "VIN",
+              "nominal_ma": 1.0,
+              "ohms": 3000.0,
+              "order": "LTST-C190KGKT",
+              "ref": "D1",
+              "resistor": "R1",
+              "upper_ma": 1.7543859649122808
+            }
+          ],
+          "inlet": "J1",
+          "inlet_kind": "screw-terminal"
+        },
+        "obligations": [
+          "inlet",
+          "input_voltage",
+          "rail_leds"
+        ],
+        "rails": {
+          "ground": "GND",
+          "input": [
+            "VIN",
+            5
+          ]
+        },
+        "service_counts": {
+          "dc_entry": 1,
+          "power_indicator": 1
+        }
+      }
+    },
+    {
+      "boundary": "witness",
+      "elapsed_s": 2.6592,
+      "family": "GPIO channels",
+      "graph_sha256": "4b2f7efe15db53ae09864bf55f585c1e6ebee43fdfc593fc734683ddf2862a2f",
+      "id": "G9",
+      "input_sha256": "f4f2ca94324737ebf164b2f74016f0e1fa8d2fe7b59f4693b53b9c06803bcc09",
+      "lane": "construction",
+      "outcome": "construct",
+      "passed": true,
+      "reason": "",
+      "route": "solver_assignment",
+      "verified": true,
+      "witness": {
+        "devices": {
+          "buttons": [
+            {
+              "gpio": "2",
+              "net": "CHANNEL_0_0",
+              "order": "KMR232NGULCLFS",
+              "pullup": "R1",
+              "ref": "SW1"
+            },
+            {
+              "gpio": "3",
+              "net": "CHANNEL_0_1",
+              "order": "KMR232NGULCLFS",
+              "pullup": "R2",
+              "ref": "SW2"
+            },
+            {
+              "gpio": "4",
+              "net": "CHANNEL_0_2",
+              "order": "KMR232NGULCLFS",
+              "pullup": "R3",
+              "ref": "SW3"
+            },
+            {
+              "gpio": "5",
+              "net": "CHANNEL_0_3",
+              "order": "KMR232NGULCLFS",
+              "pullup": "R4",
+              "ref": "SW4"
+            }
+          ],
+          "controller": {
+            "decoupling": "C1",
+            "header": "J1",
+            "order": "ATTINY412-SSN",
+            "program_pin": "6",
+            "ref": "U1",
+            "used_gpio": {
+              "2": [
+                "button",
+                "CHANNEL_0_0"
+              ],
+              "3": [
+                "button",
+                "CHANNEL_0_1"
+              ],
+              "4": [
+                "button",
+                "CHANNEL_0_2"
+              ],
+              "5": [
+                "button",
+                "CHANNEL_0_3"
+              ]
+            }
+          },
+          "inlet": "J2",
+          "inlet_kind": "screw-terminal"
+        },
+        "obligations": [
+          "buttons",
+          "buttons_count",
+          "inlet",
+          "input_voltage",
+          "mcu"
+        ],
+        "rails": {
+          "ground": "GND",
+          "input": [
+            "VIN",
+            3.3
+          ]
+        },
+        "service_counts": {
+          "controller": 1,
+          "dc_entry": 1,
+          "digital_input": 4
+        }
+      }
+    },
+    {
+      "boundary": "witness",
+      "elapsed_s": 1.6492,
+      "family": "I2C environment",
+      "graph_sha256": "900865b79401bb0abf0be76f58a1fd259b3688eb6798049c6fee659612891a42",
+      "id": "E3",
+      "input_sha256": "9c5438a4790190622bf0bb7b0f26ab2e02325405e9c1971521e9487274b76188",
+      "lane": "construction",
+      "outcome": "construct",
+      "passed": true,
+      "reason": "",
+      "route": "solver_assignment",
+      "verified": true,
+      "witness": {
+        "devices": {
+          "controller": {
+            "decoupling": "C1",
+            "header": "J1",
+            "order": "ATTINY1614-SSNR",
+            "program_pin": "10",
+            "ref": "U1",
+            "used_gpio": {
+              "8": [
+                "SDA",
+                "CONTROL_0"
+              ],
+              "9": [
+                "SCL",
+                "CONTROL_1"
+              ]
+            }
+          },
+          "i2c_segments": {
+            "main": {
+              "capacitance_limit_pf": 100,
+              "controller_path": [
+                "U1",
+                "8",
+                "9"
+              ],
+              "pullups": {
+                "SCL": {
+                  "refs": [
+                    "R2"
+                  ],
+                  "rise_time_upper_s": 4.0221331e-07,
+                  "sink_current_upper_a": 0.0006232538147431764
+                },
+                "SDA": {
+                  "refs": [
+                    "R1"
+                  ],
+                  "rise_time_upper_s": 4.0221331e-07,
+                  "sink_current_upper_a": 0.0006232538147431764
+                }
+              },
+              "signals": {
+                "SCL": "CONTROL_1",
+                "SDA": "CONTROL_0"
+              },
+              "speed_limit_hz": 100000
+            }
+          },
+          "inlet": "J2",
+          "inlet_kind": "screw-terminal",
+          "sensors": [
+            {
+              "address": "0x76",
+              "bypasses": [
+                "C2",
+                "C3"
+              ],
+              "csb": "VIN",
+              "location": "onboard",
+              "order": "BME280",
+              "protocol": "i2c",
+              "ref": "U2",
+              "return": "GND",
+              "sdo": "GND",
+              "segment": "main",
+              "signals": {
+                "SCL": "CONTROL_1",
+                "SDA": "CONTROL_0"
+              },
+              "supply": "VIN",
+              "supply_v": 3.3
+            }
+          ]
+        },
+        "obligations": [
+          "environment",
+          "inlet",
+          "input_voltage",
+          "mcu"
+        ],
+        "rails": {
+          "ground": "GND",
+          "input": [
+            "VIN",
+            3.3
+          ]
+        },
+        "service_counts": {
+          "controller": 1,
+          "dc_entry": 1,
+          "i2c_peripheral": 1
+        }
+      }
+    },
+    {
+      "boundary": "topology",
+      "elapsed_s": 1.0367,
+      "family": "I2C environment",
+      "graph_sha256": null,
+      "id": "E4",
+      "input_sha256": "20f94911ea6b4f24b9d0a2782ece92867a683a133e4caac2e1cec6c736fc82cb",
+      "lane": "construction",
+      "outcome": "unsupported",
+      "passed": false,
+      "reason": "unresolved proposal boundary",
+      "route": "proposal",
+      "verified": false,
+      "witness": {}
+    },
+    {
+      "boundary": "witness",
+      "elapsed_s": 1.2902,
+      "family": "regulated delivery",
+      "graph_sha256": "7768c34add157bffe579542f964e5149208c5232373ea28151df79cdfc4b30b2",
+      "id": "P8",
+      "input_sha256": "617a0043f14480a995bdd730b11c47024d3dc1502452c6d3c405f56939f9c7f9",
+      "lane": "construction",
+      "outcome": "construct",
+      "passed": true,
+      "reason": "",
+      "route": "solver_assignment",
+      "verified": true,
+      "witness": {
+        "current_bound_a": 0.25267206477732795,
+        "current_bounds_a": {
+          "VOUT": 0.25267206477732795
+        },
+        "devices": {
+          "converters": [
+            {
+              "capacitors": [
+                "C1",
+                "C2",
+                "C3",
+                "C4",
+                "C5",
+                "C6",
+                "C7"
+              ],
+              "inductor": "L1",
+              "order": "AP63203WU-7",
+              "outlet": "J1",
+              "pins": [
+                "VOUT",
+                "VIN",
+                "VIN",
+                "GND",
+                "__KICRAFT_RECIPE__ap63203_3v3__node_3___switch",
+                "__KICRAFT_RECIPE__ap63203_3v3__node_3___bootstrap"
+              ],
+              "ref": "U1"
+            }
+          ],
+          "delivery": [
+            "J1"
+          ],
+          "indicators": [
+            {
+              "drive": "VOUT",
+              "nominal_ma": 0.9999999999999998,
+              "ohms": 1300.0,
+              "order": "LTST-C190KGKT",
+              "ref": "D1",
+              "resistor": "R1",
+              "upper_ma": 2.672064777327935
+            }
+          ],
+          "inlet": "J2",
+          "inlet_kind": "screw-terminal"
+        },
+        "obligations": [
+          "delivery",
+          "inlet",
+          "input_voltage",
+          "load_current",
+          "output_voltage",
+          "rail_leds",
+          "regulator"
+        ],
+        "rails": {
+          "ground": "GND",
+          "input": [
+            "VIN",
+            5
+          ],
+          "output": [
+            [
+              "VOUT"
+            ],
+            3.3
+          ]
+        },
+        "service_counts": {
+          "dc_delivery": 1,
+          "dc_entry": 1,
+          "power_indicator": 1,
+          "regulation": 1
+        }
+      }
+    },
+    {
+      "boundary": "witness",
+      "elapsed_s": 1.3363,
+      "family": "regulated delivery",
+      "graph_sha256": "80fc2d1d231d085f8d63e2e80ff1428544c713481b8da43093a0a911306e8c9c",
+      "id": "P9",
+      "input_sha256": "3143ff3702d192f58f59ec71f1371254877c823507776a05928dea4aaca7e30b",
+      "lane": "construction",
+      "outcome": "construct",
+      "passed": true,
+      "reason": "",
+      "route": "solver_assignment",
+      "verified": true,
+      "witness": {
+        "current_bound_a": 0.25,
+        "current_bounds_a": {
+          "VOUT": 0.25
+        },
+        "devices": {
+          "converters": [
+            {
+              "capacitors": [
+                "C1",
+                "C2",
+                "C3",
+                "C4",
+                "C5",
+                "C6",
+                "C7"
+              ],
+              "inductor": "L1",
+              "order": "AP63203WU-7",
+              "outlet": "J1",
+              "pins": [
+                "VOUT",
+                "VIN",
+                "VIN",
+                "GND",
+                "__KICRAFT_RECIPE__ap63203_3v3__node_2___switch",
+                "__KICRAFT_RECIPE__ap63203_3v3__node_2___bootstrap"
+              ],
+              "ref": "U1"
+            }
+          ],
+          "delivery": [
+            "J1"
+          ],
+          "inlet": "J2",
+          "inlet_kind": "screw-terminal"
+        },
+        "obligations": [
+          "delivery",
+          "inlet",
+          "input_voltage",
+          "load_current",
+          "output_voltage",
+          "regulator"
+        ],
+        "rails": {
+          "ground": "GND",
+          "input": [
+            "VIN",
+            5
+          ],
+          "output": [
+            [
+              "VOUT"
+            ],
+            3.3
+          ]
+        },
+        "service_counts": {
+          "dc_delivery": 1,
+          "dc_entry": 1,
+          "regulation": 1
+        }
+      }
+    },
+    {
+      "boundary": "topology",
+      "elapsed_s": 0.6795,
+      "family": "regulated delivery",
+      "graph_sha256": null,
+      "id": "P10",
+      "input_sha256": "293568979763d79804dbd1cfebac1f505f65383d30778afd793c615c5ae44526",
+      "lane": "construction",
+      "outcome": "unsupported",
+      "passed": false,
+      "reason": "unresolved proposal boundary",
+      "route": "proposal",
+      "verified": false,
+      "witness": {}
+    },
+    {
+      "boundary": "witness",
+      "elapsed_s": 0.7404,
+      "family": "direct delivery",
+      "graph_sha256": "0835433e4ff7785805a5354cd1ca07704476d90ab1fd29c7b647cb87190c2c2d",
+      "id": "D1",
+      "input_sha256": "ec4b35e625234b4995f5ad3838582b20a9cf39a539ab28651ce15d316df709ff",
+      "lane": "construction",
+      "outcome": "construct",
+      "passed": true,
+      "reason": "",
+      "route": "solver_assignment",
+      "verified": true,
+      "witness": {
+        "devices": {
+          "delivery": [
+            "J2"
+          ],
+          "inlet": "J1",
+          "inlet_kind": "screw-terminal"
+        },
+        "obligations": [
+          "device_0",
+          "device_1",
+          "volts"
+        ],
+        "rails": {
+          "ground": "GND",
+          "input": [
+            "VIN",
+            5
+          ],
+          "output": [
+            [
+              "VIN"
+            ],
+            5
+          ]
+        },
+        "service_counts": {
+          "dc_delivery": 1,
+          "dc_entry": 1
+        }
+      }
+    },
+    {
+      "boundary": "witness",
+      "elapsed_s": 0.7498,
+      "family": "direct delivery",
+      "graph_sha256": "0835433e4ff7785805a5354cd1ca07704476d90ab1fd29c7b647cb87190c2c2d",
+      "id": "D2",
+      "input_sha256": "541954035607a48cec4c49433bde18400ebdd3a681d51763167b73a4e23ec97b",
+      "lane": "construction",
+      "outcome": "construct",
+      "passed": true,
+      "reason": "",
+      "route": "solver_assignment",
+      "verified": true,
+      "witness": {
+        "devices": {
+          "delivery": [
+            "J2"
+          ],
+          "inlet": "J1",
+          "inlet_kind": "screw-terminal"
+        },
+        "obligations": [
+          "device_0",
+          "device_1",
+          "volts"
+        ],
+        "rails": {
+          "ground": "GND",
+          "input": [
+            "VIN",
+            12
+          ],
+          "output": [
+            [
+              "VIN"
+            ],
+            12
+          ]
+        },
+        "service_counts": {
+          "dc_delivery": 1,
+          "dc_entry": 1
+        }
+      }
+    }
+  ],
+  "manifest_sha256": "c9083d5a3c965df36da241970ad09d33d4ea2db59707977b9a2d329d770fb2b2",
+  "pairs": {
+    "construction": [
+      {
+        "pair": "paraphrase",
+        "passed": true,
+        "reason": "both outcomes, changed requirement and preserved obligations verified"
+      },
+      {
+        "pair": "controller-family",
+        "passed": false,
+        "reason": "G4: expected outcome not met"
+      },
+      {
+        "pair": "controller-twi",
+        "passed": true,
+        "reason": "both outcomes, changed requirement and preserved obligations verified"
+      },
+      {
+        "pair": "sensor-location",
+        "passed": false,
+        "reason": "E4: expected outcome not met"
+      },
+      {
+        "pair": "sensor-count",
+        "passed": true,
+        "reason": "both outcomes, changed requirement and preserved obligations verified"
+      },
+      {
+        "pair": "current-units",
+        "passed": true,
+        "reason": "both outcomes, changed requirement and preserved obligations verified"
+      },
+      {
+        "pair": "input-range",
+        "passed": false,
+        "reason": "P3: expected outcome not met"
+      },
+      {
+        "pair": "output-edge-bank",
+        "passed": false,
+        "reason": "P4: expected outcome not met"
+      }
+    ]
+  },
+  "settings": {
+    "inventory": null,
+    "lanes": [
+      "construction"
+    ],
+    "network": "seccomp-deny",
+    "observations_sha256": null,
+    "provider": "forbidden",
+    "retries": 0,
+    "timeout_s": 30
+  },
+  "source_revision": "2a3185c34f7c4f54c5b658caf28efb16892a3101",
+  "source_sha256": "d2ad8d4a6bdbfa6e7c0e00ed854038f26690b7358bb35ce2c630091e0c499c9d",
+  "summary": {
+    "construction": {
+      "expected": 32,
+      "outcomes": {
+        "construct": 28,
+        "reject": 6,
+        "unsupported": 3
+      },
+      "pairs": 8,
+      "pairs_passed": 4,
+      "routes": {
+        "proposal": 3,
+        "solver_assignment": 34
+      },
+      "total": 37,
+      "verified": 28
+    }
+  }
+}

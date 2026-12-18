@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 from collections import defaultdict
+import re
 from typing import TYPE_CHECKING
 
-from .models import BOM, ConversionObligation, FunctionalSpec, IntentSlot, QuantitativeObligation
-from .part_identity import reviewed_part
+from .models import BOM, ConversionObligation, FunctionalSpec, IntentSlot, QuantitativeObligation, QuantityObligation
+from .part_identity import quantity_subject_binds, reviewed_part
+from .requirements import _obligation_quantity
 
 if TYPE_CHECKING:
     from .lowering import LoweringArtifact, RegisteredLowerer
@@ -14,6 +16,8 @@ if TYPE_CHECKING:
     from .reviewed_composition import ReviewedDraft
 
 
+# Pending decisions answered only by explicit acceptance of this entire profile.
+PROFILE_DECISIONS = frozenset(["load-voltage"])
 QUESTION = (
     "Can you confirm a protected 15 V supply, common-return 3.3 V logic, and an intermittent "
     "10 A resistive load with IEC-rated terminals (not 10 A UL)?"
@@ -41,6 +45,7 @@ _PROFILE_KEY = "protected-15v-resistive-10a-static"
 _PORTS = {"vin": "input", "enable": "input", "gnd": "bidirectional", "output": "output"}
 _SWITCH = "switch"
 _MAX_LOAD_A = 10
+_NOMINAL_VIN = 15
 _VIN = "+15V_PROTECTED"
 _MOSFET = "AONR21357"
 _ZENER = "BZT52C10"
@@ -60,29 +65,95 @@ _SWITCH_PARTS = (
     ("base_pulldown", "R", _R10K, "C25804", "10k"),
 )
 _TERMINALS = ("supply", "logic", "load")
+_OUTPUT_PROTOCOL = "screw-terminal-dc-power-output"
 _SWITCH_CLASSES = frozenset({"p-channel-mosfet", "thermal-pad", "npn-transistor", "zener-diode"})
+_LOGIC_SIGNAL = r"logic(?: level)? (?:control(?: signal)?|signal)"
+_HIGH_SIDE = r"high side (?:load )?"
+_PFET = r"p channel mosfet"
+_WITH_PFET = rf"(?:using|through|with) (?:an? |the )?{_PFET}"
+_LOAD_POWER = r"(?:load power|power to (?:the )?load)"
+_CONTROL_INPUT = re.compile(rf"{_LOGIC_SIGNAL}(?: and (?:load supply|supply power))?")
+_SWITCHED_OUTPUT = re.compile(r"switched (?:dc )?(?P<high_side>high side )?(?:load )?(?:power|supply)")
+_CONTROLLED_PATH = re.compile(
+    rf"(?P<prefix>logic(?: level)? controlled )?(?P<path>.+?)"
+    rf"(?P<suffix>,? controlled by (?:an? |the )?{_LOGIC_SIGNAL})?"
+)
+_PFET_SWITCHING = re.compile(
+    rf"{_HIGH_SIDE}switching {_WITH_PFET}|{_PFET} {_HIGH_SIDE}switching"
+    rf"|control (?:an? |the )?high side {_PFET} (?:(?:load )?switch|to switch {_LOAD_POWER})"
+    rf"|use (?:an? |the )?{_PFET} in (?:an? |the )?{_HIGH_SIDE}switch topology"
+)
+_CONTROL_SWITCHING = re.compile(
+    rf"logic(?: level)? control switches (?:the )?{_HIGH_SIDE}path {_WITH_PFET}"
+    rf"|switch {_LOAD_POWER} on (?:the )?high side using (?:an? |the )?logic controlled {_PFET}"
+    rf"|{_HIGH_SIDE}switching (?:with|using) (?:an? |the )?logic controlled {_PFET}"
+)
+
+
+def _matches_conversion(row: ConversionObligation, *, p_channel: bool) -> bool:
+    source, output, behavior = (
+        " ".join(re.sub(r"[-‐‑–]", " ", field.casefold()).split()).removesuffix(".")
+        for field in (row.input_kind, row.output_kind, row.behavior)
+    )
+    if not (out := _SWITCHED_OUTPUT.fullmatch(output)):
+        return False
+    control = _CONTROLLED_PATH.fullmatch(behavior)
+    if not control:
+        return False
+    path = control["path"]
+    logic_switching = _CONTROL_SWITCHING.fullmatch(path)
+    if not (_CONTROL_INPUT.fullmatch(source) or (
+        source in {"dc power", "dc supply"} and (control["prefix"] or control["suffix"] or logic_switching)
+    )):
+        return False
+    return bool(
+        logic_switching or _PFET_SWITCHING.fullmatch(path)
+        or (p_channel and re.fullmatch(rf"{_HIGH_SIDE}switching", path))
+        or (out["high_side"] and re.fullmatch(rf"switch (?:the )?load {_WITH_PFET}", path))
+    )
 
 
 def matches_conversion(row: ConversionObligation) -> bool:
-    """Do not claim unrelated converters or generic unspecified load switches."""
-    return tuple(
-        " ".join(field.casefold().split())
-        for field in (row.input_kind, row.output_kind, row.behavior)
-    ) == (
-        "logic control and load supply",
-        "switched load power",
-        "logic-controlled high-side switching through a p-channel mosfet",
+    """Match high-side P-channel switching without an independent physical selector."""
+    return _matches_conversion(row, p_channel=False)
+
+
+def _has_p_channel(obligations) -> bool:
+    return any(row.kind == "physical" and row.component_class == "p-channel-mosfet" for row in obligations)
+
+
+def claims_conversion(row: ConversionObligation, source: IntentSlot) -> bool:
+    return _matches_conversion(row, p_channel=_has_p_channel(source.obligations))
+
+
+def _matches_current(row: QuantitativeObligation, source: IntentSlot | None = None) -> bool:
+    subject, relation, values, unit = _obligation_quantity(row)
+    if (subject != "load-current" or unit != "A" or relation == "range"
+            or not 0 < values[0] <= _MAX_LOAD_A):
+        return False
+    if source is None or relation != "maximum":
+        return True
+    # At intake, prove that the maximum is an operating condition on the
+    # load, not an unsupported claim of active output current limiting.
+    return source.evidence is not None and any(
+        q.subject == subject and q.strength == "required" and q.source and q.unit == unit
+        and q.values == values and q.relation in {"equal", "maximum"}
+        for q in source.evidence.quantities
     )
 
 
-def _matches_current(row: QuantitativeObligation) -> bool:
-    return (
-        row.quantity.casefold() == "switched load current capability"
-        and row.relation == "minimum"
-        and row.unit.casefold() == "a"
-        and row.value is not None
-        and 0 < row.value <= _MAX_LOAD_A
-    )
+def _qualified_switch_class(row, obligations):
+    if row.component_class in _SWITCH_CLASSES:
+        return row.component_class
+    if row.component_class == "mosfet" and any(
+        fact.kind == "conversion" and matches_conversion(fact) for fact in obligations
+    ):
+        return "p-channel-mosfet"
+    return None
+
+
+def _matches_fet_count(row: QuantityObligation) -> bool:
+    return row.minimum == 1 and quantity_subject_binds(row.subject, "p-channel-mosfet")
 
 
 def prepare(source: IntentSlot) -> ReviewedDraft:
@@ -92,21 +163,42 @@ def prepare(source: IntentSlot) -> ReviewedDraft:
 
     if source.form_factor is not None or source.assumptions:
         raise ValueError("unreviewed mechanical or operating constraint for the high-side switch")
-    parts = {_TERMINAL.casefold(), *(mpn.casefold() for _, _, mpn, _, _ in _SWITCH_PARTS)}
+    if source.evidence:
+        for q in source.evidence.quantities:
+            if q.strength != "required":
+                continue
+            if (q.subject in {"input-voltage", "load-voltage"}
+                    and (q.relation, q.values, q.unit) != ("equal", (_NOMINAL_VIN,), "V")):
+                raise ValueError("the reviewed high-side switch requires a nominal 15 V protected load supply")
+            if q.subject == "load-current" and (
+                max(q.values) > _MAX_LOAD_A or q.relation == "greater_than" and q.values[0] == _MAX_LOAD_A
+            ):
+                raise ValueError("the stated load current exceeds the reviewed high-side limit")
+    parts = {"p-channel mosfet", _TERMINAL.casefold(), *(mpn.casefold() for _, _, mpn, _, _ in _SWITCH_PARTS)}
+    if any(row.kind == "physical" and row.component_class == "screw-terminal" for row in source.obligations):
+        parts.update(("screw terminal", "screw terminals"))
     if any(part.casefold() not in parts for part in source.named_parts):
         raise ValueError("no reviewed high-side implementation for the exact named part")
 
     owners = {}
     for row in source.obligations:
         match row.kind:
-            case "physical" if (
-                row.component_class in _SWITCH_CLASSES or row.component_class == "screw-terminal"
-            ):
+            case "physical" if row.component_class == "screw-terminal":
                 key = row.component_class
-            case "conversion" if matches_conversion(row):
+            case "physical" if (component := _qualified_switch_class(row, source.obligations)):
+                key = component
+            case "fabrication" if row.feature in {"thermal-pad", "copper-area"} and row.minimum is None and row.unit is None:
+                # Board-side obligation, not a claim discharged by the MOSFET.
+                # Retained in the spec and covered by the current-path hold.
+                key = "board-thermal-pad"
+            case "conversion" if claims_conversion(row, source):
                 key = "conversion"
-            case "quantitative" if _matches_current(row):
+            case "quantity" if _matches_fet_count(row):
+                key = "mosfet-count"
+            case "quantitative" if _matches_current(row, source):
                 key = "load-current"
+            case "external_interface" if row.protocol == _OUTPUT_PROTOCOL:
+                key = "load-output"
             case _:
                 raise ValueError(f"{row.original_obligation_id}: unreviewed high-side obligation or limit")
         if key in owners:
@@ -122,11 +214,11 @@ def prepare(source: IntentSlot) -> ReviewedDraft:
         ("LOAD", "interface", "Switched output and return for a purely resistive load", "load"),
     )
     owned = {
-        "SWITCH": [owners[key] for key in sorted(_SWITCH_CLASSES | {"conversion", "load-current"})
+        "SWITCH": [owners[key] for key in sorted(_SWITCH_CLASSES | {"conversion", "load-current", "mosfet-count"})
                    if key in owners],
         "SUPPLY": [],
         "CONTROL": [],
-        "LOAD": [owners["screw-terminal"]] if "screw-terminal" in owners else [],
+        "LOAD": [owners[key] for key in ("screw-terminal", "load-output") if key in owners],
     }
     spec = FunctionalSpec(
         blocks=[dict(name=name, category=category, purpose=purpose, obligation_ids=owned[name])
@@ -161,7 +253,7 @@ def prepare(source: IntentSlot) -> ReviewedDraft:
             {"name": "ENABLE", "from": "logic.pin1", "to": "switch.enable"},
             {"name": "SWITCHED_LOAD", "from": "switch.output", "to": "load.pin1"},
         ],
-        power={"rails": {_VIN: {"voltage": 15.0, "from": "supply.positive"}}},
+        power={"rails": {_VIN: {"voltage": _NOMINAL_VIN, "from": "supply.positive"}}},
         obligations=source.obligations,
         assumptions=[PROFILE],
     ))
@@ -180,11 +272,12 @@ def _build(requirement: CircuitRequirement) -> LoweringArtifact | None:
     ):
         return None
 
+    p_channel = _has_p_channel(requirement.obligations)
     for row in requirement.obligations:
         if (
-            (row.kind == "conversion" and matches_conversion(row))
+            (row.kind == "conversion" and _matches_conversion(row, p_channel=p_channel))
             or (row.kind == "quantitative" and _matches_current(row))
-            or (row.kind == "physical" and row.component_class in _SWITCH_CLASSES)
+            or (row.kind == "physical" and _qualified_switch_class(row, requirement.obligations))
         ):
             continue
         raise ValueError(f"{row.original_obligation_id}: unreviewed obligation on the high-side network")

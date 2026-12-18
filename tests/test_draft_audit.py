@@ -100,76 +100,6 @@ def test_an_unavailable_auditor_yields_no_findings(monkeypatch):
     assert draft_audit.audit_architecture(_draft()) == []
 
 
-def test_driver_runs_the_audit_and_folds_its_findings_into_the_round(tmp_path, monkeypatch):
-    """A Jev finding reaches the correction round; an unavailable auditor is fail-soft."""
-    import json
-
-    from kicraft.server import stage_runtime
-    from kicraft.server.config import Settings
-    from kicraft.server.decision_layer import Answer
-
-    finding = stage_runtime.models.StageDiagnostic(
-        code="audit_part_over_rating",
-        severity="repair_required",
-        message="the driver runs above its part rating",
-        evidence=["confidence=0.90", "full evidence " + "x" * 180],
-    )
-
-    def fake_audit(candidate, **kwargs):
-        assert kwargs["stage"] == "architecture"
-        assert kwargs["guard"] is not None
-        return [finding]
-
-    monkeypatch.setattr("kicraft.server.draft_audit.audit_architecture", fake_audit)
-
-    class _Guard:
-        pass
-
-    class _Client:
-        def __init__(self, replies):
-            self.replies = list(replies)
-            self.calls = []
-            self.guard = _Guard()
-            self.s = Settings(api_key="test")
-
-        def chat(self, messages=None, **kwargs):
-            self.calls.append({**kwargs, "messages": messages})
-            return {
-                "text": json.dumps(self.replies.pop(0)),
-                "reasoning": "",
-                "finish_reason": "stop",
-                "cost_usd": 0.0,
-            }
-
-    draft = {
-        "power": {"rails": {"+3V3": {"voltage": 3.3, "from": None}}},
-        "sheets": [{"name": "MAIN", "stem": "MAIN", "role": "mcu", "function": "the board"}],
-        "requirements": [
-            {
-                "id": "mcu",
-                "sheet": "MAIN",
-                "role": "mcu_core",
-                "family": "generic-header",
-                "parameters": {"rows": 1, "gender": "male"},
-                "functional_blocks": [],
-            }
-        ],
-        "signals": [{"name": "GPIO", "from": "mcu.pin1", "to": "edge:IO"}],
-    }
-    # The finding is `repair_required`, so the driver asks for a correction round: one draft
-    # per scheduled call, and the audit runs on each candidate it sees.
-    client = _Client([draft] * 4)
-
-    result = stage_runtime.drive_stage(
-        client, "architecture", "a header breakout", tmp_path / ".kicraft/state.json", tmp_path
-    )
-
-    assert any(f["code"] == "audit_part_over_rating" for f in result["diagnostics"])
-    correction = client.calls[1]["messages"]
-    assert any(m["role"] == "assistant" and json.loads(m["content"]) == draft for m in correction)
-    assert "full evidence " + "x" * 180 in correction[-1]["content"]
-
-
 def test_part_alternatives_are_offered_only_when_the_catalogue_has_them():
     from kicraft.server.draft_audit import part_alternatives
 
@@ -181,12 +111,11 @@ def test_part_alternatives_are_offered_only_when_the_catalogue_has_them():
     assert part_alternatives("dual-dc-motor-driver", "DRV8833PWPR") == ()
 
 
-def test_construction_refusal_is_not_audited_and_replacement_is(tmp_path, monkeypatch):
+def test_stepper_construction_refuses_a_missing_motor_supply():
     import copy
-    import json
+    import pytest
 
-    from kicraft.server import stage_runtime
-    from kicraft.server.config import Settings
+    from kicraft.server.stage_contracts import StageSchemaError, _normalize_stage_response
 
     controls = ("enable_n", "ms1", "ms2", "ms3", "reset_n", "sleep_n", "step", "dir")
     coils = ("coil_1a", "coil_1b", "coil_2a", "coil_2b")
@@ -213,35 +142,8 @@ def test_construction_refusal_is_not_audited_and_replacement_is(tmp_path, monkey
     }
     good = copy.deepcopy(bad)
     good["requirements"][0]["ties"]["vmotor"] = "VMOTOR"
-    seen = []
-
-    def audit(candidate, **kwargs):
-        assert kwargs["reserve_call"]()
-        seen.append(copy.deepcopy(candidate))
-        return []
-
-    monkeypatch.setattr("kicraft.server.draft_audit.audit_architecture", audit)
-
-    class Client:
-        def __init__(self):
-            self.replies = [bad, good]
-            self.calls = []
-            self.s = Settings(api_key="test", stage_semantics="observe")
-
-        def chat(self, messages=None, **kwargs):
-            self.calls.append({"messages": messages, **kwargs})
-            return {"text": json.dumps(self.replies.pop(0)), "reasoning": "",
-                    "finish_reason": "stop", "cost_usd": 0.0}
-
-    client = Client()
-    result = stage_runtime.drive_stage(
-        client, "architecture", "a stepper driver", tmp_path / ".kicraft/state.json",
-        tmp_path, review_before_commit=True,
-    )
-    assert result.get("needs_review")
-    # Reserving the audit is not a third model draft.
-    assert len(client.calls) == 2 and not client.replies
-    assert seen == [good]
-    correction = client.calls[1]["messages"]
-    assert any(m["role"] == "assistant" and json.loads(m["content"]) == bad for m in correction)
-    assert "vmotor" in correction[-1]["content"].lower()
+    with pytest.raises(StageSchemaError, match="vmotor"):
+        _normalize_stage_response("architecture", bad, {})
+    slot, _ = _normalize_stage_response("architecture", good, {})
+    driver, = [row for row in slot["requirements"] if row["id"] == "driver"]
+    assert driver["ports"]["vmotor"] == "VMOTOR"

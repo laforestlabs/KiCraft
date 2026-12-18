@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 from typing import TYPE_CHECKING
 
 from .models import BOM, FunctionalSpec, IntentSlot
@@ -69,8 +71,70 @@ _SINK_PARTS = {
     "cc_pulldown": ("RC0603FR-075K1L", "C105580", "5.1k 1%"),
 }
 _SINK_DATA_NC = ("A6", "A7", "B6", "B7", "A8", "B8")
-_PHYSICAL = {"usb-c-receptacle", "usb-a-connector", "status-led"}
-_QUANTITIES = {"usb-a-connector", "independent current-limiting channels", "status-led"}
+_INPUT_CLASS = "usb-c-receptacle"
+_PHYSICAL = {_INPUT_CLASS, "usb-a-connector", "status-led"}
+_BRANCH_QUANTITIES = {"usb-a-connector", "independent current-limiting channels", "status-led"}
+_CAPACITY = {_INPUT_CLASS: 1, **dict.fromkeys(_BRANCH_QUANTITIES, len(_OUTPUT_PORTS))}
+_ALIASES = {"led": "status-led", "usb-c-connector": _INPUT_CLASS, "usb-a-receptacle": "usb-a-connector"}
+_OUTPUT_PROTOCOLS = ("usb-a-power-output", "usb-a-host-power", "usb-a-power", "usb-a-host-power-output")
+
+
+_USB_C = r"usb[- ](?:type[- ])?c"
+_USB_A = r"usb[- ](?:type[- ])?a"
+_TWO = r"(?:2|two|dual|a pair of)"
+_POWER_INPUT = re.compile(rf"{_USB_C} (?:(?:dc )?power(?: input| source)?|input(?: power)?)")
+_POWER_OUTPUT = re.compile(
+    rf"{_TWO} (?:{_USB_A} (?:host[- ])?power(?:[- ]only)?|power[- ]only {_USB_A}) "
+    rf"(?:outputs?|ports?|receptacles?)"
+)
+_BRANCH = rf"(?:{_USB_A} )?(?:power )?(?:output(?: port)?|port)"
+_BOTH_BRANCHES = rf"(?:both |(?:the )?(?:{_TWO} )?){_BRANCH}s"
+_EACH_BRANCH = rf"(?:each|every) {_BRANCH}"
+_SPLIT_ACTION = (
+    rf"(?:split|distribute|route|feed) (?:(?:(?:the )?input |{_USB_C} )?power )?"
+    rf"(?:between|to|across|into) (?:{_BOTH_BRANCHES}|{_EACH_BRANCH})"
+)
+_CURRENT_LIMIT = r"current[- ]limit(?:ing|s)?"
+_PER_BRANCH = r"per[- ](?:port|output(?: port)?)"
+_INDEPENDENT = r"(?:independent|separate)"
+_LIMIT_SCOPE = rf"(?:(?:on|for|at) {_EACH_BRANCH}|{_PER_BRANCH})"
+_INDEPENDENT_LIMIT = (
+    rf"(?:(?:{_INDEPENDENT}(?: {_PER_BRANCH})?|{_PER_BRANCH}) {_CURRENT_LIMIT}"
+    rf"|(?:{_INDEPENDENT} )?{_CURRENT_LIMIT} (?:independently )?{_LIMIT_SCOPE}"
+    rf"|limit (?:the )?current (?:independently )?{_LIMIT_SCOPE}"
+    rf"|current[- ]limit {_EACH_BRANCH})"
+)
+_POWER_TRANSFER = re.compile(
+    rf"{_SPLIT_ACTION}(?:(?:,? (?:with|and) |; ?){_INDEPENDENT_LIMIT}|,? each with {_CURRENT_LIMIT})"
+)
+
+
+def _words(text: str) -> str:
+    return " ".join(text.casefold().replace("‑", "-").replace("–", "-").split()).rstrip(".")
+
+
+def _limited_split(row):
+    """Prove the source, two power destinations, transfer, and limiting separately."""
+    if row.kind != "conversion":
+        return False
+    # Branch count is independently mandatory on the connector bank. A
+    # transfer need not repeat it, but must still specify per-output protection.
+    if (re.fullmatch(rf"{_USB_A} (?:(?:dc|host|port) )?power", _words(row.output_kind))
+            and re.fullmatch(rf"(?:split|distribute) (?:input )?power with {_INDEPENDENT_LIMIT}",
+                             _words(row.behavior))):
+        return bool(_POWER_INPUT.fullmatch(_words(row.input_kind)))
+    if (re.fullmatch(rf"{_USB_A} (?:(?:dc|host) )?power", _words(row.output_kind))
+            and re.fullmatch(rf"(?:split|distribute)(?: (?:input )?power)? (?:to|into) {_TWO} "
+                             rf"independently current[- ]limited {_BRANCH}s", _words(row.behavior))):
+        return bool(_POWER_INPUT.fullmatch(_words(row.input_kind)))
+    return bool(
+        _POWER_INPUT.fullmatch(_words(row.input_kind))
+        and (_POWER_OUTPUT.fullmatch(_words(row.output_kind)) or (
+            re.fullmatch(rf"(?:{_TWO} )?{_USB_A} (?:(?:host|port|dc)[- ])?power", _words(row.output_kind))
+            and re.search(rf"\b{_TWO} {_BRANCH}s\b", _words(row.behavior))
+        ))
+        and _POWER_TRANSFER.fullmatch(_words(row.behavior))
+    )
 
 
 def prepare(source: IntentSlot) -> ReviewedDraft:
@@ -88,10 +152,17 @@ def prepare(source: IntentSlot) -> ReviewedDraft:
 
     owners = {}
     for row in source.obligations:
-        if row.kind == "physical" and row.component_class in _PHYSICAL:
-            key = (row.kind, row.component_class)
-        elif row.kind == "quantity" and row.subject in _QUANTITIES and row.minimum <= len(_OUTPUT_PORTS):
-            key = (row.kind, row.subject)
+        # A general LED/connector demand may be implemented by the specific
+        # hardware in this profile; it is not rewritten as that hardware.
+        if row.kind == "physical" and (name := _ALIASES.get(row.component_class, row.component_class)) in _PHYSICAL:
+            key = (row.kind, name)
+        elif (row.kind == "quantity" and (name := _ALIASES.get(row.subject, row.subject)) in _CAPACITY
+              and row.minimum <= _CAPACITY[name]):
+            key = (row.kind, name)
+        elif row.kind == "external_interface" and row.protocol in _OUTPUT_PROTOCOLS:
+            key = (row.kind, "power-outputs")
+        elif _limited_split(row):
+            key = (row.kind, 'per-port')
         else:
             raise ValueError(f"{row.original_obligation_id}: unreviewed USB power distribution obligation")
         if key in owners:
@@ -99,14 +170,21 @@ def prepare(source: IntentSlot) -> ReviewedDraft:
         owners[key] = row.original_obligation_id
     required = {
         *(("physical", name) for name in _PHYSICAL),
-        *(("quantity", name) for name in _QUANTITIES),
+        *(("quantity", name) for name in _BRANCH_QUANTITIES),
     }
+    # The same reviewed branches implement the external power-port obligation
+    # even when the intent doesn't represent limiting as its own typed fact.
+    if ("conversion", "per-port") in owners or ("external_interface", "power-outputs") in owners:
+        required.remove(("quantity", "independent current-limiting channels"))
+    # With no explicit indicator count the reviewed profile supplies one per
+    # output. A stated count must still fit the independently verified bank.
+    required.discard(("quantity", "status-led"))
     if missing := required - owners.keys():
         raise ValueError(f"missing USB power distribution obligations: {sorted(missing)}")
 
-    input_key = ("physical", "usb-c-receptacle")
-    input_ids = [owners[input_key]]
-    output_ids = [owners[key] for key in sorted(required - {input_key})]
+    input_keys = (("physical", _INPUT_CLASS), ("quantity", _INPUT_CLASS))
+    input_ids = [owners[key] for key in input_keys if key in owners]
+    output_ids = [owners[key] for key in sorted(key for key in owners if key not in input_keys)]
     input_block, output_block = "USB-C INPUT", "USB-A OUTPUTS"
     spec = FunctionalSpec(
         blocks=[
@@ -248,6 +326,7 @@ def lowerer() -> RegisteredLowerer:
 
     return RegisteredLowerer(
         _LOWERER, frozenset({_FAMILY}), _build,
+        external_interface_protocols=_OUTPUT_PROTOCOLS,
         parameter_keys=tuple(_PARAMETERS), required_parameter_keys=tuple(_PARAMETERS),
         parameter_choices=tuple((key, (value,)) for key, value in _PARAMETERS.items()),
         port_keys=tuple(_PORTS), required_port_keys=tuple(_PORTS), port_directions=tuple(_PORTS.items()),

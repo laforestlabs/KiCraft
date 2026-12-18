@@ -13,7 +13,8 @@ page shows). Unauthenticated and, unlike jlcpcb.com's keyword API, not
 WAF-blocked from server IPs today; treat it as fragile anyway: every failure
 raises ``RetailUnavailable`` so callers fail open ("can't verify — don't
 block"), a circuit breaker keeps an outage cheap, and ``KICRAFT_LCSC_RETAIL=0``
-turns the whole thing off.
+turns the whole thing off. Offline and historical runs read retained observations
+without issuing or refreshing any requests.
 
 Readings are cached on disk (``~/.kicraft/lcsc_retail_cache.json``, override
 ``$KICRAFT_LCSC_RETAIL_CACHE``) because each stage-commit attempt runs in a
@@ -25,6 +26,7 @@ or corrupt file is treated as empty.
 from __future__ import annotations
 
 import datetime as _dt
+import fcntl
 import json
 import os
 import ssl
@@ -32,7 +34,13 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
+
+from kicraft.fsutil import atomic_write_text
+
+from .inventory import AS_OF_ENV, observation_time
 
 ENV_PATH = "KICRAFT_LCSC_RETAIL_CACHE"
 
@@ -60,7 +68,7 @@ _TIMEOUT_S = 10
 _RETAIL_FLOOR = 100
 
 _LOCK = threading.Lock()
-_MEM: dict[str, dict] = {}
+_FROZEN: ContextVar[dict | None] = ContextVar("frozen_retail", default=None)
 _breaker_until = 0.0
 _last_hit = 0.0
 
@@ -71,17 +79,39 @@ class RetailUnavailable(Exception):
     Callers fail open (treat the part as retail-unverified), never closed."""
 
 
+def cache_only() -> bool:
+    return _FROZEN.get() is not None or AS_OF_ENV in os.environ or os.environ.get(
+        "KICRAFT_LLM_MODE", ""
+    ).strip().lower() in (
+        "mock", "replay", "offline"
+    )
+
+
+def configured_cache_only() -> bool:
+    """Whether an observation pass can load a frozen cache once, without refresh."""
+    return _FROZEN.get() is not None or (
+        ENV_PATH in os.environ and (
+            AS_OF_ENV in os.environ or os.environ.get("KICRAFT_LLM_MODE", "").strip().lower() == "offline"
+        )
+    )
+
+
+@contextmanager
+def frozen_observations(entries: dict):
+    """Supply dated evidence to the normal retailer adapter in an offline scope."""
+    token = _FROZEN.set(entries)
+    try:
+        yield
+    finally:
+        _FROZEN.reset(token)
+
+
 def enabled() -> bool:
-    """Kill switch. Off when KICRAFT_LCSC_RETAIL is falsy or the run is a
-    mock/replay one (loadtest, self-eval replay: deterministic and $0 — a live
-    network gate would make them flaky for nothing)."""
+    """Whether retailer evidence is enabled, independently of network access."""
     if os.environ.get("KICRAFT_LCSC_RETAIL", "").strip().lower() in (
             "0", "off", "no", "false"):
         return False
-    if os.environ.get("KICRAFT_LLM_MODE", "").strip().lower() in (
-            "mock", "replay"):
-        return False
-    return True
+    return not cache_only() or configured_cache_only()
 
 
 def retail_floor() -> int:
@@ -112,25 +142,31 @@ def _load_disk() -> dict:
         return {}
 
 
-def _save_disk(cid: str, entry: dict) -> None:
+def _save_disk(cid: str, entry: dict) -> dict:
+    p = cache_path()
     try:
-        data = _load_disk()
-        data[cid] = entry
-        p = cache_path()
         p.parent.mkdir(parents=True, exist_ok=True)
-        tmp = p.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n",
-                       encoding="utf-8")
-        os.replace(tmp, p)
+        # The server and stage-commit subprocesses share this file. Lock
+        # the read/merge as well as the write so unrelated entries survive.
+        with p.with_name(f"{p.name}.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            data = _load_disk()
+            latest = _fresh(data.get(cid))
+            if latest is not None and float(latest["ts"]) >= entry["ts"]:
+                return latest
+            data[cid] = entry
+            atomic_write_text(p, json.dumps(data, indent=2, sort_keys=True) + "\n")
     except OSError:
         pass
+    return entry
 
 
-def _fresh(entry: dict | None) -> dict | None:
+def _fresh(entry: dict | None, *, as_of: float | None = None) -> dict | None:
     if not isinstance(entry, dict) or entry.get("schema_version") != 1:
         return None
     try:
-        if time.time() - float(entry.get("ts", 0)) < _TTL_S:
+        age = (observation_time() if as_of is None else as_of) - float(entry.get("ts", 0))
+        if 0 <= age < _TTL_S:
             return entry
     except (TypeError, ValueError):
         pass
@@ -190,15 +226,18 @@ def _fetch(cid: str) -> dict:
 def stock(cid: str) -> dict:
     """Live retail stock and supplier identity evidence for one C#.
     Identity fields remain None when the storefront supplies none. TTL-cached
-    in memory and on disk; raises ``RetailUnavailable`` on transport/WAF trouble."""
+    on disk; raises ``RetailUnavailable`` on transport/WAF trouble."""
     cid = _norm(cid)
+    if cache_only():
+        info = cached_observation(cid)
+        if info is None:
+            raise RetailUnavailable(f"{cid}: no current offline retail evidence")
+        return info
     with _LOCK:
-        entry = _fresh(_MEM.get(cid)) or _fresh(_load_disk().get(cid))
+        entry = _fresh(_load_disk().get(cid))
         if entry is None:
             got = _fetch(cid)
-            entry = {**got, "schema_version": 1, "ts": time.time()}
-            _save_disk(cid, entry)
-        _MEM[cid] = entry
+            entry = _save_disk(cid, {**got, "schema_version": 1, "ts": time.time()})
     return _stock_record(cid, entry)
 
 
@@ -213,21 +252,34 @@ def _stock_record(cid: str, entry: dict) -> dict:
                 float(entry["ts"]), _dt.timezone.utc).isoformat()}
 
 
+def read_cache() -> dict:
+    """Read the configured dated storefront observations without refreshing them."""
+    frozen = _FROZEN.get()
+    return frozen if frozen is not None else _load_disk()
+
+
+def cached_observation(cid: str, *, as_of: float | None = None, entries=None) -> dict | None:
+    """A valid cache record at the specified time, or None; never makes a request."""
+    cid = _norm(cid)
+    if entries is None:
+        entries = read_cache()
+    entry = _fresh(entries.get(cid), as_of=as_of)
+    if entry is not None:
+        try:
+            return _stock_record(cid, entry)
+        except (KeyError, TypeError, ValueError, OverflowError):
+            pass
+    return None
+
+
 def cached_stock(cid: str) -> int | None:
     """The last FRESH cached retail reading for ``cid``, or None -- never a
     network hit. Lets offline consumers (the core-defaults prompt filter) act
     on a recent reading (e.g. drop a retail-dry default before the model
     adopts it and burns a guaranteed §9.26 bounce -- 2026-07-19 review §5.2)
     without adding a storefront fetch to the prompt-assembly path."""
-    cid = _norm(cid)
-    with _LOCK:
-        entry = _fresh(_MEM.get(cid)) or _fresh(_load_disk().get(cid))
-    if entry is None:
-        return None
-    try:
-        return int(entry["stock"])
-    except (KeyError, TypeError, ValueError):
-        return None
+    reading = cached_observation(cid)
+    return reading["stock"] if reading is not None else None
 
 
 def attach_stock(payload: dict, cid: str | None, *, nullable: bool) -> dict:
@@ -272,11 +324,9 @@ def in_stock(cid: str, *, picky: bool) -> tuple[bool, dict]:
 
 
 def clear_cache() -> None:
-    """Test isolation: drop in-process state (the disk cache is redirected
-    per-test via $KICRAFT_LCSC_RETAIL_CACHE)."""
+    """Reset process-local request throttling; leave shared observations intact."""
     global _breaker_until, _last_hit
     with _LOCK:
-        _MEM.clear()
         _breaker_until = 0.0
         _last_hit = 0.0
 

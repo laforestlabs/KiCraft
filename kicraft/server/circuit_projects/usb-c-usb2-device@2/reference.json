@@ -1,6 +1,6 @@
 {
   "copper_layers": 4,
-  "example_sha256": "26cae32827e3c39a784b5f16377a0ccb407f274a0b34aab1d562c8b45fed4368",
+  "example_sha256": "0b0df8db5b55f575abd891fe19ddde6864c54fbf5effcb78c2690d0156af124e",
   "files": {
     "BLOCK.kicad_sch": "15a70d49c99fc4c1ad6406df422646c6bebcfa011cbaa74e5e37e5b59a9bd396",
     "BOUNDARY.kicad_sch": "796b69f6c83b277b3c9323efecafb90bc85075ed6ff8f65f06259954cdb3d3ed",

@@ -16,6 +16,7 @@ from kicraft.design.synthesis.validation import check_spec_named_mpn_substitutio
 from kicraft.server.config import STAGE_COLLECTION_BOUNDS, CollectionBound
 from kicraft.server.stage_contracts import (
     IntentStageResponse,
+    StageSchemaError,
     _normalize_bom_stage_response,
     _normalize_stage_response,
     _normalize_wiring_stage_response,
@@ -304,7 +305,6 @@ def test_interactive_contract_merges_questions_and_empty_list_is_a_slot():
     assert normalized["project_stem"] == slot["project_stem"]
 
     asked = {
-        "goal": "x",
         "questions": [
             {
                 "text": "Q?",
@@ -317,6 +317,36 @@ def test_interactive_contract_merges_questions_and_empty_list_is_a_slot():
     }
     normalized, _ = _normalize_stage_response("intent", asked, {})
     assert set(normalized) == {"questions"}
+
+    normalized, _ = _normalize_stage_response("intent", {**slot, **asked}, {})
+    question, = normalized.pop("questions")
+    assert normalized == IntentStageResponse.model_validate(slot).model_dump(exclude_none=True)
+    assert question["options"] == ["a", "b"]
+
+
+@pytest.mark.parametrize(
+    "slot",
+    [
+        {"goal": "Connect an external sensor"},
+        {"goal": "Connect an external sensor", "project_stem": "sensor"},
+        {"goal": "Connect an external sensor", "project_stem": "SENSOR", "obligations": {}},
+        {
+            "goal": "Connect an external sensor",
+            "project_stem": "SENSOR",
+            "obligations": [
+                {"kind": "external_analog_source", "original_obligation_id": "sensor",
+                 "minimum_v": 5, "maximum_v": 1},
+            ],
+        },
+    ],
+)
+def test_questions_do_not_mask_an_invalid_intent(slot):
+    questions = [
+        {"text": "What is the sensor voltage?", "stage": "intent", "material": True,
+         "blocking": True, "options": ["0–5 V", "0–10 V"]},
+    ]
+    with pytest.raises(StageSchemaError):
+        _normalize_stage_response("intent", {**slot, "questions": questions}, {})
 
 
 def test_noninteractive_contract_drops_questions_and_tells_the_model():

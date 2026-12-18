@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import shutil
-import tempfile
 from pathlib import Path
 
 import pytest
@@ -170,22 +169,33 @@ def _kicad_available() -> bool:
 
 
 @pytest.mark.skipif(not _kicad_available(), reason="kicad-cli / pcbnew not available")
-def test_replay_drives_full_chain_at_zero_cost(monkeypatch):
-    """KICRAFT_LLM_MODE=replay commits every design stage from the frozen fixture,
-    with no API key and no spend -- the proof the mock exercises the real
-    stage-prep / stage-commit subprocess machinery for free."""
-    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
-    monkeypatch.setenv("KICRAFT_LLM_MODE", "replay")
-    monkeypatch.setenv("KICRAFT_MOCK_TRANSCRIPT", str(_FIXTURE))
-    from kicraft.server.stage_driver import DESIGN_STAGES, drive_chain
+def test_replay_and_explicit_consent_drive_full_session_at_zero_cost(
+    tmp_path, monkeypatch, reviewed_replay
+):
+    """Replay interpretation through the mock gateway, then compile only after assent."""
+    from kicraft.design.stage_state import DESIGN_STAGES
+    from kicraft.server.electrical_session import CONFIRM
+    from kicraft.server.session import read_state, remaining_stages, run_session
 
-    ws = Path(tempfile.mkdtemp(prefix="mocktest_"))
-    try:
-        results, guard, _ = drive_chain(list(DESIGN_STAGES), "a passive RC low-pass filter breakout", ws)
-        assert [r["stage"] for r in results] == list(DESIGN_STAGES)
-        assert all(r["commit_ok"] for r in results), [
-            (r["stage"], r.get("error") or r.get("commit")) for r in results
-        ]
-        assert guard["spent_total_usd"] == 0.0
-    finally:
-        shutil.rmtree(ws, ignore_errors=True)
+    brief, transcript = reviewed_replay
+    path = tmp_path / "intent-transcript.json"
+    path.write_text(json.dumps(transcript))
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    monkeypatch.setenv("KICRAFT_MOCK_TRANSCRIPT", str(path))
+    workspace = tmp_path / "workspace"
+
+    parked = run_session(workspace, brief, DESIGN_STAGES)
+    assert parked["status"] == "awaiting_input" and parked["guard"]["spent_total_usd"] == 0.0
+    state = read_state(workspace)
+    assert state["architecture"] is None and state["open_questions"][0]["answer"] is None
+    decision = parked["questions"][0]
+    accepted = run_session(
+        workspace, brief, DESIGN_STAGES[1:],
+        answers=[{"text": decision["text"], "answer": CONFIRM, "decision_id": decision["decision_id"]}],
+    )
+    assert accepted["status"] == "ok", accepted.get("message")
+    assert accepted["receipt"] is not None
+    committed = {row["stage"] for result in (parked, accepted)
+                 for row in result["results"] if row["commit_ok"]}
+    assert committed == set(DESIGN_STAGES)
+    assert remaining_stages(read_state(workspace)) == []

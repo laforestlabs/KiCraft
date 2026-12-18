@@ -82,19 +82,143 @@ class WiringStageResponse(BaseModel):
         return self
 
 
+class _Transfer(BaseModel):
+    """An operator applied to typed domains, never a part or a recipe selector."""
+
+    model_config = ConfigDict(extra="forbid")
+    kind: Literal["transfer"]
+    original_obligation_id: str
+    source: Literal[
+        "DC power", "USB-C input power", "battery power", "logic control", "logic inputs",
+        "logic signals", "digital code", "analog signal", "analog voltage", "analog current",
+        "sensor signal", "audio signal", "PWM", "FPC/FFC contacts", "header pins",
+    ]
+    operator: Literal[
+        "transceive", "transceive with galvanic isolation", "unity gain buffering",
+        "analog to digital conversion", "digital to analog conversion",
+        "R-2R ladder with op-amp unity gain buffer", "constant current regulation",
+        "DC-DC conversion", "isolated DC-DC conversion", "step down", "step up",
+        "high side switching", "low side switching", "logic-controlled P-channel MOSFET high-side switching",
+        "split power with independent per-port current limiting", "passive one-to-one connection",
+        "passive low-pass filtering", "high-pass filtering", "amplification",
+        "level shifting", "rectification", "pulse width modulation", "galvanic isolation",
+    ]
+    sink: Literal[
+        "DC power", "positive and negative rails", "switched load power", "LED drive current",
+        "USB-A power", "analog voltage", "analog current", "analog signal", "audio signal",
+        "logic signals", "digital code", "RS-485 differential signals", "PWM", "header pins",
+        "FPC/FFC contacts",
+    ]
+
+
+class _SourceRef(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    kind: Literal["source"]
+    original_obligation_id: str
+    ref: str
+
+
+def _intent_operands(schema, operands):
+    """Extend the provider grammar only. Durable consumers share the same typed IR."""
+    from kicraft.design.lowering import registered_lowerers
+    from kicraft.design.recipes import registered_recipes
+
+    from kicraft.design import reviewed_dac, reviewed_servo
+
+    protocols = {reviewed_dac.ANALOG_OUTPUT_PROTOCOL, *reviewed_servo.PWM_PROTOCOLS}
+    protocols.update(protocol for lowerer in registered_lowerers() for protocol in lowerer.external_interface_protocols)
+    protocols.update(protocol for registered in registered_recipes()
+                     if registered.definition.maturity == "production"
+                     for protocol in registered.definition.external_interface_protocols)
+    port = schema["$defs"]["ExternalInterfaceObligation"]["properties"]["protocol"]
+    port["description"] += (
+        " Direct interface contracts: " + ", ".join(sorted(protocols))
+        + ". Use the exact key only for that electrical function. Retain unlisted protocols as stated."
+    )
+    items = schema["properties"]["obligations"]["items"]
+    for variant in (_Transfer, _SourceRef):
+        definition = variant.model_json_schema()
+        if variant is _SourceRef:
+            if not operands:
+                continue
+            definition["properties"]["ref"]["enum"] = list(operands)
+        fields = definition["properties"]
+        kind = fields["kind"]["const"]
+        fields["original_obligation_id"] = schema["$defs"]["PhysicalObligation"]["properties"][
+            "original_obligation_id"
+        ].copy()
+        schema["$defs"][variant.__name__] = definition
+        ref = f"#/$defs/{variant.__name__}"
+        items["oneOf"].insert(0, {"$ref": ref})
+        items["discriminator"]["mapping"][kind] = ref
+
+
+def _project_operands(rows, operands):
+    from collections import Counter
+
+    # A source reference is a compiler-owned measurement, not a model
+    # selection. Give it its own identity when a different row uses the
+    # same label. Never coalesce facts or retarget a physical service.
+    labels = Counter(row['original_obligation_id'] for row in rows if isinstance(row, dict)
+                     and isinstance(row.get('original_obligation_id'), str))
+    claimed = set()
+    for row in rows:
+        if isinstance(row, dict) and row.get("kind") == "source":
+            selection = _SourceRef.model_validate(row)
+            if selection.ref not in operands or selection.ref in claimed:
+                raise ValueError(f"Unknown or repeated brief operand: {selection.ref}")
+            claimed.add(selection.ref)
+            fact = operands[selection.ref]["row"]
+            name = selection.original_obligation_id
+            if labels[name] > 1 and fact['kind'] == 'quantitative':
+                name = f'operand_{selection.ref}'
+                while name in labels:
+                    name = f'{name}_'
+                labels[name] = 1
+            yield {**fact, "original_obligation_id": name}
+        elif isinstance(row, dict) and row.get("kind") == "transfer":
+            term = _Transfer.model_validate(row)
+            yield dict(kind="conversion", original_obligation_id=term.original_obligation_id,
+                       input_kind=term.source, output_kind=term.sink, behavior=term.operator)
+        else:
+            yield row
+
+
 class IntentStageResponse(models.IntentSlot):
     model_config = ConfigDict(extra="forbid")
 
     project_stem: str = Field(pattern=r"^[A-Z0-9_]{1,32}$")
 
 
+class Question(models.Question):
+    """Provider classification hints; never answers or durable decision IDs."""
+
+    topics: list[Literal[
+        "supply", "usb-role", "logic", "span", "load", "output-current", "load-voltage",
+        "cutoff", "filter-loading", "mapping", "cell", "emitter-duty", "servo-supply-voltage",
+        "field-supply-source", "sensor-input-signal", "sensor-integration", "swd-pinout",
+        "direction-control", "other",
+    ]] = Field(default_factory=list, max_length=5, description=(
+        "All operating choices asked about. Use other for any unlisted topic, "
+        "external fact, safety qualification, contradiction or required substitution."
+    ))
+
+
 class StageQuestionResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    questions: list[models.Question] = Field(min_length=1, max_length=5)
+    questions: list[Question] = Field(min_length=1, max_length=5)
 
     @model_validator(mode="after")
     def _normalize_ordinary_question_options(self):
+        for question in self.questions:
+            if not question.text.strip():
+                raise ValueError("a question needs non-blank text")
+            if any(
+                value is not None
+                for value in (question.decision_id, question.answer, question.default_applied)
+            ):
+                raise ValueError("a provider cannot issue or answer a durable decision")
         self.questions = [
             question
             if question.reconcile_target == "bom"
@@ -606,7 +730,25 @@ def _json_response_format(name: str, schema: dict) -> dict:
 
 def _slot_response_schema(stage: str) -> dict:
     if stage == "intent":
-        return IntentStageResponse.model_json_schema()
+        schema = IntentStageResponse.model_json_schema()
+        schema["properties"].pop("evidence", None)
+        # Evidence and its nested types are compiler records, not provider fields.
+        definitions = schema.pop("$defs", {})
+        pending = [schema]
+        reachable = {}
+        while pending:
+            item = pending.pop()
+            if isinstance(item, dict):
+                ref = item.get("$ref", "").removeprefix("#/$defs/")
+                if ref in definitions and ref not in reachable:
+                    reachable[ref] = definitions[ref]
+                    pending.append(definitions[ref])
+                pending.extend(item.values())
+            elif isinstance(item, list):
+                pending.extend(item)
+        if reachable:
+            schema["$defs"] = reachable
+        return schema
     if stage == "bom":
         return BomStageResponse.model_json_schema()
     if stage == "wiring":
@@ -635,11 +777,10 @@ def _response_schema(stage: str) -> dict:
 
     OpenAI strict structured outputs reject ``anyOf``/``oneOf``/``allOf`` at the
     schema root and require every typed property in ``required``, so the
-    interactive "slot OR clarifying questions" union is expressed as a single
-    object: the slot fields plus ``questions``. ``questions`` is required (the
-    decoder must always emit it) but ``minItems`` is 0, so ``[]`` is the normal
-    answer and a non-empty array is how the model asks. Slot-answer behavior is
-    unchanged: the state contract still accepts the slot shape.
+    interactive response is expressed as a single object: the slot fields plus
+    ``questions``. An empty array is a complete slot; in intent a non-empty
+    array parks the typed interpretation without committing it. Local decoding
+    also accepts legacy questions-only replies.
     """
     slot_schema = dict(_slot_response_schema(stage))
     question = dict(StageQuestionResponse.model_json_schema())
@@ -647,6 +788,13 @@ def _response_schema(stage: str) -> dict:
         **(slot_schema.pop("$defs", {}) or {}),
         **(question.pop("$defs", {}) or {}),
     }
+    question_properties = definitions["Question"]["properties"]
+    question_properties.pop("decision_id", None)
+    if stage == "intent":
+        question_properties.pop("answer", None)
+        question_properties.pop("default_applied", None)
+    else:
+        question_properties.pop("topics", None)
     properties = dict(slot_schema.get("properties") or {})
     questions = dict((question.get("properties") or {}).get("questions") or {})
     questions["minItems"] = 0
@@ -717,6 +865,8 @@ def build_stage_response_contract(
     wiring_refs: tuple[str, ...] | None = None,
 ) -> StageResponseContract:
     schema = _response_schema(stage) if allow_questions else _slot_response_schema(stage)
+    if stage == "intent":
+        _intent_operands(schema, prompt_state.get("_source_operands", {}))
     apply_collection_bounds(schema, STAGE_COLLECTION_BOUNDS.get(stage, ()))
     if stage in {"functional_spec", "architecture"}:
         # The immutable obligation rows are written once, by the stage that owns them, and the
@@ -826,7 +976,7 @@ def build_stage_response_contract(
             if not isinstance(ref, dict):
                 raise ValueError(f"wiring response schema is missing {name}.ref")
             ref["enum"] = list(wiring_refs)
-    version = 3 if stage in {"bom", "wiring"} else (2 if stage == "architecture" else 1)
+    version = 3 if stage in {"bom", "wiring"} else (2 if stage in {"architecture", "intent"} else 1)
     contract_name = f"kicraft_{stage}_response_v{version}"
     if not allow_questions:
         contract_name += "_noninteractive"
@@ -1707,7 +1857,7 @@ def _schema_error_detail(exc: Exception) -> str:
 
 
 def _validate_constructed_architecture(
-    architecture: dict, prompt_state: dict, *, project_root: str,
+    architecture: dict, prompt_state: dict, *, project_root: str, constructed=None,
 ) -> models.BOM | None:
     """Return the validated composition, or None for a model-owned remainder."""
     _validate_converter_ratings(architecture, prompt_state)
@@ -1734,9 +1884,10 @@ def _validate_constructed_architecture(
 
     root = Path(project_root)
     try:
-        constructed = probe_architecture_construction({
-            **prompt_state, "architecture": architecture,
-        }, project_root=root)
+        if constructed is None:
+            constructed = probe_architecture_construction({
+                **prompt_state, "architecture": architecture,
+            }, project_root=root)
     except USBContractError as exc:
         raise StageSchemaError(
             str(exc), diagnostic=exc.diagnostic.model_dump(exclude_none=True),
@@ -1859,18 +2010,24 @@ def _normalize_stage_response(
 ) -> tuple[dict, int]:
     try:
         questions = payload.get("questions")
+        question_payload = None
         if isinstance(questions, list) and questions:
-            return (
-                # Durable Question defaults are not claims made by the provider.
-                StageQuestionResponse.model_validate({"questions": questions}).model_dump(
-                    exclude_none=True, exclude_unset=True
-                ),
-                0,
-            )
+            # Durable Question defaults are not claims made by the provider.
+            question_payload = StageQuestionResponse.model_validate(
+                {"questions": questions}
+            ).model_dump(exclude_none=True, exclude_unset=True)
+            if stage != "intent" or len(payload) == 1:
+                return question_payload, 0
         if isinstance(questions, list):
             # The strict provider envelope requires the key on every answer, so a
             # slot response carries `questions: []`. It is not part of the slot.
             payload = {key: value for key, value in payload.items() if key != "questions"}
+        if stage == "intent" and not isinstance(payload.get("obligations", []), list):
+            raise ValueError("intent obligations must be an array")
+        if stage == "intent" and payload.get("obligations"):
+            payload = {**payload, "obligations": list(_project_operands(
+                payload["obligations"], prompt_state.get("_source_operands", {})
+            ))}
         payload = normalize_non_part_obligations(payload)
         intent_shaped = False
         if stage == "architecture":
@@ -1901,7 +2058,12 @@ def _normalize_stage_response(
             payload = restore_source_obligations(payload, prompt_state, stage=stage)
         validate_obligation_retention(stage, payload, prompt_state)
         if stage == "intent":
-            return IntentStageResponse.model_validate(payload).model_dump(exclude_none=True), 0
+            if payload.get("evidence") is not None:
+                raise ValueError("requirement evidence is assigned by the compiler")
+            intent = IntentStageResponse.model_validate(payload).model_dump(exclude_none=True)
+            if question_payload is not None:
+                intent.update(question_payload)
+            return intent, 0
         if stage == "architecture":
             # These are server-derived persisted fields, not provider claims. Rebuild
             # the mapping instead of popping: a caller that re-normalizes its own

@@ -1,7 +1,7 @@
 """Resumable design session over the (already re-entrant) stage driver.
 
 The web worker used to be fire-and-forget: one tempdir, run every stage, persist,
-exit. This module wraps `drive_chain` so a design can be:
+exit. This module owns the electrical transaction so a design can be:
 
 - resumed from a partial state.json (run the stages whose slots are still empty),
 - re-driven from an edited stage (run that stage's downstream),
@@ -24,7 +24,7 @@ from tempfile import TemporaryDirectory
 
 
 from kicraft.build_outcome import REVIEW_REQUIRED_RC
-from kicraft.design.models import IntentSlot, StageDiagnostic
+from kicraft.design.models import StageDiagnostic
 from kicraft.design.stage_state import (
     downstream_stages as _downstream_stages,
     invalidate_downstream,
@@ -33,8 +33,8 @@ from kicraft.design.stage_state import (
 )
 from kicraft.fsutil import atomic_write_text
 
-from .stage_pipeline import DESIGN_STAGES, drive_chain
-from .stage_runtime import NONINTERACTIVE_DEFAULTS_INSTRUCTION
+from kicraft.design.stage_state import DESIGN_STAGES
+from .stage_runtime import NONINTERACTIVE_DEFAULTS_INSTRUCTION, drive_stage, _stage_max_tokens, _stage_max_retries
 from .storage import _state_path
 
 # The deterministic build sub-phases, in pipeline order after DESIGN_STAGES.
@@ -268,56 +268,6 @@ def null_downstream(ws, stage: str) -> list[str]:
     return cleared
 
 
-def _answer_reviewed_intent(root, brief, state, question, answers, **options):
-    """Reinterpret only the answered fact, without invalidating the approved board."""
-    from .electrical_session import _stop, compile_reviewed, digest
-
-    progress = options["progress"]
-    path = _state_path(root)
-    plan = state.get("electrical_plan") or {}
-    bound = root / "brief.txt"
-    if (plan.get("brief", digest(brief)) != digest(brief)
-            or (bound.exists() and bound.read_bytes() != brief.encode())
-            or len(answers) != 1 or answers[0].get("text") != question["text"]
-            or not str(answers[0].get("answer") or "").strip()):
-        return _stop(path, "conflict", "Reopen the current question before answering.", progress, stage="intent")
-
-    # A stage commit invalidates downstream slots. Keep that work private until
-    # the compiler has validated the new interpretation and checked the old state.
-    with TemporaryDirectory(dir=root, prefix=".interpret-") as tmp:
-        shadow = Path(tmp)
-        staged = _state_path(shadow)
-        staged.parent.mkdir()
-        staged.write_text(json.dumps({
-            "intent": state["intent"], "project_stem": state.get("project_stem"),
-            "open_questions": [question],
-        }))
-        result = run_session(shadow, brief, ["intent"], answers=answers, **options)
-        result.update(reviewed=True, state_path=str(path))
-        if result["status"] == "failed":
-            return result
-        interpreted = json.loads(staged.read_bytes())
-
-    remaining = [q for q in state["open_questions"] if q != question]
-    if result["status"] == "awaiting_input":
-        with (path.parent / "electrical.lock").open("a") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
-            if json.loads(path.read_bytes()) != state:
-                refusal = _stop(path, "conflict", "Project changed. Reopen before continuing.", progress, stage="intent")
-                return {**result, **refusal, "results": result["results"], "guard": result["guard"]}
-            updated = {**state, "open_questions": [*result["questions"], *remaining]}
-            if updated != state:
-                atomic_write_text(path, json.dumps(updated, indent=2) + "\n")
-        # As on reopen, consume one exact decision at a time.
-        return {**result, "questions": result["questions"][:1]}
-    updated = {
-        **state, "intent": interpreted["intent"], "open_questions": remaining,
-        "stage_status": {**state.get("stage_status", {}), "intent": interpreted["stage_status"]["intent"]},
-    }
-    compiled = compile_reviewed(root, brief, updated, progress=progress, original_state=state)
-    return {**compiled, "results": result["results"] + compiled["results"], "guard": result["guard"]}
-
-
 def run_session(
     ws,
     brief: str,
@@ -333,750 +283,185 @@ def run_session(
     max_tokens=4096,
     max_retries=2,
     client_factory=None,
+    attempt_observer=None,
+    on_stage=None,
+    review_before_commit=False,
+    recovery=None,
 ) -> dict:
-    """Drive `stages` over the workspace's state.json.
+    """Run the compiler to a validated milestone with one lazy spend guard."""
+    from .client import make_client
+    from .electrical_session import _stop, compile_plan, reviewed_user_questions, digest
+    from .proposal_runtime import ProposalRuntime
+    from .stage_meter import StageMeter
 
-    Returns {status, results, guard, questions, last_stage} where status is:
-    - "ok"             every stage committed,
-    - "failed"         a stage could not commit within its retry budget,
-    - "awaiting_input" a stage parked on a blocking clarifying question.
-
-    `answers` / `instruction` apply to the first stage (the one being resumed or
-    edited); downstream stages re-draft cleanly from the updated state.
-    `core_defaults` is the core-components registry rows (admin-curated default
-    parts) to surface in the architecture/bom prompts; fetched fresh per run,
-    never persisted in state.json.
-    """
     stages = list(stages)
-    if not stages:
-        return {"status": "ok", "results": [], "guard": None, "questions": None, "last_stage": None}
-    state = _read_state_for_update(ws)
+    root = Path(ws).resolve()
+    path = _state_path(root)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    state = _read_state_for_update(root)
     if state is None:
-        raise RuntimeError(f"state.json unreadable in {ws}; cannot resume stages")
+        raise RuntimeError(f'state.json unreadable in {root}; cannot resume stages')
+    if not stages:
+        return dict(status='ok', last_stage=None, questions=None, guard=None, results=[], state_path=str(path))
+    if any(stage not in DESIGN_STAGES for stage in stages):
+        raise ValueError('unknown design milestone')
+    target = stages[-1]
+    autonomous = auto_default_questions is True and not review_before_commit
     edit = None if instruction == NONINTERACTIVE_DEFAULTS_INSTRUCTION else instruction
-    if answers and not edit and state.get("intent") and state.get("open_questions"):
-        from .electrical_session import reviewed_user_questions
-        from .reviewed_filter import claims_reviewed
-
-        pending = reviewed_user_questions(state)
-        if (pending and pending[0]["stage"] == "intent"
-                and (state.get("electrical_plan") is not None
-                     or (stages in (list(DESIGN_STAGES), list(DESIGN_STAGES[1:]))
-                         and claims_reviewed(IntentSlot.model_validate(state["intent"]))))):
-            result = _answer_reviewed_intent(
-                Path(ws), brief, state, pending[0], answers, instruction=instruction,
-                progress=progress, client=client, run_id=run_id, core_defaults=core_defaults,
-                auto_default_questions=auto_default_questions, max_tokens=max_tokens,
-                max_retries=max_retries, client_factory=client_factory,
-            )
-            return {**result, "reviewed": True}
-    if state.get("electrical_plan") is not None:
-        from .electrical_session import compile_reviewed
-
-        result = compile_reviewed(Path(ws), brief, state, answers, edit, progress)
-        return {**result, "reviewed": True}
-    legacy_stage = legacy_recipe_resume_stage(state)
-    if legacy_stage is not None:
-        first = min(DESIGN_STAGES.index(stages[0]), DESIGN_STAGES.index(legacy_stage))
-        stages = list(DESIGN_STAGES[first:])
-        invalidate_downstream(state, "functional_spec" if legacy_stage == "architecture" else "architecture")
-        state_path = _state_path(Path(ws))
-        state_path.parent.mkdir(parents=True, exist_ok=True)
-        atomic_write_text(state_path, json.dumps(state, indent=2) + "\n")
-    # Inspect committed facts before a downstream model can choose a circuit.
-    # Keep one client/guard across the split; a reopened intent needs no client
-    # at all if it can be compiled. Do not take over edits or partial requests.
-    tail = list(DESIGN_STAGES[1:])
-    full_run = stages == list(DESIGN_STAGES) and not edit
-    if full_run and state.get("intent") and not answers:
-        from .electrical_session import offer_reviewed
-
-        offer = offer_reviewed(Path(ws), brief, state, progress)
-        if offer is not None:
-            return {**offer, "reviewed": True}
-    if full_run and not state.get("intent"):
-        # Intent may summarize or reword the submitted goal. Bind the original
-        # bytes before the first interpretation, including headless CLI runs.
-        root = Path(ws)
-        state_path = _state_path(root)
-        state_path.parent.mkdir(parents=True, exist_ok=True)
-        with (state_path.parent / "electrical.lock").open("a") as lock:
+    pending = reviewed_user_questions(state)
+    plan = state.get('electrical_plan') or {}
+    bound = root / 'brief.txt'
+    if not brief and bound.exists():
+        brief = bound.read_bytes().decode()
+    if not brief and state.get('intent'):
+        brief = state['intent'].get('goal', '')
+    if not state.get('intent'):
+        with (path.parent / 'electrical.lock').open('a') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            bound = root / "brief.txt"
             if not bound.exists():
                 atomic_write_text(bound, brief)
-            elif bound.read_bytes() != brief.encode():
-                from .electrical_session import _stop
-
-                return _stop(state_path, "conflict", "This project is bound to a different brief.",
-                             progress, stage="intent", retry_action="new_from_brief")
-    if full_run and client is None and client_factory is None:
-        from .client import make_client
-
-        client_factory = make_client
-    results, guard = [], None
-    for segment in ([["intent"], tail] if full_run else [stages]):
-        if segment == tail and not edit and not answers:
-            from .electrical_session import offer_reviewed
-
-            offer = offer_reviewed(Path(ws), brief, state, progress)
-            if offer is not None:
-                return {**offer, "reviewed": True, "results": results, "guard": guard}
-        if client is None and client_factory is not None:
-            client = client_factory()
-        batch, guard, state_path = drive_chain(
-            segment,
-            brief,
-            Path(ws),
-            max_tokens=max_tokens,
-            max_retries=max_retries,
-            progress=progress,
-            client=client,
-            answers=answers,
-            instruction=instruction,
-            run_id=run_id,
-            core_defaults=core_defaults,
-            auto_default_questions=auto_default_questions,
-        )
-        results.extend(batch)
-        if not batch or not batch[-1].get("commit_ok") or batch[-1].get("needs_input"):
-            break
-        if full_run and segment == ["intent"]:
-            answers = None
-            state = _read_state_for_update(ws)
-            if state is None:
-                raise RuntimeError(f"state.json unreadable in {ws}; cannot continue stages")
-    last = results[-1] if results else None
-    if last and last.get("needs_input"):
-        status = "awaiting_input"
-    elif results and all(r.get("commit_ok") for r in results):
-        status = "ok"
-    else:
-        status = "failed"
-    return {
-        "status": status,
-        "results": results,
-        "guard": guard,
-        "state_path": state_path,
-        "questions": (last.get("questions") if last else None),
-        "reviewed": bool(last and last.get("needs_input") and any(
-            q.get("material") is True and not q.get("reconcile_target")
-            for q in last.get("questions") or []
-        )),
-        "last_stage": (last.get("stage") if last else None),
-        "failure_kind": (last.get("failure_kind") if last else None),
-        "retryable": bool(last and last.get("failure_kind") == "provider_rate_limited"),
-        "retry_action": (
-            "retry_stage" if last and last.get("failure_kind") == "provider_rate_limited" else None
-        ),
-    }
-
-
-# --------------------------------------------------------------------------- #
-# BOM self-repair (shared by the web app and the self-eval driver)
-# --------------------------------------------------------------------------- #
-BOM_RECONCILE_TARGET = "bom"
-# Total re-drive budget per project. Real deficit CHAINS exist -- a reconcile
-# pass adds parts and wiring then finds the next GENUINE deficit (07-10 batch
-# runs 13/22: nRF52840 DCCH cap, DRV8833 charge-pump cap; 07-13 batch run_10:
-# an RP2040 VREG_VOUT cap) -- so a single-shot guard made every chain >= 2
-# unwinnable by construction (fix-plan N3). Three links covers every chain
-# observed; a stuck loop is cut earlier by the no-change check below.
-BOM_RECONCILE_MAX_PASSES = 3
-
-
-# A wiring deficit that asks for a swap, not an addition: "Replace U1
-# (ADuM1301ARWZ) with two ADuM1201ARZ ...". The add-only instruction below
-# actively forbade the drop ("do NOT drop any part already present"), so the
-# BOM stage obeyed the instruction over the deficit and recommitted an
-# identical BOM until the stuck-loop guard killed the run (self-eval
-# 2026-07-27 run_08).
-_REPLACE_ASK_RE = re.compile(
-    r"\breplace\s+(?:the\s+)?[A-Z]{1,4}\d+[A-Z0-9]*\b[\s\S]{0,120}?\bwith\b",
-    re.IGNORECASE,
-)
-
-
-def bom_reconcile_instruction(questions) -> str:
-    """Turn wiring's ``reconcile_target="bom"`` deficit note(s) into a BOM-stage
-    instruction that applies them. Each question's text is already a precise
-    "add N of X for pins Y" (or "replace REF with ...") statement per the wiring
-    spec; the framing must permit exactly what the deficit asks -- add-only when
-    it only adds, replacement-permitting when it names a swap."""
-    lines = [str(q.get("text", "")).strip() for q in questions if str(q.get("text", "")).strip()]
-    body = "\n- ".join(lines)
-    if any(_REPLACE_ASK_RE.search(ln) for ln in lines):
-        return (
-            "The wiring stage could not finish because the BOM does not provide "
-            "the parts it needs. Apply the change(s) described below EXACTLY: "
-            "where a replacement is named, remove ONLY the named part(s) and add "
-            "the named successor(s) (fresh unique refs, correct value and "
-            "footprint, the same sheet as the IC each serves, ic_groups updated "
-            "to match); where an addition is named, add it the same way. Keep "
-            "every part the note does not name. Then re-emit the FULL BOM. Do "
-            "NOT ask the user:\n- " + body
-        )
-    return (
-        "The wiring stage could not finish because the BOM is missing supporting "
-        "parts its ICs require. Add the parts described below: give each a fresh, "
-        "unique ref, the correct value and footprint, the same sheet as the IC it "
-        "serves, and list it in that IC's ic_groups entry. Then re-emit the FULL "
-        "BOM. Do NOT ask the user and do NOT drop any part already present -- just "
-        "provision what's missing:\n- " + body
-    )
-
-
-def bom_reconcile_deficits(res: dict) -> list[dict]:
-    """The ``reconcile_target="bom"`` deficit questions from a wiring park, or []."""
-    if res.get("status") != "awaiting_input" or res.get("last_stage") != "wiring":
-        return []
-    return [
-        q for q in (res.get("questions") or []) if q.get("reconcile_target") == BOM_RECONCILE_TARGET
-    ]
-
-
-# A wiring deficit note names the passive it needs in a stereotyped form:
-# "requires a 1uF capacitor to GND", "Add two 10k resistors (0402/0603)",
-# "needs a 0.1uF capacitor between BOOT (pin1) and PH (pin8)". The value +
-# kind pair is enough to provision the PART deterministically -- wiring only
-# parks because the part doesn't exist; connecting it is wiring's own job on
-# the re-drive (self-eval 2026-07-17 T4: 3 of 34 briefs died with the model
-# never applying exactly this add across 3 LLM passes).
-_PASSIVE_ASK_RE = re.compile(
-    r"(?:\b(a|an|one|two|three|four|\d+)\s+)?"
-    r"(\d+(?:\.\d+)?[\s-]?(?:[pnumµ]F|[kM](?:Ω|ohm)?\b|Ω|ohm\b|R\b))"
-    r"[^.;,]*?\b(cap(?:acitor)?|resistor|inductor)s?\b",
-    re.IGNORECASE,
-)
-# Kind-then-value supplement: "Add a bottom resistor (e.g., 3.9k, typical for
-# 3.3V output)" names the value AFTER the noun, which the value-first regex
-# above cannot see -- self-eval 2026-07-27 run_22 died with exactly this
-# single-resistor ask falling through to an LLM pass that never applied it.
-# Scanned ONLY inside sentences containing an ask-verb (see
-# ``_ASK_VERB_RE``), so descriptive prose like "the BOM has only a top
-# resistor R3 (12k)" can never provision a duplicate.
-_PASSIVE_KIND_VALUE_RE = re.compile(
-    r"(?:\b(a|an|one|two|three|four|\d+)\s+)?"
-    r"(?:[a-z-]+\s+){0,2}?(cap(?:acitor)?|resistor|inductor)s?\b"
-    r"(?:(?!\b(?:and|or)\b)[^.;]){0,40}?"
-    r"(\d+(?:\.\d+)?[\s-]?(?:[pnumµ]F|[kM](?:Ω|ohm)?\b|Ω|ohm\b|R\b))",
-    re.IGNORECASE,
-)
-_ASK_VERB_RE = re.compile(
-    r"\b(add|need(?:s|ed)?|require(?:s|d)?|missing|provision|include)\b",
-    re.IGNORECASE,
-)
-# "e.g."/"i.e." would break the sentence split below ("(e.g., 3.9k" spans two
-# periods); decimals are protected by the (?!\d) lookahead instead.
-_ABBREV_DOT_RE = re.compile(r"\b([ei])\.\s?([ge])\.,?", re.IGNORECASE)
-_SENTENCE_SPLIT_RE = re.compile(r"[;.](?!\d)")
-# Part nouns the deterministic passive-add can NEVER provision. When a deficit
-# note asks for one of these alongside parseable passives, "added something"
-# must not read as "added everything": board 639's note asked for a crystal +
-# load caps + a u.FL -- the caps were added, wiring was re-driven with "do NOT
-# park on this again", and the committed board had the load caps wired to a
-# crystal that never existed (2026-07-19 review §5.8).
-_NON_PASSIVE_ASK_RE = re.compile(
-    r"\b(crystal|oscillator|resonator|antenna|u\.?fl|connector|header|jack|"
-    r"socket|receptacle|diode|led\b|transistor|mosfet|regulator|switch|"
-    r"button|fuse|ferrite|choke|varistor|tvs|test[ _-]?(?:point|pad)|"
-    r"screw[ _-]?terminals?|terminal[ _-]?blocks?)\b",
-    re.IGNORECASE,
-)
-_QTY_WORDS = {"a": 1, "an": 1, "one": 1, "two": 2, "three": 3, "four": 4}
-_SHEET_RE = re.compile(r"\b(?:on|to) the ([A-Z][A-Z0-9 _/-]*?) sheet\b")
-_KIND_PREFIX = {"capacitor": "C", "resistor": "R", "inductor": "L"}
-_KIND_ALIAS = {"cap": "capacitor"}
-_KIND_SYMBOL = {"capacitor": "Device:C", "resistor": "Device:R", "inductor": "Device:L"}
-_KIND_FOOTPRINT = {
-    "capacitor": "Capacitor_SMD:C_0603_1608Metric",
-    "resistor": "Resistor_SMD:R_0603_1608Metric",
-    "inductor": "Inductor_SMD:L_0603_1608Metric",
-}
-
-
-def _norm_value(v: str) -> str:
-    """Loose value identity: '0.1µF' == '0.1uF', '10kΩ' == '10k'."""
-    s = (v or "").strip().lower().replace("µ", "u").replace("Ω", "")
-    s = s.replace("ohm", "").replace(" ", "")
-    return s
-
-
-def _ask_qty(qty_tok: str | None) -> int:
-    tok = (qty_tok or "a").lower()
-    qty = _QTY_WORDS.get(tok)
-    if qty is None:
-        try:
-            qty = max(1, min(8, int(tok)))
-        except ValueError:
-            qty = 1
-    return qty
-
-
-def parse_passive_deficits(texts: list[str]) -> list[dict]:
-    """Extract fully-specified passive asks from deficit prose. Returns
-    ``[{kind, value, qty, sheet}]``; anything the regex can't read with
-    confidence is simply absent (the caller falls back to the LLM pass)."""
-    asks: list[dict] = []
-    for text in texts:
-        t = str(text or "")
-        # "on the X sheet" pins the sheet; "on the X and Y sheets" is
-        # ambiguous per-part -- leave None (donor/default sheet applies).
-        m_sheet = _SHEET_RE.search(t)
-        sheet = m_sheet.group(1).strip() if m_sheet and " sheets" not in t else None
-        seen: set[tuple[str, str]] = set()
-        for m in _PASSIVE_ASK_RE.finditer(t):
-            kind, value = m.group(3).lower(), m.group(2).strip()
-            kind = _KIND_ALIAS.get(kind, kind)
-            seen.add((kind, _norm_value(value)))
-            asks.append(
-                {
-                    "kind": kind,
-                    "value": value,
-                    "qty": _ask_qty(m.group(1)),
-                    "sheet": sheet,
-                }
-            )
-        # Kind-then-value supplement, scoped to ask-verb sentences and deduped
-        # against the value-first pass so the same ask never provisions twice.
-        for sent in _SENTENCE_SPLIT_RE.split(_ABBREV_DOT_RE.sub(r"\1\2", t)):
-            if not _ASK_VERB_RE.search(sent):
-                continue
-            for m in _PASSIVE_KIND_VALUE_RE.finditer(sent):
-                kind, value = m.group(2).lower(), m.group(3).strip()
-                kind = _KIND_ALIAS.get(kind, kind)
-                key = (kind, _norm_value(value))
-                if key in seen:
-                    continue
-                seen.add(key)
-                asks.append(
-                    {
-                        "kind": kind,
-                        "value": value,
-                        "qty": _ask_qty(m.group(1)),
-                        "sheet": sheet,
-                    }
-                )
-    return asks
-
-
-def _next_ref(parts: list[dict], prefix: str) -> str:
-    used = set()
-    for p in parts:
-        r = str(p.get("ref") or "")
-        if r.startswith(prefix) and r[len(prefix) :].isdigit():
-            used.add(int(r[len(prefix) :]))
-    n = 1
-    while n in used:
-        n += 1
-    return f"{prefix}{n}"
-
-
-def _catalog_passive(kind: str, value: str) -> dict | None:
-    """Offline-catalog pick for a jellybean passive: in-stock, single-element,
-    value-matched, Basic-preferred. None when the catalog can't answer."""
-    try:
-        from kicraft.parts_library import jlcparts
-
-        if not jlcparts.available():
-            return None
-        fp = _KIND_FOOTPRINT[kind]
-        kw = jlcparts.bom_keyword(value, fp)
-        if not kw:
-            return None
-        cands = jlcparts.search(kw) or []
-        if not cands:
-            relaxed = jlcparts.relax_keyword(kw)
-            cands = jlcparts.search(relaxed) if relaxed else []
-        ok = [
-            c
-            for c in cands
-            if (c.get("stock") or 0) > 0
-            and not jlcparts.is_multi_element_array(c)
-            and jlcparts.chip_value_matches(value, c)
-        ]
-        ok.sort(key=lambda c: (c.get("type") != "Basic", -(c.get("stock") or 0)))
-        return ok[0] if ok else None
-    except Exception:
-        return None
-
-
-def apply_deterministic_bom_adds(ws, deficits: list[dict]) -> list[str]:
-    """Provision parseable passive deficits directly into ``state.bom.parts``.
-
-    For each ask, clone a same-value donor part already in the BOM (same real
-    LCSC sourcing, proven orderable) or fall back to an offline-catalog pick.
-    Returns the added refs ([] = nothing applied; caller uses the LLM pass).
-    Parts are ADDED only -- nothing existing is touched -- and wiring is
-    re-driven by the caller to connect them (ic_groups membership follows from
-    wiring's own commit, as with any model-added part)."""
-    asks = parse_passive_deficits([str(q.get("text", "")) for q in deficits])
-    if not asks:
-        return []
-    try:
-        state_path = _state_path(Path(ws))
-        state = json.loads(state_path.read_text(encoding="utf-8"))
-    except Exception:
-        return []
-    bom = state.get("bom") or {}
-    parts = bom.get("parts")
-    if not isinstance(parts, list) or not parts:
-        return []
-
-    # Ungrouped same-value parts = an earlier deterministic pass already
-    # provisioned this ask and wiring STILL parks on it -- stop re-adding
-    # (that's a stuck loop for the LLM path to report, not a parts shortfall).
-    grouped: set[str] = set()
-    for members in (bom.get("ic_groups") or {}).values():
-        if isinstance(members, list):
-            grouped.update(str(r) for r in members)
-
-    # A sheet name scraped from prose is only usable if it actually exists --
-    # the emitter hard-fails on unknown sheets, and a bad sheet baked into
-    # state.bom.parts is unfixable by the wiring re-drive.
-    known_sheets = {
-        str(p.get("sheet") or "").strip().upper(): str(p.get("sheet"))
-        for p in parts
-        if p.get("sheet")
-    }
-
-    added: list[str] = []
-    for ask in asks:
-        ask_sheet = known_sheets.get(str(ask["sheet"] or "").strip().upper())
-        want = _norm_value(ask["value"])
-        prefix = _KIND_PREFIX[ask["kind"]]
-        same_value = [
-            p
-            for p in parts
-            if str(p.get("ref", "")).startswith(prefix)
-            and _norm_value(str(p.get("value", ""))) == want
-        ]
-        ungrouped = [
-            p for p in same_value if p.get("reconcile_added") and str(p.get("ref")) not in grouped
-        ]
-        if len(ungrouped) >= ask["qty"]:
-            continue
-        donor = next(
-            (p for p in same_value if p.get("sourcing_note") or p.get("mpn")),
-            None,
-        )
-        pick = None if donor is not None else _catalog_passive(ask["kind"], ask["value"])
-        if donor is None and pick is None:
-            continue
-        for _ in range(ask["qty"] - len(ungrouped)):
-            ref = _next_ref(parts, prefix)
-            if donor is not None:
-                entry = dict(donor)
-                entry["ref"] = ref
-                entry["reconcile_added"] = True
-                if ask_sheet:
-                    entry["sheet"] = ask_sheet
-            else:
-                entry = {
-                    "ref": ref,
-                    "value": ask["value"].replace("µ", "u"),
-                    "symbol": _KIND_SYMBOL[ask["kind"]],
-                    "footprint": _KIND_FOOTPRINT[ask["kind"]],
-                    "sheet": ask_sheet or str(parts[0].get("sheet") or ""),
-                    "mpn": pick.get("model"),
-                    "datasheet": None,
-                    "sourcing_note": f"LCSC {pick.get('lcsc')}",
-                    "side": None,
-                    "source_leaf": None,
-                    "reconcile_added": True,
-                }
-            parts.append(entry)
-            added.append(ref)
-    if not added:
-        return []
-    try:
-        # Atomic like every other state.json commit: three processes read this
-        # file as their IPC contract, and a mid-write kill must never leave it
-        # truncated.
-        atomic_write_text(state_path, json.dumps(state, indent=2) + "\n")
-    except Exception:
-        return []
-    return added
-
-
-def _unfulfilled_asks(ws, deficits) -> list[dict]:
-    """Parsed passive asks with no ``reconcile_added`` matching part committed.
-
-    Non-empty => the deterministic pass did not fully satisfy the deficit (an
-    ask has no ``reconcile_added`` same-kind/same-value part in the committed
-    BOM). Fails open: on any read error every parsed ask is returned, so the
-    caller falls through to the LLM bom+wiring pass rather than falsely
-    claiming the deficit was fulfilled."""
-    asks = parse_passive_deficits([str(q.get("text", "")) for q in (deficits or [])])
-    if not asks:
-        return []
-    try:
-        state = json.loads(_state_path(Path(ws)).read_text(encoding="utf-8"))
-        parts = (state.get("bom") or {}).get("parts")
-    except Exception:
-        return asks
-    if not isinstance(parts, list):
-        return asks
-    unfulfilled: list[dict] = []
-    for ask in asks:
-        prefix = _KIND_PREFIX.get(ask["kind"])
-        if prefix is None:
-            unfulfilled.append(ask)
-            continue
-        want = _norm_value(ask["value"])
-        if not any(
-            isinstance(p, dict)
-            and p.get("reconcile_added")
-            and str(p.get("ref", "")).startswith(prefix)
-            and _norm_value(str(p.get("value", ""))) == want
-            for p in parts
-        ):
-            unfulfilled.append(ask)
-    return unfulfilled
-
-
-# Deficit identity for the stuck-loop test: the set of component refs the
-# note names plus the passive kinds it asks for. Models reword the same
-# deficit between passes ("3.3k to 4.7k" -> "3.9k, typical"), so raw-text
-# equality would misread a reworded repeat as a new deficit; refs+kinds are
-# stable across rewordings while genuinely different deficits (screw terminals
-# vs a BOOT0 strap) differ.
-_REF_TOKEN_RE = re.compile(r"\b[A-Z]{1,4}\d{1,4}\b")
-
-
-def _deficit_key(questions) -> tuple[frozenset, frozenset]:
-    texts = [str(q.get("text", "")) for q in (questions or [])]
-    refs = frozenset(m.group(0) for t in texts for m in _REF_TOKEN_RE.finditer(t))
-    kinds = frozenset(a["kind"] for a in parse_passive_deficits(texts))
-    return (refs, kinds)
-
-
-def _bom_signature(ws) -> tuple[int, frozenset] | None:
-    """Identity of the committed BOM (part count + ref set), for detecting a
-    reconcile pass that changed nothing. ``None`` when the state is unreadable
-    -- the caller then treats the pass as a change (fail open: a transient
-    read problem must not cut a genuine deficit chain short)."""
-    try:
-        state = json.loads(_state_path(Path(ws)).read_text(encoding="utf-8"))
-        parts = (state.get("bom") or {}).get("parts") or []
-        refs = frozenset(str(p.get("ref")) for p in parts if isinstance(p, dict))
-        return (len(parts), refs)
-    except Exception:
-        return None
-
-
-def maybe_bom_reconcile(
-    ws,
-    brief,
-    res,
-    *,
-    progress=None,
-    run_id=None,
-    core_defaults=None,
-    client=None,
-    reconcile_passes: int = 0,
-    auto_default_questions: bool | None = None,
-) -> tuple[dict, int]:
-    """Re-drive ``[bom, wiring]`` once when wiring parked on a BOM parts shortfall.
-
-    Wiring tags a deficit park with ``reconcile_target="bom"``: it needs parts the
-    BOM lacks, which wiring itself cannot add. Plain-answering that park loops
-    forever (all 5 synthesis deaths in the 07-10 batch were this), so re-run
-    bom+wiring with the concrete shortfall instead.
-
-    Budgeted at ``BOM_RECONCILE_MAX_PASSES`` total passes (callers loop while the
-    pass count advances -- deficit chains are real, see the constant's comment),
-    and a pass that changes NOTHING in the committed BOM exhausts the budget
-    immediately: that is a stuck loop, not a chain. Returns
-    ``(new_or_original_res, total_passes)``. Shared by ``server/web.py`` and
-    ``kicraft/eval/self_eval.py`` (WS6)."""
-    if reconcile_passes >= BOM_RECONCILE_MAX_PASSES:
-        return res, reconcile_passes
-    deficits = bom_reconcile_deficits(res)
-    if not deficits:
-        return res, reconcile_passes
-    # Deterministic first (self-eval 2026-07-17 T4): a fully-specified passive
-    # ask needs no model round-trip to provision -- clone a same-value donor
-    # already in the BOM (or an offline-catalog pick) and re-drive WIRING only.
-    # Anything unparsed falls through to the LLM bom+wiring pass, which also
-    # remains the stuck-loop reporter.
-    added = apply_deterministic_bom_adds(ws, deficits)
-    # Partial fulfillment guard: the deterministic pass only provisions
-    # regex-parseable R/C/L asks. If the note ALSO names a part class it can
-    # never add (crystal, connector, ...) OR a parseable passive ask was not
-    # actually provisioned (skipped by a pre-existing part, or an abbreviation
-    # the parser could not fully resolve), the wiring-only re-drive below would
-    # command "do NOT park on this deficit again" while the deficit is still
-    # real -- fall through to the LLM bom+wiring pass instead (the
-    # already-added passives are committed and preserved).
-    _texts = " ".join(str(q.get("text", "")) for q in deficits)
-    _unfulfilled_nonpassive = _NON_PASSIVE_ASK_RE.search(_texts)
-    _unfulfilled_passive = _unfulfilled_asks(ws, deficits)
-    if added and (_unfulfilled_nonpassive or _unfulfilled_passive):
-        if progress is not None:
-            _remainders = []
-            if _unfulfilled_nonpassive:
-                _remainders.append(f"non-passive part(s) ({_unfulfilled_nonpassive.group(0)!r})")
-            if _unfulfilled_passive:
-                _remainders.append(
-                    "unfulfilled passive ask(s) ("
-                    + ", ".join(f"{a['kind']} {a['value']}" for a in _unfulfilled_passive)
-                    + ")"
-                )
-            progress(
-                {
-                    "kind": "build_log",
-                    "text": f"[bom-reconcile] deterministically provisioned "
-                    f"{', '.join(added)}, but the deficit also asks "
-                    f"for {' and '.join(_remainders)} the deterministic "
-                    "pass cannot add -- falling through to the LLM "
-                    "bom+wiring pass for the remainder",
-                }
-            )
-        added = []
-    if added:
-        if progress is not None:
-            progress(
-                {
-                    "kind": "build_log",
-                    "text": f"[bom-reconcile] deterministically provisioned "
-                    f"{', '.join(added)} from the wiring deficit note "
-                    f"(pass {reconcile_passes + 1}/"
-                    f"{BOM_RECONCILE_MAX_PASSES}); re-driving wiring "
-                    "to connect them (no model BOM pass)",
-                }
-            )
-        rr = run_session(
-            ws,
-            brief,
-            ["wiring"],
-            instruction=(
-                "The missing supporting parts from your deficit note were "
-                f"added to the BOM as {', '.join(added)} (same value/footprint "
-                "sourcing as specified). Re-emit the FULL wiring, connecting "
-                "each of them exactly as your note described. Do NOT ask the "
-                "user and do NOT park on the same deficit again."
-            ),
-            progress=progress,
-            run_id=run_id,
-            core_defaults=core_defaults,
-            client=client,
-            auto_default_questions=auto_default_questions,
-        )
-        return rr, reconcile_passes + 1
-    if progress is not None:
-        progress(
-            {
-                "kind": "build_log",
-                "text": f"[bom-reconcile] wiring flagged a BOM parts shortfall; "
-                f"re-driving bom+wiring (pass {reconcile_passes + 1}/"
-                f"{BOM_RECONCILE_MAX_PASSES}) to add the missing parts "
-                "(not asking the user)",
-            }
-        )
-    before = _bom_signature(ws)
-    rr = run_session(
-        ws,
-        brief,
-        ["bom", "wiring"],
-        instruction=bom_reconcile_instruction(deficits),
-        progress=progress,
-        run_id=run_id,
-        core_defaults=core_defaults,
-        client=client,
-        auto_default_questions=auto_default_questions,
-    )
-    passes = reconcile_passes + 1
-    after = _bom_signature(ws)
-    if before is not None and after is not None and after == before:
-        # A changed-nothing pass is a stuck loop ONLY when wiring re-parks on
-        # the SAME deficit. When it re-parks on a NEW one the chain advanced
-        # (wiring revealed the next genuine need) and killing the whole budget
-        # here denies that new deficit even its deterministic-add attempt --
-        # self-eval 2026-07-27 run_24 died with a trivially clonable BOOT0
-        # strap ask exactly this way.
-        new_defs = bom_reconcile_deficits(rr)
-        if new_defs and _deficit_key(new_defs) != _deficit_key(deficits):
-            if progress is not None:
-                progress(
-                    {
-                        "kind": "build_log",
-                        "text": "[bom-reconcile] the pass changed nothing in "
-                        "the committed BOM, but wiring re-parked on a "
-                        "DIFFERENT deficit -- treating as an advancing "
-                        "chain, not a stuck loop",
-                    }
-                )
-        else:
-            if progress is not None:
-                progress(
-                    {
-                        "kind": "build_log",
-                        "text": "[bom-reconcile] the pass changed nothing in the "
-                        "committed BOM -- stopping reconcile (stuck loop, "
-                        "not a deficit chain)",
-                    }
-                )
-            passes = BOM_RECONCILE_MAX_PASSES
-        return rr, passes
-    # The BOM changed; if wiring still re-parks on the SAME deficit, the model
-    # changed something irrelevant -- spend one pointed retry that quotes the
-    # unmet ask verbatim before the caller burns another generic pass
-    # (2026-07-27 run_22: two "ok" BOM passes never added the asked-for FB
-    # resistor).
-    new_defs = bom_reconcile_deficits(rr)
-    if (
-        new_defs
-        and passes < BOM_RECONCILE_MAX_PASSES
-        and _deficit_key(new_defs) == _deficit_key(deficits)
+    if (bound.exists() and bound.read_bytes() != brief.encode()) or (
+        answers and plan.get('brief', digest(brief)) != digest(brief)
     ):
-        if progress is not None:
-            progress(
-                {
-                    "kind": "build_log",
-                    "text": f"[bom-reconcile] the pass changed the BOM but did "
-                    f"NOT resolve the deficit; pointed retry (pass "
-                    f"{passes + 1}/{BOM_RECONCILE_MAX_PASSES}) naming "
-                    "the unmet ask",
-                }
-            )
-        before2 = after
-        rr = run_session(
-            ws,
-            brief,
-            ["bom", "wiring"],
-            instruction=(
-                "Your previous BOM pass changed the BOM but did NOT resolve the "
-                "deficit below -- the named part(s) are STILL missing. Apply the "
-                "note literally this time. " + bom_reconcile_instruction(deficits)
-            ),
-            progress=progress,
-            run_id=run_id,
-            core_defaults=core_defaults,
-            client=client,
-            auto_default_questions=auto_default_questions,
-        )
-        passes += 1
-        after2 = _bom_signature(ws)
-        retry_defs = bom_reconcile_deficits(rr)
-        if (
-            before2 is not None
-            and after2 is not None
-            and after2 == before2
-            and retry_defs
-            and _deficit_key(retry_defs) == _deficit_key(deficits)
-        ):
-            if progress is not None:
-                progress(
-                    {
-                        "kind": "build_log",
-                        "text": "[bom-reconcile] pointed retry changed nothing "
-                        "either -- stopping reconcile (stuck loop)",
-                    }
-                )
-            passes = BOM_RECONCILE_MAX_PASSES
-    return rr, passes
+        return _stop(path, 'conflict', 'This project is bound to a different brief.', progress,
+                     stage='intent', retry_action='new_from_brief')
 
+    def acquire():
+        nonlocal client
+        if client is None:
+            client = (client_factory or make_client)()
+        return client
+
+    def finish(outcome):
+        outcome['state_path'] = str(path)
+        outcome['guard'] = client.guard.status() if client is not None and hasattr(client, 'guard') else None
+        outcome['reconcile_passes'] = 0
+        if on_stage:
+            for row in outcome['results']:
+                on_stage(row)
+        return outcome
+
+    results = []
+    original = state
+    if (pending and not state.get('intent') and not answers and not edit and not autonomous
+            and pending[0]['stage'] == 'intent'):
+        return finish(dict(status='awaiting_input', results=[], last_stage='intent',
+                           questions=[q for q in pending if q['stage'] == 'intent'],
+                           partial_intent=state.get('partial_intent'), reviewed=any(q.get('material') for q in pending)))
+    answer_intent = answers and pending and pending[0]['stage'] == 'intent'
+    required = []
+    if answer_intent:
+        required = pending[:1] if state.get('intent') else [q for q in pending if q['stage'] == 'intent']
+        if len(answers) != len(required) or any(
+            answer.get('text') != q['text'] or not str(answer.get('answer') or '').strip()
+            or answer.get('decision_id', q.get('decision_id')) != q.get('decision_id')
+            for q, answer in zip(required, answers)
+        ):
+            return _stop(path, 'conflict', 'Reopen the current question before answering.', progress, stage='intent')
+    if edit and plan:
+        return _stop(path, 'conflict', 'Review changed requirements in a new design.', progress,
+                     stage='intent', retry_action='new_from_brief')
+    if migration := legacy_recipe_resume_stage(state):
+        state = json.loads(json.dumps(original))
+        invalidate_downstream(state, 'functional_spec' if migration == 'architecture' else 'architecture')
+    if not state.get('intent') or answer_intent or (stages[0] == 'intent' and edit):
+        # Stage any reinterpretation privately: stale answers and failed revisions
+        # cannot destroy a graph, mutate its authority, or overwrite siblings.
+        with TemporaryDirectory(dir=root, prefix='.interpret-') as tmp:
+            shadow = Path(tmp) if state.get('intent') or answer_intent else root
+            history = [*state.get('intent_answers', []), *(
+                {**q, 'answer': a['answer']} for q, a in zip(required, answers or [])
+            )]
+            remaining = [q for q in state.get('open_questions', []) if q not in required]
+            staged = _state_path(shadow)
+            if shadow != root:
+                staged.parent.mkdir()
+                staged.write_text(json.dumps({
+                    'intent': state.get('intent'), 'project_stem': state.get('project_stem'),
+                    'partial_intent': state.get('partial_intent'), 'open_questions': required,
+                    'intent_answers': state.get('intent_answers', []),
+                }))
+            row = drive_stage(acquire(), 'intent', brief, staged, shadow,
+                _stage_max_tokens('intent', max_tokens), _stage_max_retries('intent', max_retries),
+                progress=progress, answers=history if answer_intent else answers, instruction=instruction,
+                meta_ctx={'run_id': run_id} if run_id else {}, core_defaults=core_defaults,
+                attempt_observer=attempt_observer, review_before_commit=review_before_commit,
+                auto_default_questions=auto_default_questions)
+            results.append(row)
+            if row.get('needs_input') or not row.get('commit_ok') or target == 'intent':
+                questions = row.get('questions') or []
+                if shadow != root and not review_before_commit and (questions or row.get('commit_ok')):
+                    with (path.parent / 'electrical.lock').open('a') as lock:
+                        fcntl.flock(lock, fcntl.LOCK_EX)
+                        if _read_state_for_update(root) != original:
+                            return finish({**_stop(path, 'conflict', 'Project changed.', progress), 'results': results})
+                        if questions:
+                            updated = {**state, 'open_questions': [*questions, *remaining],
+                                       'intent_answers': history, 'partial_intent': row.get('partial_intent')}
+                        elif plan.get('graph'):
+                            return finish({**_stop(path, 'conflict', 'Cannot truncate a published design.', progress), 'results': results})
+                        else:
+                            updated = json.loads(staged.read_bytes())
+                            updated['intent_answers'] = history
+                            updated['open_questions'] = remaining
+                        atomic_write_text(path, json.dumps(updated, indent=2) + '\n')
+                retryable = row.get('failure_kind') == 'provider_rate_limited'
+                if row.get("failure_kind") == "electrical_refusal":
+                    return finish(dict(status="failed", results=results, last_stage="intent", questions=None,
+                                       failure_kind="electrical_refusal", message=row["error"],
+                                       retryable=False, retry_action="new_from_brief"))
+                return finish(dict(status='awaiting_input' if row.get('needs_input') else
+                                   'ok' if row.get('commit_ok') else 'failed',
+                    results=results, questions=(questions[:1] if state.get('intent') else questions) or None, last_stage='intent',
+                    partial_intent=row.get('partial_intent'),
+                    reviewed=any(q.get('material') for q in questions), failure_kind=row.get('failure_kind'),
+                    retryable=retryable, retry_action='retry_stage' if retryable else None))
+            parsed = json.loads(staged.read_bytes())
+            if shadow == root:
+                original = parsed
+                state = parsed
+            else:
+                state = {**state, 'intent': parsed['intent'], 'open_questions': remaining,
+                         'intent_answers': history, 'partial_intent': None,
+                         'project_stem': parsed.get('project_stem'),
+                         'stage_status': {**state.get('stage_status', {}), 'intent': parsed['stage_status']['intent']}}
+        answers = edit = None
+    runtime = ProposalRuntime(acquire, root, brief, progress=progress, run_id=run_id,
+        max_tokens=max_tokens, max_retries=max_retries, attempt_observer=attempt_observer,
+        core_defaults=core_defaults)
+    outcome = None
+    try:
+        outcome = compile_plan(root, brief, state, answers, edit, progress, original_state=original,
+                               runtime=runtime, target=target, recovery=recovery, autonomous=autonomous)
+    finally:
+        for stage in runtime.stages:
+            runtime.finish(stage, bool(outcome and outcome['status'] == 'ok'),
+                           outcome.get('failure_kind') if outcome else 'interrupted')
+    for row in outcome['results']:
+        stage = row['stage']
+        if results and stage == 'intent':
+            continue
+        if 'stage_drive_id' not in row:
+            row.update(runtime.measurements(stage) if stage in runtime.stages else
+                       StageMeter().snapshot(execution_source='deterministic'))
+        if stage not in runtime.stages and row.get('execution_source') in {'mixed', 'provider'}:
+            # The persisted milestone retains the original dispatch ledger.
+            # A resumed transaction must not book that spend a second time.
+            row = {**row, **StageMeter().snapshot(execution_source='reused')}
+        results.append(row)
+    if outcome['status'] == 'failed' or (runtime.stages and outcome['status'] != 'ok'):
+        stage = outcome['last_stage']
+        attempted = list(runtime.stages)
+        if stage not in attempted:
+            attempted.append(stage)
+        for key in attempted:
+            results.append(dict(stage=key, commit_ok=False, error=outcome.get('message'),
+                failure_kind=outcome.get('failure_kind'), needs_input=outcome['status'] == 'awaiting_input',
+                questions=outcome.get('questions'), diagnostics=outcome.get('diagnostics', []) if key == stage else [],
+                fab_safe=False if key == stage and outcome.get('diagnostics') else None,
+                **(runtime.measurements(key) if key in runtime.stages else
+                StageMeter().snapshot(execution_source='deterministic'))))
+    return finish({**outcome, 'results': results})
 
 # --------------------------------------------------------------------------- #
 # Shared build-to-design recovery (phase D)
@@ -1093,7 +478,7 @@ def maybe_bom_reconcile(
 # --------------------------------------------------------------------------- #
 BUILD_RECOVERY_STATUS_KEY = "build_recovery"
 # Total design-revision actions (model re-drives) one project state may spend on
-# build feedback. Mirrors BOM_RECONCILE_MAX_PASSES' philosophy: enough for a
+# build feedback. Enough for a
 # genuine chain, cut short by the unchanged/repeated/oscillating checks below.
 BUILD_RECOVERY_MAX_ATTEMPTS = 3
 # Bound the persisted history so a pathological project cannot grow state.json
@@ -1428,6 +813,9 @@ def read_build_evidence(ws, *, synthesis_current: bool = True) -> tuple[list[dic
 def _gate_code(name: str) -> str | None:
     match = _BUILD_GATE_RE.match(name.strip())
     return match.group(1) if match else None
+
+
+_REF_TOKEN_RE = re.compile(r"\b[A-Z]{1,4}\d{1,4}\b")
 
 
 def _evidence_tokens(*texts) -> tuple[str, ...]:
@@ -1995,6 +1383,10 @@ def run_build_recovery(
     progress=None,
     run_id: str | None = None,
     client=None,
+    client_factory=None,
+    max_tokens=4096,
+    max_retries=2,
+    on_stage=None,
     core_defaults=None,
     auto_default_questions: bool | None = None,
     redrive=None,
@@ -2027,7 +1419,7 @@ def run_build_recovery(
         after = _synthesis_check_identity(ws)
         return result, after is not None and after != before
 
-    reviewed_at_entry = read_state(ws).get("electrical_plan") is not None
+    binding = read_state(ws).get("electrical_plan")
     rc, synthesis_current = build_once()
     if rc in (0, REVIEW_REQUIRED_RC):
         write_build_recovery(
@@ -2067,8 +1459,16 @@ def run_build_recovery(
                 "status": "blocked", "failure_kind": failure.kind,
                 "events": state.events, "needs_input": False, "questions": [],
             }
+        saved = read_state(ws)
+        changed = binding != saved.get('electrical_plan')
+        # Sealed graphs, changed bindings and stale receipts cannot grant a
+        # repair capability. A mixed receipt allows only its own proposal units.
+        sealed = binding is not None and not (
+            binding.get('schema_version') == 2 and (binding.get('proposals') or {}).get('units')
+            and failure.owner_stage in {'bom', 'wiring'} and redrive is None
+        )
         if (failure.kind in ("compiler_defect", "capability_gap", "architecture_rebuild_required")
-                or reviewed_at_entry or read_state(ws).get("electrical_plan") is not None):
+                or changed or sealed):
             # A failed physical build cannot authorize invalidation of an
             # approved graph or a model-driven revision of the user's choices.
             state = _record_recovery_event(
@@ -2185,9 +1585,10 @@ def run_build_recovery(
         # that passed its gates), and any non-committing outcome restores the
         # snapshot. Reuses the existing state.json commit mechanism -- no second
         # transaction store.
-        snapshot = _snapshot_state(ws)
+        snapshot = _snapshot_state(ws) if redrive is not None else None
         try:
-            null_downstream(ws, invalidate_from)
+            if _read_state_for_update(ws) is None:
+                raise RuntimeError("unreadable project state")
         except RuntimeError as exc:
             state = _record_recovery_event(
                 ws, failure=failure, action=failure.action, outcome="blocked",
@@ -2217,8 +1618,10 @@ def run_build_recovery(
                 ws,
                 brief,
                 list(stages),
-                instruction=instruction,
+                recovery=failure,
                 client=client,
+                client_factory=client_factory,
+                max_tokens=max_tokens, max_retries=max_retries, on_stage=on_stage,
                 progress=progress,
                 run_id=run_id,
                 core_defaults=core_defaults,
@@ -2226,7 +1629,8 @@ def run_build_recovery(
             )
         status = (result or {}).get("status")
         if status == "awaiting_input":
-            _restore_state(ws, snapshot)
+            if redrive is not None:
+                _restore_state(ws, snapshot)
             state = _record_recovery_event(
                 ws, failure=failure, action=failure.action, outcome="blocked",
                 choice_fingerprint=choice_before, run_id=run_id, ok=False,
@@ -2239,7 +1643,8 @@ def run_build_recovery(
                 "questions": (result or {}).get("questions") or [],
             }
         if status != "ok":
-            _restore_state(ws, snapshot)
+            if redrive is not None:
+                _restore_state(ws, snapshot)
             state = _record_recovery_event(
                 ws, failure=failure, action=failure.action, outcome="blocked",
                 choice_fingerprint=choice_before, run_id=run_id, ok=False,
@@ -2250,10 +1655,12 @@ def run_build_recovery(
                 "rc": rc, "attempts": attempts, "max_attempts": max_attempts,
                 "status": "blocked",
                 "failure_kind": (result or {}).get("failure_kind") or "redrive_failed",
+                **{key: result[key] for key in ("message", "last_stage", "retry_action") if key in (result or {})},
                 "cause": failure.cause(),
                 "events": state.events, "needs_input": False, "questions": [],
             }
 
+        binding = read_state(ws).get("electrical_plan")
         attempts += 1
         choice_after = _owner_choice_fingerprint(ws, owner)
         seen_failures.add(failure.fingerprint)

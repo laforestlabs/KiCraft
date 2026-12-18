@@ -1,0 +1,1430 @@
+{
+  "architecture": {
+    "advisories": [],
+    "assumptions": [
+      "CIRCUIT 3: 1 mA nominal indicator target with E24 series limiting; check brightness and forward drop before use.",
+      "rail_leds_count: its owners already require 2 distinct physical instances; the shared count is retained once at board level (derived)",
+      "node_3_: physical obligation 'regulator' assigned to its unique reviewed physical owner (derived)",
+      "node_3_: enable tied to input (VIN) (derived)",
+      "node_1_: physical obligation 'inlet' assigned to its unique reviewed physical owner (derived)"
+    ],
+    "comms_protocols": [],
+    "declared_interfaces": [],
+    "external_adc_contracts": [],
+    "i2c_bus_contracts": [],
+    "inter_sheet_nets": [
+      {
+        "endpoints": [
+          {
+            "direction": "bidirectional",
+            "sheet": "CIRCUIT 4"
+          },
+          {
+            "direction": "bidirectional",
+            "sheet": "CIRCUIT 3"
+          },
+          {
+            "direction": "bidirectional",
+            "sheet": "CIRCUIT 1"
+          },
+          {
+            "direction": "bidirectional",
+            "sheet": "CIRCUIT 2"
+          }
+        ],
+        "name": "GND"
+      },
+      {
+        "endpoints": [
+          {
+            "direction": "output",
+            "sheet": "CIRCUIT 2"
+          },
+          {
+            "direction": "input",
+            "sheet": "CIRCUIT 4"
+          },
+          {
+            "direction": "bidirectional",
+            "sheet": "CIRCUIT 4"
+          }
+        ],
+        "name": "VIN"
+      },
+      {
+        "endpoints": [
+          {
+            "direction": "output",
+            "sheet": "CIRCUIT 4"
+          },
+          {
+            "direction": "bidirectional",
+            "sheet": "CIRCUIT 1"
+          },
+          {
+            "direction": "input",
+            "sheet": "CIRCUIT 3"
+          }
+        ],
+        "name": "VOUT"
+      }
+    ],
+    "mcu_present": false,
+    "obligations": [
+      {
+        "kind": "quantitative",
+        "original_obligation_id": "input_voltage",
+        "quantity": "input voltage",
+        "relation": "equal",
+        "unit": "V",
+        "value": 5.0
+      },
+      {
+        "component_class": "screw-terminal",
+        "kind": "physical",
+        "original_obligation_id": "inlet"
+      },
+      {
+        "kind": "quantitative",
+        "original_obligation_id": "output_voltage",
+        "quantity": "output voltage",
+        "relation": "equal",
+        "unit": "V",
+        "value": 3.3
+      },
+      {
+        "kind": "quantitative",
+        "original_obligation_id": "load_current",
+        "quantity": "output current",
+        "relation": "minimum",
+        "unit": "A",
+        "value": 0.99
+      },
+      {
+        "component_class": "voltage-regulator",
+        "kind": "physical",
+        "original_obligation_id": "regulator"
+      },
+      {
+        "component_class": "screw-terminal",
+        "kind": "physical",
+        "original_obligation_id": "delivery"
+      },
+      {
+        "component_class": "led-0603",
+        "kind": "physical",
+        "original_obligation_id": "rail_leds"
+      },
+      {
+        "kind": "quantity",
+        "minimum": 2,
+        "original_obligation_id": "rail_leds_count",
+        "subject": "led-0603"
+      }
+    ],
+    "power_nets": [
+      "GND",
+      "VIN",
+      "VOUT"
+    ],
+    "power_output_header_contracts": [],
+    "protected_identities": [
+      "24lc256",
+      "24lc256tisn",
+      "3wpowerled",
+      "4digit7segmentdisplay",
+      "a4988carriersocket",
+      "a4988driversocket",
+      "ads1115i2cadc",
+      "ads1115idgsr",
+      "ah49entrg1",
+      "al88603wpowerled",
+      "al8860externalledcurrent",
+      "ams111733",
+      "ams11173v3",
+      "aonr21357",
+      "ap632033v3",
+      "ap63203wu7",
+      "ap632055v",
+      "ap63205wu7",
+      "attiny1604",
+      "attiny1604ssn",
+      "attiny1614",
+      "attiny1614ssnr",
+      "attiny402",
+      "attiny402ssn",
+      "attiny402ssnr",
+      "attiny402ssnrattiny402ssnr",
+      "attiny412",
+      "attiny412ssn",
+      "cannode3v3",
+      "ch224k",
+      "ch32v003",
+      "ch32v003f4p6",
+      "ch32v003f4p6ch32v003f4p6",
+      "ch32v003f4u6",
+      "ch32v003f4u6ch32v003f4u6",
+      "ch32v003j4m6",
+      "ch32v003j4m6ch32v003j4m6",
+      "ch340c",
+      "ch340cusbuartbridge",
+      "cp2102n",
+      "cp2102nusbuartbridge",
+      "drv8833pwpr",
+      "dualdcmotordriver",
+      "dualsourcebatterypower",
+      "esp32c3",
+      "esp32c3mini1h4x",
+      "esp32c3mini1h4xesp32c3mini1h4x",
+      "esp32c3mini1module",
+      "esp32c3mini1n4",
+      "esp32c3mini1n4esp32c3mini1n4",
+      "esp32c3module",
+      "esp32s3",
+      "esp32s3mini1",
+      "esp32s3mini1esp32s3mini1n8",
+      "esp32s3mini1n8",
+      "esp32s3mini1un4r2",
+      "esp32s3mini1un4r2esp32s3mini1un4r2",
+      "esp32s3module",
+      "esp32s3wroom1environmentuart",
+      "esp32s3wroom1esp32s3wroom1",
+      "esp32s3wroom1module",
+      "esp32s3wroom1n16r8",
+      "esp32s3wroom1n16r8esp32s3wroom1",
+      "esp32s3wroom1n8r8",
+      "esp32wroom32emodule",
+      "esp32wroom32en4",
+      "esp32wroom32en4esp32wroom32e",
+      "externalledconstantcurrent",
+      "fourdigitsevensegment",
+      "halleffect",
+      "hub75ledmatrix",
+      "hub75levelshiftinterface",
+      "hub75sn74hct245",
+      "i2ceeprom256k",
+      "k7803m1000r3",
+      "k7803m3v3reverseblocked",
+      "ledmatrix",
+      "lm2577tadj12vboost",
+      "lm2577tadj2s12vboost",
+      "lm2577tadjnopb",
+      "max3485",
+      "max72194digitcc",
+      "mcp17003v3",
+      "mcp1700t3302ett",
+      "mcp6001follower",
+      "mcp6001tiot",
+      "mcumicrochipattinyattiny1604ss",
+      "mcumicrochipattinyattiny1614ss",
+      "mcumicrochipattinyattiny402ss",
+      "mcumicrochipattinyattiny412ss",
+      "mcuraspberrypirp2040",
+      "mcuststm32g0stm32g030f6px",
+      "mcuststm32g0stm32g030k6tx",
+      "me62113v3",
+      "me6211c33m5gn",
+      "pam8302aadcr",
+      "pca9685pw118",
+      "pca9685servobank",
+      "pwmpassivespeakerdriver",
+      "raspberrypirp2040",
+      "reversepolaritypmos",
+      "rp2040",
+      "rp2040usbccastellated",
+      "rs485node3v3",
+      "singlecellliioncharger",
+      "sn65hvd230",
+      "stm32f103c8",
+      "stm32f103c8t6",
+      "stm32f103c8t6stm32f103c8t6",
+      "stm32g0",
+      "stm32g030",
+      "stm32g030f6p6",
+      "stm32g030k6t6",
+      "tca9555gpioexpander",
+      "tca9555pwrumw",
+      "tinyavr",
+      "tlv625693v3",
+      "tlv62569dbvr",
+      "tp4056",
+      "tp405642esop8",
+      "tps2113a",
+      "tps2113apwr",
+      "tps22918dbvr",
+      "tps22918usbbenchentry",
+      "tps26631pdpowerpath",
+      "tps26631rger",
+      "tps5433112v1a",
+      "tps543313v3shuntcontrols",
+      "tps54331adjustable",
+      "tps54331ddar",
+      "tps552892autonomous5vbuckboost",
+      "tps552892autonomousbuckboost",
+      "tps552892ryqr",
+      "tps610882s12v1a",
+      "tps61088host512v1a",
+      "tps61088rhlr",
+      "tps62162dsgr",
+      "tps62162usbbenchbuck",
+      "typec31m12",
+      "usbc5vsink",
+      "usbccurrentgrantedpowerinput",
+      "usbcpdreceptacle",
+      "usbcpowersink",
+      "usbcrpgated5v",
+      "usbcusb2device",
+      "usblc62sc6",
+      "usbpdfixedtrigger",
+      "usbpdselectabletrigger",
+      "usbuartbridge",
+      "ws2812addressableledstrip",
+      "ws2812bbt",
+      "ws2812externalstrip",
+      "ws2812externalstripheader",
+      "ws2812output",
+      "ylpteck7803m1000r3"
+    ],
+    "rail_voltages": {
+      "GND": 0.0,
+      "VIN": 5.0,
+      "VOUT": 3.3
+    },
+    "recipe_resolution": [
+      {
+        "assumptions": [],
+        "exact_part": "AP63203WU-7",
+        "recipe": "ap63203-3v3@2",
+        "requirement_id": "node_3_"
+      }
+    ],
+    "recipe_selections": [
+      {
+        "instance": "node_3_",
+        "parameters": {
+          "output_voltage": 3.3
+        },
+        "pin_allocations": [],
+        "port_bindings": {
+          "enable": "VIN",
+          "gnd": "GND",
+          "input": "VIN",
+          "output": "VOUT"
+        },
+        "recipe": "ap63203-3v3@2",
+        "requirement_ids": [
+          "node_3_"
+        ],
+        "sheets": {
+          "power": "CIRCUIT 4"
+        }
+      }
+    ],
+    "requirements": [
+      {
+        "family": "screw-terminal",
+        "functional_blocks": [
+          "CIRCUIT 1"
+        ],
+        "id": "node_0_",
+        "interfaces": [],
+        "obligations": [
+          {
+            "component_class": "screw-terminal",
+            "kind": "physical",
+            "original_obligation_id": "delivery"
+          }
+        ],
+        "parameters": {},
+        "ports": {
+          "negative": "GND",
+          "positive": "VOUT"
+        },
+        "role": "connector",
+        "sheet": "CIRCUIT 1"
+      },
+      {
+        "family": "screw-terminal",
+        "functional_blocks": [
+          "CIRCUIT 2"
+        ],
+        "id": "node_1_",
+        "interfaces": [],
+        "obligations": [
+          {
+            "kind": "quantitative",
+            "original_obligation_id": "input_voltage",
+            "quantity": "input voltage",
+            "relation": "equal",
+            "unit": "V",
+            "value": 5.0
+          },
+          {
+            "component_class": "screw-terminal",
+            "kind": "physical",
+            "original_obligation_id": "inlet"
+          }
+        ],
+        "parameters": {},
+        "ports": {
+          "negative": "GND",
+          "positive": "VIN"
+        },
+        "role": "power_input",
+        "sheet": "CIRCUIT 2"
+      },
+      {
+        "exact_part": "LTST-C190KGKT",
+        "family": "led-0603",
+        "functional_blocks": [
+          "CIRCUIT 3"
+        ],
+        "id": "node_2_1",
+        "interfaces": [],
+        "obligations": [
+          {
+            "component_class": "led-0603",
+            "kind": "physical",
+            "original_obligation_id": "rail_leds"
+          }
+        ],
+        "parameters": {
+          "led_vf": 2.0,
+          "rail_voltage": 3.3,
+          "target_current_ma": 1.0
+        },
+        "ports": {
+          "drive": "VOUT",
+          "gnd": "GND"
+        },
+        "role": "driver",
+        "sheet": "CIRCUIT 3"
+      },
+      {
+        "exact_part": "LTST-C190KGKT",
+        "family": "led-0603",
+        "functional_blocks": [
+          "CIRCUIT 3"
+        ],
+        "id": "node_2_2",
+        "interfaces": [],
+        "obligations": [
+          {
+            "component_class": "led-0603",
+            "kind": "physical",
+            "original_obligation_id": "rail_leds"
+          }
+        ],
+        "parameters": {
+          "led_vf": 2.0,
+          "rail_voltage": 3.3,
+          "target_current_ma": 1.0
+        },
+        "ports": {
+          "drive": "VOUT",
+          "gnd": "GND"
+        },
+        "role": "driver",
+        "sheet": "CIRCUIT 3"
+      },
+      {
+        "exact_part": "AP63203WU-7",
+        "family": "ap63203-3v3",
+        "functional_blocks": [
+          "CIRCUIT 4"
+        ],
+        "id": "node_3_",
+        "interfaces": [],
+        "obligations": [
+          {
+            "kind": "quantitative",
+            "original_obligation_id": "output_voltage",
+            "quantity": "output voltage",
+            "relation": "equal",
+            "unit": "V",
+            "value": 3.3
+          },
+          {
+            "kind": "quantitative",
+            "original_obligation_id": "load_current",
+            "quantity": "output current",
+            "relation": "minimum",
+            "unit": "A",
+            "value": 0.99
+          },
+          {
+            "component_class": "voltage-regulator",
+            "kind": "physical",
+            "original_obligation_id": "regulator"
+          }
+        ],
+        "parameters": {
+          "output_voltage": 3.3
+        },
+        "ports": {
+          "enable": "VIN",
+          "gnd": "GND",
+          "input": "VIN",
+          "output": "VOUT"
+        },
+        "role": "regulator",
+        "sheet": "CIRCUIT 4"
+      }
+    ],
+    "sheets": [
+      {
+        "function": "dc delivery",
+        "name": "CIRCUIT 1",
+        "stem": "CIRCUIT_1"
+      },
+      {
+        "function": "dc entry",
+        "name": "CIRCUIT 2",
+        "stem": "CIRCUIT_2"
+      },
+      {
+        "function": "regulation",
+        "name": "CIRCUIT 4",
+        "stem": "CIRCUIT_4"
+      },
+      {
+        "function": "power indicator",
+        "name": "CIRCUIT 3",
+        "stem": "CIRCUIT_3"
+      }
+    ],
+    "topologies": {},
+    "unresolved_requirement_ids": [
+      "node_0_",
+      "node_1_",
+      "node_2_1",
+      "node_2_2"
+    ]
+  },
+  "graph": {
+    "arrays": [],
+    "assumptions": [],
+    "component_zones": {},
+    "connections": [
+      {
+        "endpoints": [
+          {
+            "pin": "1",
+            "ref": "U1"
+          },
+          {
+            "pin": "2",
+            "ref": "L1"
+          },
+          {
+            "pin": "1",
+            "ref": "C5"
+          },
+          {
+            "pin": "1",
+            "ref": "C6"
+          }
+        ],
+        "net_name": "VOUT",
+        "sheet": "CIRCUIT 4"
+      },
+      {
+        "endpoints": [
+          {
+            "pin": "2",
+            "ref": "U1"
+          },
+          {
+            "pin": "3",
+            "ref": "U1"
+          },
+          {
+            "pin": "1",
+            "ref": "C1"
+          },
+          {
+            "pin": "1",
+            "ref": "C2"
+          },
+          {
+            "pin": "1",
+            "ref": "C3"
+          },
+          {
+            "pin": "1",
+            "ref": "C4"
+          }
+        ],
+        "net_name": "VIN",
+        "sheet": "CIRCUIT 4"
+      },
+      {
+        "endpoints": [
+          {
+            "pin": "4",
+            "ref": "U1"
+          },
+          {
+            "pin": "2",
+            "ref": "C1"
+          },
+          {
+            "pin": "2",
+            "ref": "C2"
+          },
+          {
+            "pin": "2",
+            "ref": "C3"
+          },
+          {
+            "pin": "2",
+            "ref": "C4"
+          },
+          {
+            "pin": "2",
+            "ref": "C5"
+          },
+          {
+            "pin": "2",
+            "ref": "C6"
+          }
+        ],
+        "net_name": "GND",
+        "sheet": "CIRCUIT 4"
+      },
+      {
+        "endpoints": [
+          {
+            "pin": "5",
+            "ref": "U1"
+          },
+          {
+            "pin": "1",
+            "ref": "L1"
+          },
+          {
+            "pin": "2",
+            "ref": "C7"
+          }
+        ],
+        "net_name": "__KICRAFT_RECIPE__ap63203_3v3__node_3___switch",
+        "sheet": "CIRCUIT 4"
+      },
+      {
+        "endpoints": [
+          {
+            "pin": "6",
+            "ref": "U1"
+          },
+          {
+            "pin": "1",
+            "ref": "C7"
+          }
+        ],
+        "net_name": "__KICRAFT_RECIPE__ap63203_3v3__node_3___bootstrap",
+        "sheet": "CIRCUIT 4"
+      },
+      {
+        "endpoints": [
+          {
+            "pin": "1",
+            "ref": "J1"
+          }
+        ],
+        "net_name": "VOUT",
+        "sheet": "CIRCUIT 1"
+      },
+      {
+        "endpoints": [
+          {
+            "pin": "2",
+            "ref": "J1"
+          }
+        ],
+        "net_name": "GND",
+        "sheet": "CIRCUIT 1"
+      },
+      {
+        "endpoints": [
+          {
+            "pin": "1",
+            "ref": "J2"
+          }
+        ],
+        "net_name": "VIN",
+        "sheet": "CIRCUIT 2"
+      },
+      {
+        "endpoints": [
+          {
+            "pin": "2",
+            "ref": "J2"
+          }
+        ],
+        "net_name": "GND",
+        "sheet": "CIRCUIT 2"
+      },
+      {
+        "endpoints": [
+          {
+            "pin": "1",
+            "ref": "R1"
+          },
+          {
+            "pin": "1",
+            "ref": "R2"
+          }
+        ],
+        "net_name": "VOUT",
+        "sheet": "CIRCUIT 3"
+      },
+      {
+        "endpoints": [
+          {
+            "pin": "2",
+            "ref": "R1"
+          },
+          {
+            "pin": "2",
+            "ref": "D1"
+          }
+        ],
+        "net_name": "__lowerer__node_2_1__led_anode",
+        "sheet": "CIRCUIT 3"
+      },
+      {
+        "endpoints": [
+          {
+            "pin": "1",
+            "ref": "D1"
+          },
+          {
+            "pin": "1",
+            "ref": "D2"
+          }
+        ],
+        "net_name": "GND",
+        "sheet": "CIRCUIT 3"
+      },
+      {
+        "endpoints": [
+          {
+            "pin": "2",
+            "ref": "R2"
+          },
+          {
+            "pin": "2",
+            "ref": "D2"
+          }
+        ],
+        "net_name": "__lowerer__node_2_2__led_anode",
+        "sheet": "CIRCUIT 3"
+      }
+    ],
+    "edge_interfaces": [],
+    "group_labels": {},
+    "ic_groups": {},
+    "lowerer_ownership": [
+      {
+        "net": "VOUT",
+        "owner": "lowerer",
+        "owner_id": "screw-terminal@1",
+        "pin": "1",
+        "ref": "J1",
+        "requirement_id": "node_0_"
+      },
+      {
+        "net": "GND",
+        "owner": "lowerer",
+        "owner_id": "screw-terminal@1",
+        "pin": "2",
+        "ref": "J1",
+        "requirement_id": "node_0_"
+      },
+      {
+        "net": "VIN",
+        "owner": "lowerer",
+        "owner_id": "screw-terminal@1",
+        "pin": "1",
+        "ref": "J2",
+        "requirement_id": "node_1_"
+      },
+      {
+        "net": "GND",
+        "owner": "lowerer",
+        "owner_id": "screw-terminal@1",
+        "pin": "2",
+        "ref": "J2",
+        "requirement_id": "node_1_"
+      },
+      {
+        "net": "VOUT",
+        "owner": "lowerer",
+        "owner_id": "led-current-resistor@1",
+        "pin": "1",
+        "ref": "R1",
+        "requirement_id": "node_2_1"
+      },
+      {
+        "net": "__lowerer__node_2_1__led_anode",
+        "owner": "lowerer",
+        "owner_id": "led-current-resistor@1",
+        "pin": "2",
+        "ref": "R1",
+        "requirement_id": "node_2_1"
+      },
+      {
+        "net": "GND",
+        "owner": "lowerer",
+        "owner_id": "led-current-resistor@1",
+        "pin": "1",
+        "ref": "D1",
+        "requirement_id": "node_2_1"
+      },
+      {
+        "net": "__lowerer__node_2_1__led_anode",
+        "owner": "lowerer",
+        "owner_id": "led-current-resistor@1",
+        "pin": "2",
+        "ref": "D1",
+        "requirement_id": "node_2_1"
+      },
+      {
+        "net": "VOUT",
+        "owner": "lowerer",
+        "owner_id": "led-current-resistor@1",
+        "pin": "1",
+        "ref": "R2",
+        "requirement_id": "node_2_2"
+      },
+      {
+        "net": "__lowerer__node_2_2__led_anode",
+        "owner": "lowerer",
+        "owner_id": "led-current-resistor@1",
+        "pin": "2",
+        "ref": "R2",
+        "requirement_id": "node_2_2"
+      },
+      {
+        "net": "GND",
+        "owner": "lowerer",
+        "owner_id": "led-current-resistor@1",
+        "pin": "1",
+        "ref": "D2",
+        "requirement_id": "node_2_2"
+      },
+      {
+        "net": "__lowerer__node_2_2__led_anode",
+        "owner": "lowerer",
+        "owner_id": "led-current-resistor@1",
+        "pin": "2",
+        "ref": "D2",
+        "requirement_id": "node_2_2"
+      }
+    ],
+    "no_connect_pins": [],
+    "parts": [
+      {
+        "accessories": [],
+        "assembly": true,
+        "datasheet": "https://www.diodes.com/assets/Datasheets/AP63200-AP63201-AP63203-AP63205.pdf",
+        "footprint": "ap63203:TSOT-26_L2.9-W1.6-P0.95-LS2.8-BL",
+        "mpn": "AP63203WU-7",
+        "recipe_id": "ap63203-3v3@2",
+        "recipe_instance": "node_3_",
+        "recipe_role": "converter",
+        "reconcile_added": false,
+        "ref": "U1",
+        "resolution_id": "ap63203-3v3@2",
+        "resolution_source": "recipe",
+        "sheet": "CIRCUIT 4",
+        "symbol": "ap63203:AP63203WU-7",
+        "value": "AP63203WU-7"
+      },
+      {
+        "accessories": [],
+        "assembly": true,
+        "datasheet": "https://xonstorage.z8.web.core.windows.net/pdf/changjiangmicroelectronics_fxl10501r0m_apr22_xonlink.pdf",
+        "footprint": "cjiang-fxl0630-4r7-m:IND-SMD_L7.0-W6.6_FXL0630",
+        "mpn": "FXL0630-4R7-M",
+        "recipe_id": "ap63203-3v3@2",
+        "recipe_instance": "node_3_",
+        "recipe_role": "inductor",
+        "reconcile_added": false,
+        "ref": "L1",
+        "resolution_id": "ap63203-3v3@2",
+        "resolution_source": "recipe",
+        "sheet": "CIRCUIT 4",
+        "symbol": "Device:L",
+        "value": "4.7uH FXL0630-4R7-M"
+      },
+      {
+        "accessories": [],
+        "assembly": true,
+        "datasheet": "https://product.tdk.com/en/search/capacitor/ceramic/mlcc/info?part_no=C3225X7R1H226M250AC",
+        "footprint": "Capacitor_SMD:C_1210_3225Metric",
+        "mpn": "C3225X7R1H226M250AC",
+        "recipe_id": "ap63203-3v3@2",
+        "recipe_instance": "node_3_",
+        "recipe_role": "input_cap",
+        "reconcile_added": false,
+        "ref": "C1",
+        "resolution_id": "ap63203-3v3@2",
+        "resolution_source": "recipe",
+        "sheet": "CIRCUIT 4",
+        "symbol": "Device:C",
+        "value": "22uF 50V X7R, C3225X7R1H226M250AC"
+      },
+      {
+        "accessories": [],
+        "assembly": true,
+        "datasheet": "https://product.tdk.com/en/search/capacitor/ceramic/mlcc/info?part_no=C3225X7R1H226M250AC",
+        "footprint": "Capacitor_SMD:C_1210_3225Metric",
+        "mpn": "C3225X7R1H226M250AC",
+        "recipe_id": "ap63203-3v3@2",
+        "recipe_instance": "node_3_",
+        "recipe_role": "input_cap",
+        "reconcile_added": false,
+        "ref": "C2",
+        "resolution_id": "ap63203-3v3@2",
+        "resolution_source": "recipe",
+        "sheet": "CIRCUIT 4",
+        "symbol": "Device:C",
+        "value": "22uF 50V X7R, C3225X7R1H226M250AC"
+      },
+      {
+        "accessories": [],
+        "assembly": true,
+        "datasheet": "https://product.tdk.com/en/search/capacitor/ceramic/mlcc/info?part_no=C3225X7R1H226M250AC",
+        "footprint": "Capacitor_SMD:C_1210_3225Metric",
+        "mpn": "C3225X7R1H226M250AC",
+        "recipe_id": "ap63203-3v3@2",
+        "recipe_instance": "node_3_",
+        "recipe_role": "input_cap",
+        "reconcile_added": false,
+        "ref": "C3",
+        "resolution_id": "ap63203-3v3@2",
+        "resolution_source": "recipe",
+        "sheet": "CIRCUIT 4",
+        "symbol": "Device:C",
+        "value": "22uF 50V X7R, C3225X7R1H226M250AC"
+      },
+      {
+        "accessories": [],
+        "assembly": true,
+        "datasheet": "https://media.digikey.com/pdf/Data%20Sheets/Samsung%20PDFs/CL10B104KB8NNNC_Spec.pdf",
+        "footprint": "Capacitor_SMD:C_0603_1608Metric",
+        "mpn": "CL10B104KB8NNNC",
+        "recipe_id": "ap63203-3v3@2",
+        "recipe_instance": "node_3_",
+        "recipe_role": "input_hf_cap",
+        "reconcile_added": false,
+        "ref": "C4",
+        "resolution_id": "ap63203-3v3@2",
+        "resolution_source": "recipe",
+        "sheet": "CIRCUIT 4",
+        "symbol": "Device:C",
+        "value": "100nF 50V X7R, CL10B104KB8NNNC"
+      },
+      {
+        "accessories": [],
+        "assembly": true,
+        "datasheet": "https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8590166435147653120",
+        "footprint": "Capacitor_SMD:C_1206_3216Metric",
+        "mpn": "EMK316BB7226ML-T",
+        "recipe_id": "ap63203-3v3@2",
+        "recipe_instance": "node_3_",
+        "recipe_role": "output_cap",
+        "reconcile_added": false,
+        "ref": "C5",
+        "resolution_id": "ap63203-3v3@2",
+        "resolution_source": "recipe",
+        "sheet": "CIRCUIT 4",
+        "symbol": "Device:C",
+        "value": "22uF 16V X7R, EMK316BB7226ML-T"
+      },
+      {
+        "accessories": [],
+        "assembly": true,
+        "datasheet": "https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8590166435147653120",
+        "footprint": "Capacitor_SMD:C_1206_3216Metric",
+        "mpn": "EMK316BB7226ML-T",
+        "recipe_id": "ap63203-3v3@2",
+        "recipe_instance": "node_3_",
+        "recipe_role": "output_cap",
+        "reconcile_added": false,
+        "ref": "C6",
+        "resolution_id": "ap63203-3v3@2",
+        "resolution_source": "recipe",
+        "sheet": "CIRCUIT 4",
+        "symbol": "Device:C",
+        "value": "22uF 16V X7R, EMK316BB7226ML-T"
+      },
+      {
+        "accessories": [],
+        "assembly": true,
+        "datasheet": "https://media.digikey.com/pdf/Data%20Sheets/Samsung%20PDFs/CL10B104KB8NNNC_Spec.pdf",
+        "footprint": "Capacitor_SMD:C_0603_1608Metric",
+        "mpn": "CL10B104KB8NNNC",
+        "recipe_id": "ap63203-3v3@2",
+        "recipe_instance": "node_3_",
+        "recipe_role": "bootstrap_cap",
+        "reconcile_added": false,
+        "ref": "C7",
+        "resolution_id": "ap63203-3v3@2",
+        "resolution_source": "recipe",
+        "sheet": "CIRCUIT 4",
+        "symbol": "Device:C",
+        "value": "100nF 50V X7R, CL10B104KB8NNNC"
+      },
+      {
+        "accessories": [],
+        "assembly": true,
+        "footprint": "screw-terminal-5mm-2p:CONN-TH_WJ126V-5.0-2P",
+        "lcsc": "C8404",
+        "lowering_index": 0,
+        "lowering_requirement_id": "node_0_",
+        "lowering_role": "connector",
+        "mpn": "WJ126V-5.0-02P-14-00A",
+        "reconcile_added": false,
+        "ref": "J1",
+        "resolution_id": "screw-terminal@1",
+        "resolution_source": "lowerer",
+        "sheet": "CIRCUIT 1",
+        "sourcing_note": "LCSC C8404",
+        "symbol": "screw-terminal-5mm-2p:WJ126V-5.0-2P",
+        "value": "WJ126V-5.0-02P-14-00A"
+      },
+      {
+        "accessories": [],
+        "assembly": true,
+        "footprint": "screw-terminal-5mm-2p:CONN-TH_WJ126V-5.0-2P",
+        "lcsc": "C8404",
+        "lowering_index": 0,
+        "lowering_requirement_id": "node_1_",
+        "lowering_role": "connector",
+        "mpn": "WJ126V-5.0-02P-14-00A",
+        "reconcile_added": false,
+        "ref": "J2",
+        "resolution_id": "screw-terminal@1",
+        "resolution_source": "lowerer",
+        "sheet": "CIRCUIT 2",
+        "sourcing_note": "LCSC C8404",
+        "symbol": "screw-terminal-5mm-2p:WJ126V-5.0-2P",
+        "value": "WJ126V-5.0-02P-14-00A"
+      },
+      {
+        "accessories": [],
+        "assembly": true,
+        "footprint": "Resistor_SMD:R_0603_1608Metric",
+        "lowering_index": 0,
+        "lowering_requirement_id": "node_2_1",
+        "lowering_role": "resistor",
+        "reconcile_added": false,
+        "ref": "R1",
+        "resolution_id": "led-current-resistor@1",
+        "resolution_source": "lowerer",
+        "sheet": "CIRCUIT 3",
+        "symbol": "Device:R",
+        "value": "1.3k"
+      },
+      {
+        "accessories": [],
+        "assembly": true,
+        "footprint": "LED_SMD:LED_0603_1608Metric",
+        "lowering_index": 0,
+        "lowering_requirement_id": "node_2_1",
+        "lowering_role": "led",
+        "mpn": "LTST-C190KGKT",
+        "reconcile_added": false,
+        "ref": "D1",
+        "resolution_id": "led-current-resistor@1",
+        "resolution_source": "lowerer",
+        "sheet": "CIRCUIT 3",
+        "symbol": "Device:LED",
+        "value": "LTST-C190KGKT"
+      },
+      {
+        "accessories": [],
+        "assembly": true,
+        "footprint": "Resistor_SMD:R_0603_1608Metric",
+        "lowering_index": 0,
+        "lowering_requirement_id": "node_2_2",
+        "lowering_role": "resistor",
+        "reconcile_added": false,
+        "ref": "R2",
+        "resolution_id": "led-current-resistor@1",
+        "resolution_source": "lowerer",
+        "sheet": "CIRCUIT 3",
+        "symbol": "Device:R",
+        "value": "1.3k"
+      },
+      {
+        "accessories": [],
+        "assembly": true,
+        "footprint": "LED_SMD:LED_0603_1608Metric",
+        "lowering_index": 0,
+        "lowering_requirement_id": "node_2_2",
+        "lowering_role": "led",
+        "mpn": "LTST-C190KGKT",
+        "reconcile_added": false,
+        "ref": "D2",
+        "resolution_id": "led-current-resistor@1",
+        "resolution_source": "lowerer",
+        "sheet": "CIRCUIT 3",
+        "symbol": "Device:LED",
+        "value": "LTST-C190KGKT"
+      }
+    ],
+    "placement_hints": [],
+    "recipe_ownership": [
+      {
+        "assertions": [
+          "ap63203_support_bounds",
+          "ap63203_capacitance_and_thermal_review"
+        ],
+        "instance": "node_3_",
+        "internal_nets": [
+          "__KICRAFT_RECIPE__ap63203_3v3__node_3___switch",
+          "__KICRAFT_RECIPE__ap63203_3v3__node_3___bootstrap"
+        ],
+        "pin_allocations": [],
+        "pins": [
+          {
+            "net": "VOUT",
+            "owner": "recipe",
+            "owner_id": "ap63203-3v3@2",
+            "pin": "1",
+            "ref": "U1",
+            "requirement_id": "node_3_"
+          },
+          {
+            "net": "VIN",
+            "owner": "recipe",
+            "owner_id": "ap63203-3v3@2",
+            "pin": "2",
+            "ref": "U1",
+            "requirement_id": "node_3_"
+          },
+          {
+            "net": "VIN",
+            "owner": "recipe",
+            "owner_id": "ap63203-3v3@2",
+            "pin": "3",
+            "ref": "U1",
+            "requirement_id": "node_3_"
+          },
+          {
+            "net": "GND",
+            "owner": "recipe",
+            "owner_id": "ap63203-3v3@2",
+            "pin": "4",
+            "ref": "U1",
+            "requirement_id": "node_3_"
+          },
+          {
+            "net": "__KICRAFT_RECIPE__ap63203_3v3__node_3___switch",
+            "owner": "recipe",
+            "owner_id": "ap63203-3v3@2",
+            "pin": "5",
+            "ref": "U1",
+            "requirement_id": "node_3_"
+          },
+          {
+            "net": "__KICRAFT_RECIPE__ap63203_3v3__node_3___bootstrap",
+            "owner": "recipe",
+            "owner_id": "ap63203-3v3@2",
+            "pin": "6",
+            "ref": "U1",
+            "requirement_id": "node_3_"
+          },
+          {
+            "net": "__KICRAFT_RECIPE__ap63203_3v3__node_3___switch",
+            "owner": "recipe",
+            "owner_id": "ap63203-3v3@2",
+            "pin": "1",
+            "ref": "L1",
+            "requirement_id": "node_3_"
+          },
+          {
+            "net": "VOUT",
+            "owner": "recipe",
+            "owner_id": "ap63203-3v3@2",
+            "pin": "2",
+            "ref": "L1",
+            "requirement_id": "node_3_"
+          },
+          {
+            "net": "VIN",
+            "owner": "recipe",
+            "owner_id": "ap63203-3v3@2",
+            "pin": "1",
+            "ref": "C1",
+            "requirement_id": "node_3_"
+          },
+          {
+            "net": "VIN",
+            "owner": "recipe",
+            "owner_id": "ap63203-3v3@2",
+            "pin": "1",
+            "ref": "C2",
+            "requirement_id": "node_3_"
+          },
+          {
+            "net": "VIN",
+            "owner": "recipe",
+            "owner_id": "ap63203-3v3@2",
+            "pin": "1",
+            "ref": "C3",
+            "requirement_id": "node_3_"
+          },
+          {
+            "net": "GND",
+            "owner": "recipe",
+            "owner_id": "ap63203-3v3@2",
+            "pin": "2",
+            "ref": "C1",
+            "requirement_id": "node_3_"
+          },
+          {
+            "net": "GND",
+            "owner": "recipe",
+            "owner_id": "ap63203-3v3@2",
+            "pin": "2",
+            "ref": "C2",
+            "requirement_id": "node_3_"
+          },
+          {
+            "net": "GND",
+            "owner": "recipe",
+            "owner_id": "ap63203-3v3@2",
+            "pin": "2",
+            "ref": "C3",
+            "requirement_id": "node_3_"
+          },
+          {
+            "net": "VIN",
+            "owner": "recipe",
+            "owner_id": "ap63203-3v3@2",
+            "pin": "1",
+            "ref": "C4",
+            "requirement_id": "node_3_"
+          },
+          {
+            "net": "GND",
+            "owner": "recipe",
+            "owner_id": "ap63203-3v3@2",
+            "pin": "2",
+            "ref": "C4",
+            "requirement_id": "node_3_"
+          },
+          {
+            "net": "VOUT",
+            "owner": "recipe",
+            "owner_id": "ap63203-3v3@2",
+            "pin": "1",
+            "ref": "C5",
+            "requirement_id": "node_3_"
+          },
+          {
+            "net": "VOUT",
+            "owner": "recipe",
+            "owner_id": "ap63203-3v3@2",
+            "pin": "1",
+            "ref": "C6",
+            "requirement_id": "node_3_"
+          },
+          {
+            "net": "GND",
+            "owner": "recipe",
+            "owner_id": "ap63203-3v3@2",
+            "pin": "2",
+            "ref": "C5",
+            "requirement_id": "node_3_"
+          },
+          {
+            "net": "GND",
+            "owner": "recipe",
+            "owner_id": "ap63203-3v3@2",
+            "pin": "2",
+            "ref": "C6",
+            "requirement_id": "node_3_"
+          },
+          {
+            "net": "__KICRAFT_RECIPE__ap63203_3v3__node_3___bootstrap",
+            "owner": "recipe",
+            "owner_id": "ap63203-3v3@2",
+            "pin": "1",
+            "ref": "C7",
+            "requirement_id": "node_3_"
+          },
+          {
+            "net": "__KICRAFT_RECIPE__ap63203_3v3__node_3___switch",
+            "owner": "recipe",
+            "owner_id": "ap63203-3v3@2",
+            "pin": "2",
+            "ref": "C7",
+            "requirement_id": "node_3_"
+          }
+        ],
+        "placement_constraints": [
+          {
+            "kind": "power_loop",
+            "parameters": {
+              "minimize_loop_area": true
+            },
+            "role": "converter"
+          },
+          {
+            "kind": "decoupling_proximity",
+            "parameters": {
+              "max_mm": 3.0
+            },
+            "role": "converter"
+          },
+          {
+            "kind": "owned_bypass",
+            "parameters": {
+              "anchor_role": "converter",
+              "ground_net": "gnd",
+              "max_mm": 3.0,
+              "max_route_length_mm": 6.0,
+              "power_net": "input"
+            },
+            "role": "input_hf_cap"
+          },
+          {
+            "kind": "owned_bypass",
+            "parameters": {
+              "anchor_role": "converter",
+              "ground_net": "gnd",
+              "max_mm": 4.0,
+              "max_route_length_mm": 12.0,
+              "member_index": 0,
+              "power_net": "input"
+            },
+            "role": "input_cap"
+          },
+          {
+            "kind": "owned_pin_local",
+            "parameters": {
+              "anchor_role": "inductor",
+              "max_mm": 5.0,
+              "max_plane_via_mm": 3.0,
+              "max_route_length_mm": 15.0,
+              "member_index": 0,
+              "member_pin": "1",
+              "owner_pin": "2",
+              "plane_member_pin": "2",
+              "plane_net": "gnd",
+              "plane_owner_pin": "4",
+              "plane_owner_role": "converter"
+            },
+            "role": "output_cap"
+          },
+          {
+            "kind": "owned_bypass",
+            "parameters": {
+              "anchor_role": "converter",
+              "ground_net": "gnd",
+              "max_mm": 6.0,
+              "max_route_length_mm": 25.0,
+              "member_index": 1,
+              "power_net": "input"
+            },
+            "role": "input_cap"
+          },
+          {
+            "kind": "owned_bypass",
+            "parameters": {
+              "anchor_role": "converter",
+              "ground_net": "gnd",
+              "max_mm": 6.0,
+              "max_route_length_mm": 25.0,
+              "member_index": 2,
+              "power_net": "input"
+            },
+            "role": "input_cap"
+          },
+          {
+            "kind": "owned_pin_local",
+            "parameters": {
+              "anchor_role": "inductor",
+              "max_mm": 10.0,
+              "max_plane_via_mm": 3.0,
+              "max_route_length_mm": 25.0,
+              "member_index": 1,
+              "member_pin": "1",
+              "owner_pin": "2",
+              "plane_member_pin": "2",
+              "plane_net": "gnd",
+              "plane_owner_pin": "4",
+              "plane_owner_role": "converter"
+            },
+            "role": "output_cap"
+          },
+          {
+            "kind": "owned_pin_local",
+            "parameters": {
+              "anchor_role": "converter",
+              "max_mm": 3.0,
+              "max_route_length_mm": 6.0,
+              "member_pin": "1",
+              "min_route_width_mm": 0.17,
+              "owner_pin": "6",
+              "return_member_pin": "2",
+              "return_owner_pin": "5"
+            },
+            "role": "bootstrap_cap"
+          },
+          {
+            "kind": "owned_pin_local",
+            "parameters": {
+              "anchor_role": "converter",
+              "current_carrying": true,
+              "max_mm": 3.0,
+              "max_route_length_mm": 6.0,
+              "member_pin": "1",
+              "owner_pin": "5"
+            },
+            "role": "inductor"
+          },
+          {
+            "kind": "thermal_current_path",
+            "parameters": {
+              "dual_layer_ground": true,
+              "local_radius_mm": 3.0,
+              "minimum_local_ground_area_mm2": 4.0,
+              "outer_copper_oz": 2.0
+            },
+            "role": "converter"
+          }
+        ],
+        "port_bindings": {
+          "enable": "VIN",
+          "gnd": "GND",
+          "input": "VIN",
+          "output": "VOUT"
+        },
+        "recipe": "ap63203-3v3@2",
+        "refs": [
+          "U1",
+          "L1",
+          "C1",
+          "C2",
+          "C3",
+          "C4",
+          "C5",
+          "C6",
+          "C7"
+        ],
+        "requirement_ids": [
+          "node_3_"
+        ]
+      }
+    ],
+    "signal_flow_order": [],
+    "substitutions": [],
+    "thermal_refs": []
+  }
+}

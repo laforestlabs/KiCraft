@@ -418,7 +418,9 @@ def _apply_sheet_ownership_transfer(requirements, selections, source: str, desti
         }
 
 
-def isolate_array_sheets(bom: BOM, architecture: Architecture) -> list[str]:
+def isolate_array_sheets(
+    bom: BOM, architecture: Architecture, *, preserve_edge_zones: bool = False,
+) -> list[str]:
     """Keep every array sheet a pure grid: array members + their companions only.
 
     The placer grids an array's members on a locked grid and co-locates its 2-pin
@@ -507,7 +509,7 @@ def isolate_array_sheets(bom: BOM, architecture: Architecture) -> list[str]:
             # trace then hugs the edge -> copper_edge_clearance). A back-side header
             # rides behind the array via BomPart.side, not an edge zone.
             zone = bom.component_zones.get(ref)
-            if zone:
+            if zone and not preserve_edge_zones:
                 cleaned = {k: v for k, v in zone.items() if k not in ("edge", "corner")}
                 if cleaned:
                     bom.component_zones[ref] = cleaned

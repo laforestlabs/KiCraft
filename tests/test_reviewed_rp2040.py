@@ -7,7 +7,8 @@ from kicraft.design.synthesis.autoplacer import usb_routing_contracts, write_aut
 from kicraft.design.synthesis.sheet_partition import isolate_owned_blocks
 from kicraft.design.synthesis.silk_plan import required_labels, required_silk_defects
 from kicraft.eval.mcu_artifact_evidence import mcu_circuit_facts
-from kicraft.server.electrical_session import graph_digest, operating_point
+from kicraft.server.electrical_session import graph_digest
+from kicraft.server.composition import resolve_composition
 from kicraft.server.reviewed_filter import _construct
 from kicraft.server.reviewed_rp2040 import prepare, verify
 
@@ -15,11 +16,11 @@ from kicraft.server.reviewed_rp2040 import prepare, verify
 def rp_source():
     return IntentSlot(
         goal="Make a USB-C RP2040 module with a 12 MHz crystal, QSPI flash and castellated GPIO.",
-        named_parts=["RP2040"],
+        named_parts=["RP2040", "QSPI flash", "USB-C", "12 MHz crystal"],
         obligations=[
             *[dict(kind="physical", original_obligation_id=owner, component_class=kind)
-              for owner, kind in (("cpu", "microcontroller"), ("flash", "qspi-flash"),
-                                  ("usb-jack", "usb-c-receptacle"), ("oscillator", "crystal"))],
+              for owner, kind in (("cpu", "microcontroller"), ("flash", "flash-memory"),
+                                  ("usb-jack", "usb-c-connector"), ("oscillator", "crystal"))],
             dict(kind="quantitative", original_obligation_id="clock", quantity="crystal frequency",
                  relation="equal", value=12, unit="MHz"),
             dict(kind="fabrication", original_obligation_id="edge", feature="castellated-edge"),
@@ -30,16 +31,57 @@ def rp_source():
 @pytest.fixture(scope="module")
 def assembled(tmp_path_factory):
     source = rp_source()
-    architecture, bom = _construct(source, tmp_path_factory.mktemp("rp2040"), prepare(source))
+    selection = resolve_composition(source)
+    assert selection.complete
+    architecture, bom = _construct(source, tmp_path_factory.mktemp("rp2040"), selection.draft)
     return Architecture.model_validate(architecture), bom
+
+
+def test_package_lead_count_never_consumes_connector_or_other_package_width(tmp_path):
+    from kicraft.design.models import QuantitativeObligation
+    source = rp_source()
+    count = QuantitativeObligation(kind="quantitative", original_obligation_id="width",
+                                   quantity="QFN-56 package pins", relation="equal", value=56, unit="pins")
+    source.obligations.append(count)
+    _, bom = _construct(source, tmp_path, prepare(source))
+    verify(bom)
+    from kicraft.design.synthesis.validation import check_named_part_substitutions
+    source.named_parts.append("QSPI flash")
+    assert check_named_part_substitutions(source, bom).ok
+    bom.connections.clear()
+    assert not check_named_part_substitutions(source, bom).ok
+    for quantity in ("header pins", "LQFP-56 package pins"):
+        count.quantity = quantity
+        with pytest.raises(ValueError, match="unsupported"):
+            prepare(source)
 
 
 def test_rp2040_spells_out_usb_and_mating_choice():
     source = rp_source()
-    question, _ = operating_point(source)
+    question = resolve_composition(source).question
     assert "mating footprint" in question and "native USB data" in question
     with pytest.raises(ValueError, match="requested exact order"):
         prepare(source.model_copy(update={"named_parts": ["RP2040", "W25Q16JVSSIQ"]}))
+
+
+@pytest.mark.parametrize(
+    "description",
+    ["12 mHz crystal", "8 MHz crystal", "12 MHz crystal XYZ", "12 MHz oscillator", "QSPI flash W25Q16JVSSIQ"],
+)
+def test_does_not_mistake_an_exact_or_conflicting_clock_or_flash_for_a_class(description):
+    source = rp_source()
+    source.named_parts.append(description)
+    with pytest.raises(ValueError, match="requested exact order"):
+        prepare(source)
+
+
+@pytest.mark.parametrize(("unit", "value"), [("mHz", 12), ("KHz", 12000), ("hz", 12_000_000)])
+def test_clock_fact_distinguishes_si_prefix_case(unit, value):
+    source = rp_source()
+    clock = next(row for row in source.obligations if row.original_obligation_id == "clock")
+    clock.unit, clock.value = unit, value
+    with pytest.raises(ValueError, match="requires 12 MHz"):
+        prepare(source)
 
 
 @pytest.mark.parametrize("mutation", ["flash-contact", "flash-package", "regulator-bypass", "usb-polarity", "gpio-order", "assembled-pad"])

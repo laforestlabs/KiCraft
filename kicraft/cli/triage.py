@@ -475,11 +475,9 @@ def norm_stage_error(text) -> str:
 def _rejection_signature(event: dict):
     """The runtime's own rejection identity for one retry event.
 
-    Delegates to stage_runtime._commit_rejection_signature so "the same
-    rejection again" means here exactly what next_attempt() means when it
-    stops the stage — a second implementation would drift from the gate the
-    stage actually died on. Falls back to the normalized error text if the
-    runtime helper is unavailable.
+    Uses the same rejection signature as the intent runtime, preserving the
+    identity of repeated gates and offenders in archived events. Falls back
+    to normalized error text if the runtime helper is unavailable.
     """
     out = {"errors": event.get("errors") or [], "offenders": event.get("offenders") or []}
     try:

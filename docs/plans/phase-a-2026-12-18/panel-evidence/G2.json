@@ -1,0 +1,841 @@
+{
+  "architecture": {
+    "advisories": [],
+    "assumptions": [
+      "CIRCUIT 2: 1 mA nominal indicator target with E24 series limiting; check brightness and forward drop before use.",
+      "CIRCUIT 3: use the UPDI program header supplied by attiny412-updi-minimal@2; match programmer levels to the 3.3 V domain.",
+      "node_0_: physical obligation 'inlet' assigned to its unique reviewed physical owner (derived)"
+    ],
+    "comms_protocols": [],
+    "declared_interfaces": [],
+    "external_adc_contracts": [],
+    "i2c_bus_contracts": [],
+    "inter_sheet_nets": [
+      {
+        "endpoints": [
+          {
+            "direction": "bidirectional",
+            "sheet": "CIRCUIT 2"
+          },
+          {
+            "direction": "bidirectional",
+            "sheet": "CIRCUIT 3"
+          },
+          {
+            "direction": "bidirectional",
+            "sheet": "CIRCUIT 1"
+          }
+        ],
+        "name": "GND"
+      },
+      {
+        "endpoints": [
+          {
+            "direction": "output",
+            "sheet": "CIRCUIT 1"
+          },
+          {
+            "direction": "input",
+            "sheet": "CIRCUIT 3"
+          }
+        ],
+        "name": "VIN"
+      },
+      {
+        "endpoints": [
+          {
+            "direction": "output",
+            "sheet": "CIRCUIT 3"
+          },
+          {
+            "direction": "input",
+            "sheet": "CIRCUIT 2"
+          }
+        ],
+        "name": "CHANNEL_1"
+      }
+    ],
+    "mcu_present": true,
+    "obligations": [
+      {
+        "kind": "quantitative",
+        "original_obligation_id": "input_voltage",
+        "quantity": "input voltage",
+        "relation": "equal",
+        "unit": "V",
+        "value": 3.3
+      },
+      {
+        "component_class": "screw-terminal",
+        "kind": "physical",
+        "original_obligation_id": "inlet"
+      },
+      {
+        "component_class": "microcontroller",
+        "kind": "physical",
+        "original_obligation_id": "mcu"
+      },
+      {
+        "component_class": "led-0603",
+        "kind": "physical",
+        "original_obligation_id": "logic_leds"
+      }
+    ],
+    "power_nets": [
+      "GND",
+      "VIN"
+    ],
+    "power_output_header_contracts": [],
+    "protected_identities": [
+      "24lc256",
+      "24lc256tisn",
+      "3wpowerled",
+      "4digit7segmentdisplay",
+      "a4988carriersocket",
+      "a4988driversocket",
+      "ads1115i2cadc",
+      "ads1115idgsr",
+      "ah49entrg1",
+      "al88603wpowerled",
+      "al8860externalledcurrent",
+      "ams111733",
+      "ams11173v3",
+      "aonr21357",
+      "ap632033v3",
+      "ap63203wu7",
+      "ap632055v",
+      "ap63205wu7",
+      "attiny1604",
+      "attiny1604ssn",
+      "attiny1614",
+      "attiny1614ssnr",
+      "attiny402",
+      "attiny402ssn",
+      "attiny402ssnr",
+      "attiny402ssnrattiny402ssnr",
+      "attiny412",
+      "attiny412ssn",
+      "cannode3v3",
+      "ch224k",
+      "ch32v003",
+      "ch32v003f4p6",
+      "ch32v003f4p6ch32v003f4p6",
+      "ch32v003f4u6",
+      "ch32v003f4u6ch32v003f4u6",
+      "ch32v003j4m6",
+      "ch32v003j4m6ch32v003j4m6",
+      "ch340c",
+      "ch340cusbuartbridge",
+      "cp2102n",
+      "cp2102nusbuartbridge",
+      "drv8833pwpr",
+      "dualdcmotordriver",
+      "dualsourcebatterypower",
+      "esp32c3",
+      "esp32c3mini1h4x",
+      "esp32c3mini1h4xesp32c3mini1h4x",
+      "esp32c3mini1module",
+      "esp32c3mini1n4",
+      "esp32c3mini1n4esp32c3mini1n4",
+      "esp32c3module",
+      "esp32s3",
+      "esp32s3mini1",
+      "esp32s3mini1esp32s3mini1n8",
+      "esp32s3mini1n8",
+      "esp32s3mini1un4r2",
+      "esp32s3mini1un4r2esp32s3mini1un4r2",
+      "esp32s3module",
+      "esp32s3wroom1environmentuart",
+      "esp32s3wroom1esp32s3wroom1",
+      "esp32s3wroom1module",
+      "esp32s3wroom1n16r8",
+      "esp32s3wroom1n16r8esp32s3wroom1",
+      "esp32s3wroom1n8r8",
+      "esp32wroom32emodule",
+      "esp32wroom32en4",
+      "esp32wroom32en4esp32wroom32e",
+      "externalledconstantcurrent",
+      "fourdigitsevensegment",
+      "halleffect",
+      "hub75ledmatrix",
+      "hub75levelshiftinterface",
+      "hub75sn74hct245",
+      "i2ceeprom256k",
+      "k7803m1000r3",
+      "k7803m3v3reverseblocked",
+      "ledmatrix",
+      "lm2577tadj12vboost",
+      "lm2577tadj2s12vboost",
+      "lm2577tadjnopb",
+      "max3485",
+      "max72194digitcc",
+      "mcp17003v3",
+      "mcp1700t3302ett",
+      "mcp6001follower",
+      "mcp6001tiot",
+      "mcumicrochipattinyattiny1604ss",
+      "mcumicrochipattinyattiny1614ss",
+      "mcumicrochipattinyattiny402ss",
+      "mcumicrochipattinyattiny412ss",
+      "mcuraspberrypirp2040",
+      "mcuststm32g0stm32g030f6px",
+      "mcuststm32g0stm32g030k6tx",
+      "me62113v3",
+      "me6211c33m5gn",
+      "pam8302aadcr",
+      "pca9685pw118",
+      "pca9685servobank",
+      "pwmpassivespeakerdriver",
+      "raspberrypirp2040",
+      "reversepolaritypmos",
+      "rp2040",
+      "rp2040usbccastellated",
+      "rs485node3v3",
+      "singlecellliioncharger",
+      "sn65hvd230",
+      "stm32f103c8",
+      "stm32f103c8t6",
+      "stm32f103c8t6stm32f103c8t6",
+      "stm32g0",
+      "stm32g030",
+      "stm32g030f6p6",
+      "stm32g030k6t6",
+      "tca9555gpioexpander",
+      "tca9555pwrumw",
+      "tinyavr",
+      "tlv625693v3",
+      "tlv62569dbvr",
+      "tp4056",
+      "tp405642esop8",
+      "tps2113a",
+      "tps2113apwr",
+      "tps22918dbvr",
+      "tps22918usbbenchentry",
+      "tps26631pdpowerpath",
+      "tps26631rger",
+      "tps5433112v1a",
+      "tps543313v3shuntcontrols",
+      "tps54331adjustable",
+      "tps54331ddar",
+      "tps552892autonomous5vbuckboost",
+      "tps552892autonomousbuckboost",
+      "tps552892ryqr",
+      "tps610882s12v1a",
+      "tps61088host512v1a",
+      "tps61088rhlr",
+      "tps62162dsgr",
+      "tps62162usbbenchbuck",
+      "typec31m12",
+      "usbc5vsink",
+      "usbccurrentgrantedpowerinput",
+      "usbcpdreceptacle",
+      "usbcpowersink",
+      "usbcrpgated5v",
+      "usbcusb2device",
+      "usblc62sc6",
+      "usbpdfixedtrigger",
+      "usbpdselectabletrigger",
+      "usbuartbridge",
+      "ws2812addressableledstrip",
+      "ws2812bbt",
+      "ws2812externalstrip",
+      "ws2812externalstripheader",
+      "ws2812output",
+      "ylpteck7803m1000r3"
+    ],
+    "rail_voltages": {
+      "GND": 0.0,
+      "VIN": 3.3
+    },
+    "recipe_resolution": [
+      {
+        "assumptions": [],
+        "exact_part": "ATTINY412-SSN",
+        "recipe": "attiny412-updi-minimal@2",
+        "requirement_id": "node_2_"
+      }
+    ],
+    "recipe_selections": [
+      {
+        "instance": "node_2_",
+        "parameters": {},
+        "pin_allocations": [
+          {
+            "capability": "output",
+            "net": "CHANNEL_1",
+            "pin": "2"
+          }
+        ],
+        "port_bindings": {
+          "gnd": "GND",
+          "vdd": "VIN"
+        },
+        "recipe": "attiny412-updi-minimal@2",
+        "requirement_ids": [
+          "node_2_"
+        ],
+        "sheets": {
+          "mcu": "CIRCUIT 3"
+        }
+      }
+    ],
+    "requirements": [
+      {
+        "family": "screw-terminal",
+        "functional_blocks": [
+          "CIRCUIT 1"
+        ],
+        "id": "node_0_",
+        "interfaces": [],
+        "obligations": [
+          {
+            "kind": "quantitative",
+            "original_obligation_id": "input_voltage",
+            "quantity": "input voltage",
+            "relation": "equal",
+            "unit": "V",
+            "value": 3.3
+          },
+          {
+            "component_class": "screw-terminal",
+            "kind": "physical",
+            "original_obligation_id": "inlet"
+          }
+        ],
+        "parameters": {},
+        "ports": {
+          "negative": "GND",
+          "positive": "VIN"
+        },
+        "role": "power_input",
+        "sheet": "CIRCUIT 1"
+      },
+      {
+        "exact_part": "LTST-C190KGKT",
+        "family": "led-0603",
+        "functional_blocks": [
+          "CIRCUIT 2"
+        ],
+        "id": "node_1_",
+        "interfaces": [],
+        "obligations": [
+          {
+            "component_class": "led-0603",
+            "kind": "physical",
+            "original_obligation_id": "logic_leds"
+          }
+        ],
+        "parameters": {
+          "led_vf": 2.0,
+          "rail_voltage": 3.3,
+          "target_current_ma": 1.0
+        },
+        "ports": {
+          "drive": "CHANNEL_1",
+          "gnd": "GND"
+        },
+        "role": "driver",
+        "sheet": "CIRCUIT 2"
+      },
+      {
+        "exact_part": "ATTINY412-SSN",
+        "family": "attiny412",
+        "functional_blocks": [
+          "CIRCUIT 3"
+        ],
+        "id": "node_2_",
+        "interfaces": [],
+        "obligations": [
+          {
+            "component_class": "microcontroller",
+            "kind": "physical",
+            "original_obligation_id": "mcu"
+          }
+        ],
+        "parameters": {},
+        "ports": {
+          "gnd": "GND",
+          "output_channel_1_0": "CHANNEL_1",
+          "vdd": "VIN"
+        },
+        "role": "mcu_core",
+        "sheet": "CIRCUIT 3"
+      }
+    ],
+    "sheets": [
+      {
+        "function": "dc entry",
+        "name": "CIRCUIT 1",
+        "stem": "CIRCUIT_1"
+      },
+      {
+        "function": "logic indicator",
+        "name": "CIRCUIT 2",
+        "stem": "CIRCUIT_2"
+      },
+      {
+        "function": "controller",
+        "name": "CIRCUIT 3",
+        "stem": "CIRCUIT_3"
+      }
+    ],
+    "topologies": {},
+    "unresolved_requirement_ids": [
+      "node_0_",
+      "node_1_"
+    ]
+  },
+  "graph": {
+    "arrays": [],
+    "assumptions": [],
+    "component_zones": {},
+    "connections": [
+      {
+        "endpoints": [
+          {
+            "pin": "1",
+            "ref": "U1"
+          },
+          {
+            "pin": "1",
+            "ref": "C1"
+          },
+          {
+            "pin": "1",
+            "ref": "J1"
+          }
+        ],
+        "net_name": "VIN",
+        "sheet": "CIRCUIT 3"
+      },
+      {
+        "endpoints": [
+          {
+            "pin": "8",
+            "ref": "U1"
+          },
+          {
+            "pin": "2",
+            "ref": "C1"
+          },
+          {
+            "pin": "3",
+            "ref": "J1"
+          }
+        ],
+        "net_name": "GND",
+        "sheet": "CIRCUIT 3"
+      },
+      {
+        "endpoints": [
+          {
+            "pin": "6",
+            "ref": "U1"
+          },
+          {
+            "pin": "2",
+            "ref": "J1"
+          }
+        ],
+        "net_name": "__KICRAFT_RECIPE__attiny412_updi_minimal__node_2___updi",
+        "sheet": "CIRCUIT 3"
+      },
+      {
+        "endpoints": [
+          {
+            "pin": "2",
+            "ref": "U1"
+          }
+        ],
+        "net_name": "CHANNEL_1",
+        "sheet": "CIRCUIT 3"
+      },
+      {
+        "endpoints": [
+          {
+            "pin": "1",
+            "ref": "J2"
+          }
+        ],
+        "net_name": "VIN",
+        "sheet": "CIRCUIT 1"
+      },
+      {
+        "endpoints": [
+          {
+            "pin": "2",
+            "ref": "J2"
+          }
+        ],
+        "net_name": "GND",
+        "sheet": "CIRCUIT 1"
+      },
+      {
+        "endpoints": [
+          {
+            "pin": "1",
+            "ref": "R1"
+          }
+        ],
+        "net_name": "CHANNEL_1",
+        "sheet": "CIRCUIT 2"
+      },
+      {
+        "endpoints": [
+          {
+            "pin": "2",
+            "ref": "R1"
+          },
+          {
+            "pin": "2",
+            "ref": "D1"
+          }
+        ],
+        "net_name": "__lowerer__node_1___led_anode",
+        "sheet": "CIRCUIT 2"
+      },
+      {
+        "endpoints": [
+          {
+            "pin": "1",
+            "ref": "D1"
+          }
+        ],
+        "net_name": "GND",
+        "sheet": "CIRCUIT 2"
+      }
+    ],
+    "edge_interfaces": [],
+    "group_labels": {},
+    "ic_groups": {},
+    "lowerer_ownership": [
+      {
+        "net": "VIN",
+        "owner": "lowerer",
+        "owner_id": "screw-terminal@1",
+        "pin": "1",
+        "ref": "J2",
+        "requirement_id": "node_0_"
+      },
+      {
+        "net": "GND",
+        "owner": "lowerer",
+        "owner_id": "screw-terminal@1",
+        "pin": "2",
+        "ref": "J2",
+        "requirement_id": "node_0_"
+      },
+      {
+        "net": "CHANNEL_1",
+        "owner": "lowerer",
+        "owner_id": "led-current-resistor@1",
+        "pin": "1",
+        "ref": "R1",
+        "requirement_id": "node_1_"
+      },
+      {
+        "net": "__lowerer__node_1___led_anode",
+        "owner": "lowerer",
+        "owner_id": "led-current-resistor@1",
+        "pin": "2",
+        "ref": "R1",
+        "requirement_id": "node_1_"
+      },
+      {
+        "net": "GND",
+        "owner": "lowerer",
+        "owner_id": "led-current-resistor@1",
+        "pin": "1",
+        "ref": "D1",
+        "requirement_id": "node_1_"
+      },
+      {
+        "net": "__lowerer__node_1___led_anode",
+        "owner": "lowerer",
+        "owner_id": "led-current-resistor@1",
+        "pin": "2",
+        "ref": "D1",
+        "requirement_id": "node_1_"
+      }
+    ],
+    "no_connect_pins": [
+      {
+        "pin": "4",
+        "ref": "J1"
+      },
+      {
+        "pin": "3",
+        "ref": "U1"
+      },
+      {
+        "pin": "4",
+        "ref": "U1"
+      },
+      {
+        "pin": "5",
+        "ref": "U1"
+      },
+      {
+        "pin": "7",
+        "ref": "U1"
+      }
+    ],
+    "parts": [
+      {
+        "accessories": [],
+        "assembly": true,
+        "datasheet": "https://ww1.microchip.com/downloads/aemDocuments/documents/MCU08/ProductDocuments/DataSheets/ATtiny212-214-412-414-416-DataSheet-DS40002287A.pdf",
+        "footprint": "Package_SO:SOIC-8_3.9x4.9mm_P1.27mm",
+        "mpn": "ATTINY412-SSN",
+        "recipe_id": "attiny412-updi-minimal@2",
+        "recipe_instance": "node_2_",
+        "recipe_role": "mcu",
+        "reconcile_added": false,
+        "ref": "U1",
+        "resolution_id": "attiny412-updi-minimal@2",
+        "resolution_source": "recipe",
+        "sheet": "CIRCUIT 3",
+        "symbol": "MCU_Microchip_ATtiny:ATtiny412-SS",
+        "value": "ATTINY412-SSN"
+      },
+      {
+        "accessories": [],
+        "assembly": true,
+        "footprint": "Capacitor_SMD:C_0603_1608Metric",
+        "mpn": "C0603C104K5RACTU",
+        "recipe_id": "attiny412-updi-minimal@2",
+        "recipe_instance": "node_2_",
+        "recipe_role": "decoupling",
+        "reconcile_added": false,
+        "ref": "C1",
+        "resolution_id": "attiny412-updi-minimal@2",
+        "resolution_source": "recipe",
+        "sheet": "CIRCUIT 3",
+        "symbol": "Device:C",
+        "value": "100nF"
+      },
+      {
+        "accessories": [],
+        "assembly": true,
+        "footprint": "Connector_PinHeader_2.54mm:PinHeader_1x04_P2.54mm_Vertical",
+        "mpn": "68000-404HLF",
+        "recipe_id": "attiny412-updi-minimal@2",
+        "recipe_instance": "node_2_",
+        "recipe_role": "updi_header",
+        "reconcile_added": false,
+        "ref": "J1",
+        "resolution_id": "attiny412-updi-minimal@2",
+        "resolution_source": "recipe",
+        "sheet": "CIRCUIT 3",
+        "symbol": "Connector_Generic:Conn_01x04",
+        "value": "UPDI"
+      },
+      {
+        "accessories": [],
+        "assembly": true,
+        "footprint": "screw-terminal-5mm-2p:CONN-TH_WJ126V-5.0-2P",
+        "lcsc": "C8404",
+        "lowering_index": 0,
+        "lowering_requirement_id": "node_0_",
+        "lowering_role": "connector",
+        "mpn": "WJ126V-5.0-02P-14-00A",
+        "reconcile_added": false,
+        "ref": "J2",
+        "resolution_id": "screw-terminal@1",
+        "resolution_source": "lowerer",
+        "sheet": "CIRCUIT 1",
+        "sourcing_note": "LCSC C8404",
+        "symbol": "screw-terminal-5mm-2p:WJ126V-5.0-2P",
+        "value": "WJ126V-5.0-02P-14-00A"
+      },
+      {
+        "accessories": [],
+        "assembly": true,
+        "footprint": "Resistor_SMD:R_0603_1608Metric",
+        "lowering_index": 0,
+        "lowering_requirement_id": "node_1_",
+        "lowering_role": "resistor",
+        "reconcile_added": false,
+        "ref": "R1",
+        "resolution_id": "led-current-resistor@1",
+        "resolution_source": "lowerer",
+        "sheet": "CIRCUIT 2",
+        "symbol": "Device:R",
+        "value": "1.3k"
+      },
+      {
+        "accessories": [],
+        "assembly": true,
+        "footprint": "LED_SMD:LED_0603_1608Metric",
+        "lowering_index": 0,
+        "lowering_requirement_id": "node_1_",
+        "lowering_role": "led",
+        "mpn": "LTST-C190KGKT",
+        "reconcile_added": false,
+        "ref": "D1",
+        "resolution_id": "led-current-resistor@1",
+        "resolution_source": "lowerer",
+        "sheet": "CIRCUIT 2",
+        "symbol": "Device:LED",
+        "value": "LTST-C190KGKT"
+      }
+    ],
+    "placement_hints": [],
+    "recipe_ownership": [
+      {
+        "assertions": [
+          "tinyavr_updi_access",
+          "tinyavr_clock_limits"
+        ],
+        "instance": "node_2_",
+        "internal_nets": [
+          "__KICRAFT_RECIPE__attiny412_updi_minimal__node_2___updi"
+        ],
+        "pin_allocations": [
+          {
+            "capability": "output",
+            "net": "CHANNEL_1",
+            "pin": "2"
+          }
+        ],
+        "pins": [
+          {
+            "net": "VIN",
+            "owner": "recipe",
+            "owner_id": "attiny412-updi-minimal@2",
+            "pin": "1",
+            "ref": "U1",
+            "requirement_id": "node_2_"
+          },
+          {
+            "net": "GND",
+            "owner": "recipe",
+            "owner_id": "attiny412-updi-minimal@2",
+            "pin": "8",
+            "ref": "U1",
+            "requirement_id": "node_2_"
+          },
+          {
+            "net": "__KICRAFT_RECIPE__attiny412_updi_minimal__node_2___updi",
+            "owner": "recipe",
+            "owner_id": "attiny412-updi-minimal@2",
+            "pin": "6",
+            "ref": "U1",
+            "requirement_id": "node_2_"
+          },
+          {
+            "net": "VIN",
+            "owner": "recipe",
+            "owner_id": "attiny412-updi-minimal@2",
+            "pin": "1",
+            "ref": "C1",
+            "requirement_id": "node_2_"
+          },
+          {
+            "net": "GND",
+            "owner": "recipe",
+            "owner_id": "attiny412-updi-minimal@2",
+            "pin": "2",
+            "ref": "C1",
+            "requirement_id": "node_2_"
+          },
+          {
+            "net": "VIN",
+            "owner": "recipe",
+            "owner_id": "attiny412-updi-minimal@2",
+            "pin": "1",
+            "ref": "J1",
+            "requirement_id": "node_2_"
+          },
+          {
+            "net": "__KICRAFT_RECIPE__attiny412_updi_minimal__node_2___updi",
+            "owner": "recipe",
+            "owner_id": "attiny412-updi-minimal@2",
+            "pin": "2",
+            "ref": "J1",
+            "requirement_id": "node_2_"
+          },
+          {
+            "net": "GND",
+            "owner": "recipe",
+            "owner_id": "attiny412-updi-minimal@2",
+            "pin": "3",
+            "ref": "J1",
+            "requirement_id": "node_2_"
+          },
+          {
+            "net": "CHANNEL_1",
+            "owner": "allocator",
+            "owner_id": "attiny412-updi-minimal@2:pin-allocator@1",
+            "pin": "2",
+            "ref": "U1",
+            "requirement_id": "node_2_"
+          },
+          {
+            "owner": "recipe",
+            "owner_id": "attiny412-updi-minimal@2",
+            "pin": "4",
+            "ref": "J1",
+            "requirement_id": "node_2_"
+          },
+          {
+            "owner": "allocator",
+            "owner_id": "attiny412-updi-minimal@2:pin-allocator@1",
+            "pin": "3",
+            "ref": "U1",
+            "requirement_id": "node_2_"
+          },
+          {
+            "owner": "allocator",
+            "owner_id": "attiny412-updi-minimal@2:pin-allocator@1",
+            "pin": "4",
+            "ref": "U1",
+            "requirement_id": "node_2_"
+          },
+          {
+            "owner": "allocator",
+            "owner_id": "attiny412-updi-minimal@2:pin-allocator@1",
+            "pin": "5",
+            "ref": "U1",
+            "requirement_id": "node_2_"
+          },
+          {
+            "owner": "allocator",
+            "owner_id": "attiny412-updi-minimal@2:pin-allocator@1",
+            "pin": "7",
+            "ref": "U1",
+            "requirement_id": "node_2_"
+          }
+        ],
+        "placement_constraints": [
+          {
+            "kind": "owned_bypass",
+            "parameters": {
+              "anchor_role": "mcu",
+              "ground_net": "gnd",
+              "max_mm": 3.0,
+              "power_net": "vdd"
+            },
+            "role": "decoupling"
+          }
+        ],
+        "port_bindings": {
+          "gnd": "GND",
+          "vdd": "VIN"
+        },
+        "recipe": "attiny412-updi-minimal@2",
+        "refs": [
+          "U1",
+          "C1",
+          "J1"
+        ],
+        "requirement_ids": [
+          "node_2_"
+        ]
+      }
+    ],
+    "signal_flow_order": [],
+    "substitutions": [],
+    "thermal_refs": []
+  }
+}

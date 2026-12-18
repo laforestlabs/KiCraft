@@ -268,8 +268,8 @@ def test_local_repair_preserves_siblings_and_recovers(tmp_path):
     assert script.builds == 2
 
 
-def test_repair_wiring_clears_only_wiring_data(tmp_path):
-    _state(tmp_path)
+def test_repair_wiring_keeps_the_accepted_graph_until_validation(tmp_path):
+    accepted = _state(tmp_path)
     _failing(tmp_path, [("9.12 ERC", ["Pin U1.3 not connected"])])
     script = _Script(tmp_path, rcs=[5, 0])
     seen = {}
@@ -283,13 +283,13 @@ def test_repair_wiring_clears_only_wiring_data(tmp_path):
         return {"status": "ok"}
 
     run_build_recovery(tmp_path, "a 5 V buck", script.build, run_id="r1", redrive=redrive)
-    assert seen["connection_count"] == 0  # stale wiring invalidated
-    assert seen["no_connect"] == []
-    assert seen["parts"] == ["U1", "C1"]  # valid siblings retained
+    assert seen["connection_count"] == len(accepted["bom"]["connections"])
+    assert seen["no_connect"] == accepted["bom"]["no_connect_pins"]
+    assert seen["parts"] == ["U1", "C1"]
 
 
-def test_upstream_backtrack_invalidates_dependents_only(tmp_path):
-    _state(tmp_path)
+def test_upstream_backtrack_keeps_accepted_dependents_during_trial(tmp_path):
+    accepted = _state(tmp_path)
     _failing(tmp_path, [("9.24 declared sheet ownership", ["requirement power_buck unowned"])])
     script = _Script(tmp_path, rcs=[5, 0])
     seen = {}
@@ -305,9 +305,9 @@ def test_upstream_backtrack_invalidates_dependents_only(tmp_path):
 
     run_build_recovery(tmp_path, "a 5 V buck", script.build, run_id="r1", redrive=redrive)
     assert seen["stages"] == ["architecture", "bom", "wiring"]
-    assert seen["bom"] is None  # dependent work invalidated
-    assert seen["architecture"] is None  # owning choice re-drafted
-    assert seen["functional_spec"] is not None  # upstream input preserved
+    assert seen["bom"] == accepted["bom"]
+    assert seen["architecture"] == accepted["architecture"]
+    assert seen["functional_spec"] == accepted["functional_spec"]
 
 
 def test_repeated_failure_stops_without_a_second_request(tmp_path):
@@ -334,7 +334,7 @@ def test_repeated_failure_stops_without_a_second_request(tmp_path):
 
 def test_bom_owned_constraint_backtracks_the_bom_and_rebuilds(tmp_path):
     """An upstream (BOM) defect re-drives bom+wiring, not a downstream redraft."""
-    _state(tmp_path)
+    accepted = _state(tmp_path)
     _failing(tmp_path, [("9.25 capacitor polarity consistency", ["C1 polarized on a non-polar net"])])
     script = _Script(tmp_path, rcs=[5, 0])
     seen = {}
@@ -358,7 +358,7 @@ def test_bom_owned_constraint_backtracks_the_bom_and_rebuilds(tmp_path):
     assert result["status"] == "recovered"
     assert seen["stages"] == ["bom", "wiring"]
     assert seen["parts"] == ["U1", "C1"]  # the parts stay visible to the correction
-    assert seen["connections"] == []  # derived wiring invalidated
+    assert seen["connections"] == accepted["bom"]["connections"]
 
 
 def test_without_the_recovery_the_same_evidence_stays_a_failed_build(tmp_path):
@@ -666,23 +666,21 @@ def test_headless_pipeline_uses_the_shared_recovery(tmp_path, monkeypatch):
     """
     from types import SimpleNamespace
 
-    from kicraft.server import stage_pipeline as sp
+    from kicraft.server import session, stage_pipeline as sp
 
-    monkeypatch.setenv("KICRAFT_LLM_MODE", "mock")
+    client = object()
     _state(tmp_path, project_stem="B")
     state_path = tmp_path / ".kicraft" / "state.json"
     driver_calls: list[dict] = []
 
-    def fake_drive_chain(stages, brief, workspace, **kw):
-        driver_calls.append({"stages": list(stages), **kw})
-        if not state_path.exists():
-            state_path.parent.mkdir(parents=True, exist_ok=True)
-            state_path.write_text(json.dumps({"project_stem": "B", "stage_status": {}}))
-        return (
-            [{"stage": stage, "commit_ok": True} for stage in stages],
-            {"status": "ok"},
-            str(state_path),
-        )
+    def run(workspace, brief, stages, *, client_factory, **kwargs):
+        driver_calls.append({"stages": list(stages), **kwargs, "active_client": client_factory()})
+        return {
+            "status": "ok",
+            "results": [{"stage": stage, "commit_ok": True} for stage in stages],
+            "guard": None,
+            "state_path": str(state_path),
+        }
 
     builds = {"n": 0}
 
@@ -694,7 +692,8 @@ def test_headless_pipeline_uses_the_shared_recovery(tmp_path, monkeypatch):
         _passing(Path(cwd))
         return SimpleNamespace(returncode=0)
 
-    monkeypatch.setattr(sp, "drive_chain", fake_drive_chain)
+    monkeypatch.setattr(session, "run_session", run)
+    monkeypatch.setattr(sp, "make_budget_client", lambda _: client)
     monkeypatch.setattr(sp, "run_design_cli", fake_cli)
 
     result = sp.run_pipeline("a USB LED", tmp_path, stages=("intent",), build=True)
@@ -702,22 +701,70 @@ def test_headless_pipeline_uses_the_shared_recovery(tmp_path, monkeypatch):
     assert result["build_rc"] == 0
     assert result["build_recovery"]["status"] == "recovered"
     assert builds["n"] == 2
-    assert driver_calls[-1]["stages"] == ["wiring"]
-    assert driver_calls[-1]["instruction"].startswith("The deterministic build failed")
+    assert [row["stages"] for row in driver_calls] == [["intent"], ["wiring"]]
+    assert driver_calls[-1]["recovery"].owner_stage == "wiring"
+    assert driver_calls[-1]["recovery"].action == "repair_wiring"
+    assert driver_calls[-1]["client"] is driver_calls[0]["active_client"] is client
+
+
+@pytest.mark.parametrize("automatic", [False, True])
+def test_run_cli_reports_an_actionable_autonomous_recovery_failure(
+    tmp_path, monkeypatch, capsys, automatic,
+):
+    from types import SimpleNamespace
+
+    from kicraft.server import session, stage_driver, stage_pipeline as sp
+
+    saved = _state(tmp_path)
+    calls = []
+
+    def run(workspace, brief, stages, *, auto_default_questions, recovery=None, **kwargs):
+        calls.append((list(stages), auto_default_questions))
+        if recovery is None:
+            return {"status": "ok", "results": []}
+        if auto_default_questions:
+            return {
+                "status": "failed",
+                "failure_kind": "explicit_requirement_required",
+                "last_stage": "wiring",
+                "message": "Provide the verified connector pinout in the brief.",
+                "retry_action": "new_from_brief",
+                "results": [],
+            }
+        return {"status": "awaiting_input", "questions": [{"text": "What is the connector pinout?"}]}
+
+    def build(cmd, *, cwd):
+        _failing(cwd, [("9.12 ERC", ["Pin R1.1 not connected"])])
+        return SimpleNamespace(returncode=5)
+
+    monkeypatch.setattr(session, "run_session", run)
+    monkeypatch.setattr(sp, "run_design_cli", build)
+    args = ["run", "--brief", saved["intent"]["goal"], "--workspace", str(tmp_path), "--stages", "intent"]
+    if automatic:
+        args.append("--auto-default-questions")
+    assert stage_driver.main(args) == int(automatic)
+    assert calls == [(["intent"], True if automatic else None),
+                     (["wiring"], True if automatic else None)]
+    output = capsys.readouterr().out
+    assert "build rc: 5" in output
+    if automatic:
+        assert "Failure at wiring: explicit_requirement_required" in output
+        assert "Provide the verified connector pinout in the brief." in output
+        assert "Next action: new from brief." in output
+        assert "parked" not in output
 
 
 def test_headless_pipeline_returns_review_required(tmp_path, monkeypatch):
     from types import SimpleNamespace
 
-    from kicraft.server import stage_pipeline as sp
+    from kicraft.server import session, stage_pipeline as sp
 
     _state(tmp_path)
 
-    def drive(stages, brief, workspace, **kwargs):
-        return ([{"stage": stage, "commit_ok": True} for stage in stages],
-                {}, str(tmp_path / ".kicraft" / "state.json"))
+    def run(workspace, brief, stages, **kwargs):
+        return {"status": "ok", "results": [{"stage": stage, "commit_ok": True} for stage in stages]}
 
-    monkeypatch.setattr(sp, "drive_chain", drive)
+    monkeypatch.setattr(session, "run_session", run)
     monkeypatch.setattr(sp, "run_design_cli",
                         lambda *args, **kwargs: SimpleNamespace(returncode=REVIEW_REQUIRED_RC))
     result = sp.run_pipeline("USB board", tmp_path, stages=("intent",), build=True,
@@ -730,30 +777,34 @@ def test_headless_pipeline_returns_review_required(tmp_path, monkeypatch):
 def test_headless_pipeline_builds_only_after_reviewed_revalidation(tmp_path, monkeypatch, approved):
     from types import SimpleNamespace
 
-    from kicraft.server import electrical_session, stage_pipeline as sp
+    from kicraft.server import electrical_session, session, stage_pipeline as sp
 
     state_path = tmp_path / ".kicraft" / "state.json"
-    saved = _state(tmp_path, electrical_plan={"brief": "test binding"}, wiring_complete=True)
+    brief = "a 5 V buck converter"
+    saved = _state(tmp_path, electrical_plan={"brief": electrical_session.digest(brief)}, wiring_complete=True)
     questions = None if approved else [{"text": "Confirm the updated operating conditions?"}]
     status = "ok" if approved else "awaiting_input"
 
-    def revalidate(root, brief, state, *_args):
+    def revalidate(root, brief, state, *_args, **_kwargs):
         assert root == tmp_path and brief == saved["intent"]["goal"] and state == saved
-        return {"status": status, "results": [], "guard": None, "questions": questions}
+        return {
+            "status": status, "results": [], "guard": None, "questions": questions,
+            "last_stage": "wiring" if approved else "architecture",
+        }
 
     def build(*_args, **_kwargs):
         assert approved, "an occupied set of slots does not supersede an unresolved question"
         return SimpleNamespace(returncode=0)
 
-    monkeypatch.setattr(electrical_session, "compile_reviewed", revalidate)
-    monkeypatch.setattr(sp, "drive_stage", lambda *a, **kw: pytest.fail("redrafted saved plan"))
+    monkeypatch.setattr(electrical_session, "compile_plan", revalidate)
+    monkeypatch.setattr(session, "drive_stage", lambda *a, **kw: pytest.fail("redrafted saved plan"))
     monkeypatch.setattr(sp, "run_design_cli", build)
 
     result = sp.run_pipeline(saved["intent"]["goal"], tmp_path, client=object())
     assert result["all_committed"] is approved
     assert result["build_rc"] == (0 if approved else None)
     assert result["status"] == status and result["questions"] == questions
-    assert result["stages"] == []
+    assert not any(row["commit_ok"] for row in result["stages"])
     after = json.loads(state_path.read_text(encoding="utf-8"))
     if approved:
         after["stage_status"].pop("build_recovery")

@@ -21,7 +21,12 @@ import sqlite3
 import struct
 import urllib.request
 import zlib
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
 from pathlib import Path
+
+from .inventory import observation_time
 
 DATA_URL = "https://yaqwsx.github.io/jlcparts/data/"
 
@@ -36,7 +41,64 @@ def db_path() -> Path:
     return Path(env) if env else Path.home() / ".kicraft" / "jlcparts" / "cache.sqlite3"
 
 
+@dataclass(frozen=True)
+class AssemblySnapshot:
+    connection: sqlite3.Connection | None
+    size: int | None
+    mtime_ns: int | None
+    age_days: float | None
+
+    def provenance(self) -> dict:
+        return {"size": self.size, "mtime_ns": self.mtime_ns, "age_days": self.age_days}
+
+
+_SNAPSHOT: ContextVar[AssemblySnapshot | None] = ContextVar("assembly_snapshot", default=None)
+
+
+@contextmanager
+def read_snapshot(*, as_of: float):
+    """Keep a sourcing pass on one read-only dump, even across an atomic refresh."""
+    active = _SNAPSHOT.get()
+    if active is not None:
+        yield active
+        return
+    path = db_path()
+    try:
+        stat = path.stat()
+    except FileNotFoundError:
+        stat = None
+    connection = None
+    if stat is not None and stat.st_size:
+        connection = _open(path)
+        try:
+            actual = path.stat()
+            if (stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_size) != (
+                actual.st_dev, actual.st_ino, actual.st_mtime_ns, actual.st_size
+            ):
+                raise sqlite3.OperationalError("assembly catalog changed while opening its snapshot")
+            connection.execute("BEGIN")
+        except (OSError, sqlite3.Error):
+            connection.close()
+            raise
+    snapshot = AssemblySnapshot(
+        connection,
+        stat.st_size if connection is not None else None,
+        stat.st_mtime_ns if connection is not None else None,
+        (as_of - stat.st_mtime) / 86400.0 if connection is not None else None,
+    )
+    token = _SNAPSHOT.set(snapshot)
+    try:
+        yield snapshot
+    finally:
+        _SNAPSHOT.reset(token)
+        if connection is not None:
+            connection.close()
+
+
 def available() -> bool:
+    snapshot = _SNAPSHOT.get()
+    if snapshot is not None:
+        return snapshot.connection is not None
     try:
         return db_path().stat().st_size > 0
     except OSError:
@@ -50,9 +112,11 @@ def dump_age_days() -> float | None:
     should show this next to any 'REAL/in stock' verdict, and hosts should
     re-run ``kicraft jlcparts-update`` on a schedule (daily: the §9.26 gate
     hard-blocks on this dump's JLC stock, and upstream publishes nightly)."""
-    import time
+    snapshot = _SNAPSHOT.get()
+    if snapshot is not None:
+        return snapshot.age_days
     try:
-        return max(0.0, (time.time() - db_path().stat().st_mtime) / 86400.0)
+        return (observation_time() - db_path().stat().st_mtime) / 86400.0
     except OSError:
         return None
 
@@ -220,10 +284,23 @@ def chip_value_matches(value_token: str, cand: dict, *, require_evidence: bool =
     return bool(pat.search(hay))
 
 
-def _connect() -> sqlite3.Connection:
-    con = sqlite3.connect(f"file:{db_path()}?mode=ro", uri=True)
+def _open(path: Path) -> sqlite3.Connection:
+    con = sqlite3.connect(f"{path.absolute().as_uri()}?mode=ro", uri=True)
     con.row_factory = sqlite3.Row
     return con
+
+
+def _connect() -> sqlite3.Connection:
+    snapshot = _SNAPSHOT.get()
+    if snapshot is not None:
+        assert snapshot.connection is not None
+        return snapshot.connection
+    return _open(db_path())
+
+
+def _close(con: sqlite3.Connection) -> None:
+    if _SNAPSHOT.get() is None:
+        con.close()
 
 
 def parse_ladder(price: str) -> list[dict]:
@@ -264,6 +341,22 @@ def _candidate(row: sqlite3.Row) -> dict:
     }
 
 
+def _model_rows(con, query, limit):
+    return con.execute(
+        f"SELECT {_CANDIDATE_COLS} FROM jlc_components WHERE mfr = ? COLLATE NOCASE "
+        "ORDER BY stock DESC, library_type ASC, lcsc ASC LIMIT ?", (query, limit),
+    ).fetchall()
+
+
+def exact_models(query: str, limit: int = 10) -> list[dict]:
+    """Indexed order-code lookup. Zero stock is evidence, not a request to widen."""
+    con = _connect()
+    try:
+        return [_candidate(row) for row in _model_rows(con, query, limit)]
+    finally:
+        _close(con)
+
+
 def search(query: str, limit: int = 10, *, strict: bool = False) -> list[dict]:
     """Search the offline catalog, ordered in-stock-first.
 
@@ -274,7 +367,7 @@ def search(query: str, limit: int = 10, *, strict: bool = False) -> list[dict]:
     q = (query or "").strip()
     if not q or not available():
         return []
-    order = "ORDER BY stock DESC, library_type ASC LIMIT ?"
+    order = "ORDER BY stock DESC, library_type ASC, lcsc ASC LIMIT ?"
     sel = f"SELECT {_CANDIDATE_COLS} FROM jlc_components"
     if strict:
         terms = q.split()
@@ -287,12 +380,11 @@ def search(query: str, limit: int = 10, *, strict: bool = False) -> list[dict]:
         try:
             rows = con.execute(f"{sel} WHERE {cond} {order}", [*terms, limit]).fetchall()
         finally:
-            con.close()
+            _close(con)
         return [_candidate(r) for r in rows]
     con = _connect()
     try:
-        rows = con.execute(f"{sel} WHERE mfr = ? COLLATE NOCASE {order}",
-                           (q, limit)).fetchall()
+        rows = _model_rows(con, q, limit)
         def _widen(seen: set, *, full_term_missed: bool = False) -> list:
             # A bare family name (e.g. "VL53L1X") often isn't a substring of
             # the orderable MPN (VL53L1CXV0FY/1): widen with progressively
@@ -334,7 +426,7 @@ def search(query: str, limit: int = 10, *, strict: bool = False) -> list[dict]:
             # no placeholder rows to trigger the zero-stock path above).
             rows = _widen(set(), full_term_missed=True)
     finally:
-        con.close()
+        _close(con)
     return [_candidate(r) for r in rows]
 
 
@@ -352,7 +444,7 @@ def lookup(lcsc_id: str | int) -> dict | None:
             f"SELECT {_CANDIDATE_COLS} FROM jlc_components WHERE lcsc = ?",
             (num,)).fetchone()
     finally:
-        con.close()
+        _close(con)
     if row is None:
         return None
     cand = _candidate(row)
@@ -387,7 +479,7 @@ def parameters(lcsc_id: str | int) -> dict | None:
     except sqlite3.OperationalError:
         return None
     finally:
-        con.close()
+        _close(con)
     if row is None:
         return None
     try:
@@ -416,10 +508,9 @@ def lcsc_exists(lcsc: str) -> bool:
     con = _connect()
     try:
         row = con.execute(
-            "SELECT 1 FROM jlc_components WHERE lcsc=? LIMIT 1", (num,)
-        ).fetchone()
+            "SELECT 1 FROM jlc_components WHERE lcsc=? LIMIT 1",             (num,)).fetchone()
     finally:
-        con.close()
+        _close(con)
     return row is not None
 
 
@@ -668,7 +759,17 @@ def update(dest: Path | None = None, base_url: str = DATA_URL,
         if raw_rows < 100_000:
             raise RuntimeError(f"catalog looks wrong: only {raw_rows} components")
 
-        removed = prune(db_file, min_stock, progress) if min_stock > 0 else 0
+        if base_url == DATA_URL:
+            from .assembly_refresh import build_snapshot
+
+            # Project into a fresh file rather than DELETE/VACUUM the multi-GB
+            # dump. Keep the complete catalog for an installed full snapshot.
+            snapshot = tmp / "assembly.sqlite3"
+            retained = build_snapshot(db_file, snapshot, min_stock=min_stock, progress=progress)
+            db_file = snapshot
+            removed = raw_rows - retained
+        else:
+            removed = prune(db_file, min_stock, progress) if min_stock > 0 else 0
 
         con = sqlite3.connect(db_file)
         try:

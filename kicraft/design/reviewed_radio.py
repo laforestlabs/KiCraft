@@ -6,6 +6,8 @@ from collections import defaultdict
 from .models import BOM, FunctionalSpec, IntentSlot
 from .part_identity import reviewed_part
 
+# Pending decisions answered only by explicit acceptance of this entire profile.
+PROFILE_DECISIONS = frozenset(["radio-region","sensor-input-signal"])
 QUESTION = "Can you use the 868 MHz module with two tracking 3.3 V regulators and a short 3.3 V I2C sensor cable?"
 PROFILE = (
     "Conducted bench evaluation only, 868 MHz DL-RFM95, no regional or radiated operation approval. "
@@ -47,31 +49,53 @@ _MODE = {"band_mhz": 868, "sensor_bus": "i2c1", "clock": "hsi"}
 _CORE = ("microcontroller", "lora-radio-module", "sma-connector")
 
 
+INTERFACE_NAMES = ("SX1276", "SX1276 module", "STM32L0", "STM32L0 MCU",
+                   "SMA", "SMA antenna connector", "SMA connector", "screw-terminal sensor input")
+
+
 def prepare(source: IntentSlot):
     from .architecture_intent import ArchitectureIntent
     from .reviewed_composition import ReviewedDraft
 
-    allowed = {"sx1276", "sma", "stm32l0", *(mpn.casefold() for mpn in _ORDERS)}
+    allowed = {"screw terminal", *(name.casefold() for name in (*INTERFACE_NAMES, *_ORDERS))}
     if (
         source.assumptions
         or source.form_factor
         or any(s.casefold() not in allowed for s in source.named_parts)
     ):
         raise ValueError("unreviewed radio package, mechanical or operating constraint")
+    from .part_identity import canonical_physical_features, reviewed_part, reviewed_record_realizes_class
+
+    hardware = {role: reviewed_part(order) for role, order in zip(
+        (*_CORE, "screw-terminal"), (_MCU, _MODULE, "132289", _SENSOR), strict=True
+    )}
     claims = {}
+    roles = (*_CORE, "screw-terminal")
     for row in source.obligations:
-        if (
-            row.kind != "physical"
-            or row.component_class not in (*_CORE, "screw-terminal")
-            or row.component_class in claims
-        ):
-            raise ValueError(
-                f"{row.original_obligation_id}: incompatible or repeated radio requirement"
-            )
-        claims[row.component_class] = row.original_obligation_id
-    if not set((*_CORE, "screw-terminal")) <= claims.keys():
+        if row.kind == "external_interface" and row.protocol in {"lora", "sensor-input-unspecified"}:
+            if ("external_interface", row.protocol) in claims:
+                raise ValueError(f"{row.original_obligation_id}: repeated radio interface")
+            claims["external_interface", row.protocol] = row.original_obligation_id
+            continue
+        if row.kind == "physical":
+            name = row.component_class
+        elif row.kind == "quantity" and row.minimum == 1:
+            name = row.subject
+        else:
+            raise ValueError(f"{row.original_obligation_id}: incompatible radio requirement")
+        features = canonical_physical_features(name)
+        matches = [role for role in roles if features == canonical_physical_features(role)
+                   or (features <= canonical_physical_features(role)
+                       and reviewed_record_realizes_class(hardware[role], name))]
+        if len(matches) != 1 or (row.kind, matches[0]) in claims:
+            raise ValueError(f"{row.original_obligation_id}: incompatible or repeated radio requirement")
+        claims[row.kind, matches[0]] = row.original_obligation_id
+    if any(("physical", role) not in claims for role in roles):
         raise ValueError("missing typed radio, controller or sensor connector requirement")
-    ids = {"RADIO": [claims[k] for k in _CORE], "SENSOR": [claims["screw-terminal"]]}
+    ids = {name: [claims[kind, role] for role in group for kind in ("physical", "quantity")
+                  if (kind, role) in claims]
+           for name, group in (("RADIO", _CORE), ("SENSOR", ("screw-terminal",)))}
+    ids["RADIO"].extend(value for (kind, _), value in claims.items() if kind == "external_interface")
     spec = FunctionalSpec(
         blocks=[
             dict(name=name, category=category, purpose=purpose, obligation_ids=ids.get(name, []))
@@ -109,7 +133,7 @@ def prepare(source: IntentSlot):
                     for name, role, function in (
                         ("LOGIC POWER", "logic", "Regulated logic input"),
                         ("RF POWER", "rf", "Regulated radio input"),
-                        ("SENSOR PORT", "sensor", "I2C sensor terminal"),
+                        ("SENSOR PORT", "sensor", "External I2C cable terminal"),
                     )
                 ),
             ],
@@ -294,7 +318,7 @@ def _build(req):
         tuple(pins),
         no_connects=tuple(nc),
         assumptions=(PROFILE,),
-        named_part_identities=("SX1276", "STM32L0", "SMA"),
+        named_part_identities=INTERFACE_NAMES,
         local_bypasses=tuple(
             LoweringLocalBypass(
                 owner_role=owner,
@@ -335,6 +359,7 @@ def lowerer():
         parameter_choices=tuple((k, (v,)) for k, v in _MODE.items()),
         port_keys=_PORTS,
         required_port_keys=_PORTS,
+        external_interface_protocols=("lora", "sensor-input-unspecified"),
         port_directions=tuple(
             (key, "input" if key in ("vdd", "radio_vdd") else "bidirectional") for key in _PORTS
         ),

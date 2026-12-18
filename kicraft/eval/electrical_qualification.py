@@ -8,17 +8,17 @@ A successful §9.26 commit alone is not a positive inventory receipt.
 from __future__ import annotations
 
 import argparse
-from contextlib import contextmanager
 import hashlib
 import json
 import math
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
-import time
 
 from .electrical_baseline import digest
 from .electrical_offline import isolate
+from kicraft.parts_library.inventory import AS_OF_ENV, observation_time
+from kicraft.parts_library.lcsc_retail import frozen_observations
 
 # Independent manufacturer/order and terminal expectations, not design inputs.
 # Sources: Bourns 3296 wiring diagram, KEMET C0805C103J5GACTU specification,
@@ -139,25 +139,6 @@ def stock_status(entry, age_s, max_age_s, floor):
     return "insufficient" if entry["stock"] < floor else "available"
 
 
-@contextmanager
-def cached_retail(entries):
-    from kicraft.parts_library import lcsc_retail
-
-    original = lcsc_retail.stock
-
-    def read(cid):
-        row = lcsc_retail._fresh(entries.get(cid))
-        if row is None or row["ts"] > time.time():
-            raise lcsc_retail.RetailUnavailable("no current offline evidence")
-        return lcsc_retail._stock_record(cid, row)
-
-    lcsc_retail.stock = read
-    try:
-        yield
-    finally:
-        lcsc_retail.stock = original
-
-
 def receipt_key(*, implementation, assets, rules, stock, fabrication):
     return digest([implementation, assets, rules, stock, fabrication])
 
@@ -172,7 +153,7 @@ def assess(artifact, roles, root, retail):
     purchases = []
     parts = []
     defects = []
-    now = time.time()
+    now = observation_time()
     stamp = jlcparts.db_path().stat().st_mtime if jlcparts.available() else None
     for group in artifact.groups:
         brand, mpn, code, bundle, footprint, nets = _expected(group)
@@ -279,7 +260,7 @@ def assess(artifact, roles, root, retail):
             if pins != cli._footprint_pad_numbers(part.footprint, root):
                 defects.append(f"{part.mpn}: incomplete symbol contacts")
     receipts = []
-    with cached_retail(retail):
+    with frozen_observations(retail):
         errors, warnings = cli._resolve_bom_mpn_sourcing(bom, root, receipts)
     errors.extend(sourcing_policy.validate_bom_accessories(bom, None)[0])
     if any(
@@ -404,7 +385,7 @@ def interface_evidence(root, retail):
         for issue in check(bom, root)
     ]
     receipts = []
-    with cached_retail(retail):
+    with frozen_observations(retail):
         errors, warnings = cli._resolve_bom_mpn_sourcing(bom, root, receipts)
     errors.extend(sourcing_policy.validate_bom_accessories(bom, None)[0])
     converter = reviewed_part("MAX31855KASA+")
@@ -526,12 +507,12 @@ def breakout_envelope(root, retail):
             ),
         ],
     )
-    with cached_retail(retail):
+    with frozen_observations(retail):
         result = assess_reviewed(source, root)
-    bom = BOM.model_validate_json(result.graph)
-    verify_breakout(bom)
     if result.errors:
         return dict(eligible=False, reason="; ".join(result.errors))
+    bom = BOM.model_validate_json(result.graph)
+    verify_breakout(bom)
     return dict(
         eligible=True,
         reason=None,
@@ -549,38 +530,39 @@ def active_envelopes(root, retail):
     """Qualify only the exact compositions exercised, not arbitrary parameter ranges."""
     from kicraft.design.models import BOM, IntentSlot
     from kicraft.server.electrical_session import assets, graph_digest
-    from kicraft.server.reviewed_filter import active_capability, assess_reviewed
+    from kicraft.server.composition import resolve_composition
+    from kicraft.server.reviewed_filter import assess_reviewed
     from .electrical_baseline import inventory
 
     results = []
-    with cached_retail(retail):
+    with frozen_observations(retail):
         for frozen, brief, req, _, shape in inventory():
             source = IntentSlot(
                 goal=brief,
                 form_factor={"shape": shape} if shape else None,
                 **{key: req[key] for key in ("constraints", "obligations", "named_parts")},
             )
-            capability = active_capability(source)
-            if not capability:
-                continue
             row = dict(
                 fixture=frozen["fixture_sha256"],
-                profile=capability.PROFILE,
                 eligible=False,
                 physical="unverified",
                 approval="not_observed",
             )
-            results.append(row)
             try:
+                selection = resolve_composition(source)
+                if not selection.complete or not selection.contracts:
+                    continue
+                row["profiles"] = [contract.PROFILE for contract in selection.contracts]
                 result = assess_reviewed(source, root)
                 if result.errors:
-                    row["errors"] = list(result.errors)
-                    continue
+                    raise ValueError("; ".join(result.errors))
                 bom = BOM.model_validate_json(result.graph)
                 proof = assets(root, bom)
             except ValueError as exc:
                 row["errors"] = [str(exc).replace(str(root), "<project>")]
+                results.append(row)
                 continue
+            results.append(row)
             row.update(
                 eligible=True,
                 versions=sorted(
@@ -689,13 +671,17 @@ def main():
     parser.add_argument("output", type=Path)
     parser.add_argument("--catalog", type=Path)
     parser.add_argument("--retail", type=Path)
+    parser.add_argument("--as-of", type=float, help="original Unix observation time of archived stock")
     args = parser.parse_args()
     isolate()
     if args.catalog:
         os.environ["KICRAFT_JLCPARTS_DB"] = str(args.catalog.resolve(strict=True))
+    if args.as_of is not None:
+        os.environ[AS_OF_ENV] = str(args.as_of)
     retail = json.loads(args.retail.read_text()) if args.retail else {}
     with TemporaryDirectory() as tmp:
         result = matrix(Path(tmp), retail)
+    result["inventory_as_of"] = observation_time() if AS_OF_ENV in os.environ else None
     with args.output.open("x") as stream:
         json.dump(result, stream, indent=2)
     print(

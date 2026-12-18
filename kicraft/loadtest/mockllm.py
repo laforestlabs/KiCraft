@@ -205,7 +205,7 @@ class _NullGuard:
     """Spend guard stand-in: never touches the ledger, always reports $0.
 
     Lets a load test assert spend is exactly unchanged (the mock cannot spend),
-    while satisfying ``client.guard.status()`` callers (drive_chain return value).
+    while providing the design session's spend status.
     """
 
     def status(self) -> dict:

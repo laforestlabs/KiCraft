@@ -163,6 +163,9 @@ class RecipeDefinition(BaseModel):
     # Conservative design allocations, not measured consumption or silicon ratings.
     # Keys name the actual supply ports so shared-rail budgets can be summed.
     supply_current_reservations_a: dict[str, float] = Field(default_factory=dict)
+    # Converter input reservations listed here already include energy delivered
+    # to the output. They are a floor for the planning estimate, not extra load.
+    full_input_reservation_ports: tuple[str, ...] = ()
     required_sheet_roles: tuple[str, ...]
     parameter_defaults: dict[str, JsonScalar] = Field(default_factory=dict)
     allowed_parameters: dict[str, tuple[str | int | float | bool, ...]] = Field(
@@ -211,6 +214,14 @@ class RecipeDefinition(BaseModel):
                     f"recipe {self.recipe} supply reservation must name a declared port "
                     "and a positive finite current"
                 )
+        if self.full_input_reservation_ports and (
+            self.pass_through or self.rated_output_current_a is None
+            or not set(self.full_input_reservation_ports) <= (
+                {port.name for port in self.ports if port.direction == "power"}
+                & self.supply_current_reservations_a.keys() & {"input", "vin"}
+            )
+        ):
+            raise ValueError(f"recipe {self.recipe} must reserve full input current on a converter input")
         for port in self.ports:
             if port.default_tie is None:
                 continue

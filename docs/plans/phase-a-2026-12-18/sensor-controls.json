@@ -1,0 +1,355 @@
+[
+  {
+    "case": "full",
+    "input": {
+      "obligations": [
+        {
+          "kind": "fabrication",
+          "original_obligation_id": "hex-env-sensor-outline",
+          "feature": "hexagonal-board-outline"
+        },
+        {
+          "kind": "physical",
+          "original_obligation_id": "hex-env-sensor-sensor",
+          "component_class": "environmental-sensor"
+        },
+        {
+          "kind": "physical",
+          "original_obligation_id": "hex-env-sensor-qwiic",
+          "component_class": "qwiic-connector"
+        },
+        {
+          "kind": "physical",
+          "original_obligation_id": "hex-env-sensor-led",
+          "component_class": "indicator-led"
+        }
+      ],
+      "constraints": [
+        "Use a hexagonal board outline.",
+        "Fit a BME280 for temperature, humidity, and pressure sensing.",
+        "Expose the sensor's I2C interface through a Qwiic header.",
+        "Fit a power indicator LED."
+      ],
+      "named_parts": [
+        "BME280",
+        "Qwiic"
+      ],
+      "goal": "Use a hexagonal board outline. Fit a BME280 for temperature, humidity, and pressure sensing. Expose the sensor's I2C interface through a Qwiic header. Fit a power indicator LED.",
+      "form_factor": {
+        "shape": "hexagon"
+      }
+    },
+    "complete": true,
+    "contracts": [
+      "kicraft.design.reviewed_environment"
+    ],
+    "remaining": []
+  },
+  {
+    "case": "no-indicator",
+    "input": {
+      "obligations": [
+        {
+          "kind": "fabrication",
+          "original_obligation_id": "hex-env-sensor-outline",
+          "feature": "hexagonal-board-outline"
+        },
+        {
+          "kind": "physical",
+          "original_obligation_id": "hex-env-sensor-sensor",
+          "component_class": "environmental-sensor"
+        },
+        {
+          "kind": "physical",
+          "original_obligation_id": "hex-env-sensor-qwiic",
+          "component_class": "qwiic-connector"
+        }
+      ],
+      "constraints": [
+        "Use a hexagonal board outline.",
+        "Fit a BME280 for temperature, humidity, and pressure sensing.",
+        "Expose the sensor's I2C interface through a Qwiic header."
+      ],
+      "named_parts": [
+        "BME280",
+        "Qwiic"
+      ],
+      "goal": "Use a hexagonal board outline. Fit a BME280 for temperature, humidity, and pressure sensing. Expose the sensor's I2C interface through a Qwiic header.",
+      "form_factor": {
+        "shape": "hexagon"
+      }
+    },
+    "complete": false,
+    "contracts": [],
+    "remaining": [
+      "hex-env-sensor-outline",
+      "hex-env-sensor-sensor",
+      "hex-env-sensor-qwiic"
+    ],
+    "stop": "unresolved proposal boundary"
+  },
+  {
+    "case": "no-outline",
+    "input": {
+      "obligations": [
+        {
+          "kind": "physical",
+          "original_obligation_id": "hex-env-sensor-sensor",
+          "component_class": "environmental-sensor"
+        },
+        {
+          "kind": "physical",
+          "original_obligation_id": "hex-env-sensor-qwiic",
+          "component_class": "qwiic-connector"
+        },
+        {
+          "kind": "physical",
+          "original_obligation_id": "hex-env-sensor-led",
+          "component_class": "indicator-led"
+        }
+      ],
+      "constraints": [
+        "Fit a BME280 for temperature, humidity, and pressure sensing.",
+        "Expose the sensor's I2C interface through a Qwiic header.",
+        "Fit a power indicator LED."
+      ],
+      "named_parts": [
+        "BME280",
+        "Qwiic"
+      ],
+      "goal": "Fit a BME280 for temperature, humidity, and pressure sensing. Expose the sensor's I2C interface through a Qwiic header. Fit a power indicator LED.",
+      "form_factor": null
+    },
+    "complete": true,
+    "contracts": [
+      "kicraft.design.reviewed_environment"
+    ],
+    "remaining": []
+  },
+  {
+    "case": "sensor-port-only",
+    "input": {
+      "obligations": [
+        {
+          "kind": "physical",
+          "original_obligation_id": "hex-env-sensor-sensor",
+          "component_class": "environmental-sensor"
+        },
+        {
+          "kind": "physical",
+          "original_obligation_id": "hex-env-sensor-qwiic",
+          "component_class": "qwiic-connector"
+        }
+      ],
+      "constraints": [
+        "Fit a BME280 for temperature, humidity, and pressure sensing.",
+        "Expose the sensor's I2C interface through a Qwiic header."
+      ],
+      "named_parts": [
+        "BME280",
+        "Qwiic"
+      ],
+      "goal": "Fit a BME280 for temperature, humidity, and pressure sensing. Expose the sensor's I2C interface through a Qwiic header.",
+      "form_factor": null
+    },
+    "complete": false,
+    "contracts": [],
+    "remaining": [
+      "hex-env-sensor-sensor",
+      "hex-env-sensor-qwiic"
+    ],
+    "stop": "unresolved proposal boundary"
+  },
+  {
+    "case": "alternate-controller",
+    "input": {
+      "goal": "Provide 3.3 V regulated DC input via a screw terminal; ATTINY1614-SSNR controller with programming access; 1 independently reachable BME280 environmental sensor(s) using I2C; legal segments allowed.",
+      "named_parts": [
+        "ATTINY1614-SSNR",
+        "BME280"
+      ],
+      "obligations": [
+        {
+          "kind": "quantitative",
+          "original_obligation_id": "input_voltage",
+          "quantity": "input voltage",
+          "relation": "equal",
+          "unit": "V",
+          "value": 3.3
+        },
+        {
+          "component_class": "screw-terminal",
+          "kind": "physical",
+          "original_obligation_id": "inlet"
+        },
+        {
+          "component_class": "microcontroller",
+          "kind": "physical",
+          "original_obligation_id": "mcu"
+        },
+        {
+          "component_class": "bme280",
+          "kind": "physical",
+          "original_obligation_id": "environment"
+        }
+      ],
+      "services": [
+        {
+          "function": "dc_entry",
+          "owner": "inlet"
+        },
+        {
+          "function": "controller",
+          "owner": "mcu"
+        },
+        {
+          "function": "i2c_peripheral",
+          "owner": "environment"
+        }
+      ]
+    },
+    "complete": false,
+    "contracts": [],
+    "remaining": [
+      "input_voltage",
+      "inlet",
+      "mcu",
+      "environment"
+    ],
+    "stop": "unresolved proposal boundary"
+  },
+  {
+    "case": "mixed-bus",
+    "input": {
+      "goal": "Provide 3.3 V regulated DC input via a screw terminal; ATTINY1614-SSNR controller with programming access; 1 independently reachable BME280 environmental sensor(s) using I2C; legal segments allowed. Also attach one 24LC256T-I/SN EEPROM to the same bus.",
+      "named_parts": [
+        "ATTINY1614-SSNR",
+        "BME280",
+        "24LC256T-I/SN"
+      ],
+      "obligations": [
+        {
+          "kind": "quantitative",
+          "original_obligation_id": "input_voltage",
+          "quantity": "input voltage",
+          "relation": "equal",
+          "unit": "V",
+          "value": 3.3
+        },
+        {
+          "component_class": "screw-terminal",
+          "kind": "physical",
+          "original_obligation_id": "inlet"
+        },
+        {
+          "component_class": "microcontroller",
+          "kind": "physical",
+          "original_obligation_id": "mcu"
+        },
+        {
+          "component_class": "bme280",
+          "kind": "physical",
+          "original_obligation_id": "environment"
+        },
+        {
+          "component_class": "i2c-eeprom-256k",
+          "kind": "physical",
+          "original_obligation_id": "storage"
+        }
+      ],
+      "services": [
+        {
+          "function": "dc_entry",
+          "owner": "inlet"
+        },
+        {
+          "function": "controller",
+          "owner": "mcu"
+        },
+        {
+          "function": "i2c_peripheral",
+          "owner": "environment"
+        },
+        {
+          "function": "i2c_peripheral",
+          "owner": "storage"
+        }
+      ]
+    },
+    "complete": false,
+    "contracts": [],
+    "remaining": [
+      "input_voltage",
+      "inlet",
+      "mcu",
+      "environment",
+      "storage"
+    ],
+    "stop": "unresolved proposal boundary"
+  },
+  {
+    "case": "alternate-repeat",
+    "input": {
+      "goal": "Provide 3.3 V regulated DC input via a screw terminal; ATTINY412-SSN controller with programming access; 4 independently reachable BME280 environmental sensor(s) using I2C; legal segments allowed.",
+      "named_parts": [
+        "ATTINY412-SSN",
+        "BME280"
+      ],
+      "obligations": [
+        {
+          "kind": "quantitative",
+          "original_obligation_id": "input_voltage",
+          "quantity": "input voltage",
+          "relation": "equal",
+          "unit": "V",
+          "value": 3.3
+        },
+        {
+          "component_class": "screw-terminal",
+          "kind": "physical",
+          "original_obligation_id": "inlet"
+        },
+        {
+          "component_class": "microcontroller",
+          "kind": "physical",
+          "original_obligation_id": "mcu"
+        },
+        {
+          "component_class": "bme280",
+          "kind": "physical",
+          "original_obligation_id": "environment"
+        },
+        {
+          "kind": "quantity",
+          "minimum": 4,
+          "original_obligation_id": "environment_count",
+          "subject": "bme280"
+        }
+      ],
+      "services": [
+        {
+          "function": "dc_entry",
+          "owner": "inlet"
+        },
+        {
+          "function": "controller",
+          "owner": "mcu"
+        },
+        {
+          "function": "i2c_peripheral",
+          "owner": "environment"
+        }
+      ]
+    },
+    "complete": false,
+    "contracts": [],
+    "remaining": [
+      "input_voltage",
+      "inlet",
+      "mcu",
+      "environment",
+      "environment_count"
+    ],
+    "stop": "unresolved proposal boundary"
+  }
+]

@@ -1,14 +1,17 @@
 """Reviewed power-only USB-C WROOM-1 and BME280 bench sensor."""
 
+import re
 from collections import Counter, defaultdict
 
 from .architecture_intent import ArchitectureIntent
 from .models import BOM, FunctionalSpec, IntentSlot
-from .part_identity import reviewed_part
+from .part_identity import class_key, reviewed_part
 from .recipes.esp32_environment import ESP32_S3_ENV_UART, MODULE, USB_BENCH_BUCK, USB_BENCH_ENTRY
 from .recipes.wave_b_power import USB_C_5V_SINK
 from .reviewed_composition import ReviewedDraft
+from .usb_identity import USB_C_PORT_PROTOCOL
 
+PROFILE_DECISIONS = ("usb-role",)
 QUESTION = (
     "Can USB-C be power-only from a dedicated 5 V, 1.5 A Type-C supply, with a separate "
     "3.3 V UART programmer? If the connector must carry data or use arbitrary USB hosts, "
@@ -34,6 +37,28 @@ _USB = USB_C_5V_SINK
 _CORE = ESP32_S3_ENV_UART
 _POWER = USB_BENCH_BUCK
 _ENTRY = USB_BENCH_ENTRY
+_USB_DATA = re.compile(
+    r"\bUSB(?:[- ]?(?:type[- ]?)?[AC]\b)?\s+"
+    r"(?:(?:port|connector|interface)\s+)?"
+    r"(?:(?:is|be|must|should|can|also|used|for|with|carry|carries|provides?|supports?|both)\s+)*"
+    r"(?:(?:\d+\s*V\s+)?(?:power|charging)\s+and\s+)?"
+    r"(?:data|programming|DFU|CDC|serial|communications?|debug(?:ging)?)\b"
+    r"|\b(?:data(?: transfer)?|program(?:mable|med|ming)?|flash(?:able|ed|ing)?|debug(?:gable|ged|ging)?|"
+    r"communications?)\s+(?:and power\s+)?(?:over|via|through|using)\s+(?:the\s+)?USB\b",
+    re.I,
+)
+_USB_NEGATED = re.compile(r"\b(?:no|without|not|never|disable)\s+(?:(?:any|the|use|of|for)\s+)*$", re.I)
+
+
+def _requires_usb_data(source: IntentSlot) -> bool:
+    # A separately stated user constraint must not disappear just because the
+    # typed interface only describes the connector. A negated data role is
+    # compatible with the power-only prototype.
+    return any(
+        not _USB_NEGATED.search(statement[:match.start()])
+        for statement in (source.goal, *source.constraints)
+        for match in _USB_DATA.finditer(statement)
+    )
 
 
 def prepare(source: IntentSlot) -> ReviewedDraft:
@@ -42,20 +67,42 @@ def prepare(source: IntentSlot) -> ReviewedDraft:
         n.casefold() not in {"esp32-s3", "usb-c", *orders} for n in source.named_parts
     ):
         raise ValueError("unreviewed ESP32 sensor order, mechanics or operating constraint")
+    if _requires_usb_data(source):
+        raise ValueError("USB data or programming is incompatible with the reviewed power-only sink")
+    aliases = {"usb-c-connector": "usb-c-receptacle", "led": "status-led"}
+    physical = set()
     claims = {}
     for fact in source.obligations:
-        if fact.kind != "physical" or fact.component_class not in _CLASSES - claims.keys():
+        if fact.kind in {"physical", "quantity"}:
+            key = fact.component_class if fact.kind == "physical" else fact.subject
+            if key not in _CLASSES:
+                key = class_key(key)
+            key = aliases.get(key, key)
+            valid = key in _CLASSES and (fact.kind == "physical" or fact.minimum == 1)
+            if fact.kind == "physical":
+                physical.add(key)
+        elif fact.kind == "external_interface":
+            # The unqualified connector designation permits the witnessed sink;
+            # it does not prove a data or PD claim. The bench profile still needs consent.
+            key, valid = "usb-c-receptacle", fact.protocol == USB_C_PORT_PROTOCOL
+        else:
+            key, valid = "", False
+        claim = (fact.kind, key)
+        if not valid or claim in claims:
             raise ValueError(f"{fact.original_obligation_id}: unsupported or repeated ESP32 requirement")
-        claims[fact.component_class] = fact.original_obligation_id
-    if claims.keys() != _CLASSES:
+        claims[claim] = fact.original_obligation_id
+    if physical != _CLASSES:
         raise ValueError("expected one ESP32-S3, BME280, Type-C input and status LED")
-    usb_ids = [claims["usb-c-receptacle"]]
-    node_ids = [claims[k] for k in ("microcontroller", "environmental-sensor", "status-led")]
+    usb_ids = [claims["physical", "usb-c-receptacle"]]
+    node_ids = [claims["physical", key] for key in ("microcontroller", "environmental-sensor", "status-led")]
+    for (kind, key), identifier in claims.items():
+        if kind != "physical":
+            (usb_ids if key == "usb-c-receptacle" else node_ids).append(identifier)
     spec = FunctionalSpec(
         blocks=[
             dict(name="USB POWER", category="interface", purpose="Power-only USB-C sink",
                  obligation_ids=usb_ids),
-            dict(name="REGULATION", category="power", purpose="Slow VBUS turn-on and 3.3 V buck"),
+            dict(name="REGULATION", category="power", purpose="Controlled VBUS entry and regulated 3.3 V supply"),
             dict(name="SENSOR NODE", category="process",
                  purpose="ESP32-S3 with BME280, controllable status LED and ROM UART access",
                  obligation_ids=node_ids),
@@ -69,7 +116,7 @@ def prepare(source: IntentSlot) -> ReviewedDraft:
                  description="Power-good release of module enable"),
         ],
         obligations=source.obligations,
-        assumptions=[PROFILE],
+        assumptions=[PROFILE, "The reviewed bench implementation uses controlled power entry and a synchronous 3.3 V buck regulator."],
     )
     arch = ArchitectureIntent(
         mcu_present=True,

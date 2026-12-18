@@ -2,15 +2,19 @@
 
 from __future__ import annotations
 
+import re
 from typing import TYPE_CHECKING
 
-from kicraft.design.models import BOM, CircuitRequirement, FunctionalSpec, IntentSlot
-from kicraft.design.part_identity import reviewed_part
+from kicraft.design.models import BOM, CircuitRequirement, ConversionObligation, FunctionalSpec, IntentSlot
+from kicraft.design.part_identity import class_key, quantity_subject_binds, reviewed_part
+from kicraft.design.requirements import _obligation_quantity, _signed_rail_label_voltage
 
 if TYPE_CHECKING:
     from kicraft.design.lowering import LoweringArtifact, RegisteredLowerer
     from kicraft.design.reviewed_composition import ReviewedDraft
 
+# Pending decisions answered only by explicit acceptance of this entire profile.
+PROFILE_DECISIONS = frozenset(["output-current"])
 QUESTION = (
     "What input protection, operating voltage range, and balanced load on each isolated "
     "±12 V rail can you guarantee?"
@@ -32,6 +36,10 @@ PROFILE = (
 
 _FAMILY = "dual-output-dc-dc-converter"
 _LOWERER = "resine-isolated-dual-rail@1"
+_OUTPUT_FAMILY = "bipolar-dc-output-terminal"
+_OUTPUT_LOWERER = f"{_OUTPUT_FAMILY}@1"
+_OUTPUT_PROTOCOL = "screw-terminal-dc-power-output"
+_OUTPUT_CONTACTS = ("pin1", "pin2", "pin3")
 _MODULE = "WRA2412S-3WR2"
 _INPUT_TERMINAL = "WJ126V-5.0-02P-14-00A"
 _OUTPUT_TERMINAL = "WJ126V-5.0-03P-14-00A"
@@ -60,11 +68,56 @@ _PORT_DIRECTIONS = (
     ("negative_output", "output"),
 )
 _PORTS = tuple(name for name, _ in _PORT_DIRECTIONS)
-_VOLTAGES = {
-    "dc input voltage": 24,
-    "positive output rail voltage": 12,
-    "negative output rail voltage": -12,
-}
+_VOLTAGES = {"input-voltage": 24, "positive-rail-voltage": 12, "negative-rail-voltage": -12}
+_V = r"\s*(?:v|volts?)"
+_JOIN = r"\s*(?:and|/|,|&)\s*"
+_RAIL_MAGNITUDE = _VOLTAGES["positive-rail-voltage"]
+_POS = rf"\+\s*{_RAIL_MAGNITUDE}"
+_NEG = rf"-\s*{_RAIL_MAGNITUDE}"
+_BIPOLAR = (
+    rf"(?:{_POS}(?:{_V})?{_JOIN}{_NEG}{_V}|{_NEG}(?:{_V})?{_JOIN}{_POS}{_V}"
+    rf"|(?:±|\+/\s*-|plus\s*/?\s*minus)\s*{_RAIL_MAGNITUDE}{_V}"
+    rf"|(?:positive and negative|negative and positive) {_RAIL_MAGNITUDE}{_V})"
+)
+_RAILS = (
+    rf"(?:dual |bipolar |(?:dual|bipolar) (?:dc )?(?:output )?rails at )?{_BIPOLAR}"
+    r"(?: dc)?(?: dual[- ]rails?)?(?: outputs?)?(?: (?:supply )?rails?)?(?: supply)?"
+)
+_INPUT = rf'{_VOLTAGES["input-voltage"]}{_V}(?:\s*dc)?'
+_RATED_INPUT = rf"{_INPUT}(?: (?:input(?: supply)?|supply))?"
+_CONVERTER = r"(?:isolated )?dc\s*(?:-|/|to)\s*dc (?:converter|conversion)"
+_INPUT_DESCRIPTION = re.compile(rf"{_RATED_INPUT}|(?:dc )?(?:power|voltage)")
+_POLAR_RAILS = r"(?:dual )?(?:positive(?: and |/)negative|negative(?: and |/)positive)(?: dc)?(?: output| supply)? rails"
+_BIPOLAR_OUTPUT = re.compile(
+    rf"{_RAILS}|{_POLAR_RAILS}"
+    r"|(?:bipolar|dual(?:[- ]rail)?) dc(?: (?:voltage|power|supply|outputs?|(?:output |voltage )?rails?))?"
+)
+_SOURCE_REFERENCE = rf"(?:(?:the )?(?:same )?input|(?:(?:a|the) )?{_RATED_INPUT})"
+_RAIL_REFERENCE = rf"(?:{_RAILS}|{_POLAR_RAILS}|both (?:dc )?(?:output )?rails)"
+_TRANSFER = re.compile(
+    rf"(?:(?:convert|step down) (?:{_SOURCE_REFERENCE} )?(?:to|into) {_RAIL_REFERENCE}"
+    rf"|(?:produce|provide|generate) {_RAIL_REFERENCE} from {_SOURCE_REFERENCE})"
+    rf"(?: (?:using|with) (?:an? )?{_CONVERTER})?"
+    rf"|{_CONVERTER}(?: from {_SOURCE_REFERENCE})? (?:to|into) {_RAIL_REFERENCE}"
+)
+
+
+def _words(text: str) -> str:
+    return " ".join(text.casefold().replace("−", "-").replace("‑", "-").split()).rstrip(".")
+
+
+def _matches_conversion(row: ConversionObligation) -> bool:
+    """Bind the source and both outputs of DC conversion without requiring a part claim."""
+    if not _INPUT_DESCRIPTION.fullmatch(_words(row.input_kind)):
+        return False
+    output, behavior = _words(row.output_kind), _words(row.behavior)
+    bipolar = _BIPOLAR_OUTPUT.fullmatch(output)
+    # Concrete values in prose must agree; generic port descriptions can rely
+    # on the separately required nominal input and signed output obligations.
+    return bool(
+        (bipolar or output in {"power", "voltage"})
+        and (_TRANSFER.fullmatch(behavior) or (bipolar and re.fullmatch(_CONVERTER, behavior)))
+    )
 
 
 def _internal_rails(requirement_id: str) -> dict[str, float]:
@@ -87,37 +140,65 @@ def prepare(source: IntentSlot) -> ReviewedDraft:
     if any(part.strip().casefold() not in allowed for part in source.named_parts):
         raise ValueError("no reviewed dual-rail implementation for the exact named part")
 
+    if source.evidence and any(
+        q.strength == "required" and (
+            q.subject in {"output-current", "load-current"}
+            or (q.subject in _VOLTAGES and (q.relation, q.values, q.unit) != ("equal", (_VOLTAGES[q.subject],), "V"))
+        )
+        for q in source.evidence.quantities
+    ):
+        raise ValueError("the stated operating limits do not match the reviewed dual-rail profile")
+
     owners = {}
     for row in source.obligations:
         match row.kind:
-            case "conversion" if (
-                row.input_kind.strip().casefold() in {"24 v dc", "power", "voltage"}
-                and row.output_kind.strip().casefold()
-                in {"+12 v and -12 v dc rails", "power", "voltage"}
-            ):
+            case "conversion" if _matches_conversion(row):
                 key = "conversion"
-            case "quantitative" if (
-                (key := row.quantity.strip().casefold()) in _VOLTAGES
-                and row.relation == "equal"
-                and row.unit.strip().casefold() == "v"
-                and row.value == _VOLTAGES[key]
-            ):
-                pass
+            case "quantitative":
+                key, relation, values, unit = _obligation_quantity(row)
+                if (re.fullmatch(r"(?:dc-)?output-rail(?:-count)?", key)
+                        and (relation, values, class_key(unit)) == ("equal", (2,), "rail")):
+                    key = "output-rail-count"
+                else:
+                    labeled = _signed_rail_label_voltage(row.quantity)
+                    if (key not in _VOLTAGES or (relation, values, unit) != ("equal", (_VOLTAGES[key],), "V")
+                            or (labeled is not None and values != (labeled,))):
+                        raise ValueError(f"{row.original_obligation_id}: unreviewed dual-rail obligation or limit")
+            case "physical" if row.component_class in {_FAMILY, "dc-dc-converter", "isolated-dc-dc-converter"}:
+                key = "converter"
             case "physical" if row.component_class == "screw-terminal":
                 key = "screw-terminal"
+            case "quantity" if (quantity_subject_binds(row.subject, "screw-terminal")
+                                and row.minimum <= len(_OUTPUT_CONTACTS)):
+                key = "terminal-count"
+            case "external_interface" if row.protocol == _OUTPUT_PROTOCOL:
+                key = "power-output"
             case _:
                 raise ValueError(f"{row.original_obligation_id}: unreviewed dual-rail obligation or limit")
-        if key in owners:
+        if key in owners and key not in _VOLTAGES:
             raise ValueError(f"{row.original_obligation_id}: repeated dual-rail obligation")
-        owners[key] = row.original_obligation_id
-    if missing := {"conversion", "screw-terminal", *_VOLTAGES} - owners.keys():
+        # Spelling aliases of the same independently checked voltage can
+        # coexist; preserve every original obligation identity on its owner.
+        owners.setdefault(key, []).append(row.original_obligation_id)
+    required = {"conversion", "screw-terminal", *_VOLTAGES}
+    # A typed port voltage and the original source span together suffice.
+    # Do not require a duplicate scalar or infer a rail from the profile.
+    if (source.evidence and any(row.kind == "conversion" and re.fullmatch(
+            _RATED_INPUT, _words(row.input_kind)) for row in source.obligations)
+            and any(q.subject == "input-voltage" and q.source and q.strength == "required"
+                    and q.relation == "equal" and q.unit == "V" and q.values == (_VOLTAGES["input-voltage"],)
+                    for q in source.evidence.quantities)):
+        required.discard("input-voltage")
+    if missing := required - owners.keys():
         raise ValueError(f"missing dual-rail obligations: {sorted(missing)}")
 
     sheet = "DUAL RAIL"
     block_ids = {
         "DC INPUT": [],
-        "CONVERTER": [owners[key] for key in ("conversion", *_VOLTAGES)],
-        "DC OUTPUT": [owners["screw-terminal"]],
+        "CONVERTER": [id_ for key in ("conversion", *_VOLTAGES, "output-rail-count", "converter")
+                      for id_ in owners.get(key, ())],
+        "DC OUTPUT": [id_ for key in ("screw-terminal", "terminal-count", "power-output")
+                      for id_ in owners.get(key, ())],
     }
     spec = FunctionalSpec(
         blocks=[
@@ -148,7 +229,8 @@ def prepare(source: IntentSlot) -> ReviewedDraft:
              parameters=_PARAMETERS, ties={"input": vin, "input_return": vin_ret,
                                          "output_return": isolated_com},
              functional_blocks=["CONVERTER"], obligation_ids=block_ids["CONVERTER"]),
-        dict(id="output_terminal", family="screw-terminal", exact_part=_OUTPUT_TERMINAL,
+        dict(id="output_terminal", family=_OUTPUT_FAMILY if "power-output" in owners else "screw-terminal",
+             exact_part=_OUTPUT_TERMINAL,
              sheet="DC OUTPUT", role="connector",
              ties={"pin1": positive, "pin2": isolated_com, "pin3": negative},
              functional_blocks=["DC OUTPUT"], obligation_ids=block_ids["DC OUTPUT"]),
@@ -259,6 +341,37 @@ def lowerer() -> RegisteredLowerer:
     )
 
 
+def _build_output_terminal(requirement: CircuitRequirement) -> LoweringArtifact | None:
+    from kicraft.design.lowering import LoweringGroup, LoweringPin, _artifact, _require_ports
+
+    ports = _require_ports(requirement, _OUTPUT_CONTACTS)
+    if ports is None or (requirement.exact_part or "").casefold() != _OUTPUT_TERMINAL.casefold():
+        return None
+    if len(set(ports.values())) != len(_OUTPUT_CONTACTS) or "NC" in ports.values():
+        raise ValueError("bipolar output requires separate positive, common and negative contacts")
+    record = reviewed_part(_OUTPUT_TERMINAL)
+    group = LoweringGroup(
+        role="connector", reference_prefix="J", quantity=1, value=_OUTPUT_TERMINAL, mpn=_OUTPUT_TERMINAL,
+        symbol=record.symbol, footprint=record.footprint,
+    )
+    pins = tuple(
+        LoweringPin(role="connector", pin=str(index), net=ports[port])
+        for index, port in enumerate(_OUTPUT_CONTACTS, 1)
+    )
+    return _artifact(_OUTPUT_LOWERER, requirement, (group,), pins)
+
+
+def output_lowerer() -> RegisteredLowerer:
+    from kicraft.design.lowering import RegisteredLowerer
+
+    return RegisteredLowerer(
+        _OUTPUT_LOWERER, frozenset({_OUTPUT_FAMILY}), _build_output_terminal,
+        port_keys=_OUTPUT_CONTACTS, required_port_keys=_OUTPUT_CONTACTS,
+        port_directions=tuple((port, "bidirectional") for port in _OUTPUT_CONTACTS),
+        required_exact_part=_OUTPUT_TERMINAL, external_interface_protocols=(_OUTPUT_PROTOCOL,),
+    )
+
+
 def verify(bom: BOM) -> None:
     """Prove the physical contact sets and polarity, independently of lowerer bindings."""
     from kicraft.design.synthesis.fab_export import extract_lcsc_pin
@@ -285,7 +398,8 @@ def verify(bom: BOM) -> None:
             role = part.lowering_role
         elif (
             owner in terminals and part.lowering_role == "connector"
-            and part.resolution_id == "screw-terminal@1"
+            and (part.resolution_id == "screw-terminal@1"
+                 or owner == "output_terminal" and part.resolution_id == _OUTPUT_LOWERER)
         ):
             role = owner
         else:

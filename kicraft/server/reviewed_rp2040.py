@@ -2,19 +2,23 @@
 
 from __future__ import annotations
 
+import re
 from collections import Counter, defaultdict
+from decimal import Decimal
 from typing import TYPE_CHECKING
 
 from kicraft.design.architecture_intent import ArchitectureIntent
 from kicraft.design.models import BOM, FunctionalSpec, IntentSlot
-from kicraft.design.part_identity import canonical_physical_features
+from kicraft.design.part_identity import canonical_physical_features, class_key
 from kicraft.design.recipes.rp2040_castellated import RP2040_CASTELLATED
 from kicraft.design.recipes.wave_b_power import MCP1700_3V3, USB_C_USB2_DEVICE
+from kicraft.design.usb_identity import USB2_DEVICE_PROTOCOL, USB_C_PORT_PROTOCOL
 
 if TYPE_CHECKING:
     from kicraft.design.reviewed_composition import ReviewedDraft
 
 FABRICATION_HOLD = "RP2040 placement, USB routing and plated edge banks need physical qualification."
+PROFILE_DECISIONS = ("usb-role",)
 QUESTION = (
     "Should USB-C supply the board and carry native USB data, and may we choose the "
     "castellated pinout, or is a particular mating footprint required?"
@@ -32,12 +36,24 @@ _OPERATING_LIMITS = (
 )
 
 
+_CLOCK_SCALE = {"Hz": 1_000_000, "kHz": 1000, "MHz": 1}
+_CLOCK_MAGNITUDES = {unit: factor * 12 for unit, factor in _CLOCK_SCALE.items()}
+
+
+def _matches_crystal_descriptor(name: str, mhz: int = 12) -> bool:
+    # Only a generic crystal description at the very same frequency is not an order code.
+    # Keep SI prefix case: 12 mHz is not 12 MHz.
+    match = re.fullmatch(r"([0-9]+(?:\.[0-9]+)?)\s*(Hz|kHz|MHz)\s+(?i:crystal)", name)
+    return match is not None and Decimal(match[1]) == mhz * _CLOCK_SCALE[match[2]]
+
+
 def prepare(source: IntentSlot) -> ReviewedDraft:
-    from kicraft.design.reviewed_composition import ReviewedDraft
+    from kicraft.design.reviewed_composition import ReviewedDraft, package_pin_quantity
 
     if source.form_factor is not None or source.assumptions:
         raise ValueError("specific RP2040 mating/operating constraints require a separate review")
-    if "rp2040" not in {name.casefold() for name in source.named_parts}:
+    names = {name.strip() for name in source.named_parts}
+    if not any(name.casefold() == "rp2040" for name in names):
         raise ValueError("the castellated profile requires an RP2040")
     physical = {"microcontroller", "flash-memory", "usb-c-receptacle", "crystal"}
     owners = {}
@@ -48,11 +64,28 @@ def prepare(source: IntentSlot) -> ReviewedDraft:
             if len(features) == 1:
                 key = next(iter(features))
         elif fact.kind == "fabrication" and fact.feature == "castellated-edge":
+            if fact.minimum is not None:
+                raise ValueError(f"{fact.original_obligation_id}: unreviewed castellation count constraint")
             key = "edge"
+        elif fact.kind == "external_interface" and fact.protocol in {
+            USB2_DEVICE_PROTOCOL, USB_C_PORT_PROTOCOL,
+        }:
+            key = "usb-interface"
+        elif fact.kind == "quantity":
+            features = canonical_physical_features(fact.subject) & physical
+            if len(features) == 1:
+                feature, = features
+                if fact.minimum > 1:
+                    raise ValueError(f"{fact.original_obligation_id}: unsupported {feature} count")
+                key = f"{feature}-count"
+        elif fact.kind == "quantitative" and package_pin_quantity(fact.quantity, "QFN", 56):
+            # The 56 numbered package leads exclude the exposed center pad;
+            # verify() separately proves that pad's grounded connection.
+            if fact.relation != "equal" or fact.value != 56 or fact.unit.casefold() not in {"pin", "pins"}:
+                raise ValueError(f"{fact.original_obligation_id}: the reviewed MCU is QFN-56")
+            key = "package-pin-count"
         elif fact.kind == "quantitative" and fact.quantity.casefold() == "crystal frequency":
-            if fact.relation != "equal" or (fact.value, fact.unit.casefold()) not in {
-                (12, "mhz"), (12000, "khz"), (12_000_000, "hz"),
-            }:
+            if fact.relation != "equal" or fact.value != _CLOCK_MAGNITUDES.get(fact.unit.strip()):
                 raise ValueError(f"{fact.original_obligation_id}: the RP2040 profile requires 12 MHz")
             key = "frequency"
         if key is None or key in owners:
@@ -62,12 +95,20 @@ def prepare(source: IntentSlot) -> ReviewedDraft:
         raise ValueError(f"missing RP2040 obligations: {sorted(missing)}")
 
     core, usb, ldo = RP2040_CASTELLATED, USB_C_USB2_DEVICE, MCP1700_3V3
-    allowed = {"usb-c", *(p.mpn.casefold() for r in (core, usb, ldo) for p in r.parts if p.mpn)}
-    if any(name.casefold() not in allowed for name in source.named_parts):
+    orders = {p.mpn.casefold() for recipe in (core, usb, ldo) for p in recipe.parts
+              if p.mpn and not (recipe is usb and p.role == "usb_series")}
+    descriptors = {"usb-c", "usb-c-connector", "usb-c-receptacle",
+                   "qspi-flash", "qspi-flash-memory", "qspi-nor-flash"}
+    if any(name.casefold() not in orders and class_key(name) not in descriptors
+           and not _matches_crystal_descriptor(name) for name in names):
         raise ValueError("no reviewed RP2040 implementation for the requested exact order")
 
-    core_ids = [owners[k] for k in ("microcontroller", "flash-memory", "crystal", "frequency", "edge")]
-    usb_ids = [owners["usb-c-receptacle"]]
+    core_ids = [owners[k] for k in (
+        "microcontroller", "flash-memory", "crystal", "frequency", "edge", "package-pin-count",
+        "microcontroller-count", "flash-memory-count", "crystal-count",
+    ) if k in owners]
+    usb_ids = [owners[k] for k in ("usb-c-receptacle", "usb-interface", "usb-c-receptacle-count")
+               if k in owners]
     spec = FunctionalSpec(
         blocks=[
             dict(name="CORE", category="process", purpose="RP2040 with QSPI, 12 MHz clock and castellated GPIO", obligation_ids=core_ids),

@@ -1,4 +1,18 @@
 {
+  "C2797213": [
+    "Kinghelm KH-FG0.5-H2.0-24PIN A1, PCB layout, JLC document 8588919042032091136",
+    "288bd7abe5351949830d2c392e814da3db04397699d1562a0d36462827c15c85"
+  ],
+  "C7430380": [
+    "CONNFLY DS1021 single row type 1, PCB layout, JLC document 8590927130203410432",
+    "c3441d97ed7476cd1bbb97cfef9a7c1816cdc694f6fbc10ceb8373a4bfa07ee0"
+  ],
+  "connfly-ds1021-1x24sf11-b/connfly-ds1021-1x24sf11-b.kicad_sym": "3d20f8ef377c0b2d4ad5b718c0acf8f25abb9ecd1e6b267f3d33090937a81e91",
+  "connfly-ds1021-1x24sf11-b/connfly-ds1021-1x24sf11-b.pretty/DS1021_1x24_P2.54mm_Vertical.kicad_mod": "04ed123fb387d5de9af9346e12f0d927ddfa455ef732a4ed002356b7bb9c9a16",
+  "connfly-ds1021-1x24sf11-b/manifest.json": "e50b58555c56dd7af0784c24e7e96b8494dafae3dc576768ae12b4f0d51ac075",
+  "fpc-24-0-5-kinghelm/fpc-24-0-5-kinghelm.kicad_sym": "1f6e0b35436059cd198d8444bcbb8913d48e1f92ea38687312e4f4b8a4000c19",
+  "fpc-24-0-5-kinghelm/fpc-24-0-5-kinghelm.pretty/FPC-SMD_KH-FG0.5-H2.0-24PIN.kicad_mod": "36035f18aa9ccb71135b6ef2f72636a916e08e26edae7d3b573df080316cbcbd",
+  "fpc-24-0-5-kinghelm/manifest.json": "b354aadc69ebcded9f6f039f77ec4a8e64e6cde261add012be1cb1c4d4df1e33",
   "C616056": [
     "Microchip DS40002318A, SOIC-8, GPIO and UPDI",
     "450847e1d8f1abfaed62f9ea55b8ca2356e2e9bcc94e92c85b6185f5fa2e0266"

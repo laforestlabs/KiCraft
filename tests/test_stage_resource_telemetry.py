@@ -15,7 +15,7 @@ import sqlite3
 from types import SimpleNamespace
 
 from kicraft.server.spend_guard import SpendGuard
-from kicraft.server.stage_driver import drive_stage
+from kicraft.server.stage_runtime import drive_stage
 
 
 class _FailingClient:

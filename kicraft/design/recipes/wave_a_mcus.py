@@ -1710,6 +1710,7 @@ _STM32F103_RELEASED_PARTS = {
 STM32F103C8T6_MINIMAL = STM32F103C8T6_MINIMAL_V2.model_copy(
     update={
         "recipe": "stm32f103c8t6-minimal@3",
+        "external_interface_protocols": ("swd",),
         "parts": tuple(
             group.model_copy(update=_STM32F103_RELEASED_PARTS[group.role])
             if group.role in _STM32F103_RELEASED_PARTS else group

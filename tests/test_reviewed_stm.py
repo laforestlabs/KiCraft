@@ -4,6 +4,7 @@ from kicraft.design.models import Architecture, IntentSlot, RecipeSelection
 from kicraft.design.recipes import expand_recipe
 from kicraft.design.synthesis.validation import check_requirement_physical_realization
 from kicraft.eval.electrical_baseline import inventory
+from kicraft.server.composition import resolve_composition
 from kicraft.server.reviewed_filter import _construct
 from kicraft.server.reviewed_stm import prepare, verify
 
@@ -100,11 +101,76 @@ def test_equivalent_reviewed_input_has_same_witnesses(intent, tmp_path):
     verify(bom)
 
 
+def test_named_clock_requires_the_actual_frequency_and_crystal_graph(intent, tmp_path):
+    from kicraft.design.synthesis.validation import check_named_part_substitutions
+
+    intent.named_parts = ["STM32F103", "8 MHz crystal"]
+    _, bom = _construct(intent, tmp_path, prepare(intent))
+    assert check_named_part_substitutions(intent, bom).ok
+    for wrong in ("8 mHz crystal", "12 MHz crystal", "8 MHz crystal XYZ"):
+        intent.named_parts = ["STM32F103", wrong]
+        with pytest.raises(ValueError, match="exact order"):
+            prepare(intent)
+
+
+@pytest.mark.parametrize("button_class", ["push-button", "tactile-switch"])
+def test_stm_live_connector_and_button_classes_construct_with_usb_decision(intent, tmp_path, button_class):
+    intent.named_parts = ["STM32F103", "USB-C"]
+    intent.obligations = IntentSlot(obligations=[
+        *[
+            dict(kind="physical", original_obligation_id=f"physical-{component}", component_class=component)
+            for component in ("microcontroller", "usb-c-connector", "crystal", "pin-header", button_class)
+        ],
+        *[
+            dict(kind="quantity", original_obligation_id=f"count-{subject}", subject=subject, minimum=minimum)
+            for subject, minimum in (("microcontroller", 1), ("usb-c-connector", 1), ("crystal", 1),
+                                     ("pin-header", 1), (button_class, 2))
+        ],
+        dict(kind="quantitative", original_obligation_id="clock", quantity="crystal frequency",
+             relation="equal", value=8, unit="MHz"),
+        dict(kind="external_interface", original_obligation_id="debug", protocol="swd"),
+    ], goal=intent.goal).obligations
+    selection = resolve_composition(intent)
+    assert selection.complete and "sole 5 V power source" in selection.question
+    raw, bom = _construct(intent, tmp_path, selection.draft)
+    verify(bom)
+    result = check_requirement_physical_realization(Architecture.model_validate(raw), bom)
+    assert result.ok, result.offenders
+
+
+def test_swd_descriptor_and_package_pin_count_must_have_matching_owners(intent, tmp_path):
+    from kicraft.design.models import QuantitativeObligation, ExternalInterfaceObligation
+    intent.named_parts.append("SWD header")
+    if not any(f.kind == "external_interface" and f.protocol == "swd" for f in intent.obligations):
+        intent.obligations.append(ExternalInterfaceObligation(
+            kind="external_interface", original_obligation_id="debug", protocol="swd"))
+    intent.obligations = [f for f in intent.obligations if f.kind != "quantitative" or "package" not in f.quantity]
+    count = QuantitativeObligation(kind="quantitative", original_obligation_id="pins",
+                                   quantity="MCU package pin count", relation="equal", value=48, unit="pins")
+    intent.obligations.append(count)
+    _, bom = _construct(intent, tmp_path, prepare(intent))
+    verify(bom)
+    from kicraft.design.synthesis.validation import check_named_part_substitutions
+    assert check_named_part_substitutions(intent, bom).ok
+    bom.connections.clear()
+    assert not check_named_part_substitutions(intent, bom).ok
+    count.value = 64
+    with pytest.raises(ValueError, match="LQFP-48"):
+        prepare(intent)
+
+
+def test_does_not_choose_stm32f103_from_an_unnamed_microcontroller(intent):
+    intent.named_parts = ["USB-C"]
+    with pytest.raises(ValueError, match="requires an STM32F103"):
+        prepare(intent)
+
+
 @pytest.mark.parametrize(
     ("order", "kind", "attribute", "value", "error"),
     [
         ("STM32F103RCT6", None, None, None, "exact order"),
         (None, "quantitative", "value", 12, "HSE requires 8 MHz"),
+        (None, "quantitative", "unit", "mHz", "HSE requires 8 MHz"),
         (None, "quantity", "minimum", 3, "unsupported button count"),
     ],
 )

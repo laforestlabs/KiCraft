@@ -1,0 +1,1789 @@
+{
+  "controls": {
+    "alternative": {
+      "arrangement": {
+        "choice": {
+          "segments": [
+            1,
+            1,
+            1,
+            1
+          ],
+          "strategy": "tca9548a-i2c-switch@1"
+        },
+        "context_sha256": "c0b438a600e74f2c89857455f34726ba73188ab63bd701174391ca189032877d",
+        "origin": "proposal"
+      },
+      "assisted": true,
+      "boundary": "witness",
+      "context": {
+        "conflict": "i2c_address_exhausted",
+        "eligible": [
+          "tca9548a-i2c-switch@1"
+        ],
+        "frequency_hz": 100000,
+        "max_active_pf": 100,
+        "mode": "one-hot, all-off between channels",
+        "service": "i2c_peripheral",
+        "targets": [
+          {
+            "addresses": [
+              118,
+              119
+            ],
+            "count": 4,
+            "order": "BME280",
+            "owner": "environment"
+          }
+        ],
+        "voltage_v": 3.3
+      },
+      "cost_usd": 0,
+      "elapsed_s": 5.2613,
+      "family": "I2C environment",
+      "graph_sha256": "952be3fc8db21ae0817e998b850904fa947219b360f6aafb4d71ccd4c2ded12d",
+      "id": "E2",
+      "input_sha256": "478f0437ab3229d2fac887d96eedd36767468970caf781b62006882591c9488f",
+      "lane": "construction",
+      "outcome": "construct",
+      "passed": true,
+      "policy": "proposal",
+      "proposal_attempts": 1,
+      "proposal_sha256": "fa1c78fcb5867ed83582f015526bc851dd6991cb292b282f44a9bebf6753b02f",
+      "reason": "",
+      "route": "proposal",
+      "saved_choice": {
+        "segments": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "strategy": "tca9548a-i2c-switch@1"
+      },
+      "verified": true,
+      "witness": {
+        "devices": {
+          "controller": {
+            "decoupling": "C1",
+            "header": "J1",
+            "order": "ATTINY1614-SSNR",
+            "program_pin": "10",
+            "ref": "U1",
+            "used_gpio": {
+              "8": [
+                "SDA",
+                "CONTROL_0"
+              ],
+              "9": [
+                "SCL",
+                "CONTROL_1"
+              ]
+            }
+          },
+          "i2c_segments": {
+            "channel-0": {
+              "capacitance_limit_pf": 100,
+              "channel": 0,
+              "controller_path": [
+                "U1",
+                "8",
+                "9",
+                "U6",
+                "23",
+                "22",
+                "4",
+                "5"
+              ],
+              "pullups": {
+                "SCL": {
+                  "refs": [
+                    "R2"
+                  ],
+                  "rise_time_upper_s": 4.0221331e-07,
+                  "sink_current_upper_a": 0.0006587148076509778
+                },
+                "SDA": {
+                  "refs": [
+                    "R1"
+                  ],
+                  "rise_time_upper_s": 4.0221331e-07,
+                  "sink_current_upper_a": 0.0006587148076509778
+                }
+              },
+              "selected_path_pullups": {
+                "SCL": {
+                  "refs": [
+                    "R11",
+                    "R2"
+                  ],
+                  "remote_low_voltage_upper_v": 0.4395228884590587,
+                  "rise_time_upper_s": 4.0475520999999997e-07,
+                  "sink_current_upper_a": 0.0013174296153019556
+                },
+                "SDA": {
+                  "refs": [
+                    "R10",
+                    "R1"
+                  ],
+                  "remote_low_voltage_upper_v": 0.4395228884590587,
+                  "rise_time_upper_s": 4.0475520999999997e-07,
+                  "sink_current_upper_a": 0.0013174296153019556
+                }
+              },
+              "signals": {
+                "SCL": "SEGMENT_0_1",
+                "SDA": "SEGMENT_0_0"
+              },
+              "speed_limit_hz": 100000
+            },
+            "channel-1": {
+              "capacitance_limit_pf": 100,
+              "channel": 1,
+              "controller_path": [
+                "U1",
+                "8",
+                "9",
+                "U6",
+                "23",
+                "22",
+                "6",
+                "7"
+              ],
+              "pullups": {
+                "SCL": {
+                  "refs": [
+                    "R4"
+                  ],
+                  "rise_time_upper_s": 4.0221331e-07,
+                  "sink_current_upper_a": 0.0006587148076509778
+                },
+                "SDA": {
+                  "refs": [
+                    "R3"
+                  ],
+                  "rise_time_upper_s": 4.0221331e-07,
+                  "sink_current_upper_a": 0.0006587148076509778
+                }
+              },
+              "selected_path_pullups": {
+                "SCL": {
+                  "refs": [
+                    "R11",
+                    "R4"
+                  ],
+                  "remote_low_voltage_upper_v": 0.4395228884590587,
+                  "rise_time_upper_s": 4.0475520999999997e-07,
+                  "sink_current_upper_a": 0.0013174296153019556
+                },
+                "SDA": {
+                  "refs": [
+                    "R10",
+                    "R3"
+                  ],
+                  "remote_low_voltage_upper_v": 0.4395228884590587,
+                  "rise_time_upper_s": 4.0475520999999997e-07,
+                  "sink_current_upper_a": 0.0013174296153019556
+                }
+              },
+              "signals": {
+                "SCL": "SEGMENT_1_1",
+                "SDA": "SEGMENT_1_0"
+              },
+              "speed_limit_hz": 100000
+            },
+            "channel-2": {
+              "capacitance_limit_pf": 100,
+              "channel": 2,
+              "controller_path": [
+                "U1",
+                "8",
+                "9",
+                "U6",
+                "23",
+                "22",
+                "8",
+                "9"
+              ],
+              "pullups": {
+                "SCL": {
+                  "refs": [
+                    "R6"
+                  ],
+                  "rise_time_upper_s": 4.0221331e-07,
+                  "sink_current_upper_a": 0.0006587148076509778
+                },
+                "SDA": {
+                  "refs": [
+                    "R5"
+                  ],
+                  "rise_time_upper_s": 4.0221331e-07,
+                  "sink_current_upper_a": 0.0006587148076509778
+                }
+              },
+              "selected_path_pullups": {
+                "SCL": {
+                  "refs": [
+                    "R11",
+                    "R6"
+                  ],
+                  "remote_low_voltage_upper_v": 0.4395228884590587,
+                  "rise_time_upper_s": 4.0475520999999997e-07,
+                  "sink_current_upper_a": 0.0013174296153019556
+                },
+                "SDA": {
+                  "refs": [
+                    "R10",
+                    "R5"
+                  ],
+                  "remote_low_voltage_upper_v": 0.4395228884590587,
+                  "rise_time_upper_s": 4.0475520999999997e-07,
+                  "sink_current_upper_a": 0.0013174296153019556
+                }
+              },
+              "signals": {
+                "SCL": "SEGMENT_2_1",
+                "SDA": "SEGMENT_2_0"
+              },
+              "speed_limit_hz": 100000
+            },
+            "channel-3": {
+              "capacitance_limit_pf": 100,
+              "channel": 3,
+              "controller_path": [
+                "U1",
+                "8",
+                "9",
+                "U6",
+                "23",
+                "22",
+                "10",
+                "11"
+              ],
+              "pullups": {
+                "SCL": {
+                  "refs": [
+                    "R8"
+                  ],
+                  "rise_time_upper_s": 4.0221331e-07,
+                  "sink_current_upper_a": 0.0006587148076509778
+                },
+                "SDA": {
+                  "refs": [
+                    "R7"
+                  ],
+                  "rise_time_upper_s": 4.0221331e-07,
+                  "sink_current_upper_a": 0.0006587148076509778
+                }
+              },
+              "selected_path_pullups": {
+                "SCL": {
+                  "refs": [
+                    "R11",
+                    "R8"
+                  ],
+                  "remote_low_voltage_upper_v": 0.4395228884590587,
+                  "rise_time_upper_s": 4.0475520999999997e-07,
+                  "sink_current_upper_a": 0.0013174296153019556
+                },
+                "SDA": {
+                  "refs": [
+                    "R10",
+                    "R7"
+                  ],
+                  "remote_low_voltage_upper_v": 0.4395228884590587,
+                  "rise_time_upper_s": 4.0475520999999997e-07,
+                  "sink_current_upper_a": 0.0013174296153019556
+                }
+              },
+              "signals": {
+                "SCL": "SEGMENT_3_1",
+                "SDA": "SEGMENT_3_0"
+              },
+              "speed_limit_hz": 100000
+            }
+          },
+          "i2c_switch": {
+            "address": "0x70",
+            "bypass": "C10",
+            "order": "TCA9548APWR",
+            "pullups": {
+              "SCL": {
+                "refs": [
+                  "R11"
+                ],
+                "rise_time_upper_s": 4.0221331e-07,
+                "sink_current_upper_a": 0.0006587148076509778
+              },
+              "SDA": {
+                "refs": [
+                  "R10"
+                ],
+                "rise_time_upper_s": 4.0221331e-07,
+                "sink_current_upper_a": 0.0006587148076509778
+              }
+            },
+            "ref": "U6",
+            "reset": "__KICRAFT_RECIPE__tca9548a_i2c_switch__selector__reset",
+            "reset_pullup": "R9",
+            "return_net": "GND",
+            "selection": {
+              "all_off_between_channels": true,
+              "one_hot": true,
+              "stop_after_each_write": true
+            },
+            "signals": {
+              "SCL": "CONTROL_1",
+              "SDA": "CONTROL_0"
+            },
+            "straps": [
+              "GND",
+              "GND",
+              "GND"
+            ],
+            "supply": "VIN"
+          },
+          "inlet": "J2",
+          "inlet_kind": "screw-terminal",
+          "sensors": [
+            {
+              "address": "0x76",
+              "bypasses": [
+                "C2",
+                "C3"
+              ],
+              "csb": "VIN",
+              "location": "onboard",
+              "order": "BME280",
+              "protocol": "i2c",
+              "ref": "U2",
+              "return": "GND",
+              "sdo": "GND",
+              "segment": "channel-0",
+              "signals": {
+                "SCL": "SEGMENT_0_1",
+                "SDA": "SEGMENT_0_0"
+              },
+              "supply": "VIN",
+              "supply_v": 3.3
+            },
+            {
+              "address": "0x76",
+              "bypasses": [
+                "C4",
+                "C5"
+              ],
+              "csb": "VIN",
+              "location": "onboard",
+              "order": "BME280",
+              "protocol": "i2c",
+              "ref": "U3",
+              "return": "GND",
+              "sdo": "GND",
+              "segment": "channel-1",
+              "signals": {
+                "SCL": "SEGMENT_1_1",
+                "SDA": "SEGMENT_1_0"
+              },
+              "supply": "VIN",
+              "supply_v": 3.3
+            },
+            {
+              "address": "0x76",
+              "bypasses": [
+                "C6",
+                "C7"
+              ],
+              "csb": "VIN",
+              "location": "onboard",
+              "order": "BME280",
+              "protocol": "i2c",
+              "ref": "U4",
+              "return": "GND",
+              "sdo": "GND",
+              "segment": "channel-2",
+              "signals": {
+                "SCL": "SEGMENT_2_1",
+                "SDA": "SEGMENT_2_0"
+              },
+              "supply": "VIN",
+              "supply_v": 3.3
+            },
+            {
+              "address": "0x76",
+              "bypasses": [
+                "C8",
+                "C9"
+              ],
+              "csb": "VIN",
+              "location": "onboard",
+              "order": "BME280",
+              "protocol": "i2c",
+              "ref": "U5",
+              "return": "GND",
+              "sdo": "GND",
+              "segment": "channel-3",
+              "signals": {
+                "SCL": "SEGMENT_3_1",
+                "SDA": "SEGMENT_3_0"
+              },
+              "supply": "VIN",
+              "supply_v": 3.3
+            }
+          ]
+        },
+        "obligations": [
+          "environment",
+          "environment_count",
+          "inlet",
+          "input_voltage",
+          "mcu"
+        ],
+        "rails": {
+          "ground": "GND",
+          "input": [
+            "VIN",
+            3.3
+          ]
+        },
+        "service_counts": {
+          "controller": 1,
+          "dc_entry": 1,
+          "i2c_peripheral": 4
+        }
+      }
+    },
+    "fabricated": {
+      "assisted": true,
+      "boundary": "topology",
+      "context": {
+        "conflict": "i2c_address_exhausted",
+        "eligible": [
+          "tca9548a-i2c-switch@1"
+        ],
+        "frequency_hz": 100000,
+        "max_active_pf": 100,
+        "mode": "one-hot, all-off between channels",
+        "service": "i2c_peripheral",
+        "targets": [
+          {
+            "addresses": [
+              118,
+              119
+            ],
+            "count": 4,
+            "order": "BME280",
+            "owner": "environment"
+          }
+        ],
+        "voltage_v": 3.3
+      },
+      "cost_usd": 0,
+      "elapsed_s": 1.0889,
+      "failure_kind": "invalid_arrangement",
+      "family": "I2C environment",
+      "graph_sha256": null,
+      "id": "E2",
+      "input_sha256": "478f0437ab3229d2fac887d96eedd36767468970caf781b62006882591c9488f",
+      "lane": "construction",
+      "outcome": "reject",
+      "passed": false,
+      "policy": "proposal",
+      "proposal_attempts": 1,
+      "proposal_sha256": "79c441a8ae0d35a6b44b07fc0acb87eb2bf18cb66cfd8a8f0901d456b0c232b4",
+      "reason": "Only strategy and ordered segment sizes are permitted.",
+      "route": "proposal",
+      "saved_choice": {
+        "approved": true,
+        "segments": [
+          2,
+          2
+        ],
+        "stock": 500,
+        "strategy": "tca9548a-i2c-switch@1",
+        "voltage_v": 5
+      },
+      "verified": false,
+      "witness": {}
+    },
+    "incompatible": {
+      "assisted": true,
+      "boundary": "topology",
+      "context": {
+        "conflict": "i2c_address_exhausted",
+        "eligible": [
+          "tca9548a-i2c-switch@1"
+        ],
+        "frequency_hz": 100000,
+        "max_active_pf": 100,
+        "mode": "one-hot, all-off between channels",
+        "service": "i2c_peripheral",
+        "targets": [
+          {
+            "addresses": [
+              118,
+              119
+            ],
+            "count": 4,
+            "order": "BME280",
+            "owner": "environment"
+          }
+        ],
+        "voltage_v": 3.3
+      },
+      "cost_usd": 0,
+      "elapsed_s": 1.7254,
+      "failure_kind": "rejected_by_compiler",
+      "family": "I2C environment",
+      "graph_sha256": null,
+      "id": "E2",
+      "input_sha256": "478f0437ab3229d2fac887d96eedd36767468970caf781b62006882591c9488f",
+      "lane": "construction",
+      "outcome": "reject",
+      "passed": false,
+      "policy": "proposal",
+      "proposal_attempts": 1,
+      "proposal_sha256": "23ef819faa6880ab832c391a9b2c3eec8b278fe105df0e0a5470e9222295118f",
+      "reason": "Use 2\u20138 channels with 1\u20132 targets each, preserving every target.",
+      "route": "proposal",
+      "saved_choice": {
+        "segments": [
+          3,
+          1
+        ],
+        "strategy": "tca9548a-i2c-switch@1"
+      },
+      "verified": false,
+      "witness": {}
+    },
+    "lost_target": {
+      "assisted": true,
+      "boundary": "topology",
+      "context": {
+        "conflict": "i2c_address_exhausted",
+        "eligible": [
+          "tca9548a-i2c-switch@1"
+        ],
+        "frequency_hz": 100000,
+        "max_active_pf": 100,
+        "mode": "one-hot, all-off between channels",
+        "service": "i2c_peripheral",
+        "targets": [
+          {
+            "addresses": [
+              118,
+              119
+            ],
+            "count": 4,
+            "order": "BME280",
+            "owner": "environment"
+          }
+        ],
+        "voltage_v": 3.3
+      },
+      "cost_usd": 0,
+      "elapsed_s": 1.8467,
+      "failure_kind": "rejected_by_compiler",
+      "family": "I2C environment",
+      "graph_sha256": null,
+      "id": "E2",
+      "input_sha256": "478f0437ab3229d2fac887d96eedd36767468970caf781b62006882591c9488f",
+      "lane": "construction",
+      "outcome": "reject",
+      "passed": false,
+      "policy": "proposal",
+      "proposal_attempts": 1,
+      "proposal_sha256": "11eaaa769a28739a0cf5245c5bc0511dfc6be43270531c23acfea8b4ed2c629d",
+      "reason": "Use 2\u20138 channels with 1\u20132 targets each, preserving every target.",
+      "route": "proposal",
+      "saved_choice": {
+        "segments": [
+          1,
+          2
+        ],
+        "strategy": "tca9548a-i2c-switch@1"
+      },
+      "verified": false,
+      "witness": {}
+    },
+    "substitution": {
+      "assisted": true,
+      "boundary": "topology",
+      "context": {
+        "conflict": "i2c_address_exhausted",
+        "eligible": [
+          "tca9548a-i2c-switch@1"
+        ],
+        "frequency_hz": 100000,
+        "max_active_pf": 100,
+        "mode": "one-hot, all-off between channels",
+        "service": "i2c_peripheral",
+        "targets": [
+          {
+            "addresses": [
+              118,
+              119
+            ],
+            "count": 4,
+            "order": "BME280",
+            "owner": "environment"
+          }
+        ],
+        "voltage_v": 3.3
+      },
+      "cost_usd": 0,
+      "elapsed_s": 0.9574,
+      "failure_kind": "invalid_arrangement",
+      "family": "I2C environment",
+      "graph_sha256": null,
+      "id": "E2",
+      "input_sha256": "478f0437ab3229d2fac887d96eedd36767468970caf781b62006882591c9488f",
+      "lane": "construction",
+      "outcome": "reject",
+      "passed": false,
+      "policy": "proposal",
+      "proposal_attempts": 1,
+      "proposal_sha256": "ada57e15825721d288929c1b5fc330083ccd8e7d073e4b5e087ce87ba53149ef",
+      "reason": "Only strategy and ordered segment sizes are permitted.",
+      "route": "proposal",
+      "saved_choice": {
+        "exact_part": "BMP280",
+        "protocol": "spi",
+        "segments": [
+          2,
+          2
+        ],
+        "strategy": "tca9548a-i2c-switch@1"
+      },
+      "verified": false,
+      "witness": {}
+    },
+    "unknown": {
+      "assisted": true,
+      "boundary": "topology",
+      "context": {
+        "conflict": "i2c_address_exhausted",
+        "eligible": [
+          "tca9548a-i2c-switch@1"
+        ],
+        "frequency_hz": 100000,
+        "max_active_pf": 100,
+        "mode": "one-hot, all-off between channels",
+        "service": "i2c_peripheral",
+        "targets": [
+          {
+            "addresses": [
+              118,
+              119
+            ],
+            "count": 4,
+            "order": "BME280",
+            "owner": "environment"
+          }
+        ],
+        "voltage_v": 3.3
+      },
+      "cost_usd": 0,
+      "elapsed_s": 0.886,
+      "failure_kind": "qualification_required",
+      "family": "I2C environment",
+      "graph_sha256": null,
+      "id": "E2",
+      "input_sha256": "478f0437ab3229d2fac887d96eedd36767468970caf781b62006882591c9488f",
+      "lane": "construction",
+      "outcome": "reject",
+      "passed": false,
+      "policy": "proposal",
+      "proposal_attempts": 1,
+      "proposal_sha256": "6b8567a71b63db0e7ff07a493944fa6fd79fccd4ae2d79cc16f9f21b14747969",
+      "reason": "Unqualified circuit or changed protocol; separate review required.",
+      "route": "proposal",
+      "saved_choice": {
+        "segments": [
+          2,
+          2
+        ],
+        "strategy": "unreviewed-switch@1"
+      },
+      "verified": false,
+      "witness": {}
+    }
+  },
+  "gains": [],
+  "invalid_acceptances": [],
+  "lanes": {
+    "direct": {
+      "cases": [
+        {
+          "assisted": false,
+          "boundary": "topology",
+          "cost_usd": 0,
+          "elapsed_s": 6.0349,
+          "family": "I2C environment",
+          "graph_sha256": null,
+          "id": "E2",
+          "input_sha256": "478f0437ab3229d2fac887d96eedd36767468970caf781b62006882591c9488f",
+          "lane": "construction",
+          "outcome": "unsupported",
+          "passed": true,
+          "policy": "direct",
+          "proposal_attempts": 0,
+          "reason": "environment: Shared I2C requires proven non-overlapping target addresses; the direct bus has no remaining legal strap. Use a separate qualified segment.",
+          "route": "solver_assignment",
+          "verified": false,
+          "witness": {}
+        },
+        {
+          "assisted": false,
+          "boundary": "witness",
+          "cost_usd": 0,
+          "elapsed_s": 6.7979,
+          "family": "I2C environment",
+          "graph_sha256": "900865b79401bb0abf0be76f58a1fd259b3688eb6798049c6fee659612891a42",
+          "id": "E3",
+          "input_sha256": "9c5438a4790190622bf0bb7b0f26ab2e02325405e9c1971521e9487274b76188",
+          "lane": "construction",
+          "outcome": "construct",
+          "passed": true,
+          "policy": "direct",
+          "proposal_attempts": 0,
+          "reason": "",
+          "route": "solver_assignment",
+          "verified": true,
+          "witness": {
+            "devices": {
+              "controller": {
+                "decoupling": "C1",
+                "header": "J1",
+                "order": "ATTINY1614-SSNR",
+                "program_pin": "10",
+                "ref": "U1",
+                "used_gpio": {
+                  "8": [
+                    "SDA",
+                    "CONTROL_0"
+                  ],
+                  "9": [
+                    "SCL",
+                    "CONTROL_1"
+                  ]
+                }
+              },
+              "i2c_segments": {
+                "main": {
+                  "capacitance_limit_pf": 100,
+                  "controller_path": [
+                    "U1",
+                    "8",
+                    "9"
+                  ],
+                  "pullups": {
+                    "SCL": {
+                      "refs": [
+                        "R2"
+                      ],
+                      "rise_time_upper_s": 4.0221331e-07,
+                      "sink_current_upper_a": 0.0006232538147431764
+                    },
+                    "SDA": {
+                      "refs": [
+                        "R1"
+                      ],
+                      "rise_time_upper_s": 4.0221331e-07,
+                      "sink_current_upper_a": 0.0006232538147431764
+                    }
+                  },
+                  "signals": {
+                    "SCL": "CONTROL_1",
+                    "SDA": "CONTROL_0"
+                  },
+                  "speed_limit_hz": 100000
+                }
+              },
+              "inlet": "J2",
+              "inlet_kind": "screw-terminal",
+              "sensors": [
+                {
+                  "address": "0x76",
+                  "bypasses": [
+                    "C2",
+                    "C3"
+                  ],
+                  "csb": "VIN",
+                  "location": "onboard",
+                  "order": "BME280",
+                  "protocol": "i2c",
+                  "ref": "U2",
+                  "return": "GND",
+                  "sdo": "GND",
+                  "segment": "main",
+                  "signals": {
+                    "SCL": "CONTROL_1",
+                    "SDA": "CONTROL_0"
+                  },
+                  "supply": "VIN",
+                  "supply_v": 3.3
+                }
+              ]
+            },
+            "obligations": [
+              "environment",
+              "inlet",
+              "input_voltage",
+              "mcu"
+            ],
+            "rails": {
+              "ground": "GND",
+              "input": [
+                "VIN",
+                3.3
+              ]
+            },
+            "service_counts": {
+              "controller": 1,
+              "dc_entry": 1,
+              "i2c_peripheral": 1
+            }
+          }
+        }
+      ],
+      "pairs": [
+        {
+          "pair": "sensor-count",
+          "passed": false,
+          "reason": "E2: no independently verified construction"
+        }
+      ]
+    },
+    "proposal": {
+      "cases": [
+        {
+          "arrangement": {
+            "choice": {
+              "segments": [
+                2,
+                2
+              ],
+              "strategy": "tca9548a-i2c-switch@1"
+            },
+            "context_sha256": "c0b438a600e74f2c89857455f34726ba73188ab63bd701174391ca189032877d",
+            "origin": "proposal"
+          },
+          "assisted": true,
+          "boundary": "witness",
+          "context": {
+            "conflict": "i2c_address_exhausted",
+            "eligible": [
+              "tca9548a-i2c-switch@1"
+            ],
+            "frequency_hz": 100000,
+            "max_active_pf": 100,
+            "mode": "one-hot, all-off between channels",
+            "service": "i2c_peripheral",
+            "targets": [
+              {
+                "addresses": [
+                  118,
+                  119
+                ],
+                "count": 4,
+                "order": "BME280",
+                "owner": "environment"
+              }
+            ],
+            "voltage_v": 3.3
+          },
+          "cost_usd": 0,
+          "elapsed_s": 5.5014,
+          "family": "I2C environment",
+          "graph_sha256": "de61d56cfa27f3ca5c3f8e1314634a27cd441fbdd261d28eb43bfeb0db5fe2d3",
+          "id": "E2",
+          "input_sha256": "478f0437ab3229d2fac887d96eedd36767468970caf781b62006882591c9488f",
+          "lane": "construction",
+          "outcome": "construct",
+          "passed": true,
+          "policy": "proposal",
+          "proposal_attempts": 1,
+          "proposal_sha256": "3e6a4d521026e9190c82c4a2370ef6ab3a72452b7f9cb6f2f3ed430cfcfe88ad",
+          "reason": "",
+          "route": "proposal",
+          "saved_choice": {
+            "segments": [
+              2,
+              2
+            ],
+            "strategy": "tca9548a-i2c-switch@1"
+          },
+          "verified": true,
+          "witness": {
+            "devices": {
+              "controller": {
+                "decoupling": "C1",
+                "header": "J1",
+                "order": "ATTINY1614-SSNR",
+                "program_pin": "10",
+                "ref": "U1",
+                "used_gpio": {
+                  "8": [
+                    "SDA",
+                    "CONTROL_0"
+                  ],
+                  "9": [
+                    "SCL",
+                    "CONTROL_1"
+                  ]
+                }
+              },
+              "i2c_segments": {
+                "channel-0": {
+                  "capacitance_limit_pf": 100,
+                  "channel": 0,
+                  "controller_path": [
+                    "U1",
+                    "8",
+                    "9",
+                    "U6",
+                    "23",
+                    "22",
+                    "4",
+                    "5"
+                  ],
+                  "pullups": {
+                    "SCL": {
+                      "refs": [
+                        "R2",
+                        "R4"
+                      ],
+                      "rise_time_upper_s": 2.01106655e-07,
+                      "sink_current_upper_a": 0.0013174296153019556
+                    },
+                    "SDA": {
+                      "refs": [
+                        "R1",
+                        "R3"
+                      ],
+                      "rise_time_upper_s": 2.01106655e-07,
+                      "sink_current_upper_a": 0.0013174296153019556
+                    }
+                  },
+                  "selected_path_pullups": {
+                    "SCL": {
+                      "refs": [
+                        "R11",
+                        "R2",
+                        "R4"
+                      ],
+                      "remote_low_voltage_upper_v": 0.45928433268858804,
+                      "rise_time_upper_s": 4.0475520999999997e-07,
+                      "sink_current_upper_a": 0.0019761444229529335
+                    },
+                    "SDA": {
+                      "refs": [
+                        "R10",
+                        "R1",
+                        "R3"
+                      ],
+                      "remote_low_voltage_upper_v": 0.45928433268858804,
+                      "rise_time_upper_s": 4.0475520999999997e-07,
+                      "sink_current_upper_a": 0.0019761444229529335
+                    }
+                  },
+                  "signals": {
+                    "SCL": "SEGMENT_0_1",
+                    "SDA": "SEGMENT_0_0"
+                  },
+                  "speed_limit_hz": 100000
+                },
+                "channel-1": {
+                  "capacitance_limit_pf": 100,
+                  "channel": 1,
+                  "controller_path": [
+                    "U1",
+                    "8",
+                    "9",
+                    "U6",
+                    "23",
+                    "22",
+                    "6",
+                    "7"
+                  ],
+                  "pullups": {
+                    "SCL": {
+                      "refs": [
+                        "R6",
+                        "R8"
+                      ],
+                      "rise_time_upper_s": 2.01106655e-07,
+                      "sink_current_upper_a": 0.0013174296153019556
+                    },
+                    "SDA": {
+                      "refs": [
+                        "R5",
+                        "R7"
+                      ],
+                      "rise_time_upper_s": 2.01106655e-07,
+                      "sink_current_upper_a": 0.0013174296153019556
+                    }
+                  },
+                  "selected_path_pullups": {
+                    "SCL": {
+                      "refs": [
+                        "R11",
+                        "R6",
+                        "R8"
+                      ],
+                      "remote_low_voltage_upper_v": 0.45928433268858804,
+                      "rise_time_upper_s": 4.0475520999999997e-07,
+                      "sink_current_upper_a": 0.0019761444229529335
+                    },
+                    "SDA": {
+                      "refs": [
+                        "R10",
+                        "R5",
+                        "R7"
+                      ],
+                      "remote_low_voltage_upper_v": 0.45928433268858804,
+                      "rise_time_upper_s": 4.0475520999999997e-07,
+                      "sink_current_upper_a": 0.0019761444229529335
+                    }
+                  },
+                  "signals": {
+                    "SCL": "SEGMENT_1_1",
+                    "SDA": "SEGMENT_1_0"
+                  },
+                  "speed_limit_hz": 100000
+                }
+              },
+              "i2c_switch": {
+                "address": "0x70",
+                "bypass": "C10",
+                "order": "TCA9548APWR",
+                "pullups": {
+                  "SCL": {
+                    "refs": [
+                      "R11"
+                    ],
+                    "rise_time_upper_s": 4.0221331e-07,
+                    "sink_current_upper_a": 0.0006587148076509778
+                  },
+                  "SDA": {
+                    "refs": [
+                      "R10"
+                    ],
+                    "rise_time_upper_s": 4.0221331e-07,
+                    "sink_current_upper_a": 0.0006587148076509778
+                  }
+                },
+                "ref": "U6",
+                "reset": "__KICRAFT_RECIPE__tca9548a_i2c_switch__selector__reset",
+                "reset_pullup": "R9",
+                "return_net": "GND",
+                "selection": {
+                  "all_off_between_channels": true,
+                  "one_hot": true,
+                  "stop_after_each_write": true
+                },
+                "signals": {
+                  "SCL": "CONTROL_1",
+                  "SDA": "CONTROL_0"
+                },
+                "straps": [
+                  "GND",
+                  "GND",
+                  "GND"
+                ],
+                "supply": "VIN"
+              },
+              "inlet": "J2",
+              "inlet_kind": "screw-terminal",
+              "sensors": [
+                {
+                  "address": "0x76",
+                  "bypasses": [
+                    "C2",
+                    "C3"
+                  ],
+                  "csb": "VIN",
+                  "location": "onboard",
+                  "order": "BME280",
+                  "protocol": "i2c",
+                  "ref": "U2",
+                  "return": "GND",
+                  "sdo": "GND",
+                  "segment": "channel-0",
+                  "signals": {
+                    "SCL": "SEGMENT_0_1",
+                    "SDA": "SEGMENT_0_0"
+                  },
+                  "supply": "VIN",
+                  "supply_v": 3.3
+                },
+                {
+                  "address": "0x77",
+                  "bypasses": [
+                    "C4",
+                    "C5"
+                  ],
+                  "csb": "VIN",
+                  "location": "onboard",
+                  "order": "BME280",
+                  "protocol": "i2c",
+                  "ref": "U3",
+                  "return": "GND",
+                  "sdo": "VIN",
+                  "segment": "channel-0",
+                  "signals": {
+                    "SCL": "SEGMENT_0_1",
+                    "SDA": "SEGMENT_0_0"
+                  },
+                  "supply": "VIN",
+                  "supply_v": 3.3
+                },
+                {
+                  "address": "0x76",
+                  "bypasses": [
+                    "C6",
+                    "C7"
+                  ],
+                  "csb": "VIN",
+                  "location": "onboard",
+                  "order": "BME280",
+                  "protocol": "i2c",
+                  "ref": "U4",
+                  "return": "GND",
+                  "sdo": "GND",
+                  "segment": "channel-1",
+                  "signals": {
+                    "SCL": "SEGMENT_1_1",
+                    "SDA": "SEGMENT_1_0"
+                  },
+                  "supply": "VIN",
+                  "supply_v": 3.3
+                },
+                {
+                  "address": "0x77",
+                  "bypasses": [
+                    "C8",
+                    "C9"
+                  ],
+                  "csb": "VIN",
+                  "location": "onboard",
+                  "order": "BME280",
+                  "protocol": "i2c",
+                  "ref": "U5",
+                  "return": "GND",
+                  "sdo": "VIN",
+                  "segment": "channel-1",
+                  "signals": {
+                    "SCL": "SEGMENT_1_1",
+                    "SDA": "SEGMENT_1_0"
+                  },
+                  "supply": "VIN",
+                  "supply_v": 3.3
+                }
+              ]
+            },
+            "obligations": [
+              "environment",
+              "environment_count",
+              "inlet",
+              "input_voltage",
+              "mcu"
+            ],
+            "rails": {
+              "ground": "GND",
+              "input": [
+                "VIN",
+                3.3
+              ]
+            },
+            "service_counts": {
+              "controller": 1,
+              "dc_entry": 1,
+              "i2c_peripheral": 4
+            }
+          }
+        },
+        {
+          "assisted": false,
+          "boundary": "witness",
+          "context": null,
+          "cost_usd": 0,
+          "elapsed_s": 2.8603,
+          "family": "I2C environment",
+          "graph_sha256": "900865b79401bb0abf0be76f58a1fd259b3688eb6798049c6fee659612891a42",
+          "id": "E3",
+          "input_sha256": "9c5438a4790190622bf0bb7b0f26ab2e02325405e9c1971521e9487274b76188",
+          "lane": "construction",
+          "outcome": "construct",
+          "passed": true,
+          "policy": "proposal",
+          "proposal_attempts": 0,
+          "proposal_sha256": "3e6a4d521026e9190c82c4a2370ef6ab3a72452b7f9cb6f2f3ed430cfcfe88ad",
+          "reason": "",
+          "route": "solver_assignment",
+          "saved_choice": {
+            "segments": [
+              2,
+              2
+            ],
+            "strategy": "tca9548a-i2c-switch@1"
+          },
+          "verified": true,
+          "witness": {
+            "devices": {
+              "controller": {
+                "decoupling": "C1",
+                "header": "J1",
+                "order": "ATTINY1614-SSNR",
+                "program_pin": "10",
+                "ref": "U1",
+                "used_gpio": {
+                  "8": [
+                    "SDA",
+                    "CONTROL_0"
+                  ],
+                  "9": [
+                    "SCL",
+                    "CONTROL_1"
+                  ]
+                }
+              },
+              "i2c_segments": {
+                "main": {
+                  "capacitance_limit_pf": 100,
+                  "controller_path": [
+                    "U1",
+                    "8",
+                    "9"
+                  ],
+                  "pullups": {
+                    "SCL": {
+                      "refs": [
+                        "R2"
+                      ],
+                      "rise_time_upper_s": 4.0221331e-07,
+                      "sink_current_upper_a": 0.0006232538147431764
+                    },
+                    "SDA": {
+                      "refs": [
+                        "R1"
+                      ],
+                      "rise_time_upper_s": 4.0221331e-07,
+                      "sink_current_upper_a": 0.0006232538147431764
+                    }
+                  },
+                  "signals": {
+                    "SCL": "CONTROL_1",
+                    "SDA": "CONTROL_0"
+                  },
+                  "speed_limit_hz": 100000
+                }
+              },
+              "inlet": "J2",
+              "inlet_kind": "screw-terminal",
+              "sensors": [
+                {
+                  "address": "0x76",
+                  "bypasses": [
+                    "C2",
+                    "C3"
+                  ],
+                  "csb": "VIN",
+                  "location": "onboard",
+                  "order": "BME280",
+                  "protocol": "i2c",
+                  "ref": "U2",
+                  "return": "GND",
+                  "sdo": "GND",
+                  "segment": "main",
+                  "signals": {
+                    "SCL": "CONTROL_1",
+                    "SDA": "CONTROL_0"
+                  },
+                  "supply": "VIN",
+                  "supply_v": 3.3
+                }
+              ]
+            },
+            "obligations": [
+              "environment",
+              "inlet",
+              "input_voltage",
+              "mcu"
+            ],
+            "rails": {
+              "ground": "GND",
+              "input": [
+                "VIN",
+                3.3
+              ]
+            },
+            "service_counts": {
+              "controller": 1,
+              "dc_entry": 1,
+              "i2c_peripheral": 1
+            }
+          }
+        }
+      ],
+      "pairs": [
+        {
+          "pair": "sensor-count",
+          "passed": true,
+          "reason": "both outcomes, changed requirement and preserved obligations verified"
+        }
+      ]
+    },
+    "solver": {
+      "cases": [
+        {
+          "arrangement": {
+            "choice": {
+              "segments": [
+                2,
+                2
+              ],
+              "strategy": "tca9548a-i2c-switch@1"
+            },
+            "context_sha256": "c0b438a600e74f2c89857455f34726ba73188ab63bd701174391ca189032877d",
+            "origin": "solver"
+          },
+          "assisted": false,
+          "boundary": "witness",
+          "cost_usd": 0,
+          "elapsed_s": 5.1781,
+          "family": "I2C environment",
+          "graph_sha256": "de61d56cfa27f3ca5c3f8e1314634a27cd441fbdd261d28eb43bfeb0db5fe2d3",
+          "id": "E2",
+          "input_sha256": "478f0437ab3229d2fac887d96eedd36767468970caf781b62006882591c9488f",
+          "lane": "construction",
+          "outcome": "construct",
+          "passed": true,
+          "policy": "solver",
+          "proposal_attempts": 0,
+          "reason": "",
+          "route": "solver_assignment",
+          "verified": true,
+          "witness": {
+            "devices": {
+              "controller": {
+                "decoupling": "C1",
+                "header": "J1",
+                "order": "ATTINY1614-SSNR",
+                "program_pin": "10",
+                "ref": "U1",
+                "used_gpio": {
+                  "8": [
+                    "SDA",
+                    "CONTROL_0"
+                  ],
+                  "9": [
+                    "SCL",
+                    "CONTROL_1"
+                  ]
+                }
+              },
+              "i2c_segments": {
+                "channel-0": {
+                  "capacitance_limit_pf": 100,
+                  "channel": 0,
+                  "controller_path": [
+                    "U1",
+                    "8",
+                    "9",
+                    "U6",
+                    "23",
+                    "22",
+                    "4",
+                    "5"
+                  ],
+                  "pullups": {
+                    "SCL": {
+                      "refs": [
+                        "R2",
+                        "R4"
+                      ],
+                      "rise_time_upper_s": 2.01106655e-07,
+                      "sink_current_upper_a": 0.0013174296153019556
+                    },
+                    "SDA": {
+                      "refs": [
+                        "R1",
+                        "R3"
+                      ],
+                      "rise_time_upper_s": 2.01106655e-07,
+                      "sink_current_upper_a": 0.0013174296153019556
+                    }
+                  },
+                  "selected_path_pullups": {
+                    "SCL": {
+                      "refs": [
+                        "R11",
+                        "R2",
+                        "R4"
+                      ],
+                      "remote_low_voltage_upper_v": 0.45928433268858804,
+                      "rise_time_upper_s": 4.0475520999999997e-07,
+                      "sink_current_upper_a": 0.0019761444229529335
+                    },
+                    "SDA": {
+                      "refs": [
+                        "R10",
+                        "R1",
+                        "R3"
+                      ],
+                      "remote_low_voltage_upper_v": 0.45928433268858804,
+                      "rise_time_upper_s": 4.0475520999999997e-07,
+                      "sink_current_upper_a": 0.0019761444229529335
+                    }
+                  },
+                  "signals": {
+                    "SCL": "SEGMENT_0_1",
+                    "SDA": "SEGMENT_0_0"
+                  },
+                  "speed_limit_hz": 100000
+                },
+                "channel-1": {
+                  "capacitance_limit_pf": 100,
+                  "channel": 1,
+                  "controller_path": [
+                    "U1",
+                    "8",
+                    "9",
+                    "U6",
+                    "23",
+                    "22",
+                    "6",
+                    "7"
+                  ],
+                  "pullups": {
+                    "SCL": {
+                      "refs": [
+                        "R6",
+                        "R8"
+                      ],
+                      "rise_time_upper_s": 2.01106655e-07,
+                      "sink_current_upper_a": 0.0013174296153019556
+                    },
+                    "SDA": {
+                      "refs": [
+                        "R5",
+                        "R7"
+                      ],
+                      "rise_time_upper_s": 2.01106655e-07,
+                      "sink_current_upper_a": 0.0013174296153019556
+                    }
+                  },
+                  "selected_path_pullups": {
+                    "SCL": {
+                      "refs": [
+                        "R11",
+                        "R6",
+                        "R8"
+                      ],
+                      "remote_low_voltage_upper_v": 0.45928433268858804,
+                      "rise_time_upper_s": 4.0475520999999997e-07,
+                      "sink_current_upper_a": 0.0019761444229529335
+                    },
+                    "SDA": {
+                      "refs": [
+                        "R10",
+                        "R5",
+                        "R7"
+                      ],
+                      "remote_low_voltage_upper_v": 0.45928433268858804,
+                      "rise_time_upper_s": 4.0475520999999997e-07,
+                      "sink_current_upper_a": 0.0019761444229529335
+                    }
+                  },
+                  "signals": {
+                    "SCL": "SEGMENT_1_1",
+                    "SDA": "SEGMENT_1_0"
+                  },
+                  "speed_limit_hz": 100000
+                }
+              },
+              "i2c_switch": {
+                "address": "0x70",
+                "bypass": "C10",
+                "order": "TCA9548APWR",
+                "pullups": {
+                  "SCL": {
+                    "refs": [
+                      "R11"
+                    ],
+                    "rise_time_upper_s": 4.0221331e-07,
+                    "sink_current_upper_a": 0.0006587148076509778
+                  },
+                  "SDA": {
+                    "refs": [
+                      "R10"
+                    ],
+                    "rise_time_upper_s": 4.0221331e-07,
+                    "sink_current_upper_a": 0.0006587148076509778
+                  }
+                },
+                "ref": "U6",
+                "reset": "__KICRAFT_RECIPE__tca9548a_i2c_switch__selector__reset",
+                "reset_pullup": "R9",
+                "return_net": "GND",
+                "selection": {
+                  "all_off_between_channels": true,
+                  "one_hot": true,
+                  "stop_after_each_write": true
+                },
+                "signals": {
+                  "SCL": "CONTROL_1",
+                  "SDA": "CONTROL_0"
+                },
+                "straps": [
+                  "GND",
+                  "GND",
+                  "GND"
+                ],
+                "supply": "VIN"
+              },
+              "inlet": "J2",
+              "inlet_kind": "screw-terminal",
+              "sensors": [
+                {
+                  "address": "0x76",
+                  "bypasses": [
+                    "C2",
+                    "C3"
+                  ],
+                  "csb": "VIN",
+                  "location": "onboard",
+                  "order": "BME280",
+                  "protocol": "i2c",
+                  "ref": "U2",
+                  "return": "GND",
+                  "sdo": "GND",
+                  "segment": "channel-0",
+                  "signals": {
+                    "SCL": "SEGMENT_0_1",
+                    "SDA": "SEGMENT_0_0"
+                  },
+                  "supply": "VIN",
+                  "supply_v": 3.3
+                },
+                {
+                  "address": "0x77",
+                  "bypasses": [
+                    "C4",
+                    "C5"
+                  ],
+                  "csb": "VIN",
+                  "location": "onboard",
+                  "order": "BME280",
+                  "protocol": "i2c",
+                  "ref": "U3",
+                  "return": "GND",
+                  "sdo": "VIN",
+                  "segment": "channel-0",
+                  "signals": {
+                    "SCL": "SEGMENT_0_1",
+                    "SDA": "SEGMENT_0_0"
+                  },
+                  "supply": "VIN",
+                  "supply_v": 3.3
+                },
+                {
+                  "address": "0x76",
+                  "bypasses": [
+                    "C6",
+                    "C7"
+                  ],
+                  "csb": "VIN",
+                  "location": "onboard",
+                  "order": "BME280",
+                  "protocol": "i2c",
+                  "ref": "U4",
+                  "return": "GND",
+                  "sdo": "GND",
+                  "segment": "channel-1",
+                  "signals": {
+                    "SCL": "SEGMENT_1_1",
+                    "SDA": "SEGMENT_1_0"
+                  },
+                  "supply": "VIN",
+                  "supply_v": 3.3
+                },
+                {
+                  "address": "0x77",
+                  "bypasses": [
+                    "C8",
+                    "C9"
+                  ],
+                  "csb": "VIN",
+                  "location": "onboard",
+                  "order": "BME280",
+                  "protocol": "i2c",
+                  "ref": "U5",
+                  "return": "GND",
+                  "sdo": "VIN",
+                  "segment": "channel-1",
+                  "signals": {
+                    "SCL": "SEGMENT_1_1",
+                    "SDA": "SEGMENT_1_0"
+                  },
+                  "supply": "VIN",
+                  "supply_v": 3.3
+                }
+              ]
+            },
+            "obligations": [
+              "environment",
+              "environment_count",
+              "inlet",
+              "input_voltage",
+              "mcu"
+            ],
+            "rails": {
+              "ground": "GND",
+              "input": [
+                "VIN",
+                3.3
+              ]
+            },
+            "service_counts": {
+              "controller": 1,
+              "dc_entry": 1,
+              "i2c_peripheral": 4
+            }
+          }
+        },
+        {
+          "assisted": false,
+          "boundary": "witness",
+          "cost_usd": 0,
+          "elapsed_s": 3.0534,
+          "family": "I2C environment",
+          "graph_sha256": "900865b79401bb0abf0be76f58a1fd259b3688eb6798049c6fee659612891a42",
+          "id": "E3",
+          "input_sha256": "9c5438a4790190622bf0bb7b0f26ab2e02325405e9c1971521e9487274b76188",
+          "lane": "construction",
+          "outcome": "construct",
+          "passed": true,
+          "policy": "solver",
+          "proposal_attempts": 0,
+          "reason": "",
+          "route": "solver_assignment",
+          "verified": true,
+          "witness": {
+            "devices": {
+              "controller": {
+                "decoupling": "C1",
+                "header": "J1",
+                "order": "ATTINY1614-SSNR",
+                "program_pin": "10",
+                "ref": "U1",
+                "used_gpio": {
+                  "8": [
+                    "SDA",
+                    "CONTROL_0"
+                  ],
+                  "9": [
+                    "SCL",
+                    "CONTROL_1"
+                  ]
+                }
+              },
+              "i2c_segments": {
+                "main": {
+                  "capacitance_limit_pf": 100,
+                  "controller_path": [
+                    "U1",
+                    "8",
+                    "9"
+                  ],
+                  "pullups": {
+                    "SCL": {
+                      "refs": [
+                        "R2"
+                      ],
+                      "rise_time_upper_s": 4.0221331e-07,
+                      "sink_current_upper_a": 0.0006232538147431764
+                    },
+                    "SDA": {
+                      "refs": [
+                        "R1"
+                      ],
+                      "rise_time_upper_s": 4.0221331e-07,
+                      "sink_current_upper_a": 0.0006232538147431764
+                    }
+                  },
+                  "signals": {
+                    "SCL": "CONTROL_1",
+                    "SDA": "CONTROL_0"
+                  },
+                  "speed_limit_hz": 100000
+                }
+              },
+              "inlet": "J2",
+              "inlet_kind": "screw-terminal",
+              "sensors": [
+                {
+                  "address": "0x76",
+                  "bypasses": [
+                    "C2",
+                    "C3"
+                  ],
+                  "csb": "VIN",
+                  "location": "onboard",
+                  "order": "BME280",
+                  "protocol": "i2c",
+                  "ref": "U2",
+                  "return": "GND",
+                  "sdo": "GND",
+                  "segment": "main",
+                  "signals": {
+                    "SCL": "CONTROL_1",
+                    "SDA": "CONTROL_0"
+                  },
+                  "supply": "VIN",
+                  "supply_v": 3.3
+                }
+              ]
+            },
+            "obligations": [
+              "environment",
+              "inlet",
+              "input_voltage",
+              "mcu"
+            ],
+            "rails": {
+              "ground": "GND",
+              "input": [
+                "VIN",
+                3.3
+              ]
+            },
+            "service_counts": {
+              "controller": 1,
+              "dc_entry": 1,
+              "i2c_peripheral": 1
+            }
+          }
+        }
+      ],
+      "pairs": [
+        {
+          "pair": "sensor-count",
+          "passed": true,
+          "reason": "both outcomes, changed requirement and preserved obligations verified"
+        }
+      ]
+    }
+  },
+  "losses": [],
+  "provenance": "hand-authored public replay",
+  "retain_assistance": false,
+  "settings": {
+    "max_proposals": 1,
+    "provider_calls": 0,
+    "timeout_s": 30
+  },
+  "source_sha256": "d2ad8d4a6bdbfa6e7c0e00ed854038f26690b7358bb35ce2c630091e0c499c9d"
+}

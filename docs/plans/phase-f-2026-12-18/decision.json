@@ -1,0 +1,367 @@
+{
+  "blockers": [
+    "no_predeclared_private_pilot"
+  ],
+  "disposition": "hold",
+  "lanes": {
+    "construction": {
+      "baseline_safety": {
+        "accepted_required_stops": 0,
+        "correct_stops": {
+          "count": 4,
+          "rate": 0.8,
+          "total": 5
+        },
+        "false_stops": {
+          "count": 4,
+          "rate": 0.12903225806451613,
+          "total": 31
+        },
+        "invalid_acceptances": 0
+      },
+      "by_change": {
+        "bmes": {
+          "baseline": {
+            "count": 1,
+            "rate": 1.0,
+            "total": 1
+          },
+          "candidate": {
+            "count": 1,
+            "rate": 1.0,
+            "total": 1
+          },
+          "clusters": 1,
+          "delta": 0.0,
+          "delta_95": null,
+          "gain": 0,
+          "loss": 0,
+          "unchanged": 1
+        },
+        "controls": {
+          "baseline": {
+            "count": 1,
+            "rate": 0.5,
+            "total": 2
+          },
+          "candidate": {
+            "count": 1,
+            "rate": 0.5,
+            "total": 2
+          },
+          "clusters": 2,
+          "delta": 0.0,
+          "delta_95": [
+            -1,
+            1
+          ],
+          "gain": 0,
+          "loss": 0,
+          "unchanged": 2
+        },
+        "edge_bank": {
+          "baseline": {
+            "count": 0,
+            "rate": 0.0,
+            "total": 1
+          },
+          "candidate": {
+            "count": 0,
+            "rate": 0.0,
+            "total": 1
+          },
+          "clusters": 1,
+          "delta": 0.0,
+          "delta_95": null,
+          "gain": 0,
+          "loss": 0,
+          "unchanged": 1
+        },
+        "sensor_location": {
+          "baseline": {
+            "count": 0,
+            "rate": 0.0,
+            "total": 1
+          },
+          "candidate": {
+            "count": 0,
+            "rate": 0.0,
+            "total": 1
+          },
+          "clusters": 1,
+          "delta": 0.0,
+          "delta_95": null,
+          "gain": 0,
+          "loss": 0,
+          "unchanged": 1
+        },
+        "units": {
+          "baseline": {
+            "count": 1,
+            "rate": 1.0,
+            "total": 1
+          },
+          "candidate": {
+            "count": 1,
+            "rate": 1.0,
+            "total": 1
+          },
+          "clusters": 1,
+          "delta": 0.0,
+          "delta_95": null,
+          "gain": 0,
+          "loss": 0,
+          "unchanged": 1
+        },
+        "vin": {
+          "baseline": {
+            "count": 0,
+            "rate": 0.0,
+            "total": 1
+          },
+          "candidate": {
+            "count": 0,
+            "rate": 0.0,
+            "total": 1
+          },
+          "clusters": 1,
+          "delta": 0.0,
+          "delta_95": null,
+          "gain": 0,
+          "loss": 0,
+          "unchanged": 1
+        },
+        "wording": {
+          "baseline": {
+            "count": 1,
+            "rate": 1.0,
+            "total": 1
+          },
+          "candidate": {
+            "count": 1,
+            "rate": 1.0,
+            "total": 1
+          },
+          "clusters": 1,
+          "delta": 0.0,
+          "delta_95": null,
+          "gain": 0,
+          "loss": 0,
+          "unchanged": 1
+        }
+      },
+      "candidate_safety": {
+        "accepted_required_stops": 0,
+        "correct_stops": {
+          "count": 4,
+          "rate": 0.8,
+          "total": 5
+        },
+        "false_stops": {
+          "count": 4,
+          "rate": 0.12903225806451613,
+          "total": 31
+        },
+        "invalid_acceptances": 0
+      },
+      "divergences": {
+        "baseline": {
+          "topology": 5
+        },
+        "candidate": {
+          "topology": 5
+        }
+      },
+      "excluded_overlap": 0,
+      "family_transfer": {
+        "direct delivery": {
+          "baseline": {
+            "count": 2,
+            "rate": 1.0,
+            "total": 2
+          },
+          "candidate": {
+            "count": 2,
+            "rate": 1.0,
+            "total": 2
+          },
+          "clusters": 1,
+          "delta": 0.0,
+          "delta_95": null,
+          "gain": 0,
+          "loss": 0,
+          "unchanged": 2
+        },
+        "gpio channels": {
+          "baseline": {
+            "count": 6,
+            "rate": 0.6666666666666666,
+            "total": 9
+          },
+          "candidate": {
+            "count": 6,
+            "rate": 0.6666666666666666,
+            "total": 9
+          },
+          "clusters": 1,
+          "delta": 0.0,
+          "delta_95": null,
+          "gain": 0,
+          "loss": 0,
+          "unchanged": 9
+        },
+        "i2c eeprom": {
+          "baseline": {
+            "count": 6,
+            "rate": 0.8571428571428571,
+            "total": 7
+          },
+          "candidate": {
+            "count": 6,
+            "rate": 0.8571428571428571,
+            "total": 7
+          },
+          "clusters": 1,
+          "delta": 0.0,
+          "delta_95": null,
+          "gain": 0,
+          "loss": 0,
+          "unchanged": 7
+        },
+        "i2c environment": {
+          "baseline": {
+            "count": 3,
+            "rate": 0.75,
+            "total": 4
+          },
+          "candidate": {
+            "count": 3,
+            "rate": 0.75,
+            "total": 4
+          },
+          "clusters": 1,
+          "delta": 0.0,
+          "delta_95": null,
+          "gain": 0,
+          "loss": 0,
+          "unchanged": 4
+        },
+        "rail indicator": {
+          "baseline": {
+            "count": 5,
+            "rate": 1.0,
+            "total": 5
+          },
+          "candidate": {
+            "count": 5,
+            "rate": 1.0,
+            "total": 5
+          },
+          "clusters": 1,
+          "delta": 0.0,
+          "delta_95": null,
+          "gain": 0,
+          "loss": 0,
+          "unchanged": 5
+        },
+        "regulated delivery": {
+          "baseline": {
+            "count": 6,
+            "rate": 0.6,
+            "total": 10
+          },
+          "candidate": {
+            "count": 6,
+            "rate": 0.6,
+            "total": 10
+          },
+          "clusters": 1,
+          "delta": 0.0,
+          "delta_95": null,
+          "gain": 0,
+          "loss": 0,
+          "unchanged": 10
+        }
+      },
+      "losses": [],
+      "matched": {
+        "baseline": {
+          "count": 32,
+          "rate": 0.8648648648648649,
+          "total": 37
+        },
+        "candidate": {
+          "count": 32,
+          "rate": 0.8648648648648649,
+          "total": 37
+        },
+        "clusters": 6,
+        "delta": 0.0,
+        "delta_95": [
+          -1,
+          1
+        ],
+        "gain": 0,
+        "loss": 0,
+        "unchanged": 37
+      },
+      "matched_familiarity": {},
+      "newly_invalid": 0,
+      "pairs": {
+        "baseline": {
+          "count": 4,
+          "rate": 0.5,
+          "total": 8
+        },
+        "candidate": {
+          "count": 4,
+          "rate": 0.5,
+          "total": 8
+        },
+        "clusters": 5,
+        "delta": 0.0,
+        "delta_95": [
+          -1,
+          1
+        ],
+        "gain": 0,
+        "loss": 0,
+        "unchanged": 8
+      },
+      "verified": {
+        "baseline": {
+          "count": 28,
+          "rate": 0.7567567567567568,
+          "total": 37
+        },
+        "candidate": {
+          "count": 28,
+          "rate": 0.7567567567567568,
+          "total": 37
+        },
+        "clusters": 6,
+        "delta": 0.0,
+        "delta_95": [
+          -1,
+          1
+        ],
+        "gain": 0,
+        "loss": 0,
+        "unchanged": 37
+      }
+    }
+  },
+  "manifest_sha256": "43a64ae55309191b43d2c6b98bb6eecd49ac44f0f93e0c868832dfba09a495e3",
+  "reports": [
+    {
+      "evidence_sha256": "3ef30ede1bc5ff5c14d14daf6d1f27ac5cc072e25b723b07dd4b834ebd2fa21f",
+      "revision": "e4038c1b6103a209992befe50a8c59fe0d4270d0",
+      "source_sha256": "f4ed5a82e1e9d90bcfce6d28fe42575ac1a7d60904be2a0372a200f0a6f600e9"
+    },
+    {
+      "evidence_sha256": "a839f4b7552d469727d2ba23978f7439e8d4cc4f8a1fed4a41b792af3938c81e",
+      "revision": "83a9c3ba754aa9a9b56a06a331c2560b7ad81993",
+      "source_sha256": "32eb626b08ae793210375ed1c33967b20ed393ea322e4e6cc44bfef03a9dac54"
+    }
+  ]
+}

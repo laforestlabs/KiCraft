@@ -794,6 +794,31 @@ def _omitted_demanded_classes(brief: str, candidate: dict) -> list[StageDiagnost
         if isinstance(row, dict)
     ).casefold()
     recorded_words = {word for word in re.split(r"[\s\-_]+", recorded) if word}
+    # A physical op-amp explicitly buffering an analog output is not a
+    # missing logic buffer. Keep the omission diagnostic for bare 'buffered'.
+    from kicraft.design.reviewed_dac import matches_conversion
+    from kicraft.design.models import ConversionObligation
+    from pydantic import ValidationError
+
+    def proves_buffer(row):
+        # A reviewed transfer already specifies its output stage. Do not
+        # infer another digital component from an adjective on that stage.
+        try:
+            return matches_conversion(ConversionObligation.model_validate(row))
+        except ValidationError:
+            return False
+
+    if {"op-amp", "operational-amplifier"} & set(recorded.split()) and any(
+        isinstance(row, dict) and row.get('kind') == 'conversion'
+        and (proves_buffer(row) or re.search(
+            r'\b(?:(?:op[- ]amp|operational amplifier)[- ](?:output[- ])?buffer(?:ed|ing)?'
+            r'|buffer(?:ed|ing)? (?:(?:the )?(?:analog )?output |it )?(?:with|using|by) (?:an? )?'
+            r'(?:op[- ]amp|operational amplifier))\b',
+            _text([row.get('output_kind'), row.get('behavior')]), re.I,
+        ))
+        for row in candidate.get('obligations', [])
+    ):
+        recorded_words.add('buffer')
     text = str(brief or "").casefold()
     offenders = [
         f"{form!r} -> {class_name}"
@@ -1956,8 +1981,7 @@ def architecture_power_requirement_diagnostics(
         )
         typed_voltage_change = any(
             len(inputs := _TYPED_VOLTAGE_RE.findall(str(conversions[identifier].get("input_kind") or ""))) == 1
-            and (output := _typed_output_voltage(conversions[identifier])) is not None
-            and abs(float(inputs[0]) - output) > 0.05
+            and any(abs(float(inputs[0]) - output) > 0.05 for output in _typed_output_voltages(conversions[identifier]))
             for identifier in power_conversions
         )
         owns_path = physical_converter if voltage_change or typed_voltage_change else physical_path
@@ -3722,18 +3746,45 @@ def _architecture_declared_contact_unnamed(candidate: dict) -> list[StageDiagnos
     ]
 
 
-_TYPED_VOLTAGE_RE = re.compile(
-    r"(?<![\w.])(\d+(?:\.\d+)?)\s*(?:v|volts?)(?!\w)",
+_VOLTAGE_NUMBER = r"\d+(?:\.\d+)?"
+_VOLTAGE_UNIT = r"\s*(?:v|volts?)(?!\w)"
+_TYPED_VOLTAGE_RE = re.compile(rf"(?<![\w.])({_VOLTAGE_NUMBER}){_VOLTAGE_UNIT}", re.IGNORECASE)
+_SIGNED_VOLTAGE_PAIR_RE = re.compile(
+    rf"(?<![\w.+\-−])([+\-−])\s*({_VOLTAGE_NUMBER})(?:{_VOLTAGE_UNIT})?"
+    rf"\s*(?:and|[/,&])\s*([+\-−])\s*({_VOLTAGE_NUMBER}){_VOLTAGE_UNIT}",
     re.IGNORECASE,
+)
+_SYMMETRIC_VOLTAGE_PREFIX_RE = re.compile(
+    r"(?:±|\b(?:positive\s+and\s+negative|negative\s+and\s+positive))\s*$", re.IGNORECASE,
 )
 
 
-def _typed_output_voltage(obligation: dict) -> float | None:
-    """Return one explicit voltage from a typed conversion output, never a prose inference."""
-    matches = _TYPED_VOLTAGE_RE.findall(str(obligation.get("output_kind") or ""))
+def _typed_output_voltages(obligation: dict) -> tuple[float, ...]:
+    """Distinguish a scalar from an explicit positive/negative pair, including a shared unit."""
+    output = str(obligation.get("output_kind") or "")
+    matches = tuple(_TYPED_VOLTAGE_RE.finditer(output))
+    if not 1 <= len(matches) <= 2:
+        return ()
+    pair = _SIGNED_VOLTAGE_PAIR_RE.search(output)
+    if pair and all(pair.start() <= match.start() < pair.end() for match in matches):
+        sign_a, volts_a, sign_b, volts_b = pair.groups()
+        if sign_a != "+" and sign_b == "+":
+            return (-float(volts_a), float(volts_b))
+        if sign_a == "+" and sign_b != "+":
+            return (-float(volts_b), float(volts_a))
     if len(matches) != 1:
-        return None
-    return float(matches[0])
+        return ()
+    (match,) = matches
+    voltage = float(match[1])
+    if _SYMMETRIC_VOLTAGE_PREFIX_RE.search(output, 0, match.start()):
+        return (-voltage, voltage)
+    return (voltage,)
+
+
+def _typed_output_voltage(obligation: dict) -> float | None:
+    """Return the explicit output only when it is a single voltage."""
+    voltages = _typed_output_voltages(obligation)
+    return voltages[0] if len(voltages) == 1 else None
 
 
 def _conversion_source_obligations(upstream: dict) -> dict[str, dict]:
@@ -3768,22 +3819,45 @@ def _requirement_obligation_ids(requirement: dict) -> set[str]:
     return identifiers
 
 
-def _requirement_output_evidence(requirement: dict, candidate: dict) -> list[tuple[float, str]]:
+def _requirement_output_evidence(
+    requirement: dict, candidate: dict, *, bipolar: bool,
+) -> list[tuple[str, float, str]]:
     """Pair numeric outputs with diagnostics; rail labels are never voltage evidence."""
-    evidence: list[tuple[float, str]] = []
-    parameters = requirement.get("parameters") or {}
-    voltage = parameters.get("output_voltage")
-    if isinstance(voltage, (int, float)) and not isinstance(voltage, bool):
-        evidence.append((float(voltage), f"parameters.output_voltage={float(voltage):g} V"))
+    evidence: list[tuple[str, float, str]] = []
+    if not bipolar:
+        voltage = (requirement.get("parameters") or {}).get("output_voltage")
+        if isinstance(voltage, (int, float)) and not isinstance(voltage, bool):
+            evidence.append(("", float(voltage), f"parameters.output_voltage={float(voltage):g} V"))
     rails = _architecture_rail_voltages(candidate)
     for port, net in (requirement.get("ports") or {}).items():
         key = str(port).casefold()
-        if not (key.startswith(("output", "vout")) or key == "out"):
-            continue
-        rail_voltage = rails.get(str(net))
-        if rail_voltage is not None:
-            evidence.append((rail_voltage, f"ports.{port}={net!r} at {rail_voltage:g} V"))
+        output = key.startswith(("output", "vout")) or key == "out"
+        if bipolar:
+            terms = key.split("_")
+            output = ((output or key.endswith("_output"))
+                      and not {"common", "return", "ground", "gnd"}.intersection(terms))
+        if output and (voltage := rails.get(str(net))) is not None:
+            evidence.append((key, voltage, f"ports.{port}={net!r} at {voltage:g} V"))
     return evidence
+
+
+def _bipolar_output_conflicts(
+    requested: tuple[float, ...], evidence: list[tuple[str, float, str]],
+) -> list[str]:
+    negative, positive = requested
+    conflicts = []
+    matched = set()
+    for port, voltage, description in evidence:
+        terms = port.split("_")
+        expected = (negative,) if "negative" in terms else (positive,) if "positive" in terms else requested
+        for target in expected:
+            if abs(voltage - target) <= 0.05:
+                matched.add(target)
+                break
+        else:
+            conflicts.append(description)
+    conflicts.extend(f"no output contact at {target:+g} V" for target in requested if target not in matched)
+    return conflicts
 
 
 
@@ -3800,20 +3874,27 @@ def architecture_conversion_output_diagnostics(
             continue
         for identifier in sorted(_requirement_obligation_ids(requirement) & conversions.keys()):
             obligation = conversions[identifier]
-            requested = _typed_output_voltage(obligation)
-            if requested is None:
+            requested = _typed_output_voltages(obligation)
+            if not requested:
                 continue
-            evidence = _requirement_output_evidence(requirement, candidate)
-            conflicting = [
-                description
-                for voltage, description in evidence
-                if abs(voltage - requested) > 0.05
-            ]
+            bipolar = len(requested) == 2
+            evidence = _requirement_output_evidence(requirement, candidate, bipolar=bipolar)
+            if bipolar:
+                conflicting = _bipolar_output_conflicts(requested, evidence)
+                negative, positive = requested
+                voltage_label = (
+                    f"±{positive:g} V" if negative == -positive else f"{positive:+g} V and {negative:+g} V"
+                )
+            else:
+                conflicting = [
+                    description for _, voltage, description in evidence if abs(voltage - requested[0]) > 0.05
+                ]
+                voltage_label = f"{requested[0]:g} V"
             if conflicting:
                 offenders.append(
                     f"requirement {requirement.get('id')!r} owns conversion {identifier!r}: "
                     f"original output_kind={obligation.get('output_kind')!r} requests "
-                    f"{requested:g} V; " + "; ".join(conflicting)
+                    f"{voltage_label}; " + "; ".join(conflicting)
                 )
     if not offenders:
         return []
@@ -4220,6 +4301,13 @@ def _architecture_bound_load_budget(upstream: dict, candidate: dict, brief: str)
         )
     ] if envelope_failures else []
 
+    def transfer_reserve_extra(definition, input_port, estimated):
+        # The full registered input reserve was already added to the rail.
+        # Keep the larger bound on this one port, not two copies of its load.
+        if input_port in definition.full_input_reservation_ports:
+            return max(0.0, estimated - definition.supply_current_reservations_a[input_port])
+        return estimated
+
     reserves: dict[str, float] = {}
     pixel_rails = set()
     strips = []
@@ -4255,7 +4343,8 @@ def _architecture_bound_load_budget(upstream: dict, candidate: dict, brief: str)
             if rail in rails:
                 strips.append((req, rail))
         output = ports.get("output") or ports.get("vout")
-        input_rail = ports.get("input") or ports.get("vin")
+        input_port = "input" if ports.get("input") else "vin"
+        input_rail = ports.get(input_port)
         rating = definition.rated_output_current_a
         if (not getattr(definition, "pass_through", False)
                 and rating is not None and output in rails and input_rail in rails
@@ -4267,7 +4356,9 @@ def _architecture_bound_load_budget(upstream: dict, candidate: dict, brief: str)
             else:
                 input_voltage = rails[input_rail] * (0.95 if input_rail in protected_inputs else 1.0)
                 input_current = rating * rails[output] / (input_voltage * 0.8)
-            reserves[input_rail] = reserves.get(input_rail, 0.0) + input_current
+            reserves[input_rail] = reserves.get(input_rail, 0.0) + transfer_reserve_extra(
+                definition, input_port, input_current
+            )
 
     # Reduce a converter's upstream planning allocation only when every bound
     # consumer of its output has an explicit reviewed reservation, a known
@@ -4299,7 +4390,8 @@ def _architecture_bound_load_budget(upstream: dict, candidate: dict, brief: str)
     for req in requirements:
         definition = definitions.get(str(req.get("id") or ""))
         ports = req.get("ports") or {}
-        input_rail = ports.get("input") or ports.get("vin")
+        input_port = "input" if ports.get("input") else "vin"
+        input_rail = ports.get(input_port)
         output = ports.get("output") or ports.get("vout")
         if (definition is None or getattr(definition, "pass_through", False)
                 or definition.rated_output_current_a is None
@@ -4353,7 +4445,10 @@ def _architecture_bound_load_budget(upstream: dict, candidate: dict, brief: str)
         else:
             scale = rails[output] / (rails[input_rail] * 0.95 * 0.8)
             old, new = rated * scale, planned_output * scale
-        reserves[input_rail] += new - old
+        reserves[input_rail] += (
+            transfer_reserve_extra(definition, input_port, new)
+            - transfer_reserve_extra(definition, input_port, old)
+        )
 
     # Series paths consume only their own input reservation plus downstream
     # planning current, not their full rating or a converter efficiency penalty.
@@ -5104,8 +5199,35 @@ def _wiring(upstream: dict, candidate: dict) -> list[StageDiagnostic]:
         nets.setdefault(str(row.get("net_name") or ""), set()).update(
             str(ep.get("ref")) for ep in row.get("endpoints") or [] if isinstance(ep, dict)
         )
+    def reaches_flash(refs):
+        if any(ref.startswith('U') for ref in refs):
+            return True
+        # A series BOOTSEL resistor separates the switch label from QSPI CS.
+        # Require both resistor pins and actual MCU + flash CS endpoints in
+        # the same recipe instance, not a similarly named net elsewhere.
+        for ref in refs:
+            resistor = parts.get(ref, {})
+            if resistor.get('recipe_role') != 'bootsel_resistor':
+                continue
+            owner = (resistor.get('recipe_id'), resistor.get('recipe_instance'))
+            if not all(owner):
+                continue
+            contacts = [(row, str(ep.get('pin'))) for row in bom.get('connections', [])
+                        for ep in row.get('endpoints', []) if ep.get('ref') == ref]
+            if len(contacts) != 2 or {pin for _, pin in contacts} != {'1', '2'}:
+                continue
+            for row, _ in contacts:
+                pins = {(part.get('recipe_role'), str(ep.get('pin'))) for ep in row['endpoints']
+                        if (part := parts.get(ep.get('ref'))) and
+                        (part.get('recipe_id'), part.get('recipe_instance')) == owner}
+                if {('mcu', '56'), ('flash', '1')} <= pins and any(
+                    parts.get(ep.get('ref'), {}).get('mpn') == 'RP2040' for ep in row['endpoints']
+                ):
+                    return True
+        return False
+
     bootsel_nets = [refs for name, refs in nets.items() if "bootsel" in name.lower()]
-    if bootsel_nets and all(not any(ref.startswith("U") for ref in refs) for refs in bootsel_nets):
+    if any(not reaches_flash(refs) for refs in bootsel_nets):
         diagnostics.append(
             _diag(
                 "wiring_bootsel_unreachable",

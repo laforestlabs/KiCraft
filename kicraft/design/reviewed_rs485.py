@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 from collections import defaultdict
+import re
 from typing import TYPE_CHECKING
 
 from .models import BOM, BOMAccessory, ConversionObligation, FunctionalSpec, IntentSlot
-from .part_identity import reviewed_part
+from .part_identity import canonical_physical_features, class_key, reviewed_part
 
 if TYPE_CHECKING:
     from .lowering import LoweringArtifact, RegisteredLowerer
@@ -14,10 +15,13 @@ if TYPE_CHECKING:
     from .reviewed_composition import ReviewedDraft
 
 
+# Pending decisions answered only by explicit acceptance of this entire profile.
+PROFILE_DECISIONS = frozenset(["field-supply-source"])
 QUESTION = (
-    "Can you confirm mutually isolated external regulated 5 V supplies, 5 V host logic, and a "
-    "short bench link with fixed manual receive/transmit selection and external termination "
-    "and bias, without a required insulation or working-voltage rating?"
+    "Should the isolation boundary separate the host logic and return from the RS-485 bus and "
+    "field return? Can you confirm independent isolated 5 V supplies, 5 V host logic, and a "
+    "short bench link with manual direction and external termination and bias, without an "
+    "insulation or working-voltage rating?"
 )
 PROFILE = (
     "Hypothetical bench assessment only: two independent, externally isolated, regulated, "
@@ -73,8 +77,56 @@ _PORTS = tuple(port for port, _ in _PORT_DIRECTIONS)
 _HOST_VDD, _HOST_GND = "+5V_HOST", "GND_HOST"
 _FIELD_VDD, _FIELD_GND = "+5V_FIELD", "GND"
 _LINK_CLASSES = ("rs485-transceiver", "digital-isolator", "jumper")
-_LINK_FACTS = (*_LINK_CLASSES, "conversion", "direction")
-_BUS_FACTS = ("screw-terminal", "bus-contacts")
+_LINK_FACTS = (*_LINK_CLASSES, "conversion", "direction", "interface", "jumper-count")
+_BUS_FACTS = ("screw-terminal", "bus-contacts", "terminal-count", "terminal-width")
+_BUS_CONTACTS = 3
+_PROTOCOLS = ("rs-485", "rs485")
+_TERMINAL = r"(?:screw-)?terminal(?:-block)?"
+_BUS_SIDE = r"(?:rs-485(?:-bus|-line)?|bus|a-b-gnd)"
+_CONTACT = r"(?:position|pin|contact)"
+_TERMINAL_WIDTH = re.compile(
+    rf"(?:(?P<qualifier>{_BUS_SIDE})-)?{_TERMINAL}-{_CONTACT}(?:-count)?"
+    rf"|{_CONTACT}-(?:on|of)-(?:the-)?(?:(?P<property_qualifier>{_BUS_SIDE})-)?{_TERMINAL}"
+)
+_DE_RE = r"de(?:\s*[/&]\s*| and )[/!~]?re"
+_DIRECTION = re.compile(
+    rf"(?:(?:transceiver )?direction control|(?:rs-?485 )?transmit[/ ]receive direction|"
+    rf"{_DE_RE}(?: (?:(?:enable|direction) )?control| (?:direction|mode) selection)?(?: configuration)?|"
+    rf"driver(?:[ -]enable)?(?: and |\s*/\s*)receiver[ -]enables?"
+    rf"(?: control)?(?: configuration)?(?: \({_DE_RE}\))?)"
+)
+_UART_SIGNALS = re.compile(
+    r"host(?:-side)?-logic(?:-signal(?:ing)?)?|uart(?:-logic)?(?:-signal(?:ing)?)?"
+    r"|(?:digital-)?logic(?:-side)?-signal(?:ing)?"
+    r"|logic-(?:level-)?serial|logic-level-data|logic-level-(?:serial|transceiver|transmit-and-receive)-signal(?:ing)?"
+)
+_BUS_SIGNAL = re.compile(
+    r"rs-485-a-b-signaling|(?:differential-rs-485|rs-485-differential)"
+    r"(?:-a-b)?(?:-bus)?(?:-signal(?:ing)?)?"
+)
+_OPERATION = (
+    r"(?:bidirectional )?(?:half[- ]duplex )?(?:max485 )?"
+    r"(?:transceiv(?:e|ing)|transmit and receive serial data|transceiver (?:conversion|operation))"
+)
+_TRANSCEIVER_BEHAVIOR = re.compile(
+    rf"{_OPERATION}(?:(?: (?:using|with) (?:the )?max485)| with galvanic isolation)?"
+    r"|(?:bidirectional )?transmit/receive"
+    rf"|galvanically isolated {_OPERATION}"
+    rf"|{_OPERATION}; galvanic isolation required"
+    r"|(?:bidirectional )?half[- ]duplex logic[- ]to[- ]differential signaling"
+    r"|transceive signals through the rs-?485 transceiver"
+    r"|max485 transceiver converts uart logic signaling to differential rs-?485 signaling;"
+    r" de/re jumper configures driver and receiver control"
+)
+_ISOLATED_DOMAINS = re.compile(
+    r"(?:the )?(?:host(?: logic)?|logic)(?: (?:side|domain))? and "
+    r"(?:the )?(?:rs-?485(?: bus)?|bus|field)(?: (?:reference )?domains?| sides?)"
+)
+_PLAIN_BUS = r"rs-485(?:(?:-a-b)?-bus)?"
+_TRANSFER_BUS = rf"(?:{_BUS_SIGNAL.pattern}|{_PLAIN_BUS})"
+_UART_ENDPOINT = rf"(?:the-)?(?:{_UART_SIGNALS.pattern})"
+_BUS_ENDPOINT = rf"(?:the-)?{_TRANSFER_BUS}"
+_TRANSFER_ENDPOINTS = re.compile(rf"{_UART_ENDPOINT}-and-{_BUS_ENDPOINT}|{_BUS_ENDPOINT}-and-{_UART_ENDPOINT}")
 # Role, reference prefix, exact MPN and schematic value.
 _COMPONENTS = (
     ("transceiver", "U", _MAX485, _MAX485),
@@ -94,26 +146,67 @@ def _normalized(text: str) -> str:
     return " ".join(text.casefold().split())
 
 
+def _signal_key(text: str) -> str:
+    return class_key(text).replace("rs485", "rs-485")
+
+
 def matches_conversion(row: ConversionObligation) -> bool:
-    return tuple(_normalized(text) for text in (row.input_kind, row.output_kind, row.behavior)) == (
-        "host-side logic", "rs-485 a/b signaling",
-        "bidirectional transceiving with galvanic isolation between the host and rs-485 reference domains",
-    )
+    if not (_UART_SIGNALS.fullmatch(_signal_key(row.input_kind))
+            and _BUS_SIGNAL.fullmatch(_signal_key(row.output_kind))):
+        return False
+    behavior = _normalized(row.behavior).removesuffix(".")
+    operation, separator, endpoints = behavior.partition(" between ")
+    if not separator:
+        return bool(_TRANSCEIVER_BEHAVIOR.fullmatch(operation))
+    operation, _, isolation = operation.partition(" with ")
+    if not re.fullmatch(_OPERATION, operation):
+        return False
+    if isolation:
+        return isolation == "galvanic isolation" and bool(_ISOLATED_DOMAINS.fullmatch(endpoints))
+    return bool(_TRANSFER_ENDPOINTS.fullmatch(_signal_key(endpoints.removesuffix(" with galvanic isolation"))))
 
 
 def _fact_key(row: RequirementObligation) -> str | None:
     match row.kind:
-        case "physical" if row.component_class in (*_LINK_CLASSES, "pin-header", "screw-terminal"):
-            return row.component_class
+        case "physical":
+            features = canonical_physical_features(row.component_class)
+            if "jumper-header" in features:
+                return "jumper"
+            for feature in (*_LINK_CLASSES, "pin-header"):
+                if feature in features:
+                    return feature
+            if class_key(row.component_class) == "screw-terminal":
+                return "screw-terminal"
+        case "external_interface" if row.protocol in _PROTOCOLS:
+            return "interface"
+        case "quantity":
+            features = canonical_physical_features(row.subject)
+            if features & {"jumper", "jumper-header"} and row.minimum == 1:
+                return "jumper-count"
+            # Screw terminals count the individual screw contacts, not terminal blocks.
+            if class_key(row.subject) == "screw-terminal" and row.minimum <= _BUS_CONTACTS:
+                return "terminal-count"
+            if (_signal_key(row.subject) == "rs-485-line-contact-on-the-screw-terminal"
+                    and row.minimum <= _BUS_CONTACTS):
+                return "bus-contacts"
+        case "quantitative" if (
+            (width := _TERMINAL_WIDTH.fullmatch(_signal_key(row.quantity)))
+            and class_key(row.unit) in {"position", "pin", "contact"}
+            and row.value == _BUS_CONTACTS
+            and row.relation == "equal"
+        ):
+            if width["qualifier"] or width["property_qualifier"]:
+                return "terminal-width"
+            return "unqualified-terminal-width"
         case "conversion" if matches_conversion(row):
             return "conversion"
         case "adjustability" if (
-            _normalized(row.parameter) == "driver and receiver enable control (de/re)"
-            and _normalized(row.mechanism) == "jumper"
+            _DIRECTION.fullmatch(re.sub(r"[-_]+", " ", _normalized(row.parameter)).replace("rs 485", "rs485"))
+            and ("jumper" in canonical_physical_features(row.mechanism)
+                 or re.fullmatch(rf"{_DE_RE} jumper", _normalized(row.mechanism))
+                 or class_key(row.mechanism) == "removable-shunt")
         ):
             return "direction"
-        case "quantity" if row.subject == "rs-485 line contacts on the screw terminal" and row.minimum <= 3:
-            return "bus-contacts"
     return None
 
 
@@ -124,8 +217,9 @@ def prepare(source: IntentSlot) -> ReviewedDraft:
 
     if source.form_factor is not None or source.assumptions:
         raise ValueError("unreviewed mechanical or operating constraint for isolated RS-485")
+    named = {part.strip().casefold() for part in source.named_parts}
     allowed = {"max485", _SHUNT.casefold(), *(mpn.casefold() for mpn in _ORDERS)}
-    if any(part.strip().casefold() not in allowed for part in source.named_parts):
+    if not named <= allowed:
         raise ValueError("no reviewed isolated RS-485 implementation for the exact named part")
 
     owners = {}
@@ -136,7 +230,23 @@ def prepare(source: IntentSlot) -> ReviewedDraft:
         if key in owners:
             raise ValueError(f"{row.original_obligation_id}: ambiguous or repeated isolated RS-485 obligation")
         owners[key] = row.original_obligation_id
-    if missing := {"rs485-transceiver", "conversion", "direction"} - owners.keys():
+    width = owners.pop("unqualified-terminal-width", None)
+    if unqualified := width or owners.get("terminal-count"):
+        # The sole requested screw-terminal role is the bus, unless the caller also
+        # specifies the field supply terminal. In that case require an explicit bus count.
+        if "screw-terminal" not in owners or _FIELD_POWER.casefold() in named:
+            raise ValueError(f"{unqualified}: ambiguous isolated RS-485 terminal positions")
+    if width is not None:
+        if "terminal-width" in owners:
+            raise ValueError(f"{width}: ambiguous or repeated isolated RS-485 obligation")
+        owners["terminal-width"] = width
+    required = {'rs485-transceiver', 'conversion', 'direction'}
+    # An explicit interface and device provide a second proof of the requested
+    # function. Isolation and manual selection are proposed, not inferred ratings.
+    if ('interface' in owners and ('jumper' in owners or 'direction' in owners) and 'screw-terminal' in owners
+            and named & {'max485', _MAX485.casefold()}):
+        required = set()
+    if missing := required - owners.keys():
         raise ValueError(f"missing isolated RS-485 obligations: {sorted(missing)}")
 
     blocks = (
@@ -300,6 +410,7 @@ def lowerer() -> RegisteredLowerer:
 
     return RegisteredLowerer(
         _LOWERER, frozenset({_FAMILY}), _build,
+        external_interface_protocols=_PROTOCOLS,
         parameter_keys=("profile",), required_parameter_keys=("profile",),
         parameter_choices=(("profile", (_PROFILE_KEY,)),), required_exact_part=_MAX485,
         port_keys=_PORTS, required_port_keys=_PORTS, port_directions=_PORT_DIRECTIONS,

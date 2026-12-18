@@ -9,10 +9,8 @@ shaped-outline group) it reproduces,
 headlessly, exactly what the web app does for a real user and then scores the
 result with the existing ``kicraft.eval`` rubric:
 
-  1. drive the five LLM design stages (intent -> functional_spec -> architecture ->
-     bom -> wiring) over a fresh workspace, auto-answering any clarifying question
-     the pipeline parks on with its own first suggested option (the product's
-     suggested-answer UX), so a run reaches completion without a human in the loop;
+  1. drive the same five validated design milestones as the web app; report any
+     blocking clarification as parked without substituting a benchmark answer;
   2. run the shared post-wiring review/repair and silkscreen lifecycle, then the
      deterministic build (synthesise + place + route + fab), as the web worker does;
   3. score the finished run dir with ``evaluate_project`` (Class-C metrics + the
@@ -66,18 +64,14 @@ from kicraft.build_slots import ACQUIRED_MARKER, resolve_build_slots
 from kicraft.proc_tree import kill_tree
 from kicraft.design.advisories import recorded_advisory_codes
 from kicraft.design.cli_app import run_post_wiring_lifecycle
+from kicraft.design.stage_state import DESIGN_STAGES as _DESIGN_STAGES
 from kicraft.fsutil import atomic_write_text
 from kicraft.server.session import (
-    bom_reconcile_deficits,
-    maybe_bom_reconcile,
-    null_downstream,
     read_state,
-    record_answers,
     remaining_stages,
     run_build_recovery,
     run_session,
 )
-from kicraft.server.stage_runtime import NONINTERACTIVE_DEFAULTS_INSTRUCTION
 from kicraft.server.budget_exposure import strict_budget_exposure_status
 from kicraft.server.spend_guard import BudgetExceeded, KillSwitchEngaged
 from kicraft.tuning.benchmark import BENCHMARK_PROMPTS as BRIEFS
@@ -188,25 +182,19 @@ _EVENT_KINDS = frozenset(
         "stage_done",
         "question",
         "retry",
+        "top_level_retry",
         "serialization_recovery",
         "candidate_decoded",
         "stage_diagnostic",
         "work_unit_plan",
         "work_unit_attempt",
         "work_unit_done",
+        "stage_usage",
         "budget_refused",
         "build_start",
         "build_log",
         "build_done",
     }
-)
-
-_DESIGN_STAGES = ("intent", "functional_spec", "architecture", "bom", "wiring")
-_GENERAL_DEFAULTS_INSTRUCTION = (
-    "Preserve every explicit requirement in this brief. Use documented safe defaults "
-    "only for nonessential omissions and record them as assumptions. If a critical "
-    "electrical or safety requirement cannot be inferred safely, return a blocking "
-    "question; never remove a feature, change a constraint, or invent consent."
 )
 
 # kicraft.design.cli_app._cmd_build exit code -> a short human label, so the report
@@ -408,6 +396,7 @@ def _write_campaign_manifest(
     selected: list[tuple[int, dict]],
     repeats: int,
     contract_version: str,
+    auto_default_questions: bool = False,
     external_bundle: dict | None = None,
     execution_policy: dict | None = None,
 ) -> Path:
@@ -454,9 +443,10 @@ def _write_campaign_manifest(
         "review_provider_order": list(settings.review_provider_order),
         "judge_model": judge_model,
         "judge_provider_order": list(settings.judge_provider_order),
+        "clarification_policy": "autonomous_design" if auto_default_questions else "park_without_answers",
         "response_policies": {
-            "design": "kicraft_<stage>_response_v1",
-            "architecture": "kicraft_architecture_response_v2_noninteractive",
+            "intent": "kicraft_intent_response_v2",
+            "architecture": "kicraft_topology_proposal_v1",
             "bom_and_wiring": "kicraft_<stage>_response_v3",
             "review": "kicraft_electrical_review_v1",
             "judge": "kicraft_eval_judge_v1",
@@ -548,24 +538,6 @@ def _event_writer(path: Path, *, full: bool = False):
     return progress
 
 
-def _auto_answers(questions) -> list[dict]:
-    """Answer each parked clarifying question with its first model-suggested option
-    (the product's one-click suggested answer), falling back to a defaults
-    instruction when the model offered no options."""
-    out = []
-    for q in questions or []:
-        opts = q.get("options") or []
-        out.append(
-            {
-                "text": q.get("text", ""),
-                "answer": opts[0]
-                if opts
-                else "Use sensible engineering defaults; do not ask further questions.",
-            }
-        )
-    return out
-
-
 # --------------------------------------------------------------------------- #
 # drive + build one brief
 # --------------------------------------------------------------------------- #
@@ -579,13 +551,12 @@ def run_design(
     run_id: str | None = None,
     max_provider_retries: int = 5,
     provider_retry_delay_s: float = 60.0,
-    auto_answer_questions: bool = True,
+    auto_default_questions: bool = False,
 ) -> dict:
-    """Drive design stages over ``rundir``, answering only ordinary parked questions."""
+    """Run the shared session unattended; only transient provider limits retry."""
     cost = 0.0
     n_questions = 0
-    pending = None
-    bom_passes = 0
+    reconcile_passes = 0
     provider_retries = 0
     clarification_assisted = False
 
@@ -595,7 +566,7 @@ def run_design(
             "cost_usd": cost,
             "questions": n_questions,
             "rounds": rounds,
-            "reconcile_passes": bom_passes,
+            "reconcile_passes": reconcile_passes,
             "provider_retries": provider_retries,
             "clarification_assisted": clarification_assisted,
             "error": error,
@@ -626,128 +597,62 @@ def run_design(
             last_stage="architecture" if plan is not None else "intent",
         )
 
-    def _add_cost(r_dict: dict) -> None:
-        nonlocal cost
-        for r in r_dict.get("results") or []:
-            c = r.get("cost_usd")
-            if isinstance(c, (int, float)):
-                cost += c
-
-    def _retry_provider_busy(result: dict, last: dict) -> bool:
-        nonlocal provider_retries
-        failure_kind = result.get("failure_kind") or last.get("failure_kind")
-        if failure_kind != "provider_rate_limited" or provider_retries >= max_provider_retries:
-            return False
-        provider_retries += 1
-        progress(
-            {
-                "kind": "top_level_retry",
-                "failure_kind": failure_kind,
-                "retry_action": "retry_stage",
-                "retry_attempt": provider_retries,
-                "delay_s": provider_retry_delay_s,
-            }
-        )
-        time.sleep(provider_retry_delay_s)
-        return True
-
     for round_no in range(1, max_park_rounds + 1):
-        # Complete-looking reviewed slots still need deterministic revalidation.
+        # Reviewed designs, including fully populated slots, must be revalidated.
         has_plan = state.get("electrical_plan") is not None
-        rem = list(_DESIGN_STAGES[1:]) if has_plan else remaining_stages(state)
-        if not rem:
-            return _outcome("ok", round_no - 1)
-        instruction = None
-        if auto_answer_questions:
-            instruction = NONINTERACTIVE_DEFAULTS_INSTRUCTION
-        elif not has_plan:
-            instruction = _GENERAL_DEFAULTS_INSTRUCTION
+        stages = _DESIGN_STAGES[1:] if has_plan else remaining_stages(state) or ["wiring"]
         res = run_session(
             rundir,
             brief,
-            rem,
-            answers=pending,
-            instruction=instruction,
+            stages,
             client=client,
             progress=progress,
             run_id=run_id,
-            auto_default_questions=auto_answer_questions,
+            auto_default_questions=auto_default_questions,
         )
-        _add_cost(res)
-        while res.get("status") == "awaiting_input":
-            qs = res.get("questions") or []
-            requires_consent = (
-                has_plan
-                or res.get("reviewed") is True
-                or any(q.get("material") is True for q in qs)
-                or read_state(rundir).get("electrical_plan") is not None
-            )
-            # A BOM deficit is pipeline control, never a suggested answer.
-            if requires_consent or not bom_reconcile_deficits(res):
-                break
-            prev = bom_passes
-            res, bom_passes = maybe_bom_reconcile(
-                rundir,
-                brief,
-                res,
-                progress=progress,
-                run_id=run_id,
-                client=client,
-                reconcile_passes=bom_passes,
-                auto_default_questions=auto_answer_questions,
-            )
-            if bom_passes != prev:
-                _add_cost(res)
-            else:
-                break  # reconciliation budget exhausted
-        status = res.get("status")
+        results = res["results"]
+        last = results[-1] if results else {}
+        cost += sum(row.get("cost_usd") or 0.0 for row in results)
+        reconcile_passes += res.get("reconcile_passes", 0)
+        clarification_assisted |= res.get("clarification_assisted") is True
         last_stage = res.get("last_stage")
+        status = res["status"]
         if status == "ok":
             outcome = _outcome("ok", round_no, last_stage=last_stage)
             if res.get("receipt") is not None:
                 outcome["receipt"] = res["receipt"]
             return outcome
         if status == "awaiting_input":
-            if not requires_consent and any(q.get("reconcile_target") == "bom" for q in qs):
-                unresolved = "; ".join(str(q.get("text", "")) for q in qs)[:400]
-                return _outcome(
-                    "failed",
-                    round_no,
-                    failure_kind="unresolved_bom_deficit",
-                    error=f"unresolved BOM deficit after "
-                    f"{bom_passes} reconcile pass(es): {unresolved}",
-                    last_stage=last_stage,
-                )
-            n_questions += len(qs)
-            if requires_consent or not auto_answer_questions:
-                return _outcome(
-                    "parked",
-                    round_no,
-                    failure_kind="clarification_required",
-                    error="User clarification required; no benchmark answer substituted",
-                    last_stage=last_stage,
-                )
-            pending = _auto_answers(qs)
-            record_answers(rundir, last_stage, pending)
-            clarification_assisted = True
-            state = read_state(rundir)
-            continue
-        results = res.get("results") or []
-        last = results[-1] if results else {}
+            n_questions += len(res.get("questions") or ())
+            return _outcome(
+                "parked",
+                round_no,
+                failure_kind=res.get("failure_kind") or "clarification_required",
+                error=res.get("message") or "User clarification required; no benchmark answer substituted",
+                last_stage=last_stage,
+            )
+        failure_kind = res.get("failure_kind") or last.get("failure_kind")
         if (
-            results
-            and not has_plan
-            and res.get("reviewed") is not True
-            and _retry_provider_busy(res, last)
+            failure_kind == "provider_rate_limited"
+            and results
+            and provider_retries < max_provider_retries and round_no < max_park_rounds
         ):
-            pending = None
+            provider_retries += 1
+            progress({
+                "kind": "top_level_retry",
+                "failure_kind": failure_kind,
+                "retry_action": "retry_stage",
+                "retry_attempt": provider_retries,
+                "delay_s": provider_retry_delay_s,
+            })
+            time.sleep(provider_retry_delay_s)
             state = read_state(rundir)
             continue
         err = res.get("message") or last.get("error") or last.get("commit") or "stage failed to commit"
         return _outcome(
             "failed",
             round_no,
-            failure_kind=res.get("failure_kind") or last.get("failure_kind"),
+            failure_kind=failure_kind,
             error=str(err)[:500],
             last_stage=last_stage,
         )
@@ -961,13 +866,16 @@ def _design_event_costs(events_path: Path) -> dict[str, float]:
     pending: dict[str, float] = {}
     for event in _design_events(events_path):
         stage = event.get("stage")
-        if stage not in ("intent", "functional_spec", "architecture", "bom", "wiring"):
+        if stage not in _DESIGN_STAGES:
             continue
-        if event.get("kind") == "stage_start":
+        kind = event.get("kind")
+        if kind == "stage_start":
             costs[stage] = costs.get(stage, 0.0) + pending.pop(stage, 0.0)
-        elif event.get("kind") == "work_unit_attempt":
+        elif kind == "work_unit_attempt":
             pending[stage] = pending.get(stage, 0.0) + float(event.get("cost_usd") or 0.0)
-        elif event.get("kind") == "stage_done":
+        elif kind == "stage_usage" and isinstance(cost := event.get("cost_usd"), (int, float)):
+            pending[stage] = float(cost)
+        elif kind == "stage_done":
             cost = event.get("cost")
             costs[stage] = costs.get(stage, 0.0) + (
                 float(cost) if isinstance(cost, (int, float)) else pending.get(stage, 0.0)
@@ -996,6 +904,7 @@ def evaluate_one(
     build_gate=None,
     full_events: bool = True,
     design_only: bool = False,
+    auto_default_questions: bool = False,
     contract_version: str = ORIGINAL_CORPUS_VERSION,
     product_obligations: list[dict] | None = None,
     product_policy: dict | None = None,
@@ -1034,6 +943,7 @@ def evaluate_one(
         "rundir": str(rundir),
         "run_id": run_id,
         "execution_mode": "design-only" if design_only else "full",
+        "auto_default_questions": auto_default_questions,
         "lifecycle": {
             "post_wiring_review": {"status": "not-run", "cost_usd": 0.0},
             "silkscreen": {"status": "not-run", "cost_usd": 0.0},
@@ -1057,6 +967,7 @@ def evaluate_one(
                 progress,
                 max_park_rounds=max_park_rounds,
                 run_id=run_id,
+                auto_default_questions=auto_default_questions,
             )
             rec.update(
                 design_status=d["status"],
@@ -1067,7 +978,7 @@ def evaluate_one(
                 park_rounds=d.get("rounds"),
                 reconcile_passes=d.get("reconcile_passes"),
                 top_level_provider_retries=d.get("provider_retries"),
-                clarification_assisted=product_policy is None and d["clarification_assisted"],
+                clarification_assisted=d["clarification_assisted"] or bool(contract["consent"]),
             )
         finally:
             if guard is not None and hasattr(guard, "spent_by_stage_for_run"):
@@ -1089,20 +1000,15 @@ def evaluate_one(
         if not design_only and d["status"] == "ok":
 
             def _rewire(instruction: str, stages=None) -> None:
-                stage_list = list(stages or ["wiring"])
-                if stage_list and stage_list[0] != "wiring":
-                    try:
-                        null_downstream(rundir, stage_list[0])
-                    except RuntimeError:
-                        pass
                 run_session(
                     rundir,
                     prompt,
-                    stage_list,
+                    stages or ["wiring"],
                     instruction=instruction,
                     client=client,
                     progress=progress,
                     run_id=run_id,
+                    auto_default_questions=auto_default_questions,
                 )
 
             rec["lifecycle"] = run_post_wiring_lifecycle(
@@ -1161,17 +1067,6 @@ def evaluate_one(
         else:
             if d["status"] == "ok":
 
-                def _redrive(stages, instruction: str):
-                    return run_session(
-                        rundir,
-                        prompt,
-                        stages,
-                        instruction=instruction,
-                        client=client,
-                        progress=progress,
-                        run_id=run_id,
-                    )
-
                 def _gated_build() -> int:
                     # The host-wide build slot is held for the BUILD only, never
                     # across the (blocking-HTTP) design re-drive.
@@ -1190,8 +1085,7 @@ def evaluate_one(
                     progress=progress,
                     run_id=run_id,
                     client=client,
-                    redrive=_redrive,
-                    auto_default_questions=True,
+                    auto_default_questions=auto_default_questions,
                 )
                 build_rc = recovery.get("rc")
                 rec["build_recovery"] = {
@@ -2057,6 +1951,11 @@ def main(argv=None) -> int:
         help="drive and checkpoint the five LLM stages without building or grading",
     )
     ap.add_argument(
+        "--auto-default-questions",
+        action="store_true",
+        help="authorize bounded design assumptions, never user answers, sourcing exceptions or fabrication",
+    )
+    ap.add_argument(
         "--max-park-rounds",
         type=int,
         default=12,
@@ -2115,6 +2014,8 @@ def main(argv=None) -> int:
         "default corpus now (kept so older invocations still run)",
     )
     args = ap.parse_args(argv)
+    if args.auto_default_questions and (not args.design_only or args.contract_version != ORIGINAL_CORPUS_VERSION):
+        ap.error("--auto-default-questions requires --design-only and original briefs")
     if args.audit_campaign is not None:
         try:
             audit = audit_external_campaign(args.audit_campaign)
@@ -2236,7 +2137,7 @@ def main(argv=None) -> int:
             "total_cap_usd": total_cap,
             "parallel": args.parallel,
             "build_slots": build_slots,
-            "auto_answer_questions": True,
+            "auto_answer_questions": False,
             "full_events": not args.lean_events,
         }
         # Process-local limits also reach the pinned interpreter and lifecycle clients.
@@ -2300,6 +2201,7 @@ def main(argv=None) -> int:
         selected=selected,
         repeats=repeats,
         contract_version=args.contract_version,
+        auto_default_questions=args.auto_default_questions,
         external_bundle=external_bundle,
         execution_policy=execution_policy,
     )
@@ -2370,6 +2272,7 @@ def main(argv=None) -> int:
         "build_slots": build_slots,
         "full_events": not args.lean_events,
         "design_only": args.design_only,
+        "auto_default_questions": args.auto_default_questions,
         "resumed": resume_dir is not None,
         "resumed_reused_n": len(reused),
         "fresh_output_directory": fresh_output_directory,
@@ -2541,6 +2444,7 @@ def main(argv=None) -> int:
                 build_timeout_s=args.build_timeout,
                 full_events=not args.lean_events,
                 design_only=args.design_only,
+                auto_default_questions=args.auto_default_questions,
                 contract_version=args.contract_version,
             )
             if rec.get("error"):
@@ -2583,6 +2487,7 @@ def main(argv=None) -> int:
                 build_gate=gate,
                 full_events=not args.lean_events,
                 design_only=args.design_only,
+                auto_default_questions=args.auto_default_questions,
                 contract_version=args.contract_version,
             )
             with print_lock:

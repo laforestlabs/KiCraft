@@ -1,6 +1,7 @@
 import pytest
 
-from kicraft.design.models import IntentSlot
+from kicraft.design.models import Architecture, IntentSlot
+from kicraft.design.synthesis.validation import check_requirement_physical_realization
 from kicraft.server.reviewed_can import prepare, verify
 from kicraft.server.reviewed_filter import _construct
 
@@ -59,6 +60,73 @@ def test_rejects_permanently_terminated_bus(graph):
     b.net_name = a.net_name
     with pytest.raises(ValueError, match="shorted"):
         verify(bom)
+
+
+@pytest.mark.parametrize(("protocol", "mechanism"), [
+    ("can", "user-switchable control"), ("classical-can", "switch"),
+    ("can", "switchable; mechanism unspecified"),
+    ("can", "user-switchable; control method unspecified"),
+    ("can", "user-selectable on/off control"),
+    ("can", "user-selectable enable/disable"),
+])
+def test_can_port_and_termination_count_own_their_actual_circuits(source, tmp_path, protocol, mechanism):
+    facts = source.model_dump()["obligations"]
+    if protocol == "can":
+        facts[-1].update(parameter="bus-termination-enabled-state", mechanism=mechanism)
+    else:
+        facts[-1]["parameter"] = "bus-termination-enabled"
+    variant = IntentSlot.model_validate({
+        **source.model_dump(),
+        "obligations": [
+            *facts,
+            dict(kind="external_interface", original_obligation_id="external-bus", protocol=protocol),
+            dict(kind="conversion", original_obligation_id="transmission", input_kind="MCU logic",
+                 output_kind="CAN differential signals", behavior="Transceiver-mediated CAN signaling"),
+            dict(kind="quantity", original_obligation_id="port-count", subject="db9-connector", minimum=1),
+            dict(kind="physical", original_obligation_id="resistor", component_class="termination-resistor"),
+            dict(kind="quantity", original_obligation_id="resistor-count", subject="termination-resistor", minimum=1),
+        ],
+    })
+    draft = prepare(variant)
+    raw, bom = _construct(variant, tmp_path, draft)
+    architecture = Architecture.model_validate(raw)
+    verify(bom)
+    assert set(row.original_obligation_id for row in architecture.obligations) == {
+        row.original_obligation_id for row in variant.obligations
+    }
+    owned = {row.original_obligation_id: req.id for req in architecture.requirements for row in req.obligations}
+    assert owned["external-bus"] == "socket"
+    assert owned["control"] == owned["resistor"] == "phy"
+    assert owned["transmission"] == "phy"
+    assert check_requirement_physical_realization(architecture, bom).ok
+
+    # The correctly pinned socket alone is not enough: break the controller's
+    # TX contact while leaving the PHY and DE-9 untouched.
+    mcu = next(part for part in bom.parts if part.mpn == "STM32F103C8T6")
+    contact = next(p for net in bom.connections for p in net.endpoints if p.ref == mcu.ref and p.pin == "46")
+    contact.pin = "45"
+    result = check_requirement_physical_realization(architecture, bom)
+    assert any(f"external protocol {protocol!r}" in row for row in result.offenders)
+
+
+@pytest.mark.parametrize("fact", [
+    dict(kind="external_interface", protocol="can-fd"),
+    dict(kind="quantity", subject="db9-connector", minimum=2),
+    dict(kind="physical", component_class="switch"),
+])
+def test_can_rejects_unsupported_protocol_counts_and_fitted_controls(source, fact):
+    facts = [*source.obligations, dict(original_obligation_id="requested", **fact)]
+    variant = IntentSlot.model_validate({**source.model_dump(), "obligations": facts})
+    with pytest.raises(ValueError, match="requested:"):
+        prepare(variant)
+
+
+@pytest.mark.parametrize("mechanism", ["user-selectable on/off DIP switch", "automatic on/off control"])
+def test_can_cannot_use_a_solder_link_for_a_specified_or_automatic_control(source, mechanism):
+    facts = source.model_dump()["obligations"]
+    facts[-1].update(parameter="CAN bus termination", mechanism=mechanism)
+    with pytest.raises(ValueError, match="control: unreviewed"):
+        prepare(IntentSlot.model_validate({**source.model_dump(), "obligations": facts}))
 
 
 def test_no_substitute_or_implicit_power(source):

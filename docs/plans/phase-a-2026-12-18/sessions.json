@@ -1,0 +1,1305 @@
+[
+  {
+    "case": "direct",
+    "devices": [
+      [
+        "dc_delivery",
+        "screw-terminal",
+        1
+      ]
+    ],
+    "vin": 5,
+    "out": null,
+    "status": "ok",
+    "stage": "wiring",
+    "message": null,
+    "unchanged": false,
+    "graph": "0835433e4ff7785805a5354cd1ca07704476d90ab1fd29c7b647cb87190c2c2d",
+    "versions": [
+      "screw-terminal@1"
+    ],
+    "proposals": {
+      "assignment": {
+        "digest": "765818a4117de0fca82c25608bcb6975adee3bf0adc76eb5a10219c9b854dd20"
+      }
+    },
+    "orders": [
+      "C8404",
+      "C8404"
+    ],
+    "verified": true,
+    "resumed": true,
+    "intent": {
+      "goal": "5 V input screw terminal with 1 dc_delivery",
+      "services": [
+        {
+          "owner": "device_0",
+          "function": "dc_entry"
+        },
+        {
+          "owner": "device_1",
+          "function": "dc_delivery"
+        }
+      ],
+      "obligations": [
+        {
+          "kind": "quantitative",
+          "original_obligation_id": "volts",
+          "quantity": "input voltage",
+          "relation": "equal",
+          "value": 5.0,
+          "minimum": null,
+          "maximum": null,
+          "unit": "V"
+        },
+        {
+          "kind": "physical",
+          "original_obligation_id": "device_0",
+          "component_class": "screw-terminal"
+        },
+        {
+          "kind": "physical",
+          "original_obligation_id": "device_1",
+          "component_class": "screw-terminal"
+        }
+      ],
+      "constraints": []
+    },
+    "contacts": [
+      {
+        "net_name": "VIN",
+        "sheet": "CIRCUIT 1",
+        "endpoints": [
+          {
+            "ref": "J1",
+            "pin": "1"
+          }
+        ]
+      },
+      {
+        "net_name": "GND",
+        "sheet": "CIRCUIT 1",
+        "endpoints": [
+          {
+            "ref": "J1",
+            "pin": "2"
+          }
+        ]
+      },
+      {
+        "net_name": "VIN",
+        "sheet": "CIRCUIT 2",
+        "endpoints": [
+          {
+            "ref": "J2",
+            "pin": "1"
+          }
+        ]
+      },
+      {
+        "net_name": "GND",
+        "sheet": "CIRCUIT 2",
+        "endpoints": [
+          {
+            "ref": "J2",
+            "pin": "2"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "case": "supply",
+    "devices": [
+      [
+        "dc_delivery",
+        "screw-terminal",
+        1
+      ]
+    ],
+    "vin": 12,
+    "out": null,
+    "status": "ok",
+    "stage": "wiring",
+    "message": null,
+    "unchanged": false,
+    "graph": "0835433e4ff7785805a5354cd1ca07704476d90ab1fd29c7b647cb87190c2c2d",
+    "versions": [
+      "screw-terminal@1"
+    ],
+    "proposals": {
+      "assignment": {
+        "digest": "a7c237411a66ad4ad1ce65b7de87d609a727e048d569526d6da841706f043568"
+      }
+    },
+    "orders": [
+      "C8404",
+      "C8404"
+    ],
+    "verified": true,
+    "resumed": true,
+    "intent": {
+      "goal": "12 V input screw terminal with 1 dc_delivery",
+      "services": [
+        {
+          "owner": "device_0",
+          "function": "dc_entry"
+        },
+        {
+          "owner": "device_1",
+          "function": "dc_delivery"
+        }
+      ],
+      "obligations": [
+        {
+          "kind": "quantitative",
+          "original_obligation_id": "volts",
+          "quantity": "input voltage",
+          "relation": "equal",
+          "value": 12.0,
+          "minimum": null,
+          "maximum": null,
+          "unit": "V"
+        },
+        {
+          "kind": "physical",
+          "original_obligation_id": "device_0",
+          "component_class": "screw-terminal"
+        },
+        {
+          "kind": "physical",
+          "original_obligation_id": "device_1",
+          "component_class": "screw-terminal"
+        }
+      ],
+      "constraints": []
+    },
+    "contacts": [
+      {
+        "net_name": "VIN",
+        "sheet": "CIRCUIT 1",
+        "endpoints": [
+          {
+            "ref": "J1",
+            "pin": "1"
+          }
+        ]
+      },
+      {
+        "net_name": "GND",
+        "sheet": "CIRCUIT 1",
+        "endpoints": [
+          {
+            "ref": "J1",
+            "pin": "2"
+          }
+        ]
+      },
+      {
+        "net_name": "VIN",
+        "sheet": "CIRCUIT 2",
+        "endpoints": [
+          {
+            "ref": "J2",
+            "pin": "1"
+          }
+        ]
+      },
+      {
+        "net_name": "GND",
+        "sheet": "CIRCUIT 2",
+        "endpoints": [
+          {
+            "ref": "J2",
+            "pin": "2"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "case": "delivery-bank",
+    "devices": [
+      [
+        "dc_delivery",
+        "screw-terminal",
+        3
+      ]
+    ],
+    "vin": 5,
+    "out": null,
+    "status": "failed",
+    "stage": "architecture",
+    "message": "proposal requested: no offline source. Review the conflicting requirement or exact order. Saved design unchanged.",
+    "unchanged": true,
+    "intent": {
+      "goal": "5 V input screw terminal with 3 dc_delivery",
+      "services": [
+        {
+          "owner": "device_0",
+          "function": "dc_entry"
+        },
+        {
+          "owner": "device_1",
+          "function": "dc_delivery"
+        }
+      ],
+      "obligations": [
+        {
+          "kind": "quantitative",
+          "original_obligation_id": "volts",
+          "quantity": "input voltage",
+          "relation": "equal",
+          "value": 5.0,
+          "minimum": null,
+          "maximum": null,
+          "unit": "V"
+        },
+        {
+          "kind": "physical",
+          "original_obligation_id": "device_0",
+          "component_class": "screw-terminal"
+        },
+        {
+          "kind": "physical",
+          "original_obligation_id": "device_1",
+          "component_class": "screw-terminal"
+        },
+        {
+          "kind": "quantity",
+          "original_obligation_id": "count_1",
+          "subject": "screw-terminal",
+          "minimum": 3
+        }
+      ],
+      "constraints": []
+    },
+    "contacts": []
+  },
+  {
+    "case": "regulated",
+    "devices": [
+      [
+        "dc_delivery",
+        "screw-terminal",
+        1
+      ]
+    ],
+    "vin": 5,
+    "out": 3.3,
+    "status": "failed",
+    "stage": "intent",
+    "message": "What output voltage should the design support? The interpreted value was not established by the brief. Saved design unchanged.",
+    "unchanged": true,
+    "intent": {
+      "goal": "5 V input screw terminal with 1 dc_delivery",
+      "services": [
+        {
+          "owner": "device_0",
+          "function": "dc_entry"
+        },
+        {
+          "owner": "device_1",
+          "function": "dc_delivery"
+        }
+      ],
+      "obligations": [
+        {
+          "kind": "quantitative",
+          "original_obligation_id": "volts",
+          "quantity": "input voltage",
+          "relation": "equal",
+          "value": 5.0,
+          "minimum": null,
+          "maximum": null,
+          "unit": "V"
+        },
+        {
+          "kind": "quantitative",
+          "original_obligation_id": "target",
+          "quantity": "output voltage",
+          "relation": "equal",
+          "value": 3.3,
+          "minimum": null,
+          "maximum": null,
+          "unit": "V"
+        },
+        {
+          "kind": "physical",
+          "original_obligation_id": "device_0",
+          "component_class": "screw-terminal"
+        },
+        {
+          "kind": "physical",
+          "original_obligation_id": "device_1",
+          "component_class": "screw-terminal"
+        }
+      ],
+      "constraints": []
+    },
+    "contacts": []
+  },
+  {
+    "case": "status",
+    "devices": [
+      [
+        "power_indicator",
+        "led-0603",
+        1
+      ]
+    ],
+    "vin": 5,
+    "out": null,
+    "status": "failed",
+    "stage": "architecture",
+    "message": "R1: retail orderability for C4211 is unverified; verify retail stock before committing. Review the conflicting requirement or exact order. Saved design unchanged.",
+    "unchanged": true,
+    "intent": {
+      "goal": "5 V input screw terminal with 1 power_indicator",
+      "services": [
+        {
+          "owner": "device_0",
+          "function": "dc_entry"
+        },
+        {
+          "owner": "device_1",
+          "function": "power_indicator"
+        }
+      ],
+      "obligations": [
+        {
+          "kind": "quantitative",
+          "original_obligation_id": "volts",
+          "quantity": "input voltage",
+          "relation": "equal",
+          "value": 5.0,
+          "minimum": null,
+          "maximum": null,
+          "unit": "V"
+        },
+        {
+          "kind": "physical",
+          "original_obligation_id": "device_0",
+          "component_class": "screw-terminal"
+        },
+        {
+          "kind": "physical",
+          "original_obligation_id": "device_1",
+          "component_class": "led-0603"
+        }
+      ],
+      "constraints": []
+    },
+    "contacts": []
+  },
+  {
+    "case": "status-bank",
+    "devices": [
+      [
+        "power_indicator",
+        "led-0603",
+        3
+      ]
+    ],
+    "vin": 5,
+    "out": null,
+    "status": "failed",
+    "stage": "architecture",
+    "message": "R1: retail orderability for C4211 is unverified; verify retail stock before committing. Review the conflicting requirement or exact order. Saved design unchanged.",
+    "unchanged": true,
+    "intent": {
+      "goal": "5 V input screw terminal with 3 power_indicator",
+      "services": [
+        {
+          "owner": "device_0",
+          "function": "dc_entry"
+        },
+        {
+          "owner": "device_1",
+          "function": "power_indicator"
+        }
+      ],
+      "obligations": [
+        {
+          "kind": "quantitative",
+          "original_obligation_id": "volts",
+          "quantity": "input voltage",
+          "relation": "equal",
+          "value": 5.0,
+          "minimum": null,
+          "maximum": null,
+          "unit": "V"
+        },
+        {
+          "kind": "physical",
+          "original_obligation_id": "device_0",
+          "component_class": "screw-terminal"
+        },
+        {
+          "kind": "physical",
+          "original_obligation_id": "device_1",
+          "component_class": "led-0603"
+        },
+        {
+          "kind": "quantity",
+          "original_obligation_id": "count_1",
+          "subject": "led-0603",
+          "minimum": 3
+        }
+      ],
+      "constraints": []
+    },
+    "contacts": []
+  },
+  {
+    "case": "status-3v3",
+    "devices": [
+      [
+        "power_indicator",
+        "led-0603",
+        1
+      ]
+    ],
+    "vin": 3.3,
+    "out": null,
+    "status": "failed",
+    "stage": "architecture",
+    "message": "R1: retail orderability for C22767 is unverified; verify retail stock before committing. Review the conflicting requirement or exact order. Saved design unchanged.",
+    "unchanged": true,
+    "intent": {
+      "goal": "3.3 V input screw terminal with 1 power_indicator",
+      "services": [
+        {
+          "owner": "device_0",
+          "function": "dc_entry"
+        },
+        {
+          "owner": "device_1",
+          "function": "power_indicator"
+        }
+      ],
+      "obligations": [
+        {
+          "kind": "quantitative",
+          "original_obligation_id": "volts",
+          "quantity": "input voltage",
+          "relation": "equal",
+          "value": 3.3,
+          "minimum": null,
+          "maximum": null,
+          "unit": "V"
+        },
+        {
+          "kind": "physical",
+          "original_obligation_id": "device_0",
+          "component_class": "screw-terminal"
+        },
+        {
+          "kind": "physical",
+          "original_obligation_id": "device_1",
+          "component_class": "led-0603"
+        }
+      ],
+      "constraints": []
+    },
+    "contacts": []
+  },
+  {
+    "case": "bus",
+    "devices": [
+      [
+        "controller",
+        "microcontroller",
+        1
+      ],
+      [
+        "i2c_peripheral",
+        "i2c-eeprom-256k",
+        1
+      ]
+    ],
+    "vin": 5,
+    "out": null,
+    "status": "failed",
+    "stage": "architecture",
+    "message": "R1: retail orderability for C99782 is unverified; verify retail stock before committing. Review the conflicting requirement or exact order. Saved design unchanged.",
+    "unchanged": true,
+    "intent": {
+      "goal": "5 V input screw terminal with 1 controller, 1 i2c_peripheral",
+      "services": [
+        {
+          "owner": "device_0",
+          "function": "dc_entry"
+        },
+        {
+          "owner": "device_1",
+          "function": "controller"
+        },
+        {
+          "owner": "device_2",
+          "function": "i2c_peripheral"
+        }
+      ],
+      "obligations": [
+        {
+          "kind": "quantitative",
+          "original_obligation_id": "volts",
+          "quantity": "input voltage",
+          "relation": "equal",
+          "value": 5.0,
+          "minimum": null,
+          "maximum": null,
+          "unit": "V"
+        },
+        {
+          "kind": "physical",
+          "original_obligation_id": "device_0",
+          "component_class": "screw-terminal"
+        },
+        {
+          "kind": "physical",
+          "original_obligation_id": "device_1",
+          "component_class": "microcontroller"
+        },
+        {
+          "kind": "physical",
+          "original_obligation_id": "device_2",
+          "component_class": "i2c-eeprom-256k"
+        }
+      ],
+      "constraints": []
+    },
+    "contacts": []
+  },
+  {
+    "case": "bus-repeat",
+    "devices": [
+      [
+        "controller",
+        "microcontroller",
+        1
+      ],
+      [
+        "i2c_peripheral",
+        "i2c-eeprom-256k",
+        2
+      ]
+    ],
+    "vin": 5,
+    "out": null,
+    "status": "failed",
+    "stage": "architecture",
+    "message": "Shared I2C requires proven non-overlapping target addresses.. Review the conflicting requirement or exact order. Saved design unchanged.",
+    "unchanged": true,
+    "intent": {
+      "goal": "5 V input screw terminal with 1 controller, 2 i2c_peripheral",
+      "services": [
+        {
+          "owner": "device_0",
+          "function": "dc_entry"
+        },
+        {
+          "owner": "device_1",
+          "function": "controller"
+        },
+        {
+          "owner": "device_2",
+          "function": "i2c_peripheral"
+        }
+      ],
+      "obligations": [
+        {
+          "kind": "quantitative",
+          "original_obligation_id": "volts",
+          "quantity": "input voltage",
+          "relation": "equal",
+          "value": 5.0,
+          "minimum": null,
+          "maximum": null,
+          "unit": "V"
+        },
+        {
+          "kind": "physical",
+          "original_obligation_id": "device_0",
+          "component_class": "screw-terminal"
+        },
+        {
+          "kind": "physical",
+          "original_obligation_id": "device_1",
+          "component_class": "microcontroller"
+        },
+        {
+          "kind": "physical",
+          "original_obligation_id": "device_2",
+          "component_class": "i2c-eeprom-256k"
+        },
+        {
+          "kind": "quantity",
+          "original_obligation_id": "count_2",
+          "subject": "i2c-eeprom-256k",
+          "minimum": 2
+        }
+      ],
+      "constraints": []
+    },
+    "contacts": []
+  },
+  {
+    "case": "exhaustion",
+    "devices": [
+      [
+        "controller",
+        "microcontroller",
+        1
+      ],
+      [
+        "digital_input",
+        "push-button",
+        100
+      ]
+    ],
+    "vin": 5,
+    "out": null,
+    "status": "failed",
+    "stage": "architecture",
+    "message": "device_1: no compatible controller provides {'input': 100}.. Review the conflicting requirement or exact order. Saved design unchanged.",
+    "unchanged": true,
+    "intent": {
+      "goal": "5 V input screw terminal with 1 controller, 100 digital_input",
+      "services": [
+        {
+          "owner": "device_0",
+          "function": "dc_entry"
+        },
+        {
+          "owner": "device_1",
+          "function": "controller"
+        },
+        {
+          "owner": "device_2",
+          "function": "digital_input"
+        }
+      ],
+      "obligations": [
+        {
+          "kind": "quantitative",
+          "original_obligation_id": "volts",
+          "quantity": "input voltage",
+          "relation": "equal",
+          "value": 5.0,
+          "minimum": null,
+          "maximum": null,
+          "unit": "V"
+        },
+        {
+          "kind": "physical",
+          "original_obligation_id": "device_0",
+          "component_class": "screw-terminal"
+        },
+        {
+          "kind": "physical",
+          "original_obligation_id": "device_1",
+          "component_class": "microcontroller"
+        },
+        {
+          "kind": "physical",
+          "original_obligation_id": "device_2",
+          "component_class": "push-button"
+        },
+        {
+          "kind": "quantity",
+          "original_obligation_id": "count_2",
+          "subject": "push-button",
+          "minimum": 100
+        }
+      ],
+      "constraints": []
+    },
+    "contacts": []
+  },
+  {
+    "case": "grounded",
+    "source": {
+      "goal": "5 V input screw terminal with a regulated 3.3 V output on a second screw terminal.",
+      "obligations": [
+        {
+          "kind": "quantitative",
+          "original_obligation_id": "volts",
+          "quantity": "input voltage",
+          "relation": "equal",
+          "value": 5.0,
+          "unit": "V"
+        },
+        {
+          "kind": "quantitative",
+          "original_obligation_id": "target",
+          "quantity": "output voltage",
+          "relation": "equal",
+          "value": 3.3,
+          "unit": "V"
+        },
+        {
+          "kind": "physical",
+          "original_obligation_id": "device_0",
+          "component_class": "screw-terminal"
+        },
+        {
+          "kind": "physical",
+          "original_obligation_id": "device_1",
+          "component_class": "screw-terminal"
+        }
+      ],
+      "services": [
+        {
+          "owner": "device_0",
+          "function": "dc_entry"
+        },
+        {
+          "owner": "device_1",
+          "function": "dc_delivery"
+        }
+      ]
+    },
+    "status": "failed",
+    "stage": "intent",
+    "message": "The brief contains explicit constraints but constraints is empty. Saved design unchanged.",
+    "unchanged": true,
+    "intent": {
+      "goal": "5 V input screw terminal with a regulated 3.3 V output on a second screw terminal.",
+      "services": [
+        {
+          "owner": "device_0",
+          "function": "dc_entry"
+        },
+        {
+          "owner": "device_1",
+          "function": "dc_delivery"
+        }
+      ],
+      "obligations": [
+        {
+          "kind": "quantitative",
+          "original_obligation_id": "volts",
+          "quantity": "input voltage",
+          "relation": "equal",
+          "value": 5.0,
+          "minimum": null,
+          "maximum": null,
+          "unit": "V"
+        },
+        {
+          "kind": "quantitative",
+          "original_obligation_id": "target",
+          "quantity": "output voltage",
+          "relation": "equal",
+          "value": 3.3,
+          "minimum": null,
+          "maximum": null,
+          "unit": "V"
+        },
+        {
+          "kind": "physical",
+          "original_obligation_id": "device_0",
+          "component_class": "screw-terminal"
+        },
+        {
+          "kind": "physical",
+          "original_obligation_id": "device_1",
+          "component_class": "screw-terminal"
+        }
+      ],
+      "constraints": []
+    },
+    "contacts": []
+  },
+  {
+    "case": "usb",
+    "source": {
+      "goal": "5 V USB-C power input to a screw terminal output.",
+      "obligations": [
+        {
+          "kind": "quantitative",
+          "original_obligation_id": "volts",
+          "quantity": "input voltage",
+          "relation": "equal",
+          "value": 5.0,
+          "unit": "V"
+        },
+        {
+          "kind": "physical",
+          "original_obligation_id": "device_0",
+          "component_class": "usb-c-receptacle"
+        },
+        {
+          "kind": "physical",
+          "original_obligation_id": "device_1",
+          "component_class": "screw-terminal"
+        }
+      ],
+      "services": [
+        {
+          "owner": "device_0",
+          "function": "dc_entry"
+        },
+        {
+          "owner": "device_1",
+          "function": "dc_delivery"
+        }
+      ]
+    },
+    "status": "failed",
+    "stage": "intent",
+    "message": "The brief contains explicit constraints but constraints is empty. Saved design unchanged.",
+    "unchanged": true,
+    "intent": {
+      "goal": "5 V USB-C power input to a screw terminal output.",
+      "services": [
+        {
+          "owner": "device_0",
+          "function": "dc_entry"
+        },
+        {
+          "owner": "device_1",
+          "function": "dc_delivery"
+        }
+      ],
+      "obligations": [
+        {
+          "kind": "quantitative",
+          "original_obligation_id": "volts",
+          "quantity": "input voltage",
+          "relation": "equal",
+          "value": 5.0,
+          "minimum": null,
+          "maximum": null,
+          "unit": "V"
+        },
+        {
+          "kind": "physical",
+          "original_obligation_id": "device_0",
+          "component_class": "usb-c-receptacle"
+        },
+        {
+          "kind": "physical",
+          "original_obligation_id": "device_1",
+          "component_class": "screw-terminal"
+        }
+      ],
+      "constraints": []
+    },
+    "contacts": []
+  },
+  {
+    "case": "grounded-explicit",
+    "source": {
+      "goal": "5 V input screw terminal with a regulated 3.3 V output on a second screw terminal.",
+      "constraints": [
+        "5 V input screw terminal with a regulated 3.3 V output on a second screw terminal."
+      ],
+      "obligations": [
+        {
+          "kind": "quantitative",
+          "original_obligation_id": "volts",
+          "quantity": "input voltage",
+          "relation": "equal",
+          "value": 5.0,
+          "unit": "V"
+        },
+        {
+          "kind": "quantitative",
+          "original_obligation_id": "target",
+          "quantity": "output voltage",
+          "relation": "equal",
+          "value": 3.3,
+          "unit": "V"
+        },
+        {
+          "kind": "physical",
+          "original_obligation_id": "device_0",
+          "component_class": "screw-terminal"
+        },
+        {
+          "kind": "physical",
+          "original_obligation_id": "device_1",
+          "component_class": "screw-terminal"
+        }
+      ],
+      "services": [
+        {
+          "owner": "device_0",
+          "function": "dc_entry"
+        },
+        {
+          "owner": "device_1",
+          "function": "dc_delivery"
+        }
+      ]
+    },
+    "status": "ok",
+    "stage": "wiring",
+    "message": null,
+    "unchanged": false,
+    "graph": "b3f0224557a310b372a777b0c14f4fb52758e5dbd2e44171b39f3bf8f64b658f",
+    "versions": [
+      "mcp1700-3v3@4",
+      "screw-terminal@1"
+    ],
+    "proposals": {
+      "assignment": {
+        "digest": "75f53f64467c5e05a2d48f07ca814153fc15bd0383848d6d4c5362d6127b20d4"
+      }
+    },
+    "orders": [
+      "C39051",
+      "C23630",
+      "C77096",
+      "C8404",
+      "C8404"
+    ],
+    "verified": true,
+    "resumed": true,
+    "intent": {
+      "goal": "5 V input screw terminal with a regulated 3.3 V output on a second screw terminal.",
+      "services": [
+        {
+          "owner": "device_0",
+          "function": "dc_entry"
+        },
+        {
+          "owner": "device_1",
+          "function": "dc_delivery"
+        }
+      ],
+      "obligations": [
+        {
+          "kind": "quantitative",
+          "original_obligation_id": "volts",
+          "quantity": "input voltage",
+          "relation": "equal",
+          "value": 5.0,
+          "minimum": null,
+          "maximum": null,
+          "unit": "V"
+        },
+        {
+          "kind": "quantitative",
+          "original_obligation_id": "target",
+          "quantity": "output voltage",
+          "relation": "equal",
+          "value": 3.3,
+          "minimum": null,
+          "maximum": null,
+          "unit": "V"
+        },
+        {
+          "kind": "physical",
+          "original_obligation_id": "device_0",
+          "component_class": "screw-terminal"
+        },
+        {
+          "kind": "physical",
+          "original_obligation_id": "device_1",
+          "component_class": "screw-terminal"
+        }
+      ],
+      "constraints": [
+        "5 V input screw terminal with a regulated 3.3 V output on a second screw terminal."
+      ]
+    },
+    "contacts": [
+      {
+        "net_name": "VIN",
+        "sheet": "CIRCUIT 1",
+        "endpoints": [
+          {
+            "ref": "U1",
+            "pin": "3"
+          },
+          {
+            "ref": "C1",
+            "pin": "1"
+          }
+        ]
+      },
+      {
+        "net_name": "GND",
+        "sheet": "CIRCUIT 1",
+        "endpoints": [
+          {
+            "ref": "U1",
+            "pin": "1"
+          },
+          {
+            "ref": "C1",
+            "pin": "2"
+          },
+          {
+            "ref": "C2",
+            "pin": "2"
+          }
+        ]
+      },
+      {
+        "net_name": "VOUT",
+        "sheet": "CIRCUIT 1",
+        "endpoints": [
+          {
+            "ref": "U1",
+            "pin": "2"
+          },
+          {
+            "ref": "C2",
+            "pin": "1"
+          }
+        ]
+      },
+      {
+        "net_name": "VIN",
+        "sheet": "CIRCUIT 2",
+        "endpoints": [
+          {
+            "ref": "J1",
+            "pin": "1"
+          }
+        ]
+      },
+      {
+        "net_name": "GND",
+        "sheet": "CIRCUIT 2",
+        "endpoints": [
+          {
+            "ref": "J1",
+            "pin": "2"
+          }
+        ]
+      },
+      {
+        "net_name": "VOUT",
+        "sheet": "CIRCUIT 3",
+        "endpoints": [
+          {
+            "ref": "J2",
+            "pin": "1"
+          }
+        ]
+      },
+      {
+        "net_name": "GND",
+        "sheet": "CIRCUIT 3",
+        "endpoints": [
+          {
+            "ref": "J2",
+            "pin": "2"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "case": "usb-explicit",
+    "source": {
+      "goal": "5 V USB-C power input to a screw terminal output.",
+      "constraints": [
+        "5 V USB-C power input to a screw terminal output."
+      ],
+      "obligations": [
+        {
+          "kind": "quantitative",
+          "original_obligation_id": "volts",
+          "quantity": "input voltage",
+          "relation": "equal",
+          "value": 5.0,
+          "unit": "V"
+        },
+        {
+          "kind": "physical",
+          "original_obligation_id": "device_0",
+          "component_class": "usb-c-receptacle"
+        },
+        {
+          "kind": "physical",
+          "original_obligation_id": "device_1",
+          "component_class": "screw-terminal"
+        }
+      ],
+      "services": [
+        {
+          "owner": "device_0",
+          "function": "dc_entry"
+        },
+        {
+          "owner": "device_1",
+          "function": "dc_delivery"
+        }
+      ]
+    },
+    "status": "ok",
+    "stage": "wiring",
+    "message": null,
+    "unchanged": false,
+    "graph": "1f3b88f3fa6c992231b44b02c07f02864d145321fb85eac22ec06187a9fdb0a9",
+    "versions": [
+      "screw-terminal@1",
+      "usb-c-5v-sink@2"
+    ],
+    "proposals": {
+      "assignment": {
+        "digest": "52343476f2e39097edd5287a91ccdbb3af32499bd5b6497856dae543092dbc53"
+      }
+    },
+    "orders": [
+      "C165948",
+      "C105580",
+      "C105580",
+      "C8404"
+    ],
+    "verified": true,
+    "resumed": true,
+    "intent": {
+      "goal": "5 V USB-C power input to a screw terminal output.",
+      "services": [
+        {
+          "owner": "device_0",
+          "function": "dc_entry"
+        },
+        {
+          "owner": "device_1",
+          "function": "dc_delivery"
+        }
+      ],
+      "obligations": [
+        {
+          "kind": "quantitative",
+          "original_obligation_id": "volts",
+          "quantity": "input voltage",
+          "relation": "equal",
+          "value": 5.0,
+          "minimum": null,
+          "maximum": null,
+          "unit": "V"
+        },
+        {
+          "kind": "physical",
+          "original_obligation_id": "device_0",
+          "component_class": "usb-c-receptacle"
+        },
+        {
+          "kind": "physical",
+          "original_obligation_id": "device_1",
+          "component_class": "screw-terminal"
+        }
+      ],
+      "constraints": [
+        "5 V USB-C power input to a screw terminal output."
+      ]
+    },
+    "contacts": [
+      {
+        "net_name": "VIN",
+        "sheet": "CIRCUIT 1",
+        "endpoints": [
+          {
+            "ref": "J1",
+            "pin": "A4B9"
+          },
+          {
+            "ref": "J1",
+            "pin": "B4A9"
+          }
+        ]
+      },
+      {
+        "net_name": "GND",
+        "sheet": "CIRCUIT 1",
+        "endpoints": [
+          {
+            "ref": "J1",
+            "pin": "A1B12"
+          },
+          {
+            "ref": "J1",
+            "pin": "B1A12"
+          },
+          {
+            "ref": "R1",
+            "pin": "2"
+          },
+          {
+            "ref": "R2",
+            "pin": "2"
+          }
+        ]
+      },
+      {
+        "net_name": "__KICRAFT_RECIPE__usb_c_5v_sink__node_0___cc1",
+        "sheet": "CIRCUIT 1",
+        "endpoints": [
+          {
+            "ref": "J1",
+            "pin": "A5"
+          },
+          {
+            "ref": "R1",
+            "pin": "1"
+          }
+        ]
+      },
+      {
+        "net_name": "__KICRAFT_RECIPE__usb_c_5v_sink__node_0___cc2",
+        "sheet": "CIRCUIT 1",
+        "endpoints": [
+          {
+            "ref": "J1",
+            "pin": "B5"
+          },
+          {
+            "ref": "R2",
+            "pin": "1"
+          }
+        ]
+      },
+      {
+        "net_name": "__KICRAFT_RECIPE__usb_c_5v_sink__node_0___shield",
+        "sheet": "CIRCUIT 1",
+        "endpoints": [
+          {
+            "ref": "J1",
+            "pin": "1"
+          },
+          {
+            "ref": "J1",
+            "pin": "2"
+          },
+          {
+            "ref": "J1",
+            "pin": "3"
+          },
+          {
+            "ref": "J1",
+            "pin": "4"
+          }
+        ]
+      },
+      {
+        "net_name": "VIN",
+        "sheet": "CIRCUIT 2",
+        "endpoints": [
+          {
+            "ref": "J2",
+            "pin": "1"
+          }
+        ]
+      },
+      {
+        "net_name": "GND",
+        "sheet": "CIRCUIT 2",
+        "endpoints": [
+          {
+            "ref": "J2",
+            "pin": "2"
+          }
+        ]
+      }
+    ]
+  }
+]

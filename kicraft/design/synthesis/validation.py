@@ -1233,9 +1233,9 @@ def check_external_adc_driver_ownership(architecture, bom) -> CheckResult:
 #
 # A bare "net X wires only REF.PIN" sentence did not let the wiring stage fix
 # its dangling far sides: on KC-VKUT5H attempts 1-2 left the USB series
-# resistors' far ends single even with the generic series-path NOTE in
-# stage_runtime._retry_feedback, because a NOTE can name the shape but not the
-# candidate destination pins. The context appended per offender is derived
+# resistors' far ends single even with generic series-path guidance, which
+# described the shape but not the candidate destination pins. The context
+# appended per offender is derived
 # ONLY from the frozen BOM/architecture (deterministic, never a guess) and is
 # topology-safe by construction: name similarity locates related context, it
 # NEVER authorizes a merge. `HUB75_C` / `HUB75_C_5V` are the two intentional
@@ -2547,9 +2547,13 @@ def under_rated_capacitors(architecture, bom, nets=None) -> list[tuple[object, s
             )
         except (KeyError, TypeError, ValueError):
             continue  # AC/signal stress is not proved by a DC rail declaration.
-        cid = extract_lcsc_pin(getattr(part, "sourcing_note", None) or "")
+        note_cid = extract_lcsc_pin(getattr(part, "sourcing_note", None) or "")
+        cid = getattr(part, "lcsc", None) or note_cid
         if not cid or stress == 0:
             continue  # No selected catalog identity to compare.
+        if note_cid is not None and note_cid != cid:
+            under.append((part, cid, stress, None))
+            continue
         if cid not in ratings:
             attributes = (jlcparts.parameters(cid) or {}).get("attributes")
             ratings[cid] = catalog_ratings(attributes)[0].get("voltage_v")
@@ -3128,6 +3132,311 @@ _I2C_ADDRESSABLE_FEATURES = frozenset({
     "i2c-oled-display",
 })
 
+_I2C_SWITCH_RECIPE = "tca9548a-i2c-switch@1"
+_I2C_SWITCH_FAMILY = "tca9548a-i2c-switch"
+_I2C_SEGMENT_TARGETS = {
+    "bme280-i2c@1": "bme280",
+    "24lc256-i2c-eeprom@2": "24lc256t-i/sn",
+}
+
+
+def _claims_i2c_switch(part: BomPart) -> bool:
+    # A recognizable, incompatible order is still a switch claim, not proof of
+    # a compatible package. In particular, dropping recipe tags cannot hide it.
+    return any(
+        (name or "").strip().split(":")[-1].casefold().startswith(("tca9548", "pca9548"))
+        for name in (part.mpn, part.symbol, part.value)
+    ) or (getattr(part, "footprint", None) or "").startswith("tca9548a:")
+
+
+def _switched_i2c_target_address(part, reviewed, wired, vdd, ground, parameters):
+    """Decode the qualified target's electrical mode and seven-bit address."""
+    pins = reviewed.port_pins
+    contract = reviewed.support_network["address_strap"]
+    if mode := contract.get("mode_tie"):
+        select, supply = (wired.get(pins[role]) for role in mode)
+        if select != vdd or supply != vdd:
+            raise ValueError(f"E_I2C_MODE_UNPROVEN {part.ref}: I2C select and VDDIO must be tied to VDD")
+        (bit,) = contract["binary_ports"]
+        strap = wired.get(pins[bit])
+        address = contract["addresses"].get("ground" if strap == ground else "vddio" if strap == vdd else "")
+    else:
+        levels = [wired.get(pins[bit]) for bit in contract["binary_ports"]]
+        address = (
+            contract["base"] + sum(1 << i for i, net in enumerate(levels) if net == vdd)
+            if all(net in (vdd, ground) for net in levels) else None
+        )
+    if address is None or parameters.get("i2c_address", address) != address:
+        raise ValueError(f"E_I2C_ADDRESS_UNPROVEN {part.ref}: fitted address straps disagree with the qualified assignment")
+    return address
+
+
+def _switched_i2c_defects(architecture, bom, nets, switch_parts):
+    """Reconstruct one bounded, one-hot switch from fitted contacts, not net labels."""
+    requirements = getattr(architecture, "requirements", None) or ()
+    switch_owners = [r for r in requirements if getattr(r, "family", None) == _I2C_SWITCH_FAMILY]
+    selections = getattr(architecture, "recipe_selections", None) or ()
+    manifests = getattr(bom, "recipe_ownership", None) or ()
+    if not (switch_parts or switch_owners or any(
+        row.recipe == _I2C_SWITCH_RECIPE for rows in (selections, manifests) for row in rows
+    ) or any(getattr(p, "recipe_id", None) == _I2C_SWITCH_RECIPE for p in bom.parts)):
+        return
+    if len(switch_parts) != 1 or len(switch_owners) != 1:
+        yield "E_I2C_SWITCH_OWNER: expected one qualified switch and one architecture owner"
+        return
+
+    from kicraft.design.architecture_intent import _reference_port_name, _supply_port_name
+    from kicraft.design.qwiic import resistance_bounds
+    from kicraft.design.recipes.tca9548a import SWITCH_ADDRESS, TCA9548A_I2C_SWITCH, check_switched_bias
+
+    switch, = switch_parts
+    owner, = switch_owners
+    reviewed = _reviewed_identity_for_bom_part(switch)
+    channels = owner.parameters.get("channels")
+    if (owner.role != "bus_interface" or (owner.exact_part or "").casefold() != "tca9548apwr"
+            or reviewed is None or reviewed.identity != "tca9548apwr"
+            or not switch.assembly or type(channels) is not int or not 2 <= channels <= 8):
+        yield f"E_I2C_SWITCH_OWNER {switch.ref}: needs a fitted TCA9548APWR and 2–8 qualified channels"
+        return
+
+    channel_ports = [(f"sd{n}", f"sc{n}") for n in range(8)]
+    ports = ("sda", "scl"), *channel_ports[:channels]
+    port_pins = reviewed.port_pins
+    wired = nets.get(switch.ref, {})
+    pairs = [tuple(wired.get(port_pins[port]) for port in pair) for pair in ports]
+    line_nets = {net for pair in pairs for net in pair}
+    vdd, ground, reset = (wired.get(port_pins[port]) for port in ("vdd", "gnd", "reset"))
+    power = set(architecture.power_nets) | architecture.rail_voltages.keys()
+    if (not vdd or not ground or vdd == ground or architecture.rail_voltages.get(vdd) != 3.3
+            or not {vdd, ground} <= set(architecture.power_nets) or not _net_is_ground(ground)
+            or architecture.rail_voltages.get(ground, 0.0) != 0.0):
+        yield f"E_I2C_DOMAIN {switch.ref}: needs the committed 3.3 V supply and common ground"
+        return
+    if (None in line_nets or len(line_nets) != 2 * len(pairs) or not reset
+            or reset in line_nets or any(
+                line in power or is_power_or_ground_name(line) for line in (*line_nets, reset)
+            )):
+        yield f"E_I2C_SWITCH_TOPOLOGY {switch.ref}: upstream, channel and reset contacts need separate signal nets"
+        return
+    if any(wired.get(port_pins[f"a{n}"]) != ground for n in range(3)):
+        yield f"E_I2C_ADDRESS_UNPROVEN {switch.ref}: A0–A2 must be grounded for {SWITCH_ADDRESS:#04x}"
+        return
+
+    by_ref = {part.ref: part for part in bom.parts}
+    if len(by_ref) != len(bom.parts):
+        yield "E_I2C_SWITCH_OWNER: ambiguous physical references"
+        return
+    contacts = defaultdict(Counter)
+    line_contacts = defaultdict(set)
+    for connection in bom.connections:
+        for ep in connection.endpoints:
+            contacts[ep.ref][ep.pin, connection.net_name, connection.sheet] += 1
+            if connection.net_name in line_nets or connection.net_name == reset:
+                line_contacts[connection.net_name].add((ep.ref, ep.pin, connection.sheet))
+    for ep in bom.no_connect_pins:
+        if ep.ref in by_ref:
+            contacts[ep.ref][ep.pin, None, by_ref[ep.ref].sheet] += 1
+
+    selected_by_owner = defaultdict(list)
+    for selection in selections:
+        for requirement_id in selection.requirement_ids:
+            selected_by_owner[requirement_id].append(selection)
+    manifests_by_instance = defaultdict(list)
+    for manifest in manifests:
+        manifests_by_instance[manifest.instance].append(manifest)
+
+    def owned_recipe(requirement):
+        rows = selected_by_owner[requirement.id]
+        if len(rows) != 1 or rows[0].requirement_ids != [requirement.id]:
+            return None
+        selection, = rows
+        rows = manifests_by_instance[selection.instance]
+        if len(rows) != 1:
+            return None
+        manifest, = rows
+        if (
+            manifest.recipe != selection.recipe
+            or manifest.requirement_ids != selection.requirement_ids
+            or manifest.port_bindings != selection.port_bindings
+            or manifest.pin_allocations != selection.pin_allocations
+            or len(manifest.refs) != len(set(manifest.refs))
+            or len(manifest.pins) != len({(p.ref, p.pin) for p in manifest.pins})
+            or any(ref not in by_ref or not by_ref[ref].assembly for ref in manifest.refs)
+        ):
+            return None
+        expected = defaultdict(Counter)
+        for pin in manifest.pins:
+            if pin.ref not in manifest.refs:
+                return None
+            expected[pin.ref][pin.pin, pin.net, by_ref[pin.ref].sheet] += 1
+        if any(contacts[ref] != expected[ref] for ref in manifest.refs) or not (
+            _has_trusted_recipe_topology_witness(
+                requirement, bom, None, manifest=manifest, architecture=architecture,
+                exact_owned_contacts=True,
+            )
+        ):
+            return None
+        return selection, manifest
+
+    inactive = [port_pins[port] for pair in channel_ports[channels:] for port in pair]
+    inactive_nc = {
+        pin for (pin, net, sheet), count in contacts[switch.ref].items()
+        if net is None and sheet == switch.sheet and count == 1
+    }
+    if any(pin in wired or pin not in inactive_nc for pin in inactive):
+        yield f"E_I2C_SWITCH_CONTACT {switch.ref}: every unused channel contact must be explicitly NC"
+        return
+    switch_recipe = owned_recipe(owner)
+    if (
+        switch_recipe is None or switch_recipe[0].recipe != _I2C_SWITCH_RECIPE
+        or switch_recipe[0].parameters != {"channels": channels}
+        or owner.parameters != {"channels": channels}
+        or switch.ref not in switch_recipe[1].refs
+        or sum(row.recipe == _I2C_SWITCH_RECIPE for row in selections) != 1
+        or sum(row.recipe == _I2C_SWITCH_RECIPE for row in manifests) != 1
+    ):
+        yield f"E_I2C_SWITCH_SUPPORT {switch.ref}: fitted switch, bypass, pull-ups and contacts must match the qualified recipe"
+        return
+
+    _, switch_manifest = switch_recipe
+    if switch_manifest.assertions != [claim.code for claim in TCA9548A_I2C_SWITCH.electrical_assertions]:
+        yield f"E_I2C_SWITCH_MODE {switch.ref}: missing qualified one-hot switching and active-path limits"
+        return
+    if line_contacts[reset] != {
+        (pin.ref, pin.pin, by_ref[pin.ref].sheet) for pin in switch_manifest.pins if pin.net == reset
+    }:
+        yield f"E_I2C_SWITCH_CONTACT {switch.ref}: unexpected reset connection"
+        return
+
+    allowed = {
+        line: {(switch.ref, port_pins[port], switch.sheet)}
+        for logical, actual in zip(ports, pairs, strict=True)
+        for port, line in zip(logical, actual, strict=True)
+    }
+    allowed[reset] = {(switch.ref, port_pins["reset"], switch.sheet)}
+    upstream, *segments = pairs
+    controllers = []
+    for requirement in requirements:
+        if requirement.role != "mcu_core":
+            continue
+        for selection in selected_by_owner[requirement.id]:
+            try:
+                pads = _qwiic_controller_pins(selection, *upstream)
+            except (KeyError, ValueError):
+                continue
+            if all(len(p) == 1 for p in pads):
+                controllers.append((requirement, pads))
+    if len(controllers) != 1:
+        yield f"E_I2C_SWITCH_CONTROLLER {switch.ref}: upstream needs one reviewed hardware I2C pair"
+        return
+    controller_owner, pads = controllers[0]
+    controller_recipe = owned_recipe(controller_owner)
+    mcus = [
+        by_ref[ref] for ref in controller_recipe[1].refs if by_ref[ref].recipe_role == "mcu"
+    ] if controller_recipe else []
+    if len(mcus) != 1:
+        yield f"E_I2C_SWITCH_CONTROLLER {controller_owner.id}: unproven fitted controller or pin assignment"
+        return
+    controller, = mcus
+    bindings = controller_recipe[0].port_bindings
+    if (
+        {net for port, net in bindings.items() if _supply_port_name(port)} != {vdd}
+        or {net for port, net in bindings.items() if _reference_port_name(port)} != {ground}
+    ):
+        yield f"E_I2C_DOMAIN {controller.ref}: controller must share the switch supply and ground"
+        return
+    for line, (pin,) in zip(upstream, pads, strict=True):
+        allowed[line].add((controller.ref, pin, controller.sheet))
+
+    segment_addresses = {pair: defaultdict(list) for pair in segments}
+    for requirement in requirements:
+        selected_target = any(
+            s.recipe in _I2C_SEGMENT_TARGETS for s in selected_by_owner[requirement.id]
+        )
+        if (not selected_target
+                and (requirement.exact_part or "").casefold() not in _I2C_SEGMENT_TARGETS.values()
+                and requirement.family not in {"bme280", "i2c-eeprom-256k"}):
+            continue
+        target_recipe = owned_recipe(requirement) if selected_target else None
+        if target_recipe is None:
+            yield f"E_I2C_SWITCH_TARGET {requirement.id}: unproven fitted target, support or contact assignment"
+            continue
+        selection, manifest = target_recipe
+        identity = _I2C_SEGMENT_TARGETS[selection.recipe]
+        targets = [
+            (by_ref[ref], record) for ref in manifest.refs
+            if (by_ref[ref].mpn or "").casefold() == identity
+            and (record := _reviewed_identity_for_bom_part(by_ref[ref])) is not None
+            and record.identity == identity
+        ]
+        if len(targets) != 1:
+            yield f"E_I2C_SWITCH_TARGET {requirement.id}: needs one exact reviewed target"
+            continue
+        (part, record), = targets
+        pins = record.port_pins
+        target_nets = nets[part.ref]
+        pair = target_nets.get(pins["sda"]), target_nets.get(pins["scl"])
+        if pair not in segment_addresses:
+            yield f"E_I2C_SWITCH_TARGET {part.ref}: SDA/SCL must land on one downstream channel, in order"
+            continue
+        if (target_nets.get(pins["vdd"]), target_nets.get(pins["ground"])) != (vdd, ground):
+            yield f"E_I2C_DOMAIN {part.ref}: target must share the switch supply and ground"
+            continue
+        try:
+            address = _switched_i2c_target_address(part, record, target_nets, vdd, ground, requirement.parameters)
+        except ValueError as exc:
+            yield str(exc)
+            continue
+        segment_addresses[pair][address].append(part.ref)
+        for line, port in zip(pair, ("sda", "scl"), strict=True):
+            allowed[line].add((part.ref, pins[port], part.sheet))
+
+    pulls = defaultdict(list)
+    catalog = {}
+    transfers = {net.name: {ep.sheet for ep in net.endpoints} for net in architecture.inter_sheet_nets}
+    for line in sorted(allowed):
+        actual = line_contacts[line]
+        sheets = {sheet for _, _, sheet in actual}
+        if len(sheets) > 1 and not sheets <= transfers.get(line, set()):
+            yield f"E_I2C_SWITCH_TOPOLOGY {line}: the claimed signal has no joined hierarchy"
+        for ref, pin, _ in sorted(actual - allowed[line]):
+            part = by_ref.get(ref)
+            # An additional fitted two-terminal pull is allowed, but its actual
+            # parallel load must be paid by the selected path's active driver.
+            if (part is None or not part.assembly or part.symbol not in {"Device:R", "Device:R_US"}
+                    or len(contacts[ref]) != 2 or sum(contacts[ref].values()) != 2
+                    or {pad for pad, _, _ in contacts[ref]} != {"1", "2"}
+                    or {net for _, net, _ in contacts[ref]} != {line, vdd}
+                    or {sheet for _, _, sheet in contacts[ref]} != {part.sheet}):
+                yield f"E_I2C_SWITCH_CONTACT {ref}.{pin}: unexpected contact on {line}"
+                continue
+            try:
+                bounds = resistance_bounds(part.value)
+            except ValueError as exc:
+                yield f"E_I2C_BIAS {ref}: {exc}"
+                continue
+            if part.lcsc:
+                if part.lcsc not in catalog:
+                    catalog[part.lcsc] = _qwiic_catalog_part(part.lcsc)
+                if mismatch := _qwiic_catalog_mismatch(part, *catalog[part.lcsc], bounds):
+                    yield f"E_I2C_BIAS {ref}: {mismatch}"
+            pulls[line].append(bounds)
+
+    for channel, pair in enumerate(segments):
+        addresses = segment_addresses[pair]
+        if not 1 <= sum(map(len, addresses.values())) <= 2:
+            yield f"E_I2C_SWITCH_TOPOLOGY {switch.ref}: channel {channel} must carry 1–2 qualified targets"
+        for address, refs in sorted(addresses.items()):
+            if len(refs) > 1 or address == SWITCH_ADDRESS:
+                yield (f"E_I2C_ADDRESS_COLLISION {switch.ref} channel {channel}: "
+                       f"{', '.join(sorted(refs))} conflict at active address {address:#04x}")
+        for root, line in zip(upstream, pair, strict=True):
+            try:
+                check_switched_bias(f"{switch.ref} channel {channel} {root}/{line}", pulls[root], pulls[line], 3.3)
+            except ValueError as exc:
+                yield f"E_I2C_BIAS {exc}"
+
+
 # Reviewed feature vocabulary that marks a device with directly wired analog
 # inputs, whose pin limits the reviewed record must publish for §9.44.
 _ANALOG_INPUT_FEATURES = frozenset({"adc"})
@@ -3176,17 +3485,23 @@ def check_reviewed_i2c_address_assignments(architecture, bom) -> CheckResult:
     the record has straps. Both are read from the composed nets and the
     reviewed record; a device name or net name is never evidence.
 
-    A device whose record declares no address-strap contract is not judged (the
-    check must not refuse on data it does not have), but an addressable I2C
-    device in that state is named in the message as an unproven address rather
-    than silently skipped.
+    A device whose record declares no address-strap contract is not judged on
+    a direct bus, but an addressable I2C device in that state is named as
+    unproven. A reviewed switch additionally requires a complete fitted
+    topology under its one-hot firmware contract.
     """
     info, _ = _pin_info_by_ref(bom)
     nets = _nets_by_ref(bom)
     parameters_by_ref = _requirement_parameters_by_ref(architecture, bom)
     buses: dict[tuple[str, str], list[dict]] = defaultdict(list)
     gaps: list[str] = []
+    direct = {}
+    bad: list[str] = []
+    switch_parts = []
     for part in bom.parts:
+        if _claims_i2c_switch(part):
+            switch_parts.append(part)
+            continue
         fact = _reviewed_fact_for_part(part)
         if fact is None:
             continue
@@ -3206,6 +3521,39 @@ def check_reviewed_i2c_address_assignments(architecture, bom) -> CheckResult:
                     "declares no address-strap contract"
                 )
             continue
+        local = False
+        if contract.get("binary_ports") and getattr(part, "recipe_id", None):
+            from kicraft.design.recipes.i2c import strap_options
+            from kicraft.design.recipes.registry import get_recipe
+
+            try:
+                definition = get_recipe(part.recipe_id)
+            except (KeyError, ValueError):
+                bad.append(f"E_I2C_DOMAIN {part.ref}: unrecognized target recipe")
+                continue
+            local = bool(strap_options(definition))
+            if local:
+                supply = wired.get(fact["port_pins"]["vdd"])
+                if sda_net == scl_net:
+                    bad.append(f"E_I2C_DOMAIN {part.ref}: SDA and SCL must be distinct")
+                for line in (sda_net, scl_net):
+                    if not supply or direct.setdefault(line, supply) != supply:
+                        bad.append(f"E_I2C_DOMAIN {part.ref}: {line} does not share the target supply")
+        if 'base' in contract and (bits := contract.get('binary_ports')):
+            # Decode the physical contacts independently of recipe choices.
+            # Distinct supply-net names are not distinct binary levels.
+            pins = fact['port_pins']
+            low, high = wired.get(pins['ground']), wired.get(pins['vdd'])
+            levels = [wired.get(pins[bit]) for bit in bits]
+            address = None
+            if low and high and low != high and all(net in (low, high) for net in levels):
+                address = contract['base'] + sum(1 << i for i, net in enumerate(levels) if net == high)
+            buses[(sda_net, scl_net)].append({
+                'ref': part.ref, 'identity': fact['identity'], 'address': address,
+                'strap_net': f'0x{address:02x}' if address is not None else None,
+                'straps': tuple(f'0x{contract["base"] + n:02x}' for n in range(1 << len(bits))),
+            })
+            continue
         straps = tuple(str(value) for value in (contract.get("straps") or ()))
         if not straps:
             gaps.append(
@@ -3223,7 +3571,7 @@ def check_reviewed_i2c_address_assignments(architecture, bom) -> CheckResult:
             select, rail = map(port_net, mode)
             if not rail or select != rail:
                 # A shared serial pad pair alone does not establish I2C mode.
-                gaps.append(f"E_I2C_MODE_UNPROVEN {part.ref}: no fixed I2C mode tie")
+                (bad if local else gaps).append(f"E_I2C_MODE_UNPROVEN {part.ref}: no fixed I2C mode tie")
                 continue
             matches = [value for role, value in contract["addresses"].items()
                        if strap_net and port_net(role) == strap_net]
@@ -3242,7 +3590,10 @@ def check_reviewed_i2c_address_assignments(architecture, bom) -> CheckResult:
             "straps": straps,
             "address": address,
         })
-    bad: list[str] = []
+    if architecture is not None or switch_parts:
+        bad.extend(_switched_i2c_defects(architecture, bom, nets, switch_parts))
+    if direct:
+        bad.extend(_direct_bus_bias_defects(architecture, bom, nets, direct))
     for (sda_net, _scl_net), devices in sorted(buses.items()):
         by_identity: dict[str, list[dict]] = defaultdict(list)
         for device in devices:
@@ -3289,6 +3640,43 @@ def check_reviewed_i2c_address_assignments(architecture, bom) -> CheckResult:
     if gaps:
         message = f"{message}; {len(gaps)} device(s) without reviewed address data: " + "; ".join(gaps)
     return CheckResult("9.43 reviewed I2C address assignments", not bad, message, bad)
+
+
+def _direct_bus_bias_defects(architecture, bom, nets, direct):
+    """Count the actual parallel paths, including any not supplied by the targets."""
+    from kicraft.design.qwiic import resistance_bounds
+    from kicraft.design.recipes.i2c import check_bias
+
+    pulls = defaultdict(list)
+    catalog = {}
+    for part in bom.parts:
+        pins = nets.get(part.ref, {})
+        if not part.assembly or not _qwiic_resistor(part):
+            continue
+        for line in direct.keys() & pins.values():
+            if len(pins) != 2 or set(pins.values()) != {line, direct[line]}:
+                yield f"E_I2C_BIAS {part.ref}: invalid resistor path on {line}"
+                continue
+            try:
+                bounds = resistance_bounds(part.value)
+            except ValueError as exc:
+                yield f"E_I2C_BIAS {part.ref}: {exc}"
+                continue
+            if part.lcsc:
+                if part.lcsc not in catalog:
+                    catalog[part.lcsc] = _qwiic_catalog_part(part.lcsc)
+                if mismatch := _qwiic_catalog_mismatch(part, *catalog[part.lcsc], bounds):
+                    yield f"E_I2C_BIAS {part.ref}: {mismatch}"
+            pulls[line].append(bounds)
+    for line, supply in direct.items():
+        voltage = architecture.rail_voltages.get(supply)
+        if not voltage or voltage <= 0:
+            yield f"E_I2C_DOMAIN {line}: missing positive supply voltage"
+            continue
+        try:
+            check_bias(line, pulls[line], voltage)
+        except ValueError as exc:
+            yield f"E_I2C_BIAS {exc}"
 
 
 def _qwiic_controller_pins(
@@ -4702,6 +5090,7 @@ def _physical_requirement_parts(requirement, bom, reviewed, support_refs: set[st
 
 def _has_trusted_recipe_topology_witness(
     requirement, bom, component_class: str | None, *, manifest=None, architecture=None,
+    exact_owned_contacts: bool = False,
 ) -> bool:
     """Reconstruct the selected recipe, then prove its exact parts and pin graph.
 
@@ -4793,6 +5182,8 @@ def _has_trusted_recipe_topology_witness(
         else:
             owned_pins = {(str(row.ref), str(row.pin)): row
                           for row in getattr(manifest, "pins", ()) or ()}
+            if exact_owned_contacts and len(owned_pins) != len(canonical.ownership.pins):
+                continue
             for expected in canonical.ownership.pins:
                 key = (ref_map[expected.ref], expected.pin)
                 actual = owned_pins.get(key)
@@ -5192,18 +5583,133 @@ def _verified_spi_header(architecture, requirement, bom, nets, *, fixed_only: bo
     return bool(matches)
 
 
+def _verified_can_interface(architecture, connector, bom) -> bool:
+    from kicraft.design.lowering import verified_lowering
+
+    if (
+        connector.role != "connector" or (connector.exact_part or "").casefold() != "ds1034-09funsi44"
+        or set(connector.ports) != {"can_h", "can_l", "gnd"}
+    ):
+        return False
+    lowered = verified_lowering(connector, bom)
+    if lowered is None or lowered[0].lowerer_id != "reviewed-de9-connector@1":
+        return False
+    high, low, ground = (connector.ports[key] for key in ("can_h", "can_l", "gnd"))
+    phys = [
+        row for row in architecture.requirements
+        if row.family == "can-node-3v3" and row.exact_part == "SN65HVD230"
+        and all(row.ports.get(key) == net for key, net in (("canh", high), ("canl", low), ("gnd", ground)))
+    ]
+    if len(phys) != 1:
+        return False
+    (phy,) = phys
+    tx, rx, vdd = (phy.ports.get(key) for key in ("tx", "rx", "vdd"))
+    if not all((tx, rx, vdd)) or len({tx, rx, vdd, high, low, ground}) != 6:
+        return False
+    if architecture.rail_voltages.get(vdd) != 3.3:
+        return False
+    cores = [
+        row for row in architecture.requirements
+        if row.family == "stm32f103c8" and row.exact_part == "STM32F103C8T6"
+        and all(row.ports.get(key) == net for key, net in (("can_tx", tx), ("can_rx", rx),
+                                                         ("gnd", ground), ("vdd", vdd)))
+    ]
+    if len(cores) != 1:
+        return False
+    (core,) = cores
+    for requirement, recipe in ((phy, "sn65hvd230-can-node@2"), (core, "stm32f103c8t6-minimal@3")):
+        manifests = [m for m in bom.recipe_ownership if m.recipe == recipe
+                     and m.requirement_ids == [requirement.id]]
+        if len(manifests) != 1 or not _has_trusted_recipe_topology_witness(
+            requirement, bom, None, manifest=manifests[0], architecture=architecture,
+        ):
+            return False
+        if requirement is core and {
+            (pin.capability, pin.pin, pin.net) for pin in manifests[0].pin_allocations
+            if pin.capability in {"can-rx", "can-tx"}
+        } != {("can-rx", "45", rx), ("can-tx", "46", tx)}:
+            return False
+    crossings = {net.name: {endpoint.sheet for endpoint in net.endpoints}
+                 for net in architecture.inter_sheet_nets}
+    return all(
+        a.sheet == b.sheet or {a.sheet, b.sheet} <= crossings.get(net, set())
+        for a, b, net in ((core, phy, tx), (core, phy, rx), (phy, connector, high), (phy, connector, low))
+    )
+
+
 def _external_interface_has_construction_witness(architecture, requirement, bom, protocol: str, nets) -> bool:
     """Prove an external interface from a complete reviewed construction."""
+    from kicraft.design import reviewed_dac, reviewed_servo
+    from kicraft.design.architecture_intent import CAN_INTERFACE_PROTOCOLS
     from kicraft.design.lowering import (
         POWER_OUTPUT_HEADER_PROTOCOL,
         SPI_HEADER_PROTOCOL,
         lower_requirement,
         lowerer_supports_external_interface,
     )
+    from kicraft.design.part_identity import class_key
     from kicraft.design.qwiic import I2C_HEADER_PROTOCOL
     from kicraft.design.recipes.actuator_interfaces import A4988_COIL_PORTS, STEPPER_MOTOR_OUTPUT_PROTOCOL
     from kicraft.design.recipes.registry import get_recipe
+    from kicraft.design.recipes.usb_c_constant_current import EXTERNAL_LED_CURRENT
+    from kicraft.design.usb_identity import DEVICE_RECIPE
 
+    if protocol == "sensor-input-unspecified":
+        from kicraft.design import reviewed_radio
+        if requirement.id != "core" or not lowerer_supports_external_interface(requirement.family, protocol):
+            return False
+        try:
+            reviewed_radio.verify(bom)
+        except ValueError:
+            return False
+    from kicraft.design.usb_identity import USB_C_PORT_PROTOCOL
+    if protocol == USB_C_PORT_PROTOCOL:
+        from kicraft.design import reviewed_usb_led
+        from kicraft.design.reviewed_composition import verify_breakout
+        from kicraft.design.recipes.usb_c_constant_current import CURRENT_GRANTED_USB_C
+
+        if requirement.family == "usb-c-breakout":
+            if not _canonical_lowerer_refs(requirement, bom):
+                return False
+            try:
+                verify_breakout(bom)
+            except ValueError:
+                return False
+            return True
+        if requirement.family == CURRENT_GRANTED_USB_C.family:
+            if not any(manifest.recipe == CURRENT_GRANTED_USB_C.recipe
+                       and requirement.id in manifest.requirement_ids
+                       and _has_trusted_recipe_topology_witness(requirement, bom, None, manifest=manifest)
+                       for manifest in bom.recipe_ownership):
+                return False
+            try:
+                reviewed_usb_led.verify(bom)
+            except ValueError:
+                return False
+            return True
+    if protocol == "analog-signal" and requirement.family == "pin-header":
+        return bool(_canonical_lowerer_refs(requirement, bom)) and reviewed_dac.verifies_output_port(
+            architecture, requirement, bom,
+        )
+    if protocol == "analog-signal":
+        signal, shield = (requirement.ports.get(port) for port in ("signal", "gnd"))
+        if (not signal or shield != "GND" or signal in architecture.power_nets
+                or signal in architecture.rail_voltages or is_power_or_ground_name(signal)):
+            return False
+        # The connector and network can be on separate sheets. Identical
+        # local net names do not prove a crossing or an analog peer.
+        if not any(
+            peer.family == "adjustable-rc-lowpass" and peer.ports.get("gnd") == shield
+            and signal in (peer.ports.get("input"), peer.ports.get("output"))
+            and _canonical_lowerer_refs(peer, bom)
+            and (peer.sheet == requirement.sheet or all(
+                any(net.name == name and {peer.sheet, requirement.sheet} <= {ep.sheet for ep in net.endpoints}
+                    for net in architecture.inter_sheet_nets)
+                for name in (signal, shield)
+            ))
+            for peer in architecture.requirements
+        ):
+            return False
     if protocol == POWER_OUTPUT_HEADER_PROTOCOL:
         return verified_power_output_header(architecture, bom, requirement)
     if protocol == I2C_HEADER_PROTOCOL:
@@ -5212,6 +5718,14 @@ def _external_interface_has_construction_witness(architecture, requirement, bom,
         ) and check_qwiic_bus_contracts(architecture, bom).ok
     if protocol == SPI_HEADER_PROTOCOL:
         return _verified_spi_header(architecture, requirement, bom, nets, fixed_only=True)
+    if protocol == reviewed_dac.ANALOG_OUTPUT_PROTOCOL:
+        return bool(_canonical_lowerer_refs(requirement, bom)) and reviewed_dac.verifies_output_port(
+            architecture, requirement, bom,
+        )
+    if protocol in reviewed_servo.PWM_PROTOCOLS:
+        return reviewed_servo.verifies_pwm_output(architecture, requirement, bom)
+    if class_key(protocol) in CAN_INTERFACE_PROTOCOLS:
+        return _verified_can_interface(architecture, requirement, bom)
     if protocol == STEPPER_MOTOR_OUTPUT_PROTOCOL:
         from kicraft.design.recipes.resolver import _net_identity
 
@@ -5279,8 +5793,23 @@ def _external_interface_has_construction_witness(architecture, requirement, bom,
             for port in required
         ):
             continue
-        if _has_trusted_recipe_topology_witness(requirement, bom, None, manifest=manifest):
-            return True
+        if not _has_trusted_recipe_topology_witness(requirement, bom, None, manifest=manifest):
+            continue
+        if definition.recipe == DEVICE_RECIPE:
+            from .interface_facts import verified_usb_data
+
+            selection = next((
+                row for row in architecture.recipe_selections
+                if row.recipe == manifest.recipe and row.instance == manifest.instance
+            ), None)
+            if selection is None or not verified_usb_data(architecture, bom, selection):
+                continue
+        if definition.recipe == EXTERNAL_LED_CURRENT.recipe:
+            from kicraft.design.reviewed_usb_led import verifies_led_output
+
+            if not verifies_led_output(architecture, requirement, bom, manifest):
+                continue
+        return True
     return False
 
 
@@ -7261,11 +7790,93 @@ def check_named_part_substitutions(intent, bom) -> CheckResult:
     parts_text = " ".join(
         f"{p.value} {p.mpn or ''} {p.sourcing_note or ''}" for p in (bom.parts or [])
     ).lower()
+    from kicraft.design.part_identity import (
+        class_key, lowerer_witnesses_physical_class, physical_inventory_record,
+        reviewed_record_realizes_class,
+    )
+
     offenders: list[str] = []
     servo_verified = None
     converter_verified = None
+    dac_verified = None
+    from kicraft.design import reviewed_radio
+    from kicraft.design.reviewed_composition import breakout_header_descriptor, verify_breakout, verify_channel
     for np in named:
         np_lower = np.lower()
+        key = class_key(np)
+        if re.fullmatch(r"3\.5\s*mm (?:audio )?jacks?", np_lower):
+            key = "audio-jack-3-5mm"
+        if key in {"op-amp", "operational-amplifier", "resistor", "pin-header", "screw-terminal", "p-channel-mosfet",
+                   "audio-jack-3-5mm",
+                   "n-channel-mosfet"} and any(
+            reviewed_record_realizes_class(
+                physical_inventory_record(mpn=p.mpn, symbol=p.symbol, footprint=p.footprint), key,
+            )
+            for p in bom.parts if p.assembly
+        ):
+            continue
+        # An order code alone cannot establish the interface. Require the
+        # reviewed contact graph before treating a role as a named part.
+        if key in {"trim-pot", "trim-potentiometer", "bnc", "bnc-connector"}:
+            try:
+                verify_channel(bom)
+            except ValueError:
+                pass
+            else:
+                continue
+        from kicraft.design import reviewed_fanout
+        if key in {"fpc-ffc-connector", "ffc-connector", "fpc-connector"} or reviewed_fanout.flex_descriptor(np):
+            try:
+                reviewed_fanout.verify(bom)
+            except ValueError:
+                pass
+            else:
+                continue
+        if breakout_header_descriptor(np):
+            try:
+                if any(p.resolution_id == "fpc-connector@1" for p in bom.parts):
+                    reviewed_fanout.verify(bom)
+                else:
+                    verify_breakout(bom)
+            except ValueError:
+                pass
+            else:
+                continue
+        if any(np_lower == name.casefold() for name in reviewed_radio.INTERFACE_NAMES):
+            try:
+                reviewed_radio.verify(bom)
+            except ValueError:
+                pass
+            else:
+                continue
+        flash_descriptor = key in {"qspi-flash", "qspi-flash-memory", "qspi-nor-flash"}
+        if key == "swd-header" or flash_descriptor or key.endswith("crystal"):
+            from kicraft.server import reviewed_rp2040, reviewed_stm
+
+            if key == "swd-header" or reviewed_rp2040._matches_crystal_descriptor(np, 8):
+                proof = reviewed_stm.verify
+            elif flash_descriptor or reviewed_rp2040._matches_crystal_descriptor(np):
+                proof = reviewed_rp2040.verify
+            else:
+                proof = None
+            try:
+                if proof is not None:
+                    proof(bom)
+                    continue
+            except ValueError:
+                pass
+        if lowerer_witnesses_physical_class("r2r-ladder@1", np):
+            if dac_verified is None:
+                from kicraft.design.reviewed_dac import verify
+
+                try:
+                    verify(bom)
+                except ValueError:
+                    dac_verified = False
+                else:
+                    dac_verified = True
+            if dac_verified:
+                continue
         if np_lower in {"dc-dc converter", "screw terminals"}:
             if converter_verified is None:
                 from kicraft.design.reviewed_dualrail import verify
@@ -7290,13 +7901,12 @@ def check_named_part_substitutions(intent, bom) -> CheckResult:
                     servo_verified = True
             if servo_verified:
                 continue
-        if np_lower in {"usb-c", "usb-c receptacle", "usb-a", "usb-a receptacle", "db9", "de9", "qwiic"}:
+        if np_lower in {"usb-c", "usb-c receptacle", "usb-a", "usb-a receptacle", "db9", "de9",
+                        "db9 connector", "de9 connector", "qwiic"}:
             # A connector may display only its order code. A USB controller,
             # cable note or an incompatible footprint is not a receptacle.
-            from kicraft.design.part_identity import physical_inventory_record
-
             feature = {"db9": "db9-connector", "de9": "db9-connector", "qwiic": "qwiic-connector"}.get(
-                np_lower, f"{np_lower.split()[0]}-receptacle"
+                np_lower.split()[0], f"{np_lower.split()[0]}-receptacle"
             )
             if any(
                 p.mpn

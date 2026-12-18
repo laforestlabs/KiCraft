@@ -107,6 +107,8 @@ class Question(BaseModel):
     options: list[str] = Field(default_factory=list)
     answer: str | None = None
     reconcile_target: str | None = None
+    # Stable identity for an engineering decision, independent of display text.
+    decision_id: str | None = None
 
 
 class ChatMsg(BaseModel):
@@ -168,6 +170,122 @@ class FormFactor(BaseModel):
         return v
 
 
+RequirementStrength = Literal["required", "preferred", "inferred"]
+
+
+class RequirementSourceSpan(BaseModel):
+    """Half-open character offsets into the original, unmodified user brief."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    start: int = Field(ge=0)
+    end: int = Field(gt=0)
+    text: str = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _consistent_length(self):
+        if self.end != self.start + len(self.text):
+            raise ValueError("source offsets must span the exact source text")
+        return self
+
+
+class RequirementPart(BaseModel):
+    """What the name denotes, separate from any proven physical realization class."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    kind: Literal["exact_order", "device", "family", "interface", "physical_class", "unknown"]
+    name: str
+    identity: str
+    physical_class: str | None = None
+    package: str | None = None
+    package_source: RequirementSourceSpan | None = None
+    strength: RequirementStrength
+    source: RequirementSourceSpan | None = None
+
+
+class RequirementQuantity(BaseModel):
+    """A limit, range or set of operating choices in comparable units."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    subject: str
+    relation: Literal["equal", "minimum", "maximum", "greater_than", "less_than", "range", "alternatives"]
+    values: tuple[FiniteFloat, ...] = Field(min_length=1)
+    unit: str
+    strength: RequirementStrength
+    source: RequirementSourceSpan | None = None
+
+    @model_validator(mode="after")
+    def _consistent_relation(self):
+        count = len(self.values)
+        if self.relation == "range":
+            if count != 2 or self.values[0] > self.values[1]:
+                raise ValueError("a range needs two ordered endpoints")
+        elif self.relation == "alternatives":
+            if len(set(self.values)) < 2:
+                raise ValueError("alternatives need at least two distinct values")
+        elif count != 1:
+            raise ValueError("a scalar relation needs exactly one value")
+        return self
+
+
+class RequirementExclusion(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    subject: str
+    kind: Literal["identity", "physical_class"]
+    strength: RequirementStrength
+    source: RequirementSourceSpan | None = None
+
+
+class RequirementOperatingFact(BaseModel):
+    """Material non-numeric conditions, e.g. how a field supply is provided."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    subject: str
+    value: str | bool
+    strength: RequirementStrength
+    source: RequirementSourceSpan | None = None
+
+
+class RequirementDecision(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    decision_id: str
+    subject: str
+    reason: Literal["missing", "contradiction", "unsafe_inference"]
+    text: str
+    sources: tuple[RequirementSourceSpan, ...] = ()
+
+
+class RequirementEvidence(BaseModel):
+    """Durable interpretation evidence, not a part-selection or build authority."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    parts: tuple[RequirementPart, ...] = ()
+    quantities: tuple[RequirementQuantity, ...] = ()
+    exclusions: tuple[RequirementExclusion, ...] = ()
+    operating_facts: tuple[RequirementOperatingFact, ...] = ()
+    unknowns: tuple[RequirementDecision, ...] = ()
+    contradictions: tuple[RequirementDecision, ...] = ()
+
+
+class ElectricalService(BaseModel):
+    """Functional role of an existing demand, never a component or port selection."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    owner: str = Field(pattern=r"^[a-z][a-z0-9_-]{0,63}$",
+                       description="original_obligation_id of the physical demand or transfer")
+    function: Literal[
+        "dc_entry", "dc_delivery", "regulation", "controller", "power_indicator",
+        "logic_indicator", "digital_input", "i2c_peripheral", "digital_output", "digital_input_bank",
+        "independent",
+    ]
+
+
 class IntentSlot(BaseModel):
     goal: str
     constraints: list[str] = Field(
@@ -194,6 +312,15 @@ class IntentSlot(BaseModel):
     # Typed requirements captured from the original brief. Constraints/named
     # parts remain explanatory; they are not a substitute for these facts.
     obligations: "list[RequirementObligation]" = Field(default_factory=list)
+    evidence: RequirementEvidence | None = None
+    services: list[ElectricalService] = Field(default_factory=list, max_length=128, exclude_if=lambda rows: not rows,
+        description="Explicit functional roles only. Omit ambiguous roles. Do not choose parts or wiring.")
+
+
+class PendingIntent(IntentSlot):
+    """Clarification context only. Never a committed design milestone."""
+
+    project_stem: str | None = Field(default=None, pattern=r"^[A-Z0-9_]{1,32}$")
 
 
 # ---------- Stage 2: Functional spec ----------
@@ -2124,13 +2251,13 @@ class ConversationState(BaseModel):
 
     project_stem: str | None = None
     intent: IntentSlot | None = None
+    partial_intent: PendingIntent | None = None
     functional_spec: FunctionalSpec | None = None
     architecture: Architecture | None = None
     bom: BOM | None = None
     # Compiler-owned connections can exist before the wiring stage commits.
     # None identifies saved projects predating this explicit completion marker.
     wiring_complete: bool | None = None
-    # Explicit reviewed lane. None keeps legacy projects on the ordinary driver.
     # A receipt is never authority: replay rebuilds it from the reviewed intent.
     electrical_plan: dict[str, Any] | None = None
     # User placement rules (deterministic; not a design stage). Edited
@@ -2138,6 +2265,8 @@ class ConversationState(BaseModel):
     # write_autoplacer_json with the highest merge precedence.
     placement: PlacementSection | None = None
     open_questions: list[Question] = Field(default_factory=list)
+    pending_revision: dict | None = None
+    intent_answers: list[Question] = Field(default_factory=list)
     history: list[ChatMsg] = Field(default_factory=list)
     artifacts: ArtifactPaths | None = None
     # Electrical-review findings from the post-wiring review. Lives at the top

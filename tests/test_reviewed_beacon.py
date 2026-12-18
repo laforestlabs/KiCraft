@@ -29,6 +29,67 @@ def beacon(tmp_path):
     return intent, Architecture.model_validate(arch), bom
 
 
+def test_device_count_and_physical_class_share_an_owner(tmp_path):
+    data = _intent().model_dump()
+    data["obligations"][0]["component_class"] = "microcontroller"
+    data["obligations"].append(dict(kind="quantity", original_obligation_id="device-count",
+                                    subject="microcontroller", minimum=1))
+    source = IntentSlot.model_validate(data)
+    _, bom = _construct(source, tmp_path, prepare(source))
+    verify(bom)
+    source.obligations[-1].minimum = 2
+    with pytest.raises(ValueError, match="device-count"):
+        prepare(source)
+
+
+def test_single_button_alias_must_keep_its_proven_count(tmp_path):
+    source = _intent()
+    source.obligations[-1].component_class = "button"
+    from kicraft.design.models import QuantityObligation
+    count = QuantityObligation(kind="quantity", original_obligation_id="count", subject="button", minimum=1)
+    source.obligations.append(count)
+    _, bom = _construct(source, tmp_path, prepare(source))
+    verify(bom)
+    count.minimum = 2
+    with pytest.raises(ValueError, match="incompatible"):
+        prepare(source)
+
+
+def test_ble_advertising_requires_a_real_match_and_radiator(beacon, tmp_path):
+    from kicraft.design.requirements import canonicalize_intent
+    from kicraft.design.reviewed_beacon import FABRICATION_HOLD
+    from kicraft.design.synthesis.validation import check_requirement_physical_realization
+    from kicraft.server.composition import fabrication_holds, resolve_composition
+
+    intent, _, baseline = beacon
+    data = intent.model_dump()
+    data["obligations"] = data["obligations"][1:]
+    data["obligations"].append(dict(kind="external_interface", original_obligation_id="advertising",
+                                    protocol="ble"))
+    source = canonicalize_intent(IntentSlot.model_validate(data),
+                                 "An nRF52840 BLE beacon with a chip antenna, coin-cell holder and one pushbutton.")
+    composition = resolve_composition(source)
+    assert composition.complete
+    raw, bom = _construct(source, tmp_path, composition.draft)
+    architecture = Architecture.model_validate(raw)
+    assert [(req.id, row.protocol) for req in architecture.requirements for row in req.obligations
+            if row.original_obligation_id == "advertising"] == [("core", "ble")]
+    assert fabrication_holds(architecture) == (FABRICATION_HOLD,)
+    assert bom.parts == baseline.parts
+    assert bom.connections == baseline.connections
+    assert check_requirement_physical_realization(architecture, bom).ok
+
+    antenna = next(p.ref for p in bom.parts if p.lowering_role == "antenna")
+    for net in bom.connections:
+        net.endpoints[:] = [ep for ep in net.endpoints if ep.ref != antenna]
+    result = check_requirement_physical_realization(architecture, bom)
+    assert not result.ok
+    assert any("E_EXTERNAL_INTERFACE" in bad and "'ble'" in bad for bad in result.offenders)
+    source.obligations[-1].protocol = "bluetooth-classic"
+    with pytest.raises(ValueError, match="advertising"):
+        prepare(source)
+
+
 def test_beacon_does_not_substitute_explicit_order():
     source = _intent().model_copy(update={"named_parts": ["NRF52840-QIAA-R7"]})
     with pytest.raises(ValueError, match="unreviewed beacon part"):

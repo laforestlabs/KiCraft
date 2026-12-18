@@ -30,8 +30,8 @@ def _default_design(ws: Path, brief: str, transcript: dict) -> dict:
     """Drive the design stages with a per-thread MockClient (clients are not
     thread-safe to share). The pipeline imports (pydantic-backed) are deferred so
     this module is importable in a minimal env for the fake-fn orchestration tests."""
+    from kicraft.design.stage_state import DESIGN_STAGES
     from kicraft.server.session import run_session
-    from kicraft.server.stage_driver import DESIGN_STAGES
     client = MockClient(transcript=transcript)
     return run_session(ws, brief, DESIGN_STAGES, client=client)
 

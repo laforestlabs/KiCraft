@@ -1,9 +1,11 @@
 """A common-ground bench CAN endpoint, with a removable solder termination."""
 
+import re
 from collections import Counter, defaultdict
 
-from kicraft.design.architecture_intent import ArchitectureIntent
+from kicraft.design.architecture_intent import ArchitectureIntent, CAN_INTERFACE_PROTOCOLS
 from kicraft.design.models import BOM, FunctionalSpec, IntentSlot
+from kicraft.design.part_identity import canonical_physical_features, class_key, reviewed_part
 from kicraft.design.reviewed_composition import ReviewedDraft
 
 QUESTION = "Can the node use a female CiA 303-1 DE-9, removable solder termination and separate regulated 3.3 V bench power?"
@@ -18,6 +20,13 @@ PROFILE = (
 )
 
 
+_TERMINATION_PARAMETER = re.compile(r"(?:can-(?:bus-)?|bus-)termination(?:-enabled(?:-state|-or-disabled)?)?")
+_MANUAL_TERMINATION = re.compile(
+    r"(?:user-)?(?:selectable|switchable)(?:-on-off|-enable-disable)?(?:-termination)?(?:-control)?"
+    r"(?:-(?:control-)?(?:mechanism|method)-unspecified)?"
+)
+
+
 def prepare(source: IntentSlot) -> ReviewedDraft:
     allowed = {
         "stm32",
@@ -27,7 +36,10 @@ def prepare(source: IntentSlot) -> ReviewedDraft:
         "sn65hvd230dr",
         "db9",
         "de9",
+        "db9 connector",
+        "de9 connector",
         "ds1034-09funsi44",
+        "rc1206fr-07120rl",
     }
     if (
         source.form_factor
@@ -35,29 +47,63 @@ def prepare(source: IntentSlot) -> ReviewedDraft:
         or any(p.casefold() not in allowed for p in source.named_parts)
     ):
         raise ValueError("unreviewed CAN configuration or exact order")
+    socket = reviewed_part("DS1034-09FUNSi44")
+    resistor = reviewed_part("RC1206FR-07120RL")
+    classes = {
+        "microcontroller": {"microcontroller"},
+        "can-transceiver": {"can-transceiver"},
+        "db9-connector": socket.physical_features,
+        "termination-resistor": resistor.physical_features,
+    }
+    blocks = {"microcontroller": "CORE", "can-transceiver": "PHY", "db9-connector": "BUS",
+              "termination-resistor": "PHY", "termination": "PHY", "conversion": "PHY", "interface": "BUS"}
     claims = {}
     for fact in source.obligations:
-        if fact.kind == "physical":
-            key = fact.component_class
+        if fact.kind in {"physical", "quantity"}:
+            subject = fact.component_class if fact.kind == "physical" else fact.subject
+            features = canonical_physical_features(subject)
+            matches = [key for key, classes_for_role in classes.items() if features & classes_for_role]
+            if len(matches) != 1:
+                reason = (
+                    "a solder link does not provide a fitted switch"
+                    if class_key(subject) == "switch"
+                    else f"no reviewed CAN physical {subject}"
+                )
+                raise ValueError(f"{fact.original_obligation_id}: {reason}")
+            key = matches[0]
+            if fact.kind == "quantity" and fact.minimum != 1:
+                raise ValueError(f"{fact.original_obligation_id}: unsupported CAN {key} count")
         elif (
             fact.kind == "adjustability"
-            and fact.mechanism == "switch"
-            and fact.parameter.casefold()
-            in {"can termination", "can bus termination", "can bus termination enabled or disabled"}
+            and _TERMINATION_PARAMETER.fullmatch(class_key(fact.parameter))
+            and ((mechanism := class_key(fact.mechanism)) in {"switch", "solder-link", "solder-jumper"}
+                 or _MANUAL_TERMINATION.fullmatch(mechanism))
         ):
             key = "termination"
+        elif (fact.kind == "conversion"
+              and class_key(fact.input_kind) in {"mcu-logic", "microcontroller-logic", "can-logic-signal"}
+              and class_key(fact.output_kind) in {"can-differential-signal", "differential-can-signal"}
+              and class_key(fact.behavior) in {
+                  "transceiver-mediated-can-signaling", "can-transceiver-operation", "can-transceiving",
+              }):
+            key = "conversion"
+        elif fact.kind == "external_interface" and class_key(fact.protocol) in CAN_INTERFACE_PROTOCOLS:
+            key = "interface"
         else:
-            raise ValueError(f"{fact.original_obligation_id}: unreviewed CAN control")
-        if key in claims:
-            raise ValueError("repeated CAN requirement")
-        claims[key] = fact.original_obligation_id
-    if claims.keys() != {"microcontroller", "can-transceiver", "db9-connector", "termination"}:
+            raise ValueError(f"{fact.original_obligation_id}: unreviewed CAN control or interface")
+        claim = (fact.kind, key)
+        if claim in claims:
+            raise ValueError(f"{fact.original_obligation_id}: repeated CAN requirement")
+        claims[claim] = fact.original_obligation_id
+    if not {
+        ("physical", "microcontroller"), ("physical", "can-transceiver"),
+        ("physical", "db9-connector"), ("adjustability", "termination"),
+    } <= claims.keys():
         raise ValueError("expected one controller, transceiver, switchable terminator and DE-9")
-    ids = {
-        "CORE": [claims["microcontroller"]],
-        "PHY": [claims["can-transceiver"], claims["termination"]],
-        "BUS": [claims["db9-connector"]],
-    }
+    if ("quantity", "termination-resistor") in claims and ("physical", "termination-resistor") not in claims:
+        raise ValueError("expected a physical termination resistor obligation for the resistor count")
+    ids = {block: [identifier for (_, key), identifier in claims.items() if blocks[key] == block]
+           for block in ("CORE", "PHY", "BUS")}
     spec = FunctionalSpec(
         blocks=[
             dict(name=name, category=category, purpose=purpose, obligation_ids=ids.get(name, []))

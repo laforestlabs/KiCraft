@@ -1575,6 +1575,8 @@ def test_polarized_capacitor_rating_is_order_specific(monkeypatch, mpn, code, la
     assert not validation.under_rated_capacitors(rails, bom)
     rails.rail_voltages["V"] += 1
     assert validation.under_rated_capacitors(rails, bom)[0][-1] == rating
+    part.sourcing_note = None
+    assert validation.under_rated_capacitors(rails, bom)[0][-1] == rating
     part.sourcing_note = "LCSC C970659"
     assert validation.under_rated_capacitors(rails, bom)[0][-1] is None
 
@@ -2096,7 +2098,7 @@ def test_an_under_rated_selected_capacitor_is_repinned_before_the_gate(monkeypat
         architecture, bom, automatic_pins={("C1", "C19702")}
     )
 
-    assert cap.sourcing_note == "LCSC C96446"
+    assert (cap.lcsc, cap.sourcing_note) == ("C96446", "LCSC C96446")
     assert any("re-pinned C19702 -> C96446" in note for note in notes)
     assert [(row.wanted, row.got) for row in bom.substitutions] == [
         ("C1 C19702 rated 10V", "C96446 rated 25V")

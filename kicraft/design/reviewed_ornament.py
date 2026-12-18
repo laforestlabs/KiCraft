@@ -1,11 +1,14 @@
 """Ballasted CR2032 source and MCU-clocked capacitive doubler for dim ornaments."""
 
+import re
 from collections import Counter
 
-from .models import BOM, FunctionalSpec, IntentSlot
-from .part_identity import reviewed_part
+from .models import BOM, ConversionObligation, FunctionalSpec, IntentSlot
+from .part_identity import canonical_physical_features, class_key, reviewed_part
 
 FAMILY = "coin-cell-pulsed-emitter-array"
+PROFILE_DECISIONS = ("emitter-duty",)
+REMOVABLE_CELLS = frozenset({"cr2032"})
 ID = FAMILY + "@1"
 QUESTION = (
     "Is a dim, simultaneous flash (not continuous illumination) acceptable, with a fresh "
@@ -27,6 +30,7 @@ PROFILE = (
 )
 _LED = "CT-1005UNWC-P4-D"
 _COUNTS = {"star": 5, "snowman": 3}
+_SECTIONS = re.compile(r"(?:stacked(?:-led|-ornament|-snowman)?|ornament|snowman)-section")
 _CONTROLLER = "ATTINY402-SSNR"
 _HOLDER = "BS-07-A1BJ001"
 _HEADER = "B-2100S03P-A110"
@@ -53,6 +57,40 @@ _HOLE = "kicad-mounting-hole-3.2mm-m3"
 _CELL_DATA = "https://energy.panasonic.com/dam/master/pdf/en/datasheet/lithium/CR2032_Datasheet_EN.pdf"
 
 
+def _matches_conversion(row: ConversionObligation, shape: str) -> bool:
+    source = class_key(row.input_kind)
+    battery_power = source in {
+        "battery-power", "battery-electrical-energy", "cr2032-dc-power",
+        "electrical-energy-from-cr2032-coin-cell", "electrical-power",
+    }
+    if not battery_power and source not in {"microcontroller-control", "microcontroller-output-signal", "digital-control"}:
+        return False
+    output = class_key(row.output_kind)
+    if output in {"light", "visible-light"} and battery_power and class_key(row.behavior) == "attiny402-controlled-warm-white-led-illumination":
+        return True
+    if output not in {"visible-light", "warm-white-light", "warm-white-led-light", "led-current"}:
+        return False
+
+    # These describe the reviewed source, controller and optical load only.
+    # Full-match the behavior so a duty, brightness or animation demand cannot
+    # be absorbed by an otherwise compatible conversion.
+    behavior = " ".join(row.behavior.casefold().split()).removesuffix(".")
+    count, layout = (
+        ("5|five", r"at (?:the )?star points") if shape == "star"
+        else ("3|three", r"in (?:3|three) stacked sections")
+    )
+    return bool(re.fullmatch(
+        rf"attiny402 drives (?:(?:{count}) )?warm[- ]white leds(?: {layout})?"
+        rf"|emit warm[- ]white light from (?:{count}) leds under attiny402 control", behavior,
+    )) or (battery_power and (
+        (output in {"warm-white-light", "warm-white-led-light"}
+         and behavior in {"attiny402-controlled illumination", "attiny402-driven led illumination"})
+        or (shape == "snowman" and re.fullmatch(
+            r"attiny402-controlled leds in (?:the )?(?:3|three) sections", behavior,
+        ) is not None)
+    ))
+
+
 def prepare(source: IntentSlot):
     from .architecture_intent import ArchitectureIntent
     from .reviewed_composition import ReviewedDraft
@@ -61,35 +99,97 @@ def prepare(source: IntentSlot):
     if (not form or form.shape not in _COUNTS or form.standard or form.size_mm is not None
             or form.corner_radius_mm is not None or form.chamfer_mm is not None):
         raise ValueError("requires the approved star or snowman contour and unconstrained size")
-    if source.assumptions or {n.casefold() for n in source.named_parts} - {
-        "attiny402", _CONTROLLER.casefold(), "cr2032", _LED.casefold(),
-    }:
+    named = {n.casefold() for n in source.named_parts}
+    controllers = {"attiny402", _CONTROLLER.casefold()}
+    if source.assumptions or named - (controllers | {"cr2032", _LED.casefold(), _HOLDER.casefold()}):
         raise ValueError("unreviewed emitter order, controller order, cell or envelope")
+    grounded = tuple(part for part in (source.evidence.parts if source.evidence else ())
+                     if part.strength == "required" and part.source is not None)
+    warm_white = _LED.casefold() in named or any(part.physical_class == "warm-white-led" for part in grounded)
+    # A required, source-backed device can identify the existing controller
+    # even when the interpretation does not repeat it as a physical row.
+    grounded_controller = any(
+        part.kind in {"device", "exact_order"} and part.identity in controllers
+        and part.physical_class == "microcontroller" for part in grounded
+    )
+
+    def is_emitter(component):
+        features = canonical_physical_features(component)
+        return "warm-white-led" in features or (class_key(component) == "led" and warm_white)
+
     claims = {}
+    fabrication = set()
     for row in source.obligations:
-        match row.kind:
-            case "physical" if row.component_class in {"warm-white-led", "attiny402", "coin-cell-holder"}:
-                key = row.component_class
-            case "quantity" if row.subject == "warm-white-led" and row.minimum == _COUNTS[form.shape]:
-                key = "emitters"
-            case "fabrication" if row.feature == f"{form.shape}-shaped-board-outline" and row.minimum is None:
-                key = "contour"
-            case "fabrication" if row.feature == "hang-hole" and row.minimum == 1 and row.unit is None:
-                key = "hole"
-            case _:
-                raise ValueError(f"{row.original_obligation_id}: unreviewed ornament constraint")
-        if key in claims:
-            raise ValueError(f"{row.original_obligation_id}: duplicate ornament constraint")
+        if row.kind == "physical":
+            key = class_key(row.component_class)
+            if key == "microcontroller" and named & controllers:
+                key = "attiny402"
+            elif is_emitter(row.component_class):
+                key = "warm-white-led"
+            elif "coin-cell-holder" in canonical_physical_features(row.component_class):
+                key = "coin-cell-holder"
+            valid = key in {"warm-white-led", "attiny402", "coin-cell-holder"}
+        elif row.kind == "quantity" and class_key(row.subject) == "microcontroller":
+            key, valid = "controller-count", row.minimum == 1
+        elif row.kind == "quantity" and is_emitter(row.subject):
+            key, valid = "emitters", row.minimum == _COUNTS[form.shape]
+        elif row.kind == "quantity" and "coin-cell-holder" in canonical_physical_features(row.subject):
+            key, valid = "holder-count", row.minimum == 1
+        elif row.kind == "conversion":
+            key, valid = "conversion", _matches_conversion(row, form.shape)
+        elif (form.shape == "snowman" and row.kind == "quantitative" and row.relation == "equal"
+              and class_key(row.unit) == "section"
+              and (class_key(row.quantity) == class_key(row.unit)
+                   or _SECTIONS.fullmatch(class_key(row.quantity)))):
+            key, valid = "sections", row.value == _COUNTS[form.shape]
+        elif row.kind == "quantitative" and row.relation == "equal":
+            key = "exact-emitters"
+            valid = (
+                row.value == _COUNTS[form.shape] and is_emitter(row.quantity)
+                and (class_key(row.unit) == "led" or (
+                    row.unit == "items" and source.evidence and any(
+                        q.source and q.strength == "required" and q.relation == "equal"
+                        and q.unit == row.unit and q.values == (row.value,)
+                        and class_key(q.subject) == class_key(row.quantity)
+                        for q in source.evidence.quantities
+                    )
+                ))
+            )
+        elif row.kind == "fabrication" and row.feature in {
+            "board-outline", f"{form.shape}-outline", f"{form.shape}-shaped-outline", f"{form.shape}-shaped-board-outline",
+        }:
+            key, valid = "contour", row.minimum is None
+        elif row.kind == "fabrication" and row.feature == "hang-hole":
+            key = "hole"
+            valid = row.minimum in {None, 1} and (row.unit is None or class_key(row.unit) == "hole")
+        else:
+            key, valid = "", False
+        if not valid or key in claims:
+            raise ValueError(f"{row.original_obligation_id}: unreviewed or duplicate ornament constraint")
         claims[key] = row.original_obligation_id
-    if not {"warm-white-led", "attiny402", "emitters", "contour"} <= claims.keys():
-        raise ValueError("missing the reviewed emitter count, controller or contour")
+        if row.kind == "fabrication":
+            fabrication.add(row.original_obligation_id)
+    if "warm-white-led" not in claims or not {"emitters", "exact-emitters"} & claims.keys():
+        raise ValueError("missing the reviewed emitter count")
+    if "attiny402" not in claims and not grounded_controller:
+        raise ValueError("missing the reviewed ornament controller")
+    if "controller-count" in claims and "attiny402" not in claims:
+        raise ValueError("expected a physical controller obligation for the controller count")
+    if "holder-count" in claims and "coin-cell-holder" not in claims:
+        raise ValueError("expected a physical coin-cell-holder obligation for the holder count")
     owners = list(claims.values())
+    cell = [claims[key] for key in ("coin-cell-holder", "holder-count") if key in claims]
     spec = FunctionalSpec(
-        blocks=[dict(name="ORNAMENT", category="drive", purpose=(
-            "Capacitively doubled, current-ballasted warm-white flash from a replaceable cell, "
-            "with a common return, isolated switched LED cathodes and UPDI programming"
-        ), obligation_ids=owners)],
-        connections=[], assumptions=[PROFILE], obligations=source.obligations,
+        blocks=[
+            dict(name="CELL", category="power", purpose="Removable CR2032 battery, supply ballast and reservoir",
+                 obligation_ids=cell),
+            dict(name="ORNAMENT", category="drive", purpose=(
+                "Capacitively doubled warm-white flash, isolated switched LED cathodes and UPDI programming"
+            ), obligation_ids=[identifier for identifier in owners if identifier not in cell]),
+        ],
+        connections=[dict(from_block="CELL", to_block="ORNAMENT", signal_type="power",
+                          description="Buffered cell supply and common return within the reviewed emitter circuit")],
+        assumptions=[PROFILE], obligations=source.obligations,
     )
     arch = ArchitectureIntent(
         mcu_present=True,
@@ -97,7 +197,8 @@ def prepare(source: IntentSlot):
         requirements=[dict(
             id="emitters", sheet="ORNAMENT", family=FAMILY, role="mcu_core", programming="updi",
             exact_part=_CONTROLLER, parameters={"shape": form.shape}, ties={"gnd": "GND"},
-            functional_blocks=["ORNAMENT"], obligation_ids=owners,
+            functional_blocks=["CELL", "ORNAMENT"],
+            obligation_ids=[identifier for identifier in owners if identifier not in fabrication],
         )],
         power={"rails": {"VDD_CELL_BUFFERED": {"voltage": 3.15, "from": "emitters.vdd"}}},
         assumptions=[PROFILE], obligations=source.obligations,
@@ -121,6 +222,9 @@ def _build(req):
     if (set(req.parameters) != {"shape"} or shape not in _COUNTS or req.exact_part != _CONTROLLER
             or set(req.ports) != {"gnd", "vdd"} or req.ports["gnd"] != "GND"):
         return None
+    for row in req.obligations:
+        if row.kind == "conversion" and not _matches_conversion(row, shape):
+            raise ValueError(f"{row.original_obligation_id}: unreviewed ornament conversion")
     count = _COUNTS[shape]
     cell, boost, sw, pa6, pa7, clock, updi = (
         f"__KICRAFT_{req.id.upper()}__{name}" for name in

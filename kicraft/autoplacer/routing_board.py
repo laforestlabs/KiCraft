@@ -719,6 +719,7 @@ def run_kicad_cli_drc(kicad_pcb_path: str, timeout_s: int = 30) -> dict[str, Any
         "violations": [],
         "report_path": None,
         "ran": False,
+        "report_complete": False,
         "timed_out": False,
         "missing_cli": False,
     }
@@ -734,6 +735,7 @@ def run_kicad_cli_drc(kicad_pcb_path: str, timeout_s: int = 30) -> dict[str, Any
             capture_output=True,
             text=True,
             timeout=timeout_s,
+            env={**os.environ, "LC_ALL": "C.UTF-8"},
         )
         counts["ran"] = True
         counts["returncode"] = result.returncode
@@ -747,6 +749,9 @@ def run_kicad_cli_drc(kicad_pcb_path: str, timeout_s: int = 30) -> dict[str, Any
         else:
             report = ""
         counts["report_text"] = report
+        # A successful exit can leave the temporary file empty. Require the
+        # native end marker before interpreting absent violations as zero.
+        counts["report_complete"] = report.rstrip().endswith("** End of Report **")
         counts["unconnected_nets"], counts["unconnected_unnamed"] = _parse_unconnected_report(report)
 
         current: dict[str, Any] | None = None
@@ -912,7 +917,7 @@ def validate_routed_board(
     _fp = validation["track_summary"].get("footprints", -1)
     if _fp is None:
         _fp = -1
-    if "footprints" in validation["track_summary"] and int(_fp) < 0:
+    if int(_fp) < 0 and not validation["python_exception"]:
         validation["python_exception"] = True
         validation["rejection_reasons"].append("track_count_failed")
     if int(_fp) == 0:
@@ -1020,15 +1025,11 @@ def validate_routed_board(
 
     if drc.get("timed_out"):
         validation["rejection_reasons"].append("drc_timeout")
-    if drc.get("missing_cli"):
+    elif drc.get("missing_cli"):
         validation["rejection_reasons"].append("drc_unavailable")
-    # kicad-cli is invoked WITHOUT --exit-code-violations, so a nonzero exit
-    # means the tool itself failed (crash, bad invocation, unreadable board).
-    # When it also reported no violations, every zero count above is vacuous
-    # and the board must not read as "clean" (2026-07-19 review §2.3). A
-    # nonzero exit WITH parsed violations keeps the parsed verdict -- the
-    # per-category gates above already act on it.
-    if drc.get("ran") and int(drc.get("returncode", 0) or 0) != 0 and not drc.get("violations"):
+    # Without --exit-code-violations, a nonzero exit means the tool failed.
+    # Any parsed findings are still diagnostic, not proof that the rest passed.
+    elif not (drc.get("ran") and drc.get("returncode") == 0 and drc.get("report_complete")):
         validation["rejection_reasons"].append("drc_failed")
 
     expected = sorted(set(expected_anchor_names or []))

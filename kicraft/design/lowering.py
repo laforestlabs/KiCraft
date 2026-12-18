@@ -1925,6 +1925,7 @@ _HEADER_PITCH_UNIT_MM = {
 _DEFAULT_HEADER_PARTS = {
     "male": {
         2: "tsw-102-07-g-s", 3: "2.54-1*3p针", 4: "b-2100s04p-a110", 6: "68000-406hlf",
+        9: "ds1021-1x9sf11-b", 24: "ds1021-1x24sf11-b",
     },
     "female": {2: "pm254v-11-02-h85", 4: "pm254v-11-04-h85", 8: "pm254v-11-08-h85"},
 }
@@ -1939,21 +1940,31 @@ def _quantitative_bounds(row: QuantitativeObligation) -> tuple[float | None, flo
     )
 
 
-def _header_contact_bounds(obligations: list[RequirementObligation]) -> tuple[int, int | None]:
+def _header_contact_bounds(obligations: list[RequirementObligation], *, rows: int = 1) -> tuple[int, int | None]:
     """Intersect retained contact counts; an equality sets both bounds."""
     minimum = 1
     maximum = None
     for row in obligations:
-        if row.kind != "quantitative" or row.unit.strip().casefold() not in _CONTACT_COUNT_UNITS:
+        if row.kind != "quantitative":
+            continue
+        unit = row.unit.strip().casefold()
+        if unit in {"row", "rows"}:
+            lower, upper = _quantitative_bounds(row)
+            if (lower is not None and rows < lower) or (upper is not None and rows > upper):
+                raise ValueError(f"{rows}-row header conflicts with the retained row count")
+            continue
+        if unit not in _CONTACT_COUNT_UNITS | {"column", "columns"}:
             continue
         quantity = re.sub(r"\bpin[-\s]+headers?\b", "header", row.quantity.casefold().replace("_", " "))
-        if not re.search(r"\b(?:pin|contact|position)s?\b", quantity):
+        if not re.search(r"\b(?:pin|contact|position|column)s?\b", quantity):
             continue
+        per_row = re.search(r"\b(?:per[- ]row|columns?)\b", quantity)
+        multiplier = rows if per_row else 1
         lower, upper = _quantitative_bounds(row)
         if lower is not None:
-            minimum = max(minimum, math.ceil(lower))
+            minimum = max(minimum, math.ceil(lower) * multiplier)
         if upper is not None:
-            limit = math.floor(upper)
+            limit = math.floor(upper) * multiplier
             maximum = limit if maximum is None else min(maximum, limit)
     return minimum, maximum
 
@@ -1981,19 +1992,18 @@ def _pin_header(requirement: CircuitRequirement) -> LoweringArtifact | None:
     if indexed is None:
         return None
     _check_header_pitch(requirement.obligations)
-    minimum, maximum = _header_contact_bounds(requirement.obligations)
+    selected = reviewed_part(requirement.exact_part) if requirement.exact_part else None
+    geometry = reviewed_header_geometry(selected) if selected is not None else None
+    rows = int(requirement.parameters.get("rows", geometry[0] if geometry else 1))
+    minimum, maximum = _header_contact_bounds(requirement.obligations, rows=rows)
     if maximum is not None and minimum > maximum:
         raise ValueError("the retained header contact counts do not allow a common whole width")
     largest = max(indexed)
     if maximum is not None and largest > maximum:
         raise ValueError(f"pin{largest} exceeds the retained {maximum}-contact header limit")
 
-    rows = int(requirement.parameters.get("rows", 1))
     gender = requirement.parameters.get("gender", "male")
-    selected = None
     if requirement.exact_part is not None:
-        selected = reviewed_part(requirement.exact_part)
-        geometry = reviewed_header_geometry(selected) if selected is not None else None
         if selected is None or geometry is None:
             raise ValueError(f"{requirement.exact_part!r} is not a reviewed 2.54 mm header")
         count = len(selected.contacts)
@@ -4398,6 +4408,7 @@ from kicraft.design import analog_conditioner as _analog_conditioner  # noqa: F4
 for _lowerer in (
     reviewed_highside.lowerer(),
     reviewed_dualrail.lowerer(),
+    reviewed_dualrail.output_lowerer(),
     reviewed_distribution.lowerer(),
     reviewed_rs485.lowerer(),
     reviewed_radio.lowerer(),
@@ -4451,6 +4462,7 @@ for _lowerer in (
         # The passive centre contact can carry either ingress or egress.
         port_directions=(("signal", "bidirectional"),),
         reviewed_exact_part="KH-BNC50-3511",
+        external_interface_protocols=("analog-signal",),
     ),
     RegisteredLowerer(
         "audio-jack@1",
@@ -4545,6 +4557,7 @@ for _lowerer in (
             ("sda", "bidirectional"), ("scl", "input"),
         ),
         reviewed_exact_part="SM04B-SRSS-TB(LF)(SN)",
+        external_interface_protocols=(I2C_HEADER_PROTOCOL,),
     ),
     RegisteredLowerer(
         "reviewed-connector@1",
@@ -4785,6 +4798,10 @@ for _lowerer in (
         ("count", "pins", "no_copper_underlay"),
         ("<touch1..touchN: contiguous electrically distinct electrodes>",),
         required_parameter_keys=("count", "pins", "no_copper_underlay"),
+        parameter_constraints=(
+            "Set pins to the integer electrode count, not MCU package numbers. "
+            "Assign controller pins only on the controller. Use no_copper_underlay=true.",
+        ),
         port_patterns=((r"touch[1-9][0-9]*", "bidirectional"),),
     ),
     # The one lowerer whose requirement declares no ports: a pad field owns no

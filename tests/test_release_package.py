@@ -194,9 +194,33 @@ def orphan(tmp_path, monkeypatch):
     return store, user.id, pid, root
 
 
-def _finalize_job(store, user_id, pid, workspace, generation, rc):
+def _attest_release(root, project, board, generation):
+    run_id = f"native-{generation}"
+    fab_archive = next(project.glob("*_fab_*.zip"))
+    (project / "BOARD.provenance.json").write_text(json.dumps({
+        "promoted_pcb": str(board), "fresh": True, "source_kind": "routed",
+        "run_id": run_id, "run_started_at": float(generation),
+    }))
+    board.with_suffix(".verification.receipt.json").write_text(json.dumps({
+        "board_sha256": _sha(board), "physical_ok": True, "fab_acceptable": True,
+        "attempt_generation": generation, "run_id": run_id, "run_started_at": float(generation),
+        "fab_archive": fab_archive.name, "fab_archive_sha256": _sha(fab_archive),
+    }))
+    metadata = root / ".kicraft"
+    metadata.mkdir(exist_ok=True)
+    (metadata / "state.json").write_text(json.dumps({
+        "project_stem": "BOARD",
+        "artifacts": {
+            "project_dir": str(project), "status": "ok", "routed_pcb": str(board),
+            "fab_zip": str(fab_archive),
+        },
+        "stage_status": {stage: {"ok": True} for stage in web.DESIGN_STAGES},
+    }))
+
+
+def _finalize_job(store, user_id, pid, workspace, generation, rc, *, kind="build"):
     job_id = store.enqueue_build(workspace=str(workspace), project_id=pid, user_id=user_id,
-                                 attempt_generation=generation)
+                                 attempt_generation=generation, kind=kind)
     assert store.claim_build(job_id, "test-worker")
     assert store.finish_build(job_id, rc=rc)
     job = store.get_build_job(job_id)
@@ -219,10 +243,7 @@ def test_restart_only_publishes_a_current_valid_board(orphan, output):
 
     project, board = _release(root, generation=generation)
     (project / "BOARD.kicad_sch").write_text("current schematic")
-    (root / ".kicraft" / "state.json").write_text(json.dumps({
-        "project_stem": "BOARD", "artifacts": {"project_dir": str(project)},
-        "stage_status": {stage: {"ok": True} for stage in web.DESIGN_STAGES},
-    }))
+    _attest_release(root, project, board, generation)
     if output == "boardless":
         board.unlink()
     elif output == "invalid_receipt":
@@ -249,6 +270,115 @@ def test_restart_only_publishes_a_current_valid_board(orphan, output):
         assert pres["download_ready"] is False
         assert pres["stage"] == "fab"
         assert "verifiable board package" in pres["detail"]
+
+
+@pytest.mark.parametrize("fresh", [False, True])
+def test_manual_release_requires_current_native_evidence(orphan, fresh):
+    store, uid, pid, root = orphan
+    project, board = _release(root, generation=0)
+    _attest_release(root, project, board, 0)
+    archive = Path(_zip_generated(root, project, require_board=True, generation=0))
+    old = archive.read_bytes()
+    store.finish_project(pid, "ok", stem="BOARD", dir_path=str(root), zip_path=str(archive))
+
+    generation = store.begin_project_attempt(pid)
+    if fresh:
+        # The manual run can yield identical copper in the same synthesis directory.
+        _attest_release(root, project, board, generation)
+    job = _finalize_job(store, uid, pid, root, generation, 0, kind="manual_route")
+    p = store.get_project(pid)
+    pres = web._project_presentation(p, job=job)
+    assert p.status == ("ok" if fresh else "failed")
+    assert pres["download_ready"] is fresh
+    assert (web._current_release_zip(root, generation - 1) is None) is fresh
+    if fresh:
+        with zipfile.ZipFile(archive) as z:
+            manifest = json.loads(z.read("BOARD/release_manifest.json"))
+        assert manifest["attempt_generation"] == generation
+        assert manifest["kind"] == "manual_route"
+        assert manifest["board_sha256"] == _sha(board)
+    else:
+        assert archive.read_bytes() == old
+
+
+@pytest.mark.parametrize("change", ["archive", "plan", "schematic"])
+def test_release_rejects_evidence_changed_since_native_success(orphan, change):
+    from kicraft.server.electrical_session import digest
+
+    _, _, _, root = orphan
+    project, board = _release(root, generation=0)
+    _attest_release(root, project, board, 0)
+    state_path = root / ".kicraft/state.json"
+    state = json.loads(state_path.read_text())
+    plan = {"schema_version": 2, "graph": "accepted graph"}
+    state["electrical_plan"] = plan
+    state_path.write_text(json.dumps(state))
+    verification_path = board.with_suffix(".verification.receipt.json")
+    proof = json.loads(verification_path.read_text())
+    proof["electrical_plan_sha256"] = digest(plan)
+    verification_path.write_text(json.dumps(proof))
+    schematic = project / "BOARD.kicad_sch"
+    native_manifest = project / ".kicraft/synthesis-generated.json"
+    native_manifest.parent.mkdir()
+    native_manifest.write_text(json.dumps({
+        "version": 1, "status": "complete", "electrical_plan_sha256": digest(plan),
+        "files": {schematic.name: _sha(schematic)},
+    }))
+    published = Path(_zip_generated(root, project, require_board=True, generation=0))
+    previous = published.read_bytes()
+    if change == "archive":
+        fab_archive = project / proof["fab_archive"]
+        fab_archive.write_bytes(b"replacement archive from another run")
+        fab_receipt = fab_archive.with_suffix(".receipt.json")
+        receipt = json.loads(fab_receipt.read_text())
+        receipt["archive_sha256"] = _sha(fab_archive)
+        fab_receipt.write_text(json.dumps(receipt))
+    elif change == "plan":
+        plan["graph"] = "a newly accepted graph"
+        state_path.write_text(json.dumps(state))
+    else:
+        schematic.write_text("changed source")
+
+    with pytest.raises(ValueError, match="verification does not belong|emitted schematic no longer matches"):
+        _zip_generated(root, project, require_board=True, generation=0)
+    assert published.read_bytes() == previous
+
+
+@pytest.mark.parametrize("swap_before_open", [False, True])
+def test_download_never_follows_a_replaced_archive(orphan, monkeypatch, swap_before_open):
+    import asyncio
+    from types import SimpleNamespace
+
+    store, uid, pid, root = orphan
+    project, board = _release(root, generation=0)
+    _attest_release(root, project, board, 0)
+    _finalize_job(store, uid, pid, root, 0, 0)
+    archive = root / "kicraft_project.zip"
+    original = archive.read_bytes()
+    replacement = root / "replacement.zip"
+    replacement.write_bytes(b"unverified replacement")
+    monkeypatch.setattr(web, "_current_user", lambda: SimpleNamespace(
+        id=uid, accepted_terms_version=web.LEGAL_VERSION,
+    ))
+    if swap_before_open:
+        actual_presentation = web._project_presentation
+
+        def swap(*args, **kwargs):
+            result = actual_presentation(*args, **kwargs)
+            assert result["download_ready"]
+            replacement.replace(archive)
+            return result
+
+        monkeypatch.setattr(web, "_project_presentation", swap)
+    response = web.download_project_fab(pid, 0)
+    assert response.status_code == (404 if swap_before_open else 200)
+    if not swap_before_open:
+        replacement.replace(archive)
+
+        async def read_response():
+            return b"".join([chunk async for chunk in response.body_iterator])
+
+        assert asyncio.run(read_response()) == original
 
 
 @pytest.mark.parametrize("evidence_generation, evidence_rc", [(0, 7), (1, 7), (0, 3)])

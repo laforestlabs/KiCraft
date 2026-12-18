@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from collections import defaultdict
+from collections.abc import Iterator
 
 from pydantic import BaseModel, ConfigDict
 
@@ -25,7 +26,7 @@ class PinAllocationRequest(BaseModel):
 
 
 class PinAllocationError(ValueError):
-    """Concrete deterministic failure; callers must not fall back to a model."""
+    """Typed deterministic allocation refusal, including inconclusive search."""
 
     def __init__(
         self,
@@ -171,10 +172,7 @@ def _pin_key(pin: RecipeAllocatablePin) -> tuple[int, int, str]:
     )
 
 
-def _existing_by_net(
-    existing: list[RecipePinAllocation] | None,
-) -> dict[str, RecipePinAllocation]:
-    return {allocation.net: allocation for allocation in (existing or [])}
+_PIN_SEARCH_LIMIT = 4096
 
 
 def _request_key(request: PinAllocationRequest) -> tuple[str, int, str]:
@@ -189,9 +187,12 @@ def allocate_pins(
     requests: list[PinAllocationRequest],
     *,
     existing: list[RecipePinAllocation] | None = None,
+    held: dict[str, str] | None = None,
     requirement_id: str | None = None,
 ) -> list[RecipePinAllocation]:
-    """Allocate atomic request groups with stable ordering and tie-breaking."""
+    """Keep valid prior groups and search unassigned groups without moving held pads."""
+    if not requests:
+        return []
     if len({request.id for request in requests}) != len(requests):
         raise PinAllocationError(
             "duplicate_pin_request",
@@ -204,146 +205,192 @@ def allocate_pins(
             "each application net needs one MCU pin request; remove conflicting capability aliases",
             requirement_id=requirement_id,
         )
-    existing_map = _existing_by_net(existing)
+    existing_map = {allocation.net: allocation for allocation in existing or ()}
     pin_by_number = {pin.pin: pin for pin in pins}
     used: set[str] = set()
-    result: list[RecipePinAllocation] = []
+    assigned: dict[str, str] = {}
     groups: dict[str, list[PinAllocationRequest]] = defaultdict(list)
     for request in requests:
         groups[request.group or request.id].append(request)
 
+    held = held or {}
+    held_by_pin = {pin: net for net, pin in held.items()}
+    if len(held_by_pin) != len(held):
+        raise PinAllocationError(
+            "conflicting_pin_capability",
+            "multiple nets request the same explicit pin",
+            requirement_id=requirement_id,
+        )
     ordered_pins = sorted(pins, key=_pin_key)
-    compatible = {
-        request.id: frozenset(pin.pin for pin in ordered_pins if _supports(pin, request))
-        for request in requests
-    }
-    by_gpio = {pin.gpio: pin for pin in ordered_pins if pin.gpio is not None}
-    contiguous_windows: dict[str, list[list[RecipeAllocatablePin]]] = {}
+    compatible: dict[str, tuple[str, ...]] = {}
+    for request in requests:
+        if (number := held.get(request.net)) is not None:
+            pin = pin_by_number.get(number)
+            if pin is None or not _supports(pin, request):
+                raise PinAllocationError(
+                    "conflicting_pin_capability",
+                    f"net {request.net!r} cannot use explicitly requested pin {number!r} "
+                    f"for {request.capability!r}",
+                    requirement_id=requirement_id,
+                    capability=request.capability,
+                )
+            compatible[request.id] = (number,)
+        else:
+            prior = existing_map.get(request.net)
+            prior_pin = pin_by_number.get(prior.pin) if prior is not None else None
+            if (
+                prior_pin is not None
+                and (owner := held_by_pin.get(prior_pin.pin)) is not None
+                and _supports(prior_pin, request)
+            ):
+                raise PinAllocationError(
+                    "conflicting_pin_capability",
+                    f"net {owner!r} cannot use explicitly requested pin {prior_pin.pin!r}; "
+                    f"it is held by the saved allocation for {request.net!r}",
+                    requirement_id=requirement_id,
+                    capability=request.capability,
+                )
+            compatible[request.id] = tuple(
+                pin.pin for pin in ordered_pins
+                if pin.pin not in held_by_pin and _supports(pin, request)
+            )
+
+    by_gpio = {pin.gpio: pin.pin for pin in ordered_pins if pin.gpio is not None}
+    contiguous_windows: dict[str, list[tuple[str, ...]]] = {}
     for group_name, group in groups.items():
         group.sort(key=_request_key)
         if not any(request.contiguous for request in group):
             continue
         windows = []
         for start in sorted(by_gpio):
-            window = [by_gpio.get(start + offset) for offset in range(len(group))]
-            if all(
-                pin is not None and pin.pin in compatible[request.id]
-                for pin, request in zip(window, group, strict=True)
-            ):
-                windows.append([pin for pin in window if pin is not None])
+            window = tuple(by_gpio.get(start + offset, "") for offset in range(len(group)))
+            if all(pin in compatible[request.id] for pin, request in zip(window, group, strict=True)):
+                windows.append(window)
         contiguous_windows[group_name] = windows
 
     # Reserve valid existing groups before any new request can consume their pins.
     pending: dict[str, list[PinAllocationRequest]] = {}
     for group_name in sorted(groups):
         group = groups[group_name]
-        retained: list[RecipePinAllocation] = []
-        retained_pins: set[str] = set()
-        for request in group:
-            prior = existing_map.get(request.net)
-            pin = pin_by_number.get(prior.pin) if prior is not None else None
-            if (
-                prior is None
-                or pin is None
-                or prior.pin in used
-                or prior.pin in retained_pins
-                or pin.pin not in compatible[request.id]
-            ):
-                retained = []
-                break
-            retained.append(
-                RecipePinAllocation(
-                    net=request.net,
-                    pin=prior.pin,
-                    capability=request.capability,
-                )
+        retained = tuple(
+            prior.pin if (prior := existing_map.get(request.net)) else "" for request in group
+        )
+        if (
+            len(set(retained)) == len(group)
+            and all(
+                pin not in used and pin in compatible[request.id]
+                for request, pin in zip(group, retained, strict=True)
             )
-            retained_pins.add(prior.pin)
-        if retained and len(retained) == len(group):
-            if any(request.contiguous for request in group):
-                gpios = [pin_by_number[allocation.pin].gpio for allocation in retained]
-                concrete_gpios = sorted(gpio for gpio in gpios if gpio is not None)
-                if len(concrete_gpios) != len(gpios) or concrete_gpios != list(
-                    range(concrete_gpios[0], concrete_gpios[0] + len(gpios))
-                ):
-                    retained = []
-            if retained:
-                used.update(retained_pins)
-                result.extend(retained)
-                continue
-        pending[group_name] = group
+            and (group_name not in contiguous_windows or retained in contiguous_windows[group_name])
+        ):
+            used.update(retained)
+            assigned.update((request.id, pin) for request, pin in zip(group, retained, strict=True))
+        else:
+            pending[group_name] = group
 
-    while pending:
-        # Scarcity is the number of legal choices, not a capability-name priority.
-        # A contiguous bus has windows as choices; its members must stay atomic.
-        group_name = min(
+    def infeasible(name: str, count: int, capability: str) -> PinAllocationError:
+        return PinAllocationError(
+            "unsatisfied_pin_capability",
+            f"no joint assignment; group {name!r} needs {count} legal pins including {capability!r}",
+            requirement_id=requirement_id,
+            capability=capability,
+            count=count,
+        )
+
+    # Prove oversubscribed capability pools before enumerating permutations of
+    # interchangeable pads (e.g. many ADC channels after a fixed UART takes two).
+    capacity_by_pool: dict[tuple[str, ...], int] = {}
+    for name, group in pending.items():
+        for request in group:
+            pool = compatible[request.id]
+            free = capacity_by_pool.get(pool)
+            if free is None:
+                free = sum(pin not in used for pin in pool)
+            if not free:
+                raise infeasible(name, len(group), request.capability)
+            capacity_by_pool[pool] = free - 1
+
+    remaining_steps = _PIN_SEARCH_LIMIT
+    failure: tuple[str, int, str] | None = None
+
+    def try_choice() -> None:
+        nonlocal remaining_steps
+        if not remaining_steps:
+            raise PinAllocationError(
+                "pin_allocation_inconclusive",
+                f"pin allocation search reached its {_PIN_SEARCH_LIMIT}-choice limit",
+                requirement_id=requirement_id,
+                evidence=[f"search_limit={_PIN_SEARCH_LIMIT}"],
+            )
+        remaining_steps -= 1
+
+    def assign_group(name: str, group: list[PinAllocationRequest], index: int = 0) -> bool:
+        nonlocal failure
+        if index == len(group):
+            return search()
+        request = group[index]
+        for pin in compatible[request.id]:
+            if pin in used:
+                continue
+            try_choice()
+            assigned[request.id] = pin
+            used.add(pin)
+            if assign_group(name, group, index + 1):
+                return True
+            used.remove(pin)
+            del assigned[request.id]
+        if failure is None:
+            failure = (name, len(group), request.capability)
+        return False
+
+    def available_windows(name: str) -> Iterator[tuple[str, ...]]:
+        return (window for window in contiguous_windows[name] if used.isdisjoint(window))
+
+    def scarcity(request: PinAllocationRequest) -> int:
+        return sum(pin not in used for pin in compatible[request.id])
+
+    def search() -> bool:
+        nonlocal failure
+        if not pending:
+            return True
+        # Visit exactly the old greedy assignment first, then its alternatives.
+        name = min(
             pending,
-            key=lambda name: (
-                sum(
-                    all(pin.pin not in used for pin in window)
-                    for window in contiguous_windows[name]
-                )
-                if name in contiguous_windows
-                else min(
-                    sum(pin not in used for pin in compatible[request.id])
-                    for request in pending[name]
-                ),
-                -len(pending[name]),
-                name,
+            key=lambda key: (
+                sum(1 for _ in available_windows(key))
+                if key in contiguous_windows
+                else min(map(scarcity, pending[key])),
+                -len(pending[key]),
+                key,
             ),
         )
-        group = pending.pop(group_name)
-
-        candidates = [pin for pin in ordered_pins if pin.pin not in used]
-        chosen: list[RecipeAllocatablePin] = []
-        if group_name in contiguous_windows:
-            chosen = next(
-                (
-                    window
-                    for window in contiguous_windows[group_name]
-                    if all(pin.pin not in used for pin in window)
-                ),
-                [],
-            )
+        group = pending.pop(name)
+        if name in contiguous_windows:
+            for window in available_windows(name):
+                try_choice()
+                used.update(window)
+                assigned.update((request.id, pin) for request, pin in zip(group, window, strict=True))
+                if search():
+                    return True
+                used.difference_update(window)
+                for request in group:
+                    del assigned[request.id]
+            if failure is None:
+                failure = (name, len(group), group[0].capability)
         else:
-            group = sorted(
-                group,
-                key=lambda request: (
-                    sum(pin not in used for pin in compatible[request.id]),
-                    _request_key(request),
-                ),
-            )
-            remaining = list(candidates)
-            for request in group:
-                match = next(
-                    (pin for pin in remaining if pin.pin in compatible[request.id]),
-                    None,
-                )
-                if match is None:
-                    break
-                chosen.append(match)
-                remaining.remove(match)
-        if len(chosen) != len(group):
-            missing = (
-                group[len(chosen)].capability if len(chosen) < len(group) else group[0].capability
-            )
-            raise PinAllocationError(
-                "unsatisfied_pin_capability",
-                f"group {group_name!r} needs {len(group)} legal pins; missing {missing!r}",
-                requirement_id=requirement_id,
-                capability=missing,
-                count=len(group),
-            )
-        used.update(pin.pin for pin in chosen)
-        result.extend(
-            RecipePinAllocation(
-                net=request.net,
-                pin=pin.pin,
-                capability=request.capability,
-            )
-            for request, pin in zip(group, chosen, strict=True)
-        )
-    return sorted(result, key=lambda allocation: (allocation.net, allocation.pin))
+            ordered = sorted(group, key=lambda request: (scarcity(request), _request_key(request)))
+            if assign_group(name, ordered):
+                return True
+        pending[name] = group
+        return False
+
+    if not search():
+        assert failure is not None
+        raise infeasible(*failure)
+    return [
+        RecipePinAllocation(net=request.net, pin=assigned[request.id], capability=request.capability)
+        for request in sorted(requests, key=lambda request: request.net)
+    ]
 
 
 def requests_from_requirement(
@@ -527,7 +574,7 @@ def allocate_requirement_pins(
     pins_by_gpio = {
         pin.gpio: pin for pin in available_pins if pin.gpio is not None and not pin.reserved
     }
-    explicit: list[RecipePinAllocation] = []
+    held: dict[str, str] = {}
     for port_name, net in sorted(requirement.ports.items()):
         match = re.fullmatch(r"gpio[_-]?(\d+)", port_name, re.IGNORECASE)
         if match is None or (fixed_port_pins is None and port_name in fixed_ports):
@@ -539,14 +586,13 @@ def allocate_requirement_pins(
                 f"explicit GPIO port {port_name!r} has no available physical pin",
                 requirement_id=requirement.id,
             )
-        previous = next((row for row in explicit if row.net == net), None)
-        if previous is not None and previous.pin != pin.pin:
+        previous = held.setdefault(net, pin.pin)
+        if previous != pin.pin:
             raise PinAllocationError(
                 "conflicting_pin_capability",
                 f"net {net!r} names multiple explicit GPIO pins",
                 requirement_id=requirement.id,
             )
-        explicit.append(RecipePinAllocation(net=net, pin=pin.pin, capability="gpio"))
         if net in requested_nets:
             continue
         requests.append(
@@ -624,11 +670,10 @@ def allocate_requirement_pins(
                 )
             requests_by_net[net] = constrained
             if fixed:
-                explicit.append(RecipePinAllocation(net=net, pin=fixed[0], capability=capability))
+                held[net] = fixed[0]
         requests = [requests_by_net[request.net] for request in requests]
     if required_reset_controls:
         requests_by_net = {request.net: request for request in requests}
-        explicit_by_net = {allocation.net: allocation.pin for allocation in explicit}
         for net, control in required_reset_controls.items():
             request = requests_by_net.get(net)
             if control != "external_low" or request is None or request.capability not in {
@@ -641,7 +686,7 @@ def allocate_requirement_pins(
                     requirement_id=requirement.id,
                 )
             constrained = request.model_copy(update={"reset_control": control})
-            explicit_pin = explicit_by_net.get(net)
+            explicit_pin = held.get(net)
             if explicit_pin is not None and not _supports(pin_by_number[explicit_pin], constrained):
                 raise PinAllocationError(
                     "conflicting_reset_control",
@@ -664,7 +709,8 @@ def allocate_requirement_pins(
         allocations = allocate_pins(
             available_pins,
             requests,
-            existing=[*(existing or []), *explicit],
+            existing=existing,
+            held=held,
             requirement_id=requirement.id,
         )
     except PinAllocationError as exc:
@@ -674,30 +720,6 @@ def allocate_requirement_pins(
         # unconstrained signal's pad. Reallocate automatic assignments together;
         # explicit GPIO and fixed typed functions remain pinned.
         allocations = allocate_pins(
-            available_pins, requests, existing=explicit, requirement_id=requirement.id,
+            available_pins, requests, held=held, requirement_id=requirement.id,
         )
-    explicit_by_net = {allocation.net: allocation.pin for allocation in explicit}
-    for allocation in allocations:
-        expected = explicit_by_net.get(allocation.net)
-        if expected is not None and allocation.pin != expected:
-            raise PinAllocationError(
-                "conflicting_pin_capability",
-                f"net {allocation.net!r} cannot retain explicitly requested pin {expected!r}; "
-                "repair the conflicting pin assignments",
-                requirement_id=requirement.id,
-            )
-    if required_capabilities:
-        for allocation in allocations:
-            if (
-                allocation.net in required_capabilities
-                and (fixed := fixed_by_net.get(allocation.net))
-                and allocation.pin != fixed[0]
-            ):
-                raise PinAllocationError(
-                    "conflicting_pin_capability",
-                    f"net {allocation.net!r} cannot retain fixed pin {fixed[0]!r}; "
-                    "repair the conflicting pin assignments",
-                    requirement_id=requirement.id,
-                    capability=required_capabilities[allocation.net],
-                )
     return sorted([*fixed_allocations, *allocations], key=lambda row: (row.net, row.pin))

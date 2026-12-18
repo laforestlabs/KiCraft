@@ -51,6 +51,8 @@ from .wave_d_display import MAX7219_FOUR_DIGIT, WAVE_D_DISPLAY_RECIPES, expand_m
 from .wave_e_usb_bridge import WAVE_E_USB_BRIDGE_RECIPES, expand_cp2102n_usb_uart
 from .wave_f_sensing import WAVE_F_SENSING_RECIPES, expand_ah49entr_g1_analog_hall
 from .actuator_interfaces import WAVE_F_ACTUATOR_RECIPES
+from .bme280_i2c import BME280_I2C
+from .tca9548a import TCA9548A_I2C_SWITCH, expand_tca9548a_switch
 from .data_logging_storage import DATA_LOGGING_STORAGE_RECIPES
 from .audio import PAM8302A_PWM_SPEAKER
 from .dual_source_battery_power import WAVE_G_DUAL_SOURCE_POWER_RECIPES, expand_dual_source_battery_power
@@ -114,6 +116,8 @@ for definition in WAVE_F_SENSING_RECIPES:
     register_recipe(definition, expand_ah49entr_g1_analog_hall)
 for definition in WAVE_F_ACTUATOR_RECIPES:
     register_recipe(definition)
+register_recipe(BME280_I2C)
+register_recipe(TCA9548A_I2C_SWITCH, expand_tca9548a_switch)
 for definition in DATA_LOGGING_STORAGE_RECIPES:
     register_recipe(definition)
 register_recipe(PAM8302A_PWM_SPEAKER)

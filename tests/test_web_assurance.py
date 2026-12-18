@@ -503,9 +503,10 @@ def _write_durable_project(store, user_id: int, brief: str) -> tuple[int, Path]:
     gen.mkdir(parents=True)
     (gen / "board.kicad_sch").write_text("(kicad_sch)", encoding="utf-8")
     (gen / "board.kicad_pcb").write_text("(kicad_pcb)", encoding="utf-8")
-    (root / "kicraft_project.zip").write_bytes(b"package")
-    store.finish_project(pid, "ok", stem="board", dir_path=str(root),
-                         zip_path=str(root / "kicraft_project.zip"))
+    from account_fixtures import seed_legacy_release
+
+    archive = seed_legacy_release(root, gen)
+    store.finish_project(pid, "ok", stem="board", dir_path=str(root), zip_path=archive)
     return pid, root
 
 
@@ -658,13 +659,13 @@ def test_current_hash_bound_audit_promotes_the_project_to_verified(tmp_path):
         assert pres["assurance"]["verified_export"] is True
         assert pres["download_ready"] is True
 
-        # An artifact that changes after verification makes the recorded success
-        # stale: the export may still be downloaded, but it is no longer verified.
+        # A replaced PCB invalidates the recorded verification and the release.
         (root / "generated" / "board" / "board.kicad_pcb").write_text("(changed)",
                                                                      encoding="utf-8")
         pres = _presentation(store, pid)
-        assert pres["assurance"]["level"] == "review_required"
+        assert pres["assurance"]["level"] == "partial"
         assert pres["assurance"]["verified_export"] is False
+        assert pres["download_ready"] is False
         assert any("changed since it was verified" in line
                    for line in pres["assurance"]["limitations"])
     finally:

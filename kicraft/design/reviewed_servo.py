@@ -3,13 +3,21 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from .reviewed_composition import ReviewedDraft
 
-from kicraft.design.architecture_intent import ArchitectureIntent
-from kicraft.design.models import BOM, FunctionalSpec, IntentSlot
-from kicraft.design.part_identity import reviewed_part
+from kicraft.design.architecture_intent import ArchitectureIntent, IntentRequirement
+from kicraft.design.models import Architecture, BOM, CircuitRequirement, FunctionalSpec, IntentSlot, QuantityObligation
+from kicraft.design.part_identity import (
+    canonical_physical_features,
+    class_key,
+    quantity_subject_binds,
+    reviewed_part,
+)
+
+from .reviewed_composition import ReviewedDraft, verify_crossings
 
 
+# Pending decisions answered only by explicit acceptance of this entire profile.
+PROFILE_DECISIONS = frozenset(["servo-supply-voltage"])
 QUESTION = (
     "Which servo supply, current limits, servo pinout and powered I²C host should this board use?"
 )
@@ -36,6 +44,7 @@ _CHANNELS = 16
 _SERVO_RAIL = "+5V_SERVO"
 _LOGIC_RAIL = "+3V3"
 _RECIPE = "pca9685-servo-bank@2"
+PWM_PROTOCOLS = frozenset({"servo-pwm", "hobby-servo-pwm", "servo-control", "servo-control-and-power", "servo-control-pwm"})
 
 
 def prepare(source: IntentSlot) -> ReviewedDraft:
@@ -43,45 +52,86 @@ def prepare(source: IntentSlot) -> ReviewedDraft:
 
     if source.form_factor is not None or source.assumptions:
         raise ValueError("unreviewed mechanical or operating constraint for the servo bank")
-    allowed = {
-        "pca9685",
-        "3-pin servo headers",
-        "power screw terminal",
-        *(mpn.casefold() for mpn in (_DRIVER, _DECOUPLING, _TERMINAL, _HOST_HEADER, _SERVO_HEADER)),
-    }
-    if any(part.casefold() not in allowed for part in source.named_parts):
+    driver_names = {"pca9685", _DRIVER.casefold()}
+    exact = driver_names | {mpn.casefold() for mpn in (_DECOUPLING, _TERMINAL, _HOST_HEADER, _SERVO_HEADER)}
+    names = {part.strip().casefold() for part in source.named_parts}
+    if any(part not in exact and class_key(part) not in {"3-pin-servo-header", "power-screw-terminal"}
+           for part in names):
         raise ValueError("no reviewed servo implementation for the exact named part")
 
     owners = {}
-    physical = {"pwm-driver", "pin-header", "screw-terminal"}
+    driver_class = None
+    driver_count: QuantityObligation | None = None
+    counts = {
+        "pwm-driver": (1, "driver-count"),
+        "pin-header": (_CHANNELS, "header-count"),
+        "screw-terminal": (1, "terminal-count"),
+    }
     for row in source.obligations:
+        key = None
         match row.kind:
-            case "physical" if row.component_class in physical:
-                key = row.component_class
-            case "quantity" if row.subject == "pin-header" and row.minimum == _CHANNELS:
-                key = "header-count"
-            case "quantitative" if (
-                row.quantity.casefold() == "pins per servo header"
-                and row.relation == "equal"
-                and row.unit.casefold() == "pins"
-                and row.value == 3
+            case "physical":
+                features = canonical_physical_features(row.component_class) & counts.keys()
+                if len(features) == 1:
+                    key, = features
+                    if key == "pwm-driver":
+                        driver_class = row.component_class
+            case "quantity":
+                features = canonical_physical_features(row.subject) & counts.keys()
+                if len(features) == 1:
+                    role, = features
+                    expected, claim = counts[role]
+                    if row.minimum == expected:
+                        key = claim
+                        if role == "pwm-driver":
+                            driver_count = row
+            case "external_interface" if row.protocol in PWM_PROTOCOLS:
+                key = "pwm-interface"
+            case "conversion" if (
+                names & driver_names
+                and class_key(row.input_kind.replace("²", "2")) in {"i2c", "i2c-control", "i2c-command", "control-data"}
+                and class_key(row.output_kind) in {"servo-pwm", "servo-pwm-signal", "servo-pwm-pulse", "servo-control-pwm"}
+                and class_key(row.behavior) in {
+                    "pca9685-based-generation-of-servo-control-pwm", "generate-servo-pwm",
+                    "generate-servo-pwm-signal", "convert-i2c-command-to-servo-pwm",
+                    f"generate-{_CHANNELS}-channel-pwm-control-signal-for-servo",
+                    "generate-pwm-control-signal-for-servo",
+                    "pca9685-generate-servo-control-pwm",
+                    "pca9685-generate-servo-control-pwm-output",
+                    f"generate-servo-control-pwm-across-{_CHANNELS}-channel-using-the-pca9685",
+                }
             ):
-                key = "contact-count"
-            case _:
-                raise ValueError(
-                    f"{row.original_obligation_id}: unreviewed servo obligation or count"
-                )
+                key = "pwm-conversion"
+            case "quantitative" if row.relation == "equal":
+                quantity, unit = class_key(row.quantity), class_key(row.unit)
+                if (quantity in {"pin-per-servo-header", "contact-per-servo-header",
+                                 "servo-header-pin-per-header", "servo-header-pin", "header-pin", "header-contact"}
+                        and unit in {"pin", "contact", "pin-header", "contact-header"} and row.value == 3
+                        and (unit in {"pin", "contact"} or "/" in row.unit)):
+                    key = "contact-count"
+                elif (quantity in {"driver-channel", "servo-channel", "servo-control-channel", "pwm-channel",
+                                   "servo-driver-channel", "pwm-driver-channel"}
+                      and unit == "channel" and row.value == _CHANNELS):
+                    key = "channel-count"
+        if key is None:
+            raise ValueError(f"{row.original_obligation_id}: unreviewed servo obligation or count")
         if key in owners:
-            raise ValueError(
-                f"{row.original_obligation_id}: ambiguous or repeated servo obligation"
-            )
+            raise ValueError(f"{row.original_obligation_id}: ambiguous or repeated servo obligation")
         owners[key] = row.original_obligation_id
-    if missing := (physical | {"header-count", "contact-count"}) - owners.keys():
+    required = {"pin-header", "screw-terminal", "header-count", "contact-count"}
+    if not names & driver_names:
+        required.add("pwm-driver")
+    if missing := required - owners.keys():
         raise ValueError(f"missing servo obligations: {sorted(missing)}")
+    if driver_count is not None and (
+        driver_class is None or not quantity_subject_binds(driver_count.subject, driver_class)
+    ):
+        raise ValueError(f"{driver_count.original_obligation_id}: expected a matching physical PWM driver obligation")
 
     block_ids = {
-        "PWM": [owners["pwm-driver"]],
-        "SERVO POWER": [owners["screw-terminal"]],
+        "PWM": [owners[key] for key in ("pwm-driver", "driver-count", "channel-count", "pwm-interface",
+                                        "pwm-conversion") if key in owners],
+        "SERVO POWER": [owners[key] for key in ("screw-terminal", "terminal-count") if key in owners],
         "HOST": [],
         "OUTPUTS": [owners[key] for key in ("pin-header", "header-count", "contact-count")],
     }
@@ -197,6 +247,78 @@ def prepare(source: IntentSlot) -> ReviewedDraft:
             assumptions=[PROFILE],
         ),
     )
+
+
+def claims_pwm_output(intent: ArchitectureIntent, driver: IntentRequirement) -> bool:
+    """A driver may claim the bank only when it declares each numbered egress."""
+    if (driver.id, driver.family, driver.exact_part) != ("pca", "pca9685-servo-bank", _DRIVER):
+        return False
+    headers = {
+        row.id for row in intent.requirements
+        if row.family == "pin-header" and row.role == "connector" and row.exact_part == _SERVO_HEADER
+    }
+    expected = {
+        (f"{driver.id}.io{i}", f"servo{i}.pin3")
+        for i in range(_CHANNELS) if f"servo{i}" in headers
+    }
+    if len(expected) != _CHANNELS:
+        return False
+    actual = {
+        (signal.from_ref, peer)
+        for item in intent.signals for signal in item.expanded()
+        if signal.from_ref.startswith(f"{driver.id}.io")
+        for peer in signal.peers()
+    }
+    return actual == expected
+
+
+def verifies_pwm_output(architecture: Architecture, driver: CircuitRequirement, bom: BOM) -> bool:
+    """Prove all sixteen powered PWM connectors on their committed owner and pins."""
+    if (driver.id, driver.family, driver.exact_part) != ("pca", "pca9685-servo-bank", _DRIVER):
+        return False
+    manifests = [m for m in bom.recipe_ownership
+                 if m.recipe == _RECIPE and m.requirement_ids == [driver.id]]
+    if len(manifests) != 1:
+        return False
+    (manifest,) = manifests
+    if any(driver.ports.get(port) != manifest.port_bindings.get(port)
+           or not driver.ports.get(port)
+           for port in ("vdd", "gnd", "sda", "scl", *(f"io{i}" for i in range(_CHANNELS)))):
+        return False
+    power = next((row for row in architecture.requirements if row.id == "servo_power"), None)
+    if (
+        power is None or architecture.rail_voltages.get(power.ports.get("positive")) != 5.0
+        or architecture.rail_voltages.get(driver.ports["vdd"]) != 3.3
+    ):
+        return False
+
+    connector_ids = {"host", power.id, *(f"servo{i}" for i in range(_CHANNELS))}
+    refs = set(manifest.refs) | {
+        p.ref for p in bom.parts if p.lowering_requirement_id in connector_ids
+    }
+    lowerer_pins = [p for p in bom.lowerer_ownership if p.ref in refs]
+    protected_nets = {p.net for p in (*manifest.pins, *lowerer_pins)} - {driver.ports["gnd"]}
+    connections = []
+    for net in bom.connections:
+        # Unrelated circuits may share the common return, not the protected signal or supply.
+        endpoints = [p for p in net.endpoints if p.ref in refs]
+        if net.net_name in protected_nets and len(endpoints) != len(net.endpoints):
+            return False
+        if endpoints:
+            connections.append(net.model_copy(update={"endpoints": endpoints}))
+    region = bom.model_copy(update={
+        "parts": [p for p in bom.parts if p.ref in refs],
+        "connections": connections,
+        "no_connect_pins": [p for p in bom.no_connect_pins if p.ref in refs],
+        "recipe_ownership": manifests,
+        "lowerer_ownership": lowerer_pins,
+    })
+    try:
+        verify_crossings(architecture, region)
+        verify(region)
+    except ValueError:
+        return False
+    return True
 
 
 def output_edges(bom: BOM) -> dict[str, str]:

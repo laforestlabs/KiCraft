@@ -59,6 +59,16 @@ jobs:
             tests/test_stage_reliability.py::test_committed_corpus_has_full_stage_denominators \
             tests/test_design_acceptance.py::test_reference_row_defers_board_obligations_exactly \
             tests/test_design_acceptance.py::test_every_reference_row_ships_the_inputs_its_boundary_needs
+      - name: Offline electrical differential and qualification
+        env:
+          KICRAFT_LLM_MODE: offline
+        run: |
+          python .github/pytest_required.py \
+            tests/test_electrical_baseline.py \
+            tests/test_electrical_differential.py \
+            tests/test_electrical_interpretation.py \
+            tests/test_electrical_qualification.py \
+            tests/test_electrical_rollback.py
       - name: Current-generation triage and reopen evidence
         run: |
           python .github/pytest_required.py \
@@ -115,6 +125,16 @@ jobs:
           python -c 'import pcbnew; v = pcbnew.GetBuildVersion(); print(v); assert v.startswith("9.")'
           test -s /usr/share/kicad/symbols/Device.kicad_sym
           test -s /usr/share/kicad/footprints/Resistor_SMD.pretty/R_0805_2012Metric.kicad_mod
+      - name: Unified compiler and proposal transactions
+        env:
+          KICRAFT_LLM_MODE: offline
+        run: |
+          python .github/pytest_required.py \
+            tests/test_requirements.py \
+            tests/test_mixed_session.py \
+            tests/test_reviewed_filter.py \
+            tests/test_build_recovery.py \
+            tests/test_web_index_autoopen.py::test_reviewed_operating_point_requires_explicit_approval_on_reopen
       - name: Schematic, model staging and fab regressions
         run: |
           python .github/pytest_required.py \
@@ -148,9 +168,10 @@ jobs:
             tests/test_stage_work_units.py::test_bom_only_lowerer_pins_remain_model_owned_for_wiring \
             tests/test_stage_work_units.py::test_lowerer_bom_ownership_drives_wiring_normalization_and_locks \
             tests/test_stage_work_units.py::test_probe_architecture_construction_handles_repeated_lowerer_instances_in_isolation \
-            tests/test_stage_driver_retry.py::test_current_sense_reuses_reviewed_blocks_across_independent_stage_drives \
+            tests/test_stage_driver_retry.py::test_current_sense_reuses_reviewed_blocks_after_obligation_renaming \
             tests/test_stage_driver_retry.py::test_current_sense_does_not_reuse_for_unreviewed_original_brief \
-            tests/test_stage_driver_retry.py::test_work_units_make_one_initial_call_each_before_one_full_commit \
+            tests/test_stage_driver_retry.py::test_typed_bom_lowerer_constructs_wiring_without_a_proposal \
+            tests/test_proposal_runtime.py::test_scoped_bom_and_wiring_use_unit_schema_limits_and_tools \
             tests/test_kicraft_stage_cli.py::test_stage_prep_wiring_fails_loudly_on_unresolved_symbol \
             tests/test_bom_symbol_validation.py
       - name: Electrically rated and retail-verified BOM hints

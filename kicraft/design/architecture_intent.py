@@ -62,6 +62,8 @@ from .models import (
     is_power_or_ground_name,
     obligation_requires_requirement_owner,
 )
+from .part_identity import class_key
+from .power_range import input_voltage_range_unqualified, required_input_voltage_ranges
 from .recipe_versions import MCU_OWNED_USB_SERIES_RECIPES
 from .recipes.actuator_interfaces import A4988_COIL_PORTS, A4988_MODE_PORTS, STEPPER_MOTOR_OUTPUT_PROTOCOL
 from .recipes.models import RegisteredRecipe
@@ -77,6 +79,7 @@ from .recipes.resolver import (
     _family_recipes,
     _fixed_lowerer_owns_part,
     _net_identity,
+    _pin_recipe_alternatives,
     _recipe_containing_exact_part,
     _recipe_for_exact,
     _rom_uart_variant_for,
@@ -2821,6 +2824,20 @@ def _append_data_logger_storage(
     }), None
 
 
+CAN_INTERFACE_PROTOCOLS = frozenset({"can", "can-bus", "classical-can"})
+
+
+def _claims_can_interface(intent: ArchitectureIntent, connector: IntentRequirement) -> bool:
+    """The reviewed DE-9 uses its named CAN pins, not a generic serial mapping."""
+    links = {(signal.from_ref, peer) for signal in intent.signals for peer in signal.peers()}
+    return any(
+        row.family == "can-node-3v3" and row.exact_part == "SN65HVD230"
+        and {(f"{row.id}.canh", f"{connector.id}.can_h"),
+             (f"{row.id}.canl", f"{connector.id}.can_l")} <= links
+        for row in intent.requirements
+    )
+
+
 def derive_architecture(
     intent: ArchitectureIntent | dict,
     functional_spec: object | None = None,
@@ -2833,8 +2850,20 @@ def derive_architecture(
     Raises `ArchitectureIntentError` carrying *every* blocking refusal at once, so a rejected draft
     names all the parts, ports and rails it could not derive wiring from in a single answer.
     """
-    intent = ArchitectureIntent.model_validate(intent).model_copy(deep=True)
-    intent = _complete_pd_power_paths(intent)
+    intent = ArchitectureIntent.model_validate(intent)
+    range_diagnostics = []
+    for identifier, bounds in required_input_voltage_ranges(intent.obligations):
+        owner = next((row for row in intent.requirements if identifier in row.obligation_ids), None)
+        range_diagnostics.append(IntentDiagnostic(
+            code="input_voltage_range_unqualified",
+            message=input_voltage_range_unqualified(bounds),
+            requirement_id=owner.id if owner else None,
+            sheet=owner.sheet if owner else None,
+            evidence=[f"obligation={identifier}"],
+        ))
+    if range_diagnostics:
+        raise ArchitectureIntentError(range_diagnostics)
+    intent = _complete_pd_power_paths(intent.model_copy(deep=True))
     intent, storage_diagnostic = _append_data_logger_storage(intent, functional_spec)
     recipes = tuple(registered_recipes())
     lowerers = {family: row for row in registered_lowerers() for family in row.families}
@@ -2972,9 +3001,27 @@ def derive_architecture(
                         and catalog.lowerer.lowerer_id == "pin-header@1")
                 )
             )
+            # A buffered voltage output spans its follower and off-board connector;
+            # the header alone has no analog-output capability.
+            from kicraft.design import reviewed_servo
+            from kicraft.design.reviewed_composition import composite_port
+
+            composite_witness = composite_port(intent, row, obligation.protocol)
+            pwm_witness = (
+                obligation.protocol in reviewed_servo.PWM_PROTOCOLS
+                and reviewed_servo.claims_pwm_output(intent, row)
+            )
+            can_witness = (
+                class_key(obligation.protocol) in CAN_INTERFACE_PROTOCOLS
+                and row.role == "connector"
+                and row.exact_part == "DS1034-09FUNSi44"
+                and catalog is not None and catalog.lowerer is not None
+                and catalog.lowerer.lowerer_id == "reviewed-de9-connector@1"
+                and _claims_can_interface(intent, row)
+            )
             # Lowerer contacts are checked after binding, then the delivered BOM
             # must witness the complete reviewed graph at the same physical gate.
-            if not (recipe_witness or lowerer_witness):
+            if not (recipe_witness or lowerer_witness or composite_witness or pwm_witness or can_witness):
                 _fail(
                     "external_interface_unrealized",
                     f"requirement {row.id!r} must select a reviewed construction for "
@@ -3064,20 +3111,25 @@ def derive_architecture(
                         sheet=row.sheet,
                         evidence=[f"{pin['number']}={pin['name']}" for pin in symbol_pins],
                     )
+        exact_part = row.exact_part
+        if exact_part is None and catalog.recipe is not None:
+            definition = catalog.recipe.definition
+            # A family catalog proves the logical ports, not an exact part
+            # commitment. Defer that decision when another reviewed MCU can
+            # realize the same catalog with different pin resources.
+            if row.role != "mcu_core" or not any(
+                _pin_recipe_alternatives(row.family, definition, recipes)
+            ):
+                exact_part = definition.exact_part
+        elif exact_part is None and catalog.lowerer is not None:
+            exact_part = catalog.lowerer.reviewed_exact_part
         requirements[row.id] = CircuitRequirement(
             id=row.id,
             sheet=row.sheet,
             role=row.role,
             standard_stacking_role=row.standard_stacking_role,
             family=row.family,
-            # The recipe's own exact part is the identity the resolver would settle on anyway;
-            # stating it here keeps the resolved payload explicit instead of inferred.
-            exact_part=row.exact_part
-            or (
-                catalog.recipe.definition.exact_part if catalog.recipe is not None
-                else catalog.lowerer.reviewed_exact_part if catalog.lowerer is not None
-                else None
-            ),
+            exact_part=exact_part,
             parameters=dict(row.parameters),
             interfaces=list(row.interfaces),
             functional_blocks=list(row.functional_blocks),
@@ -4853,8 +4905,12 @@ def derive_architecture(
         if len(references) != 1 or references <= nets:
             continue
         ground = next(iter(references))
-        _, maximum = _header_contact_bounds(requirement.obligations)
+        from .part_identity import reviewed_header_geometry
+
         record = reviewed_part(requirement.exact_part) if requirement.exact_part else None
+        geometry = reviewed_header_geometry(record) if record else None
+        rows = int(requirement.parameters.get("rows", geometry[0] if geometry else 1))
+        _, maximum = _header_contact_bounds(requirement.obligations, rows=rows)
         if record is not None and record.contacts:
             width = len(record.contacts)
             maximum = width if maximum is None else min(maximum, width)
@@ -5042,8 +5098,6 @@ def derive_architecture(
     # Registered lowerers own a finite published contract. Once all architecture
     # bindings exist, reject an invalid known contract here rather than treating
     # its deterministic coverage miss as model-owned BOM work.
-    from kicraft.design.part_identity import canonical_physical_features, class_key
-
     for requirement_id, requirement in sorted(requirements.items()):
         if requirement.family != "switch-input":
             continue
@@ -5122,7 +5176,6 @@ def derive_architecture(
     # land on exactly one recipe-published EN input, and the shunt's selected level must be a
     # sourced logic rail inside that exact recipe's reviewed EN limit. This leaves an ordinary
     # switch-input free for buttons while refusing a raw 18/24 V rail or an invented target.
-    from kicraft.design.part_identity import canonical_physical_features, class_key
     from kicraft.design.recipes.wave_b_power import enable_control_drive_range
 
     for requirement_id, requirement in sorted(requirements.items()):
@@ -5588,8 +5641,8 @@ def _inter_sheet_nets(
     rail_names: set[str],
 ) -> list[InterSheetNet]:
     """One record per net with ≥2 sheet endpoints, GND and rails first, in declaration order."""
-    order = [GND_NET, *sorted(rail_names)]
-    order.extend(name for name in endpoints if name not in set(order))
+    order = [GND_NET, *sorted(rail_names - {GND_NET})]
+    order.extend(name for name in endpoints if name != GND_NET and name not in rail_names)
     return [
         InterSheetNet(
             name=name,

@@ -234,7 +234,6 @@ def test_legacy_recipe_bom_requires_regeneration(recipe, ownership):
 
 @pytest.mark.parametrize("ambiguous", [False, True])
 def test_resume_discards_legacy_derived_state_before_driver(tmp_path, monkeypatch, ambiguous):
-    from kicraft.server import session
 
     selection = {
         "recipe": "rp2040-minimal@2", "instance": "core", "sheets": {},
@@ -250,22 +249,17 @@ def test_resume_discards_legacy_derived_state_before_driver(tmp_path, monkeypatc
     _write_state(tmp_path, original)
     expected = ["architecture", "bom", "wiring"]
     assert remaining_stages(original) == expected
-    seen = []
+    def stop_at_compiler(root, brief, state, *args, **kwargs):
+        assert state['architecture'] is None and state['bom'] is None
+        assert state['wiring_complete'] is False
+        assert state['functional_spec'] == original['functional_spec']
+        return dict(status='failed', results=[], last_stage='architecture', failure_kind='refused')
 
-    def stop_at_driver(stages, brief, workspace, **kwargs):
-        seen.extend(stages)
-        return [], None, workspace / ".kicraft" / "state.json"
-
-    monkeypatch.setattr(session, "drive_chain", stop_at_driver)
-    run_session(tmp_path, "", ["wiring"])
-    saved = read_state(tmp_path)
-    assert seen == expected
-    assert saved["intent"] == original["intent"]
-    assert saved["functional_spec"] == original["functional_spec"]
-    assert saved["bom"] is None
-    assert saved["wiring_complete"] is False
-    assert saved["architecture"] is None
-
+    from kicraft.server import electrical_session
+    monkeypatch.setattr(electrical_session, 'compile_plan', stop_at_compiler)
+    result = run_session(tmp_path, '', ['wiring'])
+    assert result['failure_kind'] == 'refused'
+    assert read_state(tmp_path) == original
 
 
 @pytest.mark.parametrize("contents", ["{broken", "[]"])
@@ -395,7 +389,7 @@ def test_run_session_defaults_direct_question_without_parking(tmp_path, monkeypa
 
 
 @pytest.mark.parametrize("blocking", [False, True])
-def test_explicit_material_question_survives_automatic_policy(tmp_path, blocking):
+def test_question_without_typed_draft_is_not_a_user_answer(tmp_path, blocking):
     from kicraft.server.stage_runtime import NONINTERACTIVE_DEFAULTS_INSTRUCTION
     from kicraft.design.stage_state import DESIGN_STAGES
 
@@ -405,10 +399,10 @@ def test_explicit_material_question_survives_automatic_policy(tmp_path, blocking
     result = run_session(tmp_path, "Power input", DESIGN_STAGES, client=client,
                          instruction=NONINTERACTIVE_DEFAULTS_INSTRUCTION,
                          auto_default_questions=True)
-    assert result["status"] == "awaiting_input"
+    assert result["status"] == "failed" and result["failure_kind"] == "electrical_refusal"
+    assert "Which voltage?" in result["message"]
     saved = read_state(tmp_path)
-    assert saved["open_questions"] == result["questions"]
-    assert result["questions"][0]["material"] and not saved.get("electrical_plan")
+    assert not saved.get("open_questions") and not saved.get("intent_answers")
 
 
 @pytest.mark.parametrize("opted_in", [False, True])
@@ -463,7 +457,7 @@ def test_full_session_parks_after_interpretation_before_any_circuit_draft(tmp_pa
     client = _FakeClient([json.dumps(intent)])
     policy = NONINTERACTIVE_DEFAULTS_INSTRUCTION if unattended else None
     result = run_session(tmp_path, brief, DESIGN_STAGES, client=client,
-                         auto_default_questions=True, instruction=policy)
+                         auto_default_questions=False, instruction=policy)
     assert result["status"] == "awaiting_input" and result["reviewed"]
     question, = result["questions"]
     assert question["blocking"] and PROFILE in question["text"]
@@ -478,6 +472,210 @@ def test_full_session_parks_after_interpretation_before_any_circuit_draft(tmp_pa
     changed = run_session(tmp_path, brief + " at 50 ohms", ["architecture"], answers=answers)
     assert changed["failure_kind"] == "electrical_conflict"
     assert read_state(tmp_path) == state
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_automatic_preference_keeps_choice_without_claiming_user_approval(tmp_path, enabled):
+    question = dict(text="Which legend style?", stage="intent", material=False,
+                    blocking=False, options=["Compact", "Verbose"])
+    draft = dict(goal="Indicator", project_stem="INDICATOR", questions=[question])
+    result = run_session(tmp_path, draft["goal"], ["intent"], auto_default_questions=enabled,
+                         client=_FakeClient([json.dumps(draft)]))
+    state = read_state(tmp_path)
+    if enabled:
+        assert result["status"] == "ok"
+        assert "Which legend style? → Compact" in state["intent"]["assumptions"][0]
+        assert "affects presentation only" in state["intent"]["assumptions"][0]
+        assert not state["open_questions"] and not state.get("intent_answers")
+    else:
+        assert result["status"] == "awaiting_input"
+        reopened = run_session(tmp_path, draft["goal"], ["intent"], auto_default_questions=False,
+                               client_factory=lambda: pytest.fail("unexpected provider call"))
+        assert reopened["questions"][0]["text"] == question["text"]
+        assert not state.get("intent")
+
+
+def test_proven_conflict_precedes_dependent_question_and_tags_are_not_authority(tmp_path):
+    draft = dict(goal="Converter", project_stem="POWER", named_parts=["TPS5430"], questions=[
+        dict(text="Available current?", stage="intent", material=True,
+             topics=["supply"], options=["1 A", "2 A"]),
+    ])
+    result = run_session(tmp_path, "5 V to 3.3 V converter using TPS5430", ["intent"],
+                         auto_default_questions=True, client=_FakeClient([json.dumps(draft)]))
+    assert result["status"] == "failed" and "TPS5430" in result["message"]
+    assert "Available current?" not in result["message"]
+    assert not read_state(tmp_path).get("intent")
+    result = run_session(tmp_path, "5 V to 3.3 V converter using TPS5430", ["intent"],
+                         auto_default_questions=False, client=_FakeClient([json.dumps(draft)]))
+    conflict, current = result["questions"]
+    assert conflict["decision_id"] == "intent.regulator-input-voltage" and not conflict["answer"]
+    assert current["text"] == "Available current?" and "topics" not in current
+
+
+@pytest.mark.parametrize("topics", [["cutoff", "filter-loading"], ["cutoff", "other"], ["supply"]])
+def test_tagged_decisions_do_not_expand_a_reviewed_operating_envelope(tmp_path, topics):
+    from kicraft.eval.electrical_baseline import inventory
+    from kicraft.design.stage_state import DESIGN_STAGES
+
+    _, brief, facts, _, _ = next(inventory())
+    slot = {k: facts[k] for k in ("constraints", "named_parts", "obligations")}
+    question = dict(stage="intent", text="Which operating envelope should apply?", topics=topics,
+                    options=["Use a proposed envelope", "Provide specifications"], material=True)
+    slot.update(goal=brief, project_stem="FILTER", questions=[question])
+    result = run_session(tmp_path, brief, DESIGN_STAGES[:3], auto_default_questions=True,
+                         client=_FakeClient([json.dumps(slot)]))
+    assert result["status"] == "ok", result
+    state = read_state(tmp_path)
+    assert state["architecture"] and not state.get("intent_answers")
+    note = next(a for a in state["intent"]["assumptions"] if question["text"] in a)
+    assert "reviewed operating profile" in note and "no additional performance" in note
+    assert "Use a proposed envelope" not in note
+
+
+def test_provider_cannot_mark_a_supply_decision_cosmetic(tmp_path):
+    draft = dict(goal="A panel", project_stem="PANEL", questions=[
+        dict(text="What supply voltage goes on the legend?", stage="intent",
+             material=False, blocking=False, options=["5 V", "12 V"]),
+    ])
+    result = run_session(tmp_path, draft["goal"], ["intent"], auto_default_questions=True,
+                         client=_FakeClient([json.dumps(draft)]))
+    assert result["status"] == "ok"
+    intent = read_state(tmp_path)["intent"]
+    assert "verify equipment compatibility" in intent["assumptions"][0]
+    assert not intent["evidence"]["quantities"]
+
+
+def test_mixed_preferences_preserve_conditional_host_target_without_fabricating_evidence(tmp_path):
+    draft = dict(goal="A sensor", project_stem="SENSOR")
+    questions = [
+        dict(text="Which legend style?", stage="intent", material=False, options=["Compact", "Verbose"]),
+        dict(text="Host voltage?", stage="intent", material=True, options=["3 V", "5 V"]),
+    ]
+    result = run_session(tmp_path, draft["goal"], ["intent"], auto_default_questions=True,
+                         client=_FakeClient([json.dumps({**draft, "questions": questions})]))
+    state = read_state(tmp_path)
+    assert result["status"] == "ok"
+    notes = state["intent"]["assumptions"]
+    assert any("Host voltage? → 3 V" in line for line in notes)
+    assert any("Which legend style? → Compact" in line for line in notes)
+    assert all("Reason:" in line and "Limit:" in line for line in notes)
+    assert not state.get("intent_answers") and not state["intent"]["evidence"]["quantities"]
+
+
+@pytest.mark.parametrize("enabled,extra", [(True, False), (False, False), (True, True)])
+def test_checked_mode_selects_profile_not_provider_menu(tmp_path, enabled, extra):
+    from kicraft.eval.electrical_baseline import inventory
+    from kicraft.server.electrical_session import CONFIRM, PROFILE
+    from kicraft.design.stage_state import DESIGN_STAGES
+
+    _, brief, facts, _, _ = next(inventory())
+    slot = {k: facts[k] for k in ("constraints", "named_parts", "obligations")}
+    questions = [dict(stage="intent", text="What cutoff-frequency range is required?",
+                      options=["1 Hz to 10 Hz", "Other"], blocking=True, material=True)]
+    if extra:
+        questions.append(dict(stage="intent", text="What connector pinout is required?",
+                              options=["A", "B"], blocking=True, material=True))
+    slot.update(goal=brief, project_stem="NETWORK", questions=questions)
+    result = run_session(tmp_path, brief, DESIGN_STAGES[:3], auto_default_questions=enabled,
+                         client=_FakeClient([json.dumps(slot)]))
+    state = read_state(tmp_path)
+    assert not state.get("intent_answers")
+    if not enabled:
+        assert result["status"] == "awaiting_input"
+        assert [q["text"] for q in result["questions"]] == [q["text"] for q in questions]
+        assert not state.get("intent")
+        return
+    assert result["status"] == "ok", result
+    decision, = state["electrical_plan"]["decisions"]
+    assert decision["source"] == "autonomous" and decision["answer"] == PROFILE != CONFIRM
+    assert "1 Hz to 10 Hz" not in json.dumps(state["intent"])
+    assert not state.get("open_questions")
+
+
+def test_missing_load_design_target_is_recorded_but_never_an_external_fact(tmp_path):
+    brief = "Two-way passive speaker crossover"
+    draft = dict(goal=brief, project_stem="XOVER")
+    result = run_session(tmp_path, brief, ["intent"], auto_default_questions=True,
+                         client=_FakeClient([json.dumps(draft)]))
+    assert result["status"] == "ok", result
+    intent = read_state(tmp_path)["intent"]
+    assert any("8 ohm nominal" in a for a in intent["assumptions"])
+    assert any("2 kHz" in a for a in intent["assumptions"])
+    assert not intent["evidence"]["quantities"]
+    assert {q["subject"] for q in intent["evidence"]["unknowns"]} == {
+        "crossover-frequency", "speaker-impedance",
+    }
+
+
+def test_broad_topic_cannot_replace_a_bounded_operating_point(tmp_path):
+    brief = "High-side load switch"
+    draft = dict(goal=brief, project_stem="SWITCH", questions=[
+        dict(text="Which load voltage?", stage="intent", topics=["supply", "load-voltage"],
+             options=["5 V DC", "9 V DC"], material=True),
+    ])
+    result = run_session(tmp_path, brief, ["intent"], auto_default_questions=True,
+                         client=_FakeClient([json.dumps(draft)]))
+    assert result["status"] == "ok", result
+    notes = read_state(tmp_path)["intent"]["assumptions"]
+    assert any("Which load voltage? → 12 V" in line for line in notes)
+    assert not any("5 V DC" in line for line in notes)
+
+
+@pytest.mark.parametrize("existing", [False, True])
+def test_header_choice_does_not_claim_existing_mate_compatibility(tmp_path, existing):
+    brief = "Expose UART on a header." + (" Must fit the existing cable." if existing else "")
+    draft = dict(goal=brief, project_stem="BREAKOUT",
+                 obligations=[dict(kind="external_interface", original_obligation_id="serial", protocol="uart")],
+                 questions=[dict(text="Which header pinout?", stage="intent", material=True,
+                                 options=["1x4, 2.54 mm pitch; specify pin order", "Other"])])
+    result = run_session(tmp_path, brief, ["intent"], auto_default_questions=True,
+                         client=_FakeClient([json.dumps(draft)]))
+    if existing:
+        assert result["status"] == "failed" and not read_state(tmp_path).get("intent")
+    else:
+        assert result["status"] == "ok", result
+        assert any("1×4" in line and "no host compatibility claim" in line
+                   for line in read_state(tmp_path)["intent"]["assumptions"])
+
+
+def test_auto_cannot_turn_a_waiver_into_a_material_default(tmp_path):
+    draft = dict(goal="Switch", project_stem="SWITCH", questions=[
+        dict(text="Waive creepage clearance?", stage="intent", options=["Yes", "No"]),
+    ])
+    result = run_session(tmp_path, draft["goal"], ["intent"], auto_default_questions=True,
+                         client=_FakeClient([json.dumps(draft)]))
+    assert result["status"] == "failed" and "Waive creepage" in result["message"]
+    assert not read_state(tmp_path).get("intent")
+
+
+def test_unrepresented_explicit_termination_blocks_autonomous_profile(tmp_path):
+    from kicraft.eval.electrical_baseline import inventory
+    from kicraft.design.stage_state import DESIGN_STAGES
+    _, brief, facts, _, _ = next(inventory())
+    slot = {k: facts[k] for k in ("constraints", "named_parts", "obligations")}
+    slot.update(goal=brief, project_stem="FILTER")
+    result = run_session(tmp_path, brief + " With mandatory 50 ohm termination.", DESIGN_STAGES[:3],
+                         auto_default_questions=True, client=_FakeClient([json.dumps(slot)]))
+    assert result["status"] == "failed" and not read_state(tmp_path).get("architecture")
+
+
+def test_omitted_ground_bond_cannot_authorize_an_isolated_converter(tmp_path):
+    from kicraft.design.models import IntentSlot
+    from kicraft.server.composition import resolve_composition
+    from kicraft.server.question_policy import validate_profile
+    from kicraft.eval.electrical_baseline import inventory
+    from kicraft.design.stage_state import DESIGN_STAGES
+
+    _, brief, facts, _, _ = next(row for row in inventory() if row[0]["slug"] == "dual-rail-supply")
+    slot = {k: facts[k] for k in ("constraints", "named_parts", "obligations")}
+    from kicraft.design.requirements import canonicalize_intent
+    source = canonicalize_intent(IntentSlot(goal=brief, **slot), brief)
+    validate_profile(source, resolve_composition(source), brief + " Do not bond output common to input return.")
+    slot.update(goal=brief, project_stem="RAILS")
+    result = run_session(tmp_path, brief + " Bond output common to input return.", DESIGN_STAGES[:3],
+                         auto_default_questions=True, client=_FakeClient([json.dumps(slot)]))
+    assert result["status"] == "failed" and "separate input and output returns" in result["message"]
+    assert not read_state(tmp_path).get("architecture")
 
 
 def test_run_session_preserves_explicit_interactive_question_policy(tmp_path):
@@ -552,3 +750,33 @@ def test_electrical_review_pending_without_stage_status():
 
 def test_electrical_review_failed_status():
     assert derive_stage_statuses(_er_state(ok=False))["electrical_review"] == "failed"
+
+
+def test_pending_interpretation_reopen_and_atomic_multi_answer(tmp_path):
+    brief = "External analog input"
+    questions = [dict(stage="intent", text=text, material=True, blocking=True, options=options)
+                 for text, options in (("What range?", ["0–1 V", "0–5 V"]),
+                                       ("What bandwidth?", ["12 kHz", "20 kHz"]))]
+    slot = dict(goal=brief, project_stem="ANALOG")
+    initial = run_session(tmp_path, brief, ["intent"], client=_FakeClient([
+        json.dumps({**slot, "questions": questions})]))
+    saved = read_state(tmp_path)
+    assert initial["status"] == "awaiting_input" and saved["partial_intent"]["goal"] == brief
+    assert not saved.get("intent")
+    reopened = run_session(tmp_path, brief, ["intent"], client_factory=lambda: pytest.fail("redispatched"))
+    assert reopened["questions"] == initial["questions"] and reopened["results"] == []
+    answers = [dict(text=q["text"], answer=a) for q, a in zip(questions, ("0–1 V", "12 kHz"))]
+    failed = run_session(tmp_path, brief, ["intent"], answers=answers, max_retries=0,
+                         client=_FakeClient(["{}"] * 5))
+    assert failed["status"] == "failed" and read_state(tmp_path) == saved
+    followup = run_session(tmp_path, brief, ["intent"], answers=answers,
+                           client=_FakeClient([json.dumps({"questions": [
+                               dict(stage="intent", text="Source impedance?", options=["50 ohms", "1 kohm"],
+                                    material=True, blocking=True)]})]))
+    assert followup["status"] == "awaiting_input"
+    assert [q["answer"] for q in read_state(tmp_path)["intent_answers"]] == ["0–1 V", "12 kHz"]
+    done = run_session(tmp_path, brief, ["intent"], client=_FakeClient([json.dumps(slot)]),
+                       answers=[dict(text="Source impedance?", answer="50 ohms")])
+    final = read_state(tmp_path)
+    assert done["status"] == "ok" and not final.get("partial_intent") and not final["open_questions"]
+    assert [q["answer"] for q in final["intent_answers"]] == ["0–1 V", "12 kHz", "50 ohms"]

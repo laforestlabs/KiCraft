@@ -107,6 +107,8 @@ USB_BENCH_BUCK = RecipeDefinition(
     required_sheet_roles=("power",),
     rated_output_current_a=0.6,
     supply_current_reservations_a={"input": 0.6},
+    # Includes conversion losses: 0.6 A × 3.399 V / (4.6 V × 75%) < 0.6 A.
+    full_input_reservation_ports=("input",),
     parameter_defaults={"output_voltage": 3.3},
     allowed_parameters={"output_voltage": (3.3,)},
     ports=(

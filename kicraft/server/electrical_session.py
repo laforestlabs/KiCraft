@@ -1,4 +1,4 @@
-"""Explicit, provider-free session for reviewed intent. Never infer opt-in from prose."""
+"""Atomic electrical compilation with separate reviewed and autonomous authority."""
 
 from __future__ import annotations
 
@@ -18,14 +18,11 @@ from kicraft.design.stage_state import (
     invalidate_downstream,
 )
 from kicraft.fsutil import atomic_write_text
-from .reviewed_filter import (
-    active_capability,
-    assess_reviewed,
-    claims_reviewed,
-    prepare_reviewed,
-    projections,
-    is_breakout,
-)
+from .reviewed_filter import assess_reviewed, normalized_draft, projections
+from .composition import fabrication_holds
+from .resolution import resolve_topology, resolve_proposals
+from kicraft.design.requirements import canonicalize_intent
+from .question_policy import engineering_default, validate_profile
 from .stage_meter import StageMeter
 from .stage_state_io import commit_stage, stamp_stage_status
 
@@ -37,6 +34,7 @@ PROFILE = (
 QUESTION = "Which source, load and cutoff requirement should the passive filter use?"
 CONFIRM = "I confirm these requirements and operating conditions"
 _OTHER_POINT = "Other operating point"
+_PROFILE_CHOICE = "Use the reviewed operating profile"
 
 
 class ElectricalAuthorityError(ValueError):
@@ -46,17 +44,6 @@ class ElectricalAuthorityError(ValueError):
         super().__init__(message)
         self.failure_kind = f"electrical_{kind}"
         self.stage = stage
-
-
-def operating_point(source):
-    if capability := active_capability(source):
-        return capability.QUESTION, capability.PROFILE
-    if is_breakout(source):
-        return (
-            "Which Type-C contact mapping should the passive headers expose?",
-            "All 16 signal and rail groups on 2.54 mm headers; floating shell, no CC termination or power negotiation",
-        )
-    return QUESTION, PROFILE
 
 
 def digest(value):
@@ -97,9 +84,11 @@ def graph_digest(bom):
     return digest([ordered, sorted(edges, key=json.dumps)])
 
 
-def assets(root, bom):
+def assets(root, bom, *, strict=True, sourced=()):
+    from kicraft.parts_library.jlcparts import is_unsourceable_hardware
     from .reviewed_can import is_termination_link
-    from .reviewed_filter import _order_mpn, is_fabricated_edge_contact
+    from .reviewed_filter import is_fabricated_edge_contact
+    from kicraft.design.part_identity import order_mpn
     from kicraft.design import part_identity, reviewed_ornament
     from kicraft.design.synthesis.parts_lookup import (
         resolve_footprint_library_path,
@@ -108,27 +97,41 @@ def assets(root, bom):
 
     catalog = json.loads(Path(part_identity.__file__).with_name("filter_assets.json").read_text())
     verified = {}
+    orders = {row['ref']: row['exact_lcsc'] for row in sourced
+              if row.get('verdict') == 'pass' and row.get('catalog_mpn') and row.get('exact_lcsc')}
     edge_refs = {ref for row in bom.edge_interfaces for ref in row.refs}
     for p in bom.parts:
         for accessory in p.accessories:
-            verified[accessory.lcsc] = catalog[accessory.lcsc]
-        if p.lcsc in verified:
-            continue
+            verified[accessory.lcsc] = (catalog[accessory.lcsc] if strict else digest(accessory.model_dump()))
         lib, _ = p.symbol.split(":")
         fp, name = p.footprint.split(":")
         sym = resolve_symbol_library_path(lib, project_root=root)
         pad = resolve_footprint_library_path(fp, project_root=root) / (name + ".kicad_mod")
         link = is_termination_link(p)
         record = part_identity.physical_inventory_record(
-            mpn=_order_mpn(p), symbol=p.symbol, footprint=p.footprint
+            mpn=order_mpn(p), symbol=p.symbol, footprint=p.footprint
         )
         hanger = reviewed_ornament.is_hanger(p)
-        fabricated = link or hanger or is_fabricated_edge_contact(p, edge_refs)
-        if not fabricated and (not record or not p.lcsc or record.lcsc != p.lcsc):
-            raise ValueError(f"Unqualified physical identity: {p.ref}")
+        bare = (
+            not p.assembly and not p.mpn and not p.lcsc and not p.accessories
+            and record is not None and not record.lcsc and is_unsourceable_hardware(p.footprint)
+        )
+        fabricated = bare or link or hanger or is_fabricated_edge_contact(p, edge_refs)
+        # A standard passive land establishes geometry only. Its exact order
+        # must instead be proven by the sourcing receipt for this very ref.
+        calculated = (not strict and record and record.bundle == 'kicad-standard' and not record.lcsc
+                      and not order_mpn(p) and p.lowering_requirement_id and orders.get(p.ref) == p.lcsc)
+        if not fabricated and (not p.lcsc or (strict and not record)
+                               or (record and record.lcsc != p.lcsc and not calculated)):
+            raise ElectricalAuthorityError(
+                "unavailable",
+                f"Unqualified physical identity: {p.ref} ({p.value}, {p.footprint}). "
+                "Specify a sourceable exact order with a verified symbol and footprint.",
+                stage="bom",
+            )
         files = (
             {sym.name: sym, pad.name: pad}
-            if link or hanger or (record and record.bundle == "kicad-standard")
+            if link or hanger or (not strict and not record) or (record and record.bundle == "kicad-standard")
             else {
                 (f"{lib}/{sym.name}" if lib == fp else sym.name): sym,
                 f"{fp}/{fp}.pretty/{pad.name}": pad,
@@ -138,11 +141,11 @@ def assets(root, bom):
         for key, path in files.items():
             with path.open("rb") as stream:
                 value = hashlib.file_digest(stream, "sha256").hexdigest()
-            if catalog.get(key) != value:
+            if (strict or key in catalog) and catalog.get(key) != value:
                 raise ValueError(f"Unqualified library asset: {key}")
             verified[key] = value
         if not fabricated:
-            verified[p.lcsc] = catalog[p.lcsc]
+            verified[p.lcsc] = catalog[p.lcsc] if strict else digest([p.mpn, p.symbol, p.footprint])
     return digest(verified)
 
 
@@ -155,6 +158,7 @@ def _layout_digest(bom):
         (row.sheet, row.net_name, sorted((ep.ref, ep.pin) for ep in row.endpoints))
         for row in bom.connections
     )
+    physical['no_connect_pins'] = sorted((p.ref, p.pin) for p in bom.no_connect_pins)
     # _surface_build_warnings mirrors output advisories into assumptions.
     # They are not placement requests; keep the actual operating assumptions.
     physical["assumptions"] = [
@@ -164,11 +168,14 @@ def _layout_digest(bom):
     return digest(physical)
 
 
-def _receipt(root, source, spec, result, brief):
+def _receipt(root, source, selection, result, brief, proposals, decisions):
+    from . import composition, resolution
+    from kicraft.design import requirements, stage_semantics
+    spec = selection.draft.spec
     from kicraft.design import cli_app, lowering, sourcing_policy, part_identity
     from kicraft.design.reviewed_beacon import board_geometry
     from kicraft.design.synthesis.ornament_geometry import approved_geometry
-    from kicraft.parts_library import jlcparts, lcsc_retail
+    from kicraft.parts_library import inventory, lcsc_retail
 
     bom = BOM.model_validate_json(result.graph)
     architecture = Architecture.model_validate_json(result.architecture)
@@ -180,15 +187,33 @@ def _receipt(root, source, spec, result, brief):
     )
     from kicraft.design.synthesis import validation
     from . import reviewed_filter, stage_contracts, stage_work_units
-    from kicraft.design import architecture_intent, reviewed_composition
+    from kicraft.design import architecture_intent, power_range, reviewed_composition
+    from kicraft.design.recipes import resolver
 
     implementations = [
-        lowering, part_identity, sourcing_policy, cli_app, lcsc_retail,
+        lowering, part_identity, sourcing_policy, cli_app, inventory, lcsc_retail,
         validation, reviewed_filter, architecture_intent, reviewed_composition,
-        stage_contracts, stage_work_units,
+        stage_contracts, stage_work_units, resolver, power_range,
     ]
-    if capability := active_capability(source):
-        implementations.append(capability)
+    implementations.extend((composition, resolution, requirements, stage_semantics, *selection.contracts))
+    if selection.synthesized or proposals.get('topology'):
+        from kicraft.design import capability_index, engineering_ir, interface_graph, topology_solver
+
+        implementations.extend((capability_index, engineering_ir, interface_graph, topology_solver))
+    if 'i2c' in architecture.comms_protocols:
+        from kicraft.design import qwiic
+        from kicraft.design.recipes import i2c, pin_allocator
+
+        implementations.extend((i2c, qwiic, pin_allocator))
+    switched = 'arrangement' in proposals.get('assignment', {})
+    if switched:
+        from kicraft.design.recipes import tca9548a
+
+        implementations.append(tca9548a)
+    if switched or _autonomous_decision(decisions):
+        from . import question_policy
+
+        implementations.append(question_policy)
     rules = [hashlib.sha256(Path(m.__file__).read_bytes()).hexdigest() for m in implementations]
     from kicraft.design.recipes.registry import get_recipe
 
@@ -196,18 +221,30 @@ def _receipt(root, source, spec, result, brief):
         digest(get_recipe(recipe).model_dump(mode="json"))
         for recipe in sorted({m.recipe for m in bom.recipe_ownership})
     )
+    provenance = result.inventory
+    observations = json.loads(result.stock)
+    jlc_floor = provenance["assembly_floor"]
+    retail_floor = provenance["retail_floor"]
     return dict(
         brief=digest(brief),
-        profile=operating_point(source)[1],
+        schema_version=2,
+        profile=selection.profile or 'Explicit source requirements only',
+        proposals=proposals,
+        holds=list(fabrication_holds(architecture)),
+        decisions=decisions,
         requirements=digest(source.model_dump()),
         spec=digest(spec.model_dump()),
         architecture=digest(architecture.model_dump()),
         graph=graph_digest(bom.model_dump()),
         layout=_layout_digest(bom),
         versions=versions,
-        assets=assets(root, bom),
-        policy=digest([rules, cli_app._bom_stock_floor(), lcsc_retail.retail_floor()]),
-        inventory=digest([jlcparts.db_path().stat().st_mtime_ns, result.stock]),
+        assets=assets(root, bom, strict=not (selection.synthesized or proposals.get("topology")),
+                      sourced=json.loads(result.receipts) if selection.synthesized else ()),
+        policy=digest([rules, jlc_floor, retail_floor]),
+        inventory=digest([
+            {k: provenance.get(k) for k in ('mtime_ns', 'size')},
+            sourcing_policy.material_stock(observations),
+        ]),
         **({"fixed_board": digest(geometry)} if geometry else {}),
         sourcing=dict(
             schema_version=1,
@@ -218,11 +255,22 @@ def _receipt(root, source, spec, result, brief):
             ).hexdigest(),
             parts=json.loads(result.receipts),
             policy=dict(
-                jlc_floor=cli_app._bom_stock_floor(),
-                retail_automatic_floor=lcsc_retail.retail_floor(),
+                jlc_floor=jlc_floor,
+                retail_automatic_floor=retail_floor,
             ),
-            observations=json.loads(result.stock),
+            observations=observations,
         ),
+    )
+
+
+def _receipt_changes(previous, current):
+    from kicraft.design.sourcing_policy import sourcing_renewed
+
+    missing = object()
+    return sorted(
+        key for key in previous.keys() | current.keys()
+        if previous.get(key, missing) != current.get(key, missing)
+        and not (key == "sourcing" and sourcing_renewed(previous.get(key), current.get(key)))
     )
 
 
@@ -259,7 +307,7 @@ def resume_scope(state, expected):
     saved = BOM.model_validate(state["bom"])
     if old.get("graph") != expected["graph"] or graph_digest(saved.model_dump()) != expected["graph"]:
         return "architecture"
-    if migration == "bom" or old != expected or _layout_digest(saved) != expected["layout"]:
+    if migration == "bom" or _receipt_changes(old, expected) or _layout_digest(saved) != expected["layout"]:
         return "bom"
     return None if stage_done("wiring", state) else "wiring"
 
@@ -277,7 +325,7 @@ def _bound_brief(root, source):
 
 def _check_authority(root, state, *, do_fab=False):
     plan = state.electrical_plan or {}
-    if state.intent is None or not plan.get("profile") or "pending_requirements" in plan:
+    if state.intent is None or not plan.get('profile') or not plan.get('graph') or 'pending_requirements' in plan:
         raise ElectricalAuthorityError("conflict", "Review the unresolved electrical operating point before building.")
     for question in state.open_questions:
         if not question.answer and (question.blocking or question.material):
@@ -289,9 +337,8 @@ def _check_authority(root, state, *, do_fab=False):
     if digest(brief) != plan.get("brief"):
         raise ElectricalAuthorityError("conflict", "The bound brief changed. Start a new design.", stage="intent")
     if do_fab:
-        capability = active_capability(state.intent)
-        if hold := getattr(capability, "FABRICATION_HOLD", None):
-            raise ElectricalAuthorityError("conflict", hold)
+        if holds := fabrication_holds(state.architecture):
+            raise ElectricalAuthorityError("conflict", "; ".join(holds))
     return brief
 
 
@@ -301,16 +348,59 @@ def _assessment_failure(result):
     return "inconclusive", f"{result.errors[0]}. Refresh both supplier records."
 
 
+def _evidence_text(brief, state):
+    return '\n'.join([brief, *(q['answer'] for key in ('intent_answers', 'open_questions')
+                              for q in state.get(key, []) if q.get('stage') == 'intent' and q.get('answer'))])
+
+
+def _pending_stock_question(source, brief, result, requirements, retained_questions):
+    from kicraft.design.sourcing_policy import stock_questions
+
+    inventory = result.inventory or {}
+    for row in stock_questions(
+        BOM.model_validate_json(result.graph).parts, named_parts=source.named_parts, brief=brief,
+        observations=json.loads(result.stock), assembly_floor=inventory.get('assembly_floor'),
+        retail_floor=inventory.get('retail_floor'), catalog_age_days=inventory.get('age_days'),
+    ):
+        key = 'stock:' + digest([requirements, row])
+        if not any(q.get('decision_id') == key and q.get('answer') == row['options'][0]
+                   for q in retained_questions):
+            return Question(**row, decision_id=key).model_dump()
+    return None
+
+
 def verify_saved(root, state):
     """Verify current questions and brief, then rederive the graph from reviewed intent."""
     brief = _check_authority(root, state)
     try:
-        draft = prepare_reviewed(state.intent)
-        result = assess_reviewed(state.intent, root)
+        from .composition import resolve_composition
+
+        plan = state.electrical_plan
+        source = state.intent
+        snapshot = state.model_dump()
+        evidence = _evidence_text(brief, snapshot)
+        if plan.get('schema_version') == 2 and canonicalize_intent(source, evidence) != source:
+            raise ElectricalAuthorityError('conflict', 'The interpretation evidence is stale.', stage='intent')
+        proposals = plan_proposals(plan)
+        autonomous = _autonomous_decision(plan.get('decisions'))
+        selection = resolve_composition(source)
+        if autonomous and (missing := _uncovered_decisions(source, selection, autonomous=True)):
+            raise ElectricalAuthorityError('conflict', missing[0].text, stage='intent')
+        selection = resolve_topology(source, brief, proposals, selection=selection, autonomous=autonomous)
+        if autonomous:
+            validate_profile(source, selection, brief)
+        decisions = _profile_decisions(source, brief, selection, proposals, autonomous=autonomous)
+        if plan.get('decisions') != decisions or (
+            autonomous and (not decisions or _profile_note(selection) not in source.assumptions)
+        ):
+            raise ElectricalAuthorityError('conflict', 'The electrical operating decision is stale.')
+        result = assess_reviewed(source, root, selection=selection, proposals=proposals.get('units'))
         if result.errors:
             raise ElectricalAuthorityError(*_assessment_failure(result))
-        expected = _receipt(root, state.intent, draft.spec, result, brief)
-        start = resume_scope(state.model_dump(), expected)
+        if question := _pending_stock_question(source, brief, result, plan['requirements'], snapshot['open_questions']):
+            raise ElectricalAuthorityError('unavailable', question['text'], stage='bom')
+        expected = _receipt(root, source, selection, result, brief, proposals, decisions)
+        start = resume_scope(snapshot, expected)
     except ElectricalAuthorityError:
         raise
     except (ValueError, LookupError, OSError) as exc:
@@ -350,10 +440,13 @@ def verify_promotion(state_path, state, config, *, do_fab):
             )
         return saved
 
-    verify_saved(root, current())
+    verified = current()
+    verify_saved(root, verified)
     # Supplier and compiler checks take time. Do not return authority if a
     # question, slot, or brief changed while they ran.
-    current()
+    latest = current()
+    if latest.open_questions != verified.open_questions or latest.intent_answers != verified.intent_answers:
+        raise ElectricalAuthorityError("conflict", "The electrical decision evidence changed while routing.")
 
 
 def _stop(path, kind, message, progress, *, stage="architecture", retry_action=None):
@@ -430,9 +523,14 @@ def _decision_prompt(source, question, profile):
                     f"{name.replace('_', ' ')}: {value}" for name, value in fields.items()
                 )
         requirements.append(text)
+    if source.evidence:
+        requirements.extend(q.text for q in source.evidence.unknowns)
     requirements.extend(source.constraints)
     requirements.extend(f"Named component: {part}" for part in source.named_parts)
-    requirements.extend(f"Assumption: {assumption}" for assumption in source.assumptions)
+    for assumption in source.assumptions:
+        prefix = ('Unapproved interpretation suggestion, superseded by the conditions below'
+                  if assumption.rstrip().casefold().endswith('(defaulted)') else 'Assumption')
+        requirements.append(f'{prefix}: {assumption}')
     if source.form_factor:
         fields = source.form_factor.model_dump(exclude_none=True)
         requirements.append("Board form factor: " + "; ".join(
@@ -447,23 +545,90 @@ def _decision_prompt(source, question, profile):
     )
 
 
-def offer_reviewed(root, brief, state, progress):
-    """Leave unclaimed or legacy designs alone; never fall back on a rejected claim."""
-    if (not state.get("intent") or state.get("functional_spec") or state.get("architecture")
-            or state.get("bom")):
-        return None
+def plan_proposals(plan):
+    proposals = (plan or {}).get('proposals', {})
+    if not isinstance(proposals, dict) or set(proposals) - {'topology', 'units', 'assignment'} or not all(
+        isinstance(value, dict) for value in proposals.values()
+    ):
+        raise ValueError('invalid persisted proposal shape')
+    return json.loads(json.dumps(proposals))
+
+
+def _decision_id(source, brief, selection, proposals, *, autonomous=False):
+    evidence = [brief, source.model_dump(), selection.question, selection.profile, proposals.get('topology')]
+    if selection.synthesized:
+        evidence.append(proposals.get('assignment'))
+    if autonomous:
+        evidence.append('autonomous-operating-profile-v1')
+    return digest(evidence)
+
+
+def _autonomous_decision(decisions):
+    return isinstance(decisions, list) and any(
+        isinstance(row, dict) and row.get('source') == 'autonomous' for row in decisions
+    )
+
+
+def _profile_note(selection):
+    return f"{selection.question} → {_PROFILE_CHOICE} (defaulted)"
+
+
+def _profile_decisions(source, brief, selection, proposals, *, autonomous=False):
+    if not selection.profile:
+        return []
+    key = _decision_id(source, brief, selection, proposals, autonomous=autonomous)
+    if not autonomous:
+        return [dict(id=key, answer=CONFIRM)]
+    scope = "the validated circuit proposal" if proposals.get('topology') else "the reviewed circuit"
+    if selection.synthesized:
+        scope = "the synthesized circuitry and any validated extensions"
+    return [dict(
+        id=key, answer=selection.profile, source='autonomous',
+        rationale=f"The project opted into bounded design defaults. These are the operating conditions for {scope}.",
+        implications="Verify these conditions for the intended setup before use. This is not authorization to manufacture.",
+    )]
+
+
+def _uncovered_decisions(source, selection, *, autonomous):
+    offered = {key for module in selection.contracts for key in getattr(module, 'PROFILE_DECISIONS', ())}
+
+    def covered(decision):
+        if decision.reason != 'missing':
+            return False
+        if decision.subject in offered:
+            return True
+        if not autonomous or selection.complete or not (choice := engineering_default(decision.subject)):
+            return False
+        return any(note.startswith(f"{decision.text} → {choice}. Reason: ") and note.endswith(" (defaulted)")
+                   for note in source.assumptions)
+
+    return [*source.evidence.contradictions, *(q for q in source.evidence.unknowns if not covered(q))]
+
+
+def _autonomous_partial_projection(state):
+    projection = {}
+    if spec := state.get('functional_spec'):
+        projection['spec'] = digest(FunctionalSpec.model_validate(spec).model_dump())
+    if architecture := state.get('architecture'):
+        projection['architecture'] = digest(Architecture.model_validate(architecture).model_dump())
+    if bom := state.get('bom'):
+        projection['layout'] = _layout_digest(BOM.model_validate(bom))
+    return projection
+
+
+def _autonomous_projection_current(state, plan):
     try:
-        source = IntentSlot.model_validate(state["intent"])
-    except ValueError:
-        # Old authored data can predate the typed intent contract.
-        return None
-    if claims_reviewed(source):
-        return compile_reviewed(root, brief, state, progress=progress)
-    return None
+        if plan.get('graph'):
+            return resume_scope(state, plan) is None
+        return _autonomous_partial_projection(state) == {
+            key: plan[key] for key in ('spec', 'architecture', 'layout') if key in plan
+        }
+    except (KeyError, ValueError):
+        return False
 
 
-def compile_reviewed(root, brief, state, answers=None, instruction=None, progress=None, *,
-                     original_state=None):
+def compile_plan(root, brief, state, answers=None, instruction=None, progress=None, *,
+                 original_state=None, runtime=None, target='wiring', recovery=None, autonomous=False):
     """Serialize reviewed writers, stage under the same asset root, publish state once."""
     path = root / ".kicraft" / "state.json"
 
@@ -477,12 +642,20 @@ def compile_reviewed(root, brief, state, answers=None, instruction=None, progres
         if durable != (state if original_state is None else original_state):
             return stop("conflict", "Project changed. Reopen before continuing.")
 
+        fcntl.flock(lock, fcntl.LOCK_UN)
+
         def publish(candidate):
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            if path.read_bytes() != original or _bound_brief(root, source) != brief:
+                raise ElectricalAuthorityError('conflict', 'Project changed before publication.')
             if candidate != durable:
                 atomic_write_text(path, json.dumps(candidate, indent=2) + "\n")
 
         def park(question, candidate):
-            publish(candidate)
+            try:
+                publish(candidate)
+            except ElectricalAuthorityError as exc:
+                return stop('conflict', str(exc), stage=question['stage'])
             return dict(
                 status="awaiting_input", results=[], questions=[question],
                 last_stage=question["stage"], guard=None, retryable=False,
@@ -492,6 +665,8 @@ def compile_reviewed(root, brief, state, answers=None, instruction=None, progres
         try:
             source = IntentSlot.model_validate(state.get("intent"))
             previous = state.get("electrical_plan") or {}
+            saved_decisions = previous.get("decisions")
+            saved_autonomous = _autonomous_decision(saved_decisions)
             bound = _bound_brief(root, source)
             brief_hash = digest(bound)
             if instruction or bound != brief or previous.get("brief", brief_hash) != brief_hash:
@@ -499,6 +674,25 @@ def compile_reviewed(root, brief, state, answers=None, instruction=None, progres
                     "conflict", "Review the changed requirements in a new design.",
                     stage="intent", retry_action="new_from_brief",
                 )
+            if (earlier := reviewed_user_questions(state)) and earlier[0].get('stage') == 'bom' and (
+                earlier[0].get('decision_id') or ''
+            ).startswith('stock:'):
+                question = earlier[0]
+                if not answers:
+                    if autonomous or saved_autonomous:
+                        return stop('unavailable', f"{question['text']} Review the exact order.", stage='bom')
+                    return park(question, state)
+                if len(answers) != 1 or answers[0].get('text') != question['text'] or (
+                    answers[0].get('decision_id', question['decision_id']) != question['decision_id']
+                ):
+                    return stop('conflict', 'Reopen the current stock question.', stage='bom')
+                if answers[0].get('answer') != question['options'][0]:
+                    return stop('conflict', 'Changing an exact order requires a revised brief.',
+                                stage='bom', retry_action='new_from_brief')
+                state = {**state, 'open_questions': [
+                    {**q, 'answer': answers[0]['answer']} if q == question else q
+                    for q in state['open_questions']]}
+                answers = None
             if earlier := reviewed_user_questions(state):
                 question = earlier[0]
                 if question["stage"] != "intent":
@@ -507,36 +701,90 @@ def compile_reviewed(root, brief, state, answers=None, instruction=None, progres
                         f"An unresolved {question['stage']} question needs support: {question['text']}",
                         stage=question["stage"],
                     )
+                if autonomous or saved_autonomous:
+                    return stop('unsupported', question['text'], stage='intent', retry_action='new_from_brief')
                 return park(question, state)
-            draft = prepare_reviewed(source)
-            question_text, profile = operating_point(source)
-            prompt = _decision_prompt(source, question_text, profile)
+            raw = source
+            evidence = _evidence_text(brief, state)
+            source = canonicalize_intent(source, evidence)
+            if autonomous or saved_autonomous:
+                facts = source.evidence
+                if blockers := [*facts.contradictions, *(q for q in facts.unknowns if q.reason != 'missing')]:
+                    return stop('unsupported', blockers[0].text, stage='intent', retry_action='new_from_brief')
+            state = {**state, 'intent': source.model_dump(mode='json', exclude_none=True)}
+            requirements = digest(source.model_dump())
+            pending = previous.get("pending_requirements")
+            if not answers and saved_autonomous and pending is None and (
+                previous.get('requirements') != requirements or not _autonomous_projection_current(state, previous)
+            ):
+                return stop('conflict', 'The autonomous electrical decision is stale. Reopen or start a new design.')
+            if autonomous and not answers and 'pending_requirements' in previous and pending != requirements:
+                return stop('conflict', 'The electrical decision changed. Review it in a new design.',
+                            retry_action='new_from_brief')
+            from .composition import resolve_composition
+            selection = resolve_composition(source)
+            saved_profile = bool(previous.get('profile') and (
+                previous.get('graph') or saved_decisions
+            ))
+            apply_defaults = not answers and (
+                saved_autonomous or autonomous and not saved_profile
+            )
+            missing = _uncovered_decisions(source, selection, autonomous=apply_defaults)
+            if missing:
+                if autonomous or saved_autonomous:
+                    return stop('unsupported', missing[0].text, stage='intent', retry_action='new_from_brief')
+                rows = [Question(stage="intent", decision_id=q.decision_id, text=q.text, blocking=True).model_dump()
+                        for q in missing]
+                return park(rows[0], {**state, 'open_questions': [*state.get('open_questions', []), *rows]})
+            revision = state.get('pending_revision') or {}
+            if revision.get('requirements') == requirements:
+                proposals = plan_proposals(revision)
+            elif previous.get('requirements') == requirements:
+                proposals = plan_proposals(previous)
+            else:
+                proposals = {}
+            saved_metrics = dict(revision.get('measurements', {})) if revision.get('requirements') == requirements else {}
+            selection = resolve_topology(source, brief, proposals, runtime, selection=selection,
+                                         autonomous=apply_defaults, project_root=root)
+            if apply_defaults:
+                validate_profile(source, selection, brief)
+            draft = selection.draft
+            profile = selection.profile
+            decision_id = _decision_id(source, brief, selection, proposals)
+            prompt = _decision_prompt(source, selection.question, profile) if profile else None
         except ElectricalAuthorityError as exc:
             return stop("projection", str(exc), stage=exc.stage)
         except ValueError as exc:
+            if getattr(exc, 'failure_kind', None):
+                return {**stop('proposal', str(exc)), 'failure_kind': exc.failure_kind}
             return stop("unsupported", f"{exc}. Review the conflicting requirement or exact order.")
-        requirements = digest(source.model_dump())
-        pending = previous.get("pending_requirements")
-        retained_questions = [
-            q for q in state.get("open_questions", []) if not (pending and _compiler_question(q))
-        ]
+        compiler_questions = [q for q in state.get("open_questions", []) if pending and _compiler_question(q)]
+        retained_questions = [q for q in state.get("open_questions", []) if q not in compiler_questions]
+        current_question = len(compiler_questions) == 1 and (
+            compiler_questions[0].get("text") == prompt and not compiler_questions[0].get("answer")
+            and compiler_questions[0].get("decision_id") == decision_id
+        )
+        decisions = _profile_decisions(source, brief, selection, proposals)
+        requirements_match = previous.get('requirements') == requirements or (
+            'schema_version' not in previous and previous.get('requirements') == digest(
+                raw.model_dump(exclude={'evidence'})
+            ) and raw.model_dump(exclude={'evidence'}) == source.model_dump(exclude={'evidence'})
+        )
         confirmed = (
             "pending_requirements" not in previous
-            and previous.get("brief") == brief_hash
-            and previous.get("requirements") == requirements
-            and previous.get("profile") == profile
-            and bool(previous.get("graph"))
+            and previous.get("brief") == brief_hash and requirements_match
+            and previous.get("profile") == (profile or 'Explicit source requirements only')
+            and saved_profile
+            and (previous.get('schema_version') is None or saved_decisions == decisions)
         )
         if answers:
             if (
-                pending != requirements
+                not profile or pending != requirements
+                or answers[0].get("decision_id", decision_id) != decision_id
                 or previous.get("brief") != brief_hash
                 or len(answers) != 1
                 or answers[0].get("text") != prompt
-                or not any(
-                    _compiler_question(q) and q.get("text") == prompt and not q.get("answer")
-                    for q in state.get("open_questions", [])
-                )
+                or not current_question
             ):
                 return stop("conflict", "The electrical decision changed. Reopen before answering.")
             answer = answers[0].get("answer")
@@ -548,35 +796,107 @@ def compile_reviewed(root, brief, state, answers=None, instruction=None, progres
                     retry_action="new_from_brief",
                 )
             confirmed = True
-        if not confirmed:
+        elif saved_autonomous and pending is None:
+            decisions = _profile_decisions(source, brief, selection, proposals, autonomous=True)
+            if (
+                not profile or not requirements_match or previous.get('schema_version') != 2
+                or previous.get('profile') != profile or saved_decisions != decisions
+                or _profile_note(selection) not in source.assumptions
+            ):
+                return stop('conflict', 'The autonomous electrical decision is stale. Reopen or start a new design.')
+            confirmed = True
+        elif autonomous and not confirmed:
+            if saved_profile or (
+                'pending_requirements' in previous and (
+                    pending != requirements or not current_question
+                )
+            ):
+                return stop('conflict', 'The electrical decision changed. Review it in a new design.',
+                            retry_action='new_from_brief')
+            if profile:
+                note = _profile_note(selection)
+                if note not in source.assumptions:
+                    source = source.model_copy(update={'assumptions': [*source.assumptions, note]})
+                    state = {**state, 'intent': source.model_dump(mode='json', exclude_none=True)}
+                    requirements = digest(source.model_dump())
+                decisions = _profile_decisions(source, brief, selection, proposals, autonomous=True)
+            confirmed = True
+
+        def pending_revision():
+            metrics = dict(saved_metrics)
+            if runtime:
+                metrics.update({stage: runtime.measurements(stage) for stage in runtime.stages})
+            return dict(requirements=requirements, proposals=proposals, measurements=metrics)
+
+        def partial_receipt():
+            return dict(schema_version=2, brief=brief_hash, requirements=requirements, proposals=proposals,
+                        profile=profile or 'Explicit source requirements only',
+                        decisions=decisions)
+
+        if profile and not confirmed:
             question = Question(
-                text=prompt, stage="architecture", blocking=True, options=[CONFIRM, _OTHER_POINT],
+                text=prompt, stage="architecture", blocking=True, decision_id=decision_id, options=[CONFIRM, _OTHER_POINT],
             ).model_dump()
             return park(question, {
                 **state,
                 "electrical_plan": {**previous, "brief": brief_hash, "pending_requirements": requirements},
+                'pending_revision': pending_revision(),
                 "open_questions": [*retained_questions, question],
             })
         try:
-            result = assess_reviewed(source, root)
-            if result.errors:
+            if recovery and not proposals.get('units'):
+                return stop('compiler', 'No replaceable model-owned work unit owns this defect.')
+            def assess():
+                return assess_reviewed(source, root, selection=selection, proposals=proposals.get('units'))
+            result = None
+            if target == 'wiring':
+                if proposals.get('topology'):
+                    resolve_proposals(source, selection, root, proposals, runtime, recovery=recovery)
+                result = assess()
+                if stock_question := _pending_stock_question(source, brief, result, requirements, retained_questions):
+                    if autonomous or saved_autonomous:
+                        return stop('unavailable', f"{stock_question['text']} Review the exact order.", stage='bom')
+                    return park(stock_question, {**state, 'electrical_plan': partial_receipt(),
+                        'pending_revision': pending_revision(), 'open_questions': [*retained_questions, stock_question]})
+            if result is not None and result.errors:
                 return {
                     **stop(*_assessment_failure(result)),
                     "eliminations": [*result.eliminated, *result.errors],
                 }
-            receipt = _receipt(root, source, draft.spec, result, brief)
-            start = resume_scope(state, receipt)
+            if result is None:
+                if previous.get('graph'):
+                    return stop('conflict', 'Cannot truncate a published design.')
+                prepared = normalized_draft(source, draft)
+                projected = [('architecture', prepared['architecture'])]
+                if target == 'bom':
+                    bom = resolve_proposals(source, selection, root, proposals, runtime, through='bom')
+                    invalidate_downstream({'bom': bom}, 'bom')
+                    projected.append(('bom', bom))
+                receipt = partial_receipt()
+                start = 'intent'
+            else:
+                from kicraft.design.sourcing_policy import stock_regressed
+
+                receipt = _receipt(root, source, selection, result, brief, proposals, decisions)
+                old_sourcing = previous.get("sourcing")
+                if isinstance(old_sourcing, dict) and stock_regressed(
+                    old_sourcing.get("observations"), receipt["sourcing"]["observations"],
+                ):
+                    return stop("conflict", "Retail evidence predates the saved design. Refresh supplier records.",
+                                stage="bom")
+                start = resume_scope(state, receipt)
+                projected = projections(result)
             if start is None:
                 if path.read_bytes() != original or _bound_brief(root, source) != brief:
                     return stop("conflict", "Project or evidence changed. Reopen before continuing.")
-                publish(state)
-                return _success(path, receipt, [], result)
+                return _success(path, previous, [], result)
             candidate = {
                 **state,
                 "open_questions": retained_questions,
                 "artifacts": None,
                 "silk_plan": None,
                 "electrical_plan": None,
+                "pending_revision": None,
             }
             # invalidate_downstream mutates nested state. Never touch caller-owned structures.
             candidate = json.loads(json.dumps(candidate))
@@ -592,9 +912,15 @@ def compile_reviewed(root, brief, state, answers=None, instruction=None, progres
                 slots = [
                     ("intent", source.model_dump(exclude_none=True)),
                     ("functional_spec", draft.spec.model_dump(exclude_none=True)),
-                    *projections(result),
+                    *projected,
                 ]
-                for stage, payload in slots[index:]:
+                for stage, payload in slots[index:DESIGN_STAGES.index(target) + 1]:
+                    from kicraft.design.stage_semantics import diagnose_stage
+                    findings = diagnose_stage(stage, brief=brief, upstream_state=candidate, candidate=payload)
+                    severe = [f for f in findings if f.severity in {'repair_required', 'fab_gate'}]
+                    if severe:
+                        return {**stop('semantic', severe[0].message, stage=stage),
+                                'diagnostics': [f.model_dump(exclude_none=True) for f in findings]}
                     ok, output = commit_stage(
                         stage,
                         payload,
@@ -611,10 +937,13 @@ def compile_reviewed(root, brief, state, answers=None, instruction=None, progres
                     # Preserve the original interpretation's spend and provenance.
                     # Publish no intermediate status until the whole transaction passes.
                     if stage != "intent" or not state.get("stage_status", {}).get("intent"):
-                        stamp_stage_status(
-                            staged, stage, True, schema_ok=True,
-                            **StageMeter().snapshot(execution_source="deterministic"),
-                        )
+                        metrics = (runtime.measurements(stage) if runtime and stage in runtime.stages
+                                   else saved_metrics.get(stage) or StageMeter().snapshot(execution_source='deterministic'))
+                        if stage in {'architecture', 'bom', 'wiring'} and (stage in saved_metrics or runtime and stage in runtime.stages):
+                            metrics['execution_source'] = 'mixed'
+                        stamp_stage_status(staged, stage, True, schema_ok=True,
+                            semantic_clean=not findings, fab_safe=False if receipt.get('holds') else (True if result else None),
+                            diagnostics=[f.model_dump(exclude_none=True) for f in findings], **metrics)
                     candidate = json.loads(staged.read_bytes())
                     committed.append(stage)
                     if stage == "wiring":
@@ -628,7 +957,7 @@ def compile_reviewed(root, brief, state, answers=None, instruction=None, progres
                                 stage="wiring",
                             )
                     if (
-                        stage == "architecture"
+                        stage == "architecture" and result is not None
                         and digest(
                             Architecture.model_validate(candidate["architecture"]).model_dump()
                         )
@@ -650,29 +979,51 @@ def compile_reviewed(root, brief, state, answers=None, instruction=None, progres
                 candidate["open_questions"].extend(
                     q for q in retained_questions if q not in candidate["open_questions"]
                 )
-                candidate["electrical_plan"] = receipt
                 if IntentSlot.model_validate(candidate["intent"]) != source:
                     return stop("projection", "The interpreted requirements changed.", stage="intent")
+                if target != 'wiring':
+                    if _autonomous_decision(decisions):
+                        receipt.update(_autonomous_partial_projection(candidate))
+                    candidate['pending_revision'] = pending_revision()
+                    candidate['electrical_plan'] = receipt
+                    publish(candidate)
+                    return {**_success(path, None, committed, None), 'last_stage': target,
+                            'results': [dict(stage=k, commit_ok=True, **candidate['stage_status'][k]) for k in committed]}
+                candidate["electrical_plan"] = receipt
                 if incomplete := resume_scope(candidate, receipt):
                     return stop("projection", "The projection is incomplete or changed.", stage=incomplete)
-                refreshed = assess_reviewed(source, root)
-                if (
-                    path.read_bytes() != original
-                    or _bound_brief(root, source) != brief
-                    or refreshed.errors
-                    or _receipt(root, source, draft.spec, refreshed, brief) != receipt
-                ):
-                    return stop("conflict", "Project or evidence changed. Reopen before continuing.")
+                refreshed = assess()
+                if path.read_bytes() != original or _bound_brief(root, source) != brief:
+                    return stop("conflict", "Project or brief changed. Reopen before continuing.")
+                if refreshed.errors:
+                    return stop(*_assessment_failure(refreshed), stage="bom")
+                current = _receipt(root, source, selection, refreshed, brief, proposals, decisions)
+                if changed := _receipt_changes(receipt, current):
+                    return stop("conflict", f"Electrical evidence changed ({', '.join(changed)}). "
+                                "Reopen before continuing.")
+                # The fence accepts only material equality and nonregressing
+                # supplier readings. Publish the complete, freshly checked proof.
+                receipt = candidate["electrical_plan"] = current
                 publish(candidate)
             if progress:
                 for stage in committed:
                     if stage != "intent" or not state.get("stage_status", {}).get("intent"):
-                        progress(dict(kind="stage_done", stage=stage, ok=True, cost=0.0,
-                                      execution_source="deterministic"))
-            return _success(path, receipt, committed, result)
+                        metrics = candidate['stage_status'][stage]
+                        progress(dict(kind='stage_done', stage=stage, ok=True,
+                                      cost=metrics.get('cost_usd', 0.0),
+                                      execution_source=metrics.get('execution_source', 'deterministic')))
+            outcome = _success(path, receipt, committed, result)
+            outcome['results'] = [dict(stage=stage, commit_ok=True, **candidate['stage_status'][stage])
+                                  for stage in committed]
+            return outcome
         except ElectricalAuthorityError as exc:
+            if exc.failure_kind == "electrical_unavailable":
+                return stop("unavailable", str(exc), stage=exc.stage, retry_action="new_from_brief")
             return stop("projection", str(exc), stage=exc.stage)
         except (ValueError, LookupError, OSError) as exc:
+            if getattr(exc, 'failure_kind', None):
+                stage = runtime.stages[-1] if runtime and runtime.stages else 'architecture'
+                return {**stop('proposal', str(exc), stage=stage), 'failure_kind': exc.failure_kind}
             failure = stop("compiler", f"{exc}. Report this compiler error.")
             diagnostic = getattr(exc, "diagnostic", None) or {}
             if diagnostic.get("code") == "constructed_circuit_invalid":
@@ -694,5 +1045,5 @@ def _success(path, receipt, committed, result):
         state_path=str(path),
         results=[dict(stage=s, commit_ok=True, execution_source="deterministic") for s in committed],
         receipt=receipt,
-        eliminations=list(result.eliminated),
+        eliminations=list(result.eliminated) if result else [],
     )

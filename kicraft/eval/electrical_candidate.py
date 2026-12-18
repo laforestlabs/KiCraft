@@ -12,10 +12,13 @@ import subprocess
 import sys
 import time
 
-from .electrical_baseline import ROOT, STAGES, controls, evaluate, inventory, compare
+from .electrical_baseline import (
+    ROOT, STAGES, checkout_revision, compare, controls, digest, evaluate, inventory,
+)
 from .electrical_offline import isolate
 from .electrical_pilot import probe_project
-from .electrical_qualification import cached_retail
+from kicraft.parts_library.inventory import AS_OF_ENV, CATALOG_MAX_AGE_DAYS, InventoryContext, observation_time
+from kicraft.parts_library.lcsc_retail import frozen_observations
 
 
 def sha(path):
@@ -26,48 +29,38 @@ def sha(path):
 def coverage_evidence(source):
     """Record only what the approved identity inventory proves; not an impossibility claim."""
     from kicraft.design.part_identity import reviewed_parts_for_feature
-    from kicraft.design.cli_app import _bom_stock_floor, _DUMP_AGE_WARN_DAYS
-    from kicraft.parts_library import jlcparts, lcsc_retail
-
-    age = jlcparts.dump_age_days()
     evidence = {}
-    for fact in source.obligations:
-        if fact.kind != "physical":
-            continue
-        choices = reviewed_parts_for_feature(fact.component_class)
-        readings = []
-        for choice in choices:
-            code = choice.lcsc
-            entry = dict(
-                order=code,
-                identity=choice.identity,
-                status="no reviewed order" if not code else "unknown",
-            )
-            readings.append(entry)
-            if not code or age is None or not 0 <= age <= _DUMP_AGE_WARN_DAYS:
+    with InventoryContext().session() as stock:
+        age = stock.catalog_age_days
+        for fact in source.obligations:
+            if fact.kind != "physical":
                 continue
-            assembly = jlcparts.lookup(code)
-            if not assembly or assembly["model"].casefold() != choice.identity.casefold():
-                continue
-            try:
-                retail = lcsc_retail.stock(code)
-            except lcsc_retail.RetailUnavailable:
-                continue
-            if (
-                retail.get("product_model") != assembly["model"]
-                or retail.get("product_code") != code
-            ):
-                continue
-            low = assembly["stock"] < _bom_stock_floor() or retail["stock"] < max(
-                _bom_stock_floor(), lcsc_retail.retail_floor()
-            )
-            entry.update(
-                assembly=assembly["stock"],
-                retail=retail["stock"],
-                checked_at=retail["checked_at"],
-                status="below floor" if low else "counts only",
-            )
-        evidence[fact.original_obligation_id] = dict(feature=fact.component_class, choices=readings)
+            readings = []
+            for choice in reviewed_parts_for_feature(fact.component_class):
+                code = choice.lcsc
+                entry = dict(
+                    order=code,
+                    identity=choice.identity,
+                    status="no reviewed order" if not code else "unknown",
+                )
+                readings.append(entry)
+                if not code or age is None or not 0 <= age <= CATALOG_MAX_AGE_DAYS:
+                    continue
+                exact = stock.exact(code)
+                if (not exact.assembly or exact.identity_conflict(code, choice.identity)
+                        or not exact.proves_retail_order(code, choice.identity)):
+                    continue
+                assembly, retail = exact.assembly, exact.retail
+                low = assembly["stock"] < stock.assembly_floor or retail["stock"] < max(
+                    stock.assembly_floor, stock.retail_floor, retail["min_buy"]
+                )
+                entry.update(
+                    assembly=assembly["stock"],
+                    retail=retail["stock"],
+                    checked_at=retail["checked_at"],
+                    status="below floor" if low else "counts only",
+                )
+            evidence[fact.original_obligation_id] = dict(feature=fact.component_class, choices=readings)
     return evidence
 
 
@@ -166,13 +159,15 @@ def native(root, row, contract):
     evidence = generate_artifact_evidence(root, row["slug"], build_rc=rc, design_committed=True)
     (root / "evidence.json").write_text(json.dumps(evidence, indent=2))
     original = "sha256:" + row["brief_sha256"]
+    execution = sha(root / "brief.txt")
+    if execution != row["brief_sha256"]:
+        raise ValueError("native project is not bound to its original brief")
     record = dict(
         slug=row["slug"],
         design_status="ok",
         design_committed=True,
         original_brief_hash=original,
-        execution_brief_hash="sha256:"
-        + hashlib.sha256(json.loads(state.read_bytes())["intent"]["goal"].encode()).hexdigest(),
+        execution_brief_hash="sha256:" + execution,
         manual_intervention=False,
         clarification_assisted=True,
         park_rounds=1,
@@ -209,31 +204,107 @@ def native(root, row, contract):
     )
 
 
+def _sourcing_witness(bom, sourcing):
+    """Check board verdicts and rederive accessory purchases from the same snapshot."""
+    parts = sourcing.get('parts') or []
+    orders = [p for p in parts if p.get('kind') != 'accessory']
+    if not any(p.get('verdict') == 'pass' for p in orders) or any(
+        p.get('verdict') not in {'pass', 'excluded_not_assembled'} for p in orders
+    ):
+        return False
+    accessories = [p for p in parts if p.get('kind') == 'accessory']
+    if not accessories and not any(p.get('accessories') for p in bom['parts']):
+        return True
+    from types import SimpleNamespace
+    from kicraft.design.models import BOM
+    from kicraft.design.sourcing_policy import validate_bom_accessories
+    from kicraft.parts_library.inventory import ExactObservation
+
+    observations = sourcing.get('observations') or {}
+    policy = sourcing.get('policy') or {}
+    try:
+        inventory = SimpleNamespace(
+            assembly_floor=policy['jlc_floor'], retail_floor=policy['retail_automatic_floor'],
+            exact=lambda code: ExactObservation(*observations[code]),
+        )
+        parsed = BOM.model_validate(bom)
+        errors, verified = validate_bom_accessories(
+            parsed, None, inventory=inventory, strict={part.ref for part in parsed.parts},
+        )
+    except (ValueError, KeyError, TypeError):
+        return False
+    # Historical receipts predate retail columns. Both readings are still
+    # required above, including retail identity, MOQ and the original floors.
+    if errors or len(verified) != len(accessories):
+        return False
+    for saved, proof in zip(accessories, verified, strict=True):
+        if 'retail_stock' not in saved and 'retail_min_buy' not in saved:
+            proof.pop('retail_stock')
+            proof.pop('retail_min_buy')
+        if saved != proof:
+            return False
+    return True
+
+
+def witness_passed(row, state_path, brief):
+    """A typed electrical milestone is not product, physical, or unaided success."""
+    if (
+        row.get("outcome") != "validated_wiring"
+        or row.get("procurement") != "verified"
+        or row.get("committed_stages") != list(STAGES)
+        or not row.get("resumed")
+        or not row.get("engineering_checks")
+        or row.get("provider_attempts") != 0
+        or row.get("losses")
+        or not state_path.is_file()
+    ):
+        return False
+    from kicraft.server.electrical_session import graph_digest
+
+    state = json.loads(state_path.read_bytes())
+    receipt = row.get("receipt") or {}
+    return (
+        all(state.get(stage) for stage in STAGES[:-1])
+        and state.get("wiring_complete") is True
+        and all((state.get("stage_status") or {}).get(stage, {}).get("ok") is True for stage in STAGES)
+        and _sourcing_witness(state['bom'], receipt.get('sourcing') or {})
+        and state.get("electrical_plan") == receipt
+        and receipt.get("brief") == digest(brief)
+        and receipt.get("graph") == row.get("graph_sha256") == graph_digest(state["bom"])
+    )
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for key in ("baseline", "catalog", "retail", "output"):
         parser.add_argument("--" + key, type=Path, required=True)
     parser.add_argument("--compare", type=Path)
     parser.add_argument("--native", action="store_true")
-    parser.add_argument(
-        "--previous", type=Path, help="Compare earlier witnesses; only build new graphs"
-    )
+    parser.add_argument("--as-of", type=float, help="original Unix observation time of archived stock")
+    parser.add_argument("--previous", type=Path, help="Check preservation of earlier electrical witnesses")
     args = parser.parse_args()
     isolate()
     out = args.output.resolve()
     out.mkdir(mode=0o700)
     os.environ["KICRAFT_JLCPARTS_DB"] = str(args.catalog.resolve(strict=True))
     os.environ["KICRAFT_LCSC_RETAIL_CACHE"] = str(args.retail.resolve(strict=True))
+    if args.as_of is not None:
+        os.environ[AS_OF_ENV] = str(args.as_of)
+    as_of = observation_time() if AS_OF_ENV in os.environ else None
     from kicraft.design.models import IntentSlot
-    from kicraft.server.reviewed_filter import prepare_reviewed
+    from kicraft.server.composition import resolve_composition
+    from .self_eval import _source_fingerprint
 
+    source_revision, source_fingerprint = checkout_revision(), _source_fingerprint()
+    if source_fingerprint == "unknown":
+        raise ValueError("candidate source fingerprint unavailable")
     base = json.loads(args.baseline.read_bytes())
     rows = []
     if base["manifest_sha256"] != sha(ROOT / "manifest.json") or len(base["cases"]) != 34:
         raise ValueError("unpaired baseline")
     gaps = defaultdict(set)
     built = []
-    with cached_retail(json.loads(args.retail.read_bytes())):
+    with frozen_observations(json.loads(args.retail.read_bytes())):
         for old, case in zip(base["cases"], inventory(), strict=True):
             frozen, brief, req, contract, shape = case
             if any(old[k] != v for k, v in frozen.items()):
@@ -243,7 +314,7 @@ def main():
             row["baseline"] = {
                 k: old.get(k) for k in ("stages", "outcome", "boundary", "reason", "graph_sha256")
             }
-            if row["outcome"] != "coverage_gap":
+            if row["outcome"] != "coverage_gap" and row["support"] != "reviewed_feasible":
                 continue
             source = IntentSlot(
                 goal=brief,
@@ -251,7 +322,9 @@ def main():
                 **{key: req[key] for key in ("constraints", "obligations", "named_parts")},
             )
             try:
-                prepare_reviewed(source)
+                selection = resolve_composition(source)
+                if not selection.complete:
+                    raise ValueError("Unresolved obligations: " + ", ".join(selection.remaining))
             except ValueError as exc:
                 row["eliminations"].append(str(exc))
                 row["inventory_evidence"] = proof = coverage_evidence(source)
@@ -295,15 +368,16 @@ def main():
             start = time.monotonic()
             root = out / row["slug"]
             root.mkdir()
-            result = probe_project(source, root, row)
+            result = probe_project(source, root, row, brief=brief)
             row["elapsed_s"] += time.monotonic() - start
             row["eliminations"] = result.get("eliminations", [])
             if result["status"] != "ok":
+                questions = result.get("questions") or []
                 row.update(
-                    outcome=result["failure_kind"],
-                    reason=result["message"],
+                    outcome=result.get("failure_kind") or result["status"],
+                    reason=result.get("message") or (questions[0]["text"] if questions else None),
                     boundary=result["last_stage"],
-                    owner="reviewed_compiler",
+                    owner="requirements" if result["status"] == "awaiting_input" else "reviewed_compiler",
                 )
                 continue
             if row["committed_stages"] != list(STAGES):
@@ -341,12 +415,16 @@ def main():
             for k, v in old["independent_checks"].items()
             if v == "pass" and row["independent_checks"].get(k) != "pass"
         ]
-    supported = [r for r in rows if r["support"] == "reviewed_feasible"]
+    supported = [
+        r for r, (_, brief, *_) in zip(rows, inventory(), strict=True)
+        if r["support"] == "reviewed_feasible"
+        and witness_passed(r, out / r["slug"] / ".kicraft/state.json", brief)
+    ]
     summary = dict(
         total=len(rows),
-        supported=len(supported),
+        supported=sum(r["support"] == "reviewed_feasible" for r in rows),
         validated=len(built),
-        validated_supported=sum(bool(r["graph_sha256"]) for r in supported),
+        validated_supported=len(supported),
         sourceable=sum(r["procurement"] == "verified" for r in rows),
         losses=sum(bool(r["losses"]) for r in rows),
         provider_attempts=sum(r["provider_attempts"] for r in rows),
@@ -361,16 +439,19 @@ def main():
         controls=controls(),
         summary=summary,
         baseline_sha256=sha(args.baseline),
-        source_revision=base["source_revision"],
-        settings=base["settings"],
+        source_revision=source_revision,
+        source_fingerprint=source_fingerprint,
+        baseline_source_revision=base["source_revision"],
+        settings={"network": "seccomp-deny", "provider": "forbidden", "retries": 0},
         manifest_sha256=base["manifest_sha256"],
         stock=[sha(args.catalog), sha(args.retail)],
+        inventory_as_of=as_of,
+        inventory_freshness="not_tested_currently" if as_of is not None else "run_time_only",
         qualification=sha(Path(__file__).parents[1] / "design/filter_assets.json"),
         affected_families={
             k: sorted(v) for k, v in sorted(gaps.items(), key=lambda x: (-len(x[1]), x[0]))
         },
     )
-    unchanged = set()
     if args.previous:
         previous = json.loads(args.previous.read_bytes())
         for prior, row in zip(previous["cases"], rows, strict=True):
@@ -382,8 +463,8 @@ def main():
                 ):
                     row["losses"].append("prior electrical witnesses")
                     summary["losses"] += 1
-                elif prior["graph_sha256"] == row["graph_sha256"]:
-                    unchanged.add(row["slug"])
+    if (checkout_revision(), _source_fingerprint()) != (source_revision, source_fingerprint):
+        raise SystemExit("candidate source changed during qualification")
     (out / "report.json").write_text(json.dumps(report, indent=2))
     print(summary, flush=True)
     if args.compare:
@@ -392,10 +473,10 @@ def main():
             raise SystemExit("first difference: " + difference)
     if summary["losses"] or summary["provider_attempts"] or base["controls"] != report["controls"]:
         raise SystemExit("regression or changed controls")
+    if summary["supported"] != 18 or summary["validated_supported"] != 18:
+        raise SystemExit(f"incomplete typed qualification: {summary['validated_supported']}/18")
     if args.native:
         for root, row, contract in built:
-            if row["slug"] in unchanged:
-                continue
             result = native(root, row, contract)
             (root / "outcomes.json").write_text(json.dumps(result, indent=2))
             print(row["slug"], result["build_rc"], result["gates"], result["fabrication"]["status"])
