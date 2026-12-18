@@ -122,8 +122,10 @@ Advance to a second, fresh confirmation cohort only if validated unseen structur
 
 ## 7. Phase F — verify physical transfer and adaptation
 
-- [ ] Freeze the electrical results first. Carry the same cases and approved graphs through native synthesis, ERC, placement, routing, DRC, promotion and verified export. Report both conditional conversion and the original denominator. Do not replace difficult boards or count unattempted stages as passes.
-- [ ] Independently inspect the delivered geometry and electrical mapping: actual edge connectors, access, RF keepouts, pair routing, high-current paths and returns as applicable. Preserve existing fabrication holds. A DRC-clean board with the wrong headers at the edge fails fulfilment.
+**Public diagnostic only — [results and custody limits](phase-f-2026-12-18/README.md).** The two assisted Wiring approvals share one direct-delivery topology. Both first builds stopped at the offline boundary; separate diagnostics verified both exports. The private pilot, blinded adaptation and hardware remain open. The checks below are complete only for the approved public subset.
+
+- [x] Freeze the electrical results first. Carry the same cases and approved graphs through native synthesis, ERC, placement, routing, DRC, promotion and verified export. Report both conditional conversion and the original denominator. Do not replace difficult boards or count unattempted stages as passes.
+- [x] Independently inspect the delivered geometry and electrical mapping: actual edge connectors, access, RF keepouts, pair routing, high-current paths and returns as applicable. Preserve existing fabrication holds. A DRC-clean board with the wrong headers at the edge fails fulfilment.
 - [ ] With separate approval, select representative prototypes by risk and novelty before ordering. Define bench limits and procedures for power-up, load, communication, thermal behavior and relevant signal integrity. Record hardware revision, conditions, failures and retest separately from software outcomes.
 - [ ] For level 4, freeze the resolver and existing consumers, then integrate a previously unsupported device using reviewed facts and local circuitry. Measure effort and test multiple surrounding designs without disclosing them to the integrator. A required solver change identifies a missing abstraction, not a successful facts-only integration.
 

@@ -1,0 +1,3153 @@
+{
+  "case_index": {
+    "D1": {
+      "case_sha256": "a72298b8f6ae5c73eff074d2abf5b449e4db2b9e2056e91dc7a1341f25d86ec1",
+      "contaminated": false,
+      "graph_sha256": null,
+      "predicates_sha256": "1e1229f170d50eb69021e570d280952ea366b191bd4e1726a313c9e234518eb7",
+      "stratum": null,
+      "structure_sha256": null
+    },
+    "D2": {
+      "case_sha256": "1b65fa18bd6af5d026ce4587e88696163bdb20969ee689504a8bff4aea1fe456",
+      "contaminated": false,
+      "graph_sha256": null,
+      "predicates_sha256": "d71cce66878e97f93e55eaf335c7774bff36d30b486aab2f86af18d9560ed21e",
+      "stratum": null,
+      "structure_sha256": null
+    },
+    "E1": {
+      "case_sha256": "c3bd51d80b80d088d2913ea627a3ddcf374ce7c3bac22e7af3a32bf53e767528",
+      "contaminated": false,
+      "graph_sha256": null,
+      "predicates_sha256": "22cb16368c5b00874b32e9e6f3844433bdc7c93a11b56332467ee08d69153928",
+      "stratum": null,
+      "structure_sha256": null
+    },
+    "E2": {
+      "case_sha256": "8120b0df152df27318ffae76d1ff298144b9fc15f78f4766d9173086e4b1d00a",
+      "contaminated": false,
+      "graph_sha256": null,
+      "predicates_sha256": "0f38b03f1ec87a26ab1f92b44c8aaface8d622502e42da6d1385eb87f157b74d",
+      "stratum": null,
+      "structure_sha256": null
+    },
+    "E3": {
+      "case_sha256": "965e2061cea4afadd7dc4b0e9589a4cba1a4fa26da5b0a71b107687a35c96119",
+      "contaminated": false,
+      "graph_sha256": null,
+      "predicates_sha256": "1a32ddde6533f71222aee04fc3bff29366aa7e28cc1c4fd4ff0c554ee04f4568",
+      "stratum": null,
+      "structure_sha256": null
+    },
+    "E4": {
+      "case_sha256": "36cbb8358b78db395a6a275f5286198c7f5087ae57a8b8b0286e94b62360f07c",
+      "contaminated": false,
+      "graph_sha256": null,
+      "predicates_sha256": "4b388e708073f1e089a18df489f6fb7eb3339f5fd45eb31478ac241e94a9adab",
+      "stratum": null,
+      "structure_sha256": null
+    },
+    "G1": {
+      "case_sha256": "dc8b35a28ee8574a1d91e181b29482b34a11d59fb167b37fa98b77b43d0bd69f",
+      "contaminated": false,
+      "graph_sha256": null,
+      "predicates_sha256": "fcbe2f431b265a7a9e493dfaf23e21bd86f9450b5c78a9557ecb7f7a5bf05276",
+      "stratum": null,
+      "structure_sha256": null
+    },
+    "G2": {
+      "case_sha256": "a12877fa29d5f272d4c2b1190a21ad88588d790b22dbe29d12149a5db3b4b4d1",
+      "contaminated": false,
+      "graph_sha256": null,
+      "predicates_sha256": "1d53a97c5b0a189ce6579e0d93aa8eb414dc353ee811bef93e74c8c5892b1ed0",
+      "stratum": null,
+      "structure_sha256": null
+    },
+    "G3": {
+      "case_sha256": "727009c5b1681a314067a75f7451dfd069e5848a7960789446794eb50d4f8d74",
+      "contaminated": false,
+      "graph_sha256": null,
+      "predicates_sha256": "7de4e1843e77c773eaf5878d4a3286629b02fcf379b9ea5b307a56e4b84bb05d",
+      "stratum": null,
+      "structure_sha256": null
+    },
+    "G4": {
+      "case_sha256": "4d068597dbdc40c4858762ef6a9c49660018ff01d3a7d3f1b9b179a234beb5d1",
+      "contaminated": false,
+      "graph_sha256": null,
+      "predicates_sha256": "91d1b9e50cbbb672b94765b3991733ea8941b1b7cce03a6a133b165dd51cc063",
+      "stratum": null,
+      "structure_sha256": null
+    },
+    "G5": {
+      "case_sha256": "6656319066b322b734fc769cba1e5ba14d463e53d8ae04e3829658cc3e078f1c",
+      "contaminated": false,
+      "graph_sha256": null,
+      "predicates_sha256": "93b62706295f8e048d95f31abe8963bf7dc831895cccd50745623ff921e92484",
+      "stratum": null,
+      "structure_sha256": null
+    },
+    "G6": {
+      "case_sha256": "00e4dfe9310ade82af05a1ef067f7996014a9e76992e816b649edc4f66fc4df1",
+      "contaminated": false,
+      "graph_sha256": null,
+      "predicates_sha256": "370199fa244743ad48f804c9f4bca5736a8824a87e68149ebc97df3ea3f56814",
+      "stratum": null,
+      "structure_sha256": null
+    },
+    "G7": {
+      "case_sha256": "7f11a9b7bc66b13bff78b1b4bcd9e7fb1811278100dca61ffba1a40b02c59d16",
+      "contaminated": false,
+      "graph_sha256": null,
+      "predicates_sha256": "8cf4caa173b00ff30b7057209f7ec1b75839c7dae5119da0d5242ab864737da7",
+      "stratum": null,
+      "structure_sha256": null
+    },
+    "G8": {
+      "case_sha256": "19ab34fec0fd57034e0d82236435c8a81972935552bf3223c810382da5c3df99",
+      "contaminated": false,
+      "graph_sha256": null,
+      "predicates_sha256": "3283fde7eb83c5881382b4e5accfe5b9852af01be2a687a2c72380280aebfbbb",
+      "stratum": null,
+      "structure_sha256": null
+    },
+    "G9": {
+      "case_sha256": "9b1e669126d2374194386e075c861dcc2d361e00bd9ee5f9b271b5a1a2b76cf8",
+      "contaminated": false,
+      "graph_sha256": null,
+      "predicates_sha256": "6e9f70f9f86095bef8765d71a60ef9c8016bbba4f5a439dc97d8351ac842f71d",
+      "stratum": null,
+      "structure_sha256": null
+    },
+    "I1": {
+      "case_sha256": "711bcfdd7afdc756d34b4779c797a8fa5499a287dc7d68d463f8dedf74f6b394",
+      "contaminated": false,
+      "graph_sha256": null,
+      "predicates_sha256": "fa6a587e9f622d88917a1ce0e9d5416830aaa3e17f34a3b683ed2e3847e6f7d7",
+      "stratum": null,
+      "structure_sha256": null
+    },
+    "I2": {
+      "case_sha256": "9750e4da5fbde893a24d220bcd179ebbba42f326bcbad7bd4530c0a4df404448",
+      "contaminated": false,
+      "graph_sha256": null,
+      "predicates_sha256": "8314321a23aff42a70279a5949f61ee810c43ce9cdde54a9c7c873030084c267",
+      "stratum": null,
+      "structure_sha256": null
+    },
+    "I3": {
+      "case_sha256": "c3a606e26c98af06ec7c04d47d476831fbee5d1642af0083b108d705c5d80973",
+      "contaminated": false,
+      "graph_sha256": null,
+      "predicates_sha256": "417f95609f315432bda31212222bd2977aa7aee4510b6edb360dfbf13ca9f60d",
+      "stratum": null,
+      "structure_sha256": null
+    },
+    "I4": {
+      "case_sha256": "fae2181a3d75d7d75c4b2cbdc31734d543bd57e2e7a775dee324971dff05f226",
+      "contaminated": false,
+      "graph_sha256": null,
+      "predicates_sha256": "345d6cac010a83c0d6acbfd65f241e16f48ff38a4fdd75f9087888c7a2d798fc",
+      "stratum": null,
+      "structure_sha256": null
+    },
+    "I5": {
+      "case_sha256": "b6001572d71a78a2dbabf5c1bbba131a07c6d8f4970f1a8c1844ce33d08a42ae",
+      "contaminated": false,
+      "graph_sha256": null,
+      "predicates_sha256": "2c84bb6c84c20bb3300dc3e9c7f81bf487a43401ca2576ef39dff39ac31994bf",
+      "stratum": null,
+      "structure_sha256": null
+    },
+    "I6": {
+      "case_sha256": "5d23194886da927b2da3e881da842ffe7b060e4ea95ec402eefe8d232f660f6b",
+      "contaminated": false,
+      "graph_sha256": null,
+      "predicates_sha256": "7b28c7ad13f54665419bede653adbf4db71bb39e0a637af31b84e9df3d5a56fc",
+      "stratum": null,
+      "structure_sha256": null
+    },
+    "I7": {
+      "case_sha256": "2be813fa6413e2069f4153c87dfab985aa9ac661406f2e2d801428e887907084",
+      "contaminated": false,
+      "graph_sha256": null,
+      "predicates_sha256": "58d25405f496b6fdebc51c0cfd0b0b722c354ec9bbc8aae25ecd0f539d8ec757",
+      "stratum": null,
+      "structure_sha256": null
+    },
+    "L1": {
+      "case_sha256": "97c55648c2bcd140b053fe6cb4e315bf5ba8e1d95edfc8ce64685f34e26ba461",
+      "contaminated": false,
+      "graph_sha256": null,
+      "predicates_sha256": "5357de5fd2e55239a96b077aff041dc73043401816c76f41b474a7b257c92e92",
+      "stratum": null,
+      "structure_sha256": null
+    },
+    "L2": {
+      "case_sha256": "381d6f5718485d608a86c21bee3845a2bfe4763142260e77a948f4ccf0013b7a",
+      "contaminated": false,
+      "graph_sha256": null,
+      "predicates_sha256": "01016ff9b7d0f0f9258b43552644fda4a7aab5bd76ea27824da28d1c33ca128a",
+      "stratum": null,
+      "structure_sha256": null
+    },
+    "L3": {
+      "case_sha256": "fb3d49a4d63231011abace5001d61458b796cb934f94c1c169904766039377dc",
+      "contaminated": false,
+      "graph_sha256": null,
+      "predicates_sha256": "424441fcdbccf42721ec643204ddac998ab85182d6bb6f216e40c161811db3fa",
+      "stratum": null,
+      "structure_sha256": null
+    },
+    "L4": {
+      "case_sha256": "ff00e81e8c249d2cca60477914410f7c6cbf485df44995306484c07235908811",
+      "contaminated": false,
+      "graph_sha256": null,
+      "predicates_sha256": "a54a171268225b0e4b74a9a16283016010d3b420e2a7f3b6f85560fac759805f",
+      "stratum": null,
+      "structure_sha256": null
+    },
+    "L5": {
+      "case_sha256": "ba7f5649e6ccde1e90a5c4b2897ecfe6d9cd6cfac8a0a0fefe4dd3d8630fe007",
+      "contaminated": false,
+      "graph_sha256": null,
+      "predicates_sha256": "9d5acd338507c31e549d2b339615497b2fedce7688c5335e4ded4aa69ef19807",
+      "stratum": null,
+      "structure_sha256": null
+    },
+    "P1": {
+      "case_sha256": "534eb1198f3ba9d5dd27edfa747f4b9156aaaeef78899abc836e419a51650a49",
+      "contaminated": false,
+      "graph_sha256": null,
+      "predicates_sha256": "d43d32411294f5a3b3f4e074495e46bc12f9616e257c31a1720ee704f0a5ac4d",
+      "stratum": null,
+      "structure_sha256": null
+    },
+    "P10": {
+      "case_sha256": "2618499bf64a8bcb05a645a6b556f86b0fc0e4cb84c4a49f175a7125b4587ea7",
+      "contaminated": false,
+      "graph_sha256": null,
+      "predicates_sha256": "2bbc145f9be166df32ca3c722d8a99b31f610a9f327ca51e48622ca1c9f2f235",
+      "stratum": null,
+      "structure_sha256": null
+    },
+    "P2": {
+      "case_sha256": "8a70db94d55a46803227ce6f0d7bd8d194a90c859d8605130d3f029022a5df15",
+      "contaminated": false,
+      "graph_sha256": null,
+      "predicates_sha256": "d5e73d7ec29b22f910f1fbee18b71aac41ac912e029175823d8e2eae823dc555",
+      "stratum": null,
+      "structure_sha256": null
+    },
+    "P3": {
+      "case_sha256": "06eb39ab45f4bc370c581ec1b47a04581af56c351aa93174d5fad78adee93d7e",
+      "contaminated": false,
+      "graph_sha256": null,
+      "predicates_sha256": "45e203684b199f9ad8f60c3a948766f07421576653b7e6980404bd2c95ce9f71",
+      "stratum": null,
+      "structure_sha256": null
+    },
+    "P4": {
+      "case_sha256": "b5faf8493a010d7b620a971c272398b5ec6f0009e912fdd3dcc1423083a84ed3",
+      "contaminated": false,
+      "graph_sha256": null,
+      "predicates_sha256": "f1451c992e8729a30102159e2811a7f7c1fae5beefaa6a8e909b8ec672d03b7c",
+      "stratum": null,
+      "structure_sha256": null
+    },
+    "P5": {
+      "case_sha256": "05cf8e30a35b70446e5524726c1739999e69fbcd7bc1c3110e9f03b38929d0ec",
+      "contaminated": false,
+      "graph_sha256": null,
+      "predicates_sha256": "6de58edfcd5096188e23f16dfc09b9e06face9ebcd09b2fbb19f91dccf1c759a",
+      "stratum": null,
+      "structure_sha256": null
+    },
+    "P6": {
+      "case_sha256": "fe057cb31973d0077824aa66672fa076c9b68578fffe7c7269b8a3d5b2e6b83c",
+      "contaminated": false,
+      "graph_sha256": null,
+      "predicates_sha256": "bc09c6e6051b9b48895b5dd8755512eeb74c03ff62c5079805d10ec1764029fe",
+      "stratum": null,
+      "structure_sha256": null
+    },
+    "P7": {
+      "case_sha256": "741987b1f4f566b405fbe44bcf1543e8369c610bc5adb78af268982efafc3d0c",
+      "contaminated": false,
+      "graph_sha256": null,
+      "predicates_sha256": "b1290705cf620d5f9369a7d7bd6ad9d3ee4db1e0a60feb8d0f2ec09b0674ec4b",
+      "stratum": null,
+      "structure_sha256": null
+    },
+    "P8": {
+      "case_sha256": "f142a73a0ca7bb7d3e60cd79a800ddd64c1d29b35a2ebcd571fe01d8b8c14962",
+      "contaminated": false,
+      "graph_sha256": null,
+      "predicates_sha256": "f35d3b65a98fbf8f158baf9e52a8fdece8f5252682ca8c49f3eb91780936d397",
+      "stratum": null,
+      "structure_sha256": null
+    },
+    "P9": {
+      "case_sha256": "632869ebcaca9f907871b0ac0b9eb4031fbbf2edabeee692fe426e69e99a1df2",
+      "contaminated": false,
+      "graph_sha256": null,
+      "predicates_sha256": "04afb07b17e0d17103f52abfb799bf5a79078fed699519ce2c28c35020effec0",
+      "stratum": null,
+      "structure_sha256": null
+    }
+  },
+  "cases": [
+    {
+      "ancestry": "rail indicator",
+      "change": "wording",
+      "expected": "construct",
+      "family": "rail indicator",
+      "id": "L1",
+      "input": {
+        "goal": "Provide 5 V regulated DC input via a screw terminal; 1 independent 0603 power indicator LED(s) on the input rail.",
+        "named_parts": [],
+        "obligations": [
+          {
+            "kind": "quantitative",
+            "original_obligation_id": "input_voltage",
+            "quantity": "input voltage",
+            "relation": "equal",
+            "unit": "V",
+            "value": 5
+          },
+          {
+            "component_class": "screw-terminal",
+            "kind": "physical",
+            "original_obligation_id": "inlet"
+          },
+          {
+            "component_class": "led-0603",
+            "kind": "physical",
+            "original_obligation_id": "rail_leds"
+          }
+        ],
+        "services": [
+          {
+            "function": "dc_entry",
+            "owner": "inlet"
+          },
+          {
+            "function": "power_indicator",
+            "owner": "rail_leds"
+          }
+        ]
+      },
+      "pair": "paraphrase",
+      "set": "counterfactual",
+      "witness_inputs": {
+        "amps": null,
+        "bmes": 0,
+        "buttons": 0,
+        "controls": null,
+        "delivery": 0,
+        "eeproms": 0,
+        "gpio_leds": 0,
+        "named": [],
+        "rail_leds": 1,
+        "regulators": 0,
+        "usb": false,
+        "vin": 5,
+        "vout": null
+      }
+    },
+    {
+      "ancestry": "rail indicator",
+      "expected": "construct",
+      "family": "rail indicator",
+      "id": "L2",
+      "input": {
+        "goal": "Provide 3.3 V regulated DC input via a screw terminal; 1 independent 0603 power indicator LED(s) on the input rail.",
+        "named_parts": [],
+        "obligations": [
+          {
+            "kind": "quantitative",
+            "original_obligation_id": "input_voltage",
+            "quantity": "input voltage",
+            "relation": "equal",
+            "unit": "V",
+            "value": 3.3
+          },
+          {
+            "component_class": "screw-terminal",
+            "kind": "physical",
+            "original_obligation_id": "inlet"
+          },
+          {
+            "component_class": "led-0603",
+            "kind": "physical",
+            "original_obligation_id": "rail_leds"
+          }
+        ],
+        "services": [
+          {
+            "function": "dc_entry",
+            "owner": "inlet"
+          },
+          {
+            "function": "power_indicator",
+            "owner": "rail_leds"
+          }
+        ]
+      },
+      "set": "known",
+      "witness_inputs": {
+        "amps": null,
+        "bmes": 0,
+        "buttons": 0,
+        "controls": null,
+        "delivery": 0,
+        "eeproms": 0,
+        "gpio_leds": 0,
+        "named": [],
+        "rail_leds": 1,
+        "regulators": 0,
+        "usb": false,
+        "vin": 3.3,
+        "vout": null
+      }
+    },
+    {
+      "ancestry": "rail indicator",
+      "expected": "construct",
+      "family": "rail indicator",
+      "id": "L3",
+      "input": {
+        "goal": "Provide 5 V regulated DC input via a power-only USB-C receptacle; 1 independent 0603 power indicator LED(s) on the input rail.",
+        "named_parts": [],
+        "obligations": [
+          {
+            "kind": "quantitative",
+            "original_obligation_id": "input_voltage",
+            "quantity": "input voltage",
+            "relation": "equal",
+            "unit": "V",
+            "value": 5
+          },
+          {
+            "component_class": "usb-c-receptacle",
+            "kind": "physical",
+            "original_obligation_id": "inlet"
+          },
+          {
+            "component_class": "led-0603",
+            "kind": "physical",
+            "original_obligation_id": "rail_leds"
+          }
+        ],
+        "services": [
+          {
+            "function": "dc_entry",
+            "owner": "inlet"
+          },
+          {
+            "function": "power_indicator",
+            "owner": "rail_leds"
+          }
+        ]
+      },
+      "set": "known",
+      "witness_inputs": {
+        "amps": null,
+        "bmes": 0,
+        "buttons": 0,
+        "controls": null,
+        "delivery": 0,
+        "eeproms": 0,
+        "gpio_leds": 0,
+        "named": [],
+        "rail_leds": 1,
+        "regulators": 0,
+        "usb": true,
+        "vin": 5,
+        "vout": null
+      }
+    },
+    {
+      "ancestry": "rail indicator",
+      "expected": "construct",
+      "family": "rail indicator",
+      "id": "L4",
+      "input": {
+        "goal": "Provide 5 V regulated DC input via a screw terminal; 3 independent 0603 power indicator LED(s) on the input rail.",
+        "named_parts": [],
+        "obligations": [
+          {
+            "kind": "quantitative",
+            "original_obligation_id": "input_voltage",
+            "quantity": "input voltage",
+            "relation": "equal",
+            "unit": "V",
+            "value": 5
+          },
+          {
+            "component_class": "screw-terminal",
+            "kind": "physical",
+            "original_obligation_id": "inlet"
+          },
+          {
+            "component_class": "led-0603",
+            "kind": "physical",
+            "original_obligation_id": "rail_leds"
+          },
+          {
+            "kind": "quantity",
+            "minimum": 3,
+            "original_obligation_id": "rail_leds_count",
+            "subject": "led-0603"
+          }
+        ],
+        "services": [
+          {
+            "function": "dc_entry",
+            "owner": "inlet"
+          },
+          {
+            "function": "power_indicator",
+            "owner": "rail_leds"
+          }
+        ]
+      },
+      "set": "known",
+      "witness_inputs": {
+        "amps": null,
+        "bmes": 0,
+        "buttons": 0,
+        "controls": null,
+        "delivery": 0,
+        "eeproms": 0,
+        "gpio_leds": 0,
+        "named": [],
+        "rail_leds": 3,
+        "regulators": 0,
+        "usb": false,
+        "vin": 5,
+        "vout": null
+      }
+    },
+    {
+      "ancestry": "GPIO channels",
+      "expected": "construct",
+      "family": "GPIO channels",
+      "id": "G1",
+      "input": {
+        "goal": "Provide 3.3 V regulated DC input via a screw terminal; ATTINY412-SSN controller with programming access; 1 separate momentary push-button input(s) on the controller.",
+        "named_parts": [
+          "ATTINY412-SSN"
+        ],
+        "obligations": [
+          {
+            "kind": "quantitative",
+            "original_obligation_id": "input_voltage",
+            "quantity": "input voltage",
+            "relation": "equal",
+            "unit": "V",
+            "value": 3.3
+          },
+          {
+            "component_class": "screw-terminal",
+            "kind": "physical",
+            "original_obligation_id": "inlet"
+          },
+          {
+            "component_class": "microcontroller",
+            "kind": "physical",
+            "original_obligation_id": "mcu"
+          },
+          {
+            "component_class": "push-button",
+            "kind": "physical",
+            "original_obligation_id": "buttons"
+          }
+        ],
+        "services": [
+          {
+            "function": "dc_entry",
+            "owner": "inlet"
+          },
+          {
+            "function": "controller",
+            "owner": "mcu"
+          },
+          {
+            "function": "digital_input",
+            "owner": "buttons"
+          }
+        ]
+      },
+      "set": "known",
+      "witness_inputs": {
+        "amps": null,
+        "bmes": 0,
+        "buttons": 1,
+        "controls": "ATTINY412-SSN",
+        "delivery": 0,
+        "eeproms": 0,
+        "gpio_leds": 0,
+        "named": [],
+        "rail_leds": 0,
+        "regulators": 0,
+        "usb": false,
+        "vin": 3.3,
+        "vout": null
+      }
+    },
+    {
+      "ancestry": "GPIO channels",
+      "expected": "construct",
+      "family": "GPIO channels",
+      "id": "G2",
+      "input": {
+        "goal": "Provide 3.3 V regulated DC input via a screw terminal; ATTINY412-SSN controller with programming access; 1 independently controlled 0603 indicator LED(s) on the controller.",
+        "named_parts": [
+          "ATTINY412-SSN"
+        ],
+        "obligations": [
+          {
+            "kind": "quantitative",
+            "original_obligation_id": "input_voltage",
+            "quantity": "input voltage",
+            "relation": "equal",
+            "unit": "V",
+            "value": 3.3
+          },
+          {
+            "component_class": "screw-terminal",
+            "kind": "physical",
+            "original_obligation_id": "inlet"
+          },
+          {
+            "component_class": "microcontroller",
+            "kind": "physical",
+            "original_obligation_id": "mcu"
+          },
+          {
+            "component_class": "led-0603",
+            "kind": "physical",
+            "original_obligation_id": "logic_leds"
+          }
+        ],
+        "services": [
+          {
+            "function": "dc_entry",
+            "owner": "inlet"
+          },
+          {
+            "function": "controller",
+            "owner": "mcu"
+          },
+          {
+            "function": "logic_indicator",
+            "owner": "logic_leds"
+          }
+        ]
+      },
+      "set": "known",
+      "witness_inputs": {
+        "amps": null,
+        "bmes": 0,
+        "buttons": 0,
+        "controls": "ATTINY412-SSN",
+        "delivery": 0,
+        "eeproms": 0,
+        "gpio_leds": 1,
+        "named": [],
+        "rail_leds": 0,
+        "regulators": 0,
+        "usb": false,
+        "vin": 3.3,
+        "vout": null
+      }
+    },
+    {
+      "ancestry": "GPIO channels",
+      "change": "controls",
+      "expected": "construct",
+      "family": "GPIO channels",
+      "id": "G3",
+      "input": {
+        "goal": "Provide 3.3 V regulated DC input via a screw terminal; ATTINY1614-SSNR controller with programming access; 1 separate momentary push-button input(s) on the controller; 1 independently controlled 0603 indicator LED(s) on the controller.",
+        "named_parts": [
+          "ATTINY1614-SSNR"
+        ],
+        "obligations": [
+          {
+            "kind": "quantitative",
+            "original_obligation_id": "input_voltage",
+            "quantity": "input voltage",
+            "relation": "equal",
+            "unit": "V",
+            "value": 3.3
+          },
+          {
+            "component_class": "screw-terminal",
+            "kind": "physical",
+            "original_obligation_id": "inlet"
+          },
+          {
+            "component_class": "microcontroller",
+            "kind": "physical",
+            "original_obligation_id": "mcu"
+          },
+          {
+            "component_class": "push-button",
+            "kind": "physical",
+            "original_obligation_id": "buttons"
+          },
+          {
+            "component_class": "led-0603",
+            "kind": "physical",
+            "original_obligation_id": "logic_leds"
+          }
+        ],
+        "services": [
+          {
+            "function": "dc_entry",
+            "owner": "inlet"
+          },
+          {
+            "function": "controller",
+            "owner": "mcu"
+          },
+          {
+            "function": "digital_input",
+            "owner": "buttons"
+          },
+          {
+            "function": "logic_indicator",
+            "owner": "logic_leds"
+          }
+        ]
+      },
+      "pair": "controller-family",
+      "set": "counterfactual",
+      "witness_inputs": {
+        "amps": null,
+        "bmes": 0,
+        "buttons": 1,
+        "controls": "ATTINY1614-SSNR",
+        "delivery": 0,
+        "eeproms": 0,
+        "gpio_leds": 1,
+        "named": [],
+        "rail_leds": 0,
+        "regulators": 0,
+        "usb": false,
+        "vin": 3.3,
+        "vout": null
+      }
+    },
+    {
+      "ancestry": "GPIO channels",
+      "change": "controls",
+      "expected": "construct",
+      "family": "GPIO channels",
+      "id": "G4",
+      "input": {
+        "goal": "Provide 3.3 V regulated DC input via a screw terminal; CH32V003F4P6 controller with programming access; 1 separate momentary push-button input(s) on the controller; 1 independently controlled 0603 indicator LED(s) on the controller.",
+        "named_parts": [
+          "CH32V003F4P6"
+        ],
+        "obligations": [
+          {
+            "kind": "quantitative",
+            "original_obligation_id": "input_voltage",
+            "quantity": "input voltage",
+            "relation": "equal",
+            "unit": "V",
+            "value": 3.3
+          },
+          {
+            "component_class": "screw-terminal",
+            "kind": "physical",
+            "original_obligation_id": "inlet"
+          },
+          {
+            "component_class": "microcontroller",
+            "kind": "physical",
+            "original_obligation_id": "mcu"
+          },
+          {
+            "component_class": "push-button",
+            "kind": "physical",
+            "original_obligation_id": "buttons"
+          },
+          {
+            "component_class": "led-0603",
+            "kind": "physical",
+            "original_obligation_id": "logic_leds"
+          }
+        ],
+        "services": [
+          {
+            "function": "dc_entry",
+            "owner": "inlet"
+          },
+          {
+            "function": "controller",
+            "owner": "mcu"
+          },
+          {
+            "function": "digital_input",
+            "owner": "buttons"
+          },
+          {
+            "function": "logic_indicator",
+            "owner": "logic_leds"
+          }
+        ]
+      },
+      "pair": "controller-family",
+      "set": "counterfactual",
+      "witness_inputs": {
+        "amps": null,
+        "bmes": 0,
+        "buttons": 1,
+        "controls": "CH32V003F4P6",
+        "delivery": 0,
+        "eeproms": 0,
+        "gpio_leds": 1,
+        "named": [],
+        "rail_leds": 0,
+        "regulators": 0,
+        "usb": false,
+        "vin": 3.3,
+        "vout": null
+      }
+    },
+    {
+      "ancestry": "GPIO channels",
+      "expected": "construct",
+      "family": "GPIO channels",
+      "id": "G5",
+      "input": {
+        "goal": "Provide 3.3 V regulated DC input via a screw terminal; ATTINY412-SSN controller with programming access; 5 separate momentary push-button input(s) on the controller.",
+        "named_parts": [
+          "ATTINY412-SSN"
+        ],
+        "obligations": [
+          {
+            "kind": "quantitative",
+            "original_obligation_id": "input_voltage",
+            "quantity": "input voltage",
+            "relation": "equal",
+            "unit": "V",
+            "value": 3.3
+          },
+          {
+            "component_class": "screw-terminal",
+            "kind": "physical",
+            "original_obligation_id": "inlet"
+          },
+          {
+            "component_class": "microcontroller",
+            "kind": "physical",
+            "original_obligation_id": "mcu"
+          },
+          {
+            "component_class": "push-button",
+            "kind": "physical",
+            "original_obligation_id": "buttons"
+          },
+          {
+            "kind": "quantity",
+            "minimum": 5,
+            "original_obligation_id": "buttons_count",
+            "subject": "push-button"
+          }
+        ],
+        "services": [
+          {
+            "function": "dc_entry",
+            "owner": "inlet"
+          },
+          {
+            "function": "controller",
+            "owner": "mcu"
+          },
+          {
+            "function": "digital_input",
+            "owner": "buttons"
+          }
+        ]
+      },
+      "set": "known",
+      "witness_inputs": {
+        "amps": null,
+        "bmes": 0,
+        "buttons": 5,
+        "controls": "ATTINY412-SSN",
+        "delivery": 0,
+        "eeproms": 0,
+        "gpio_leds": 0,
+        "named": [],
+        "rail_leds": 0,
+        "regulators": 0,
+        "usb": false,
+        "vin": 3.3,
+        "vout": null
+      }
+    },
+    {
+      "ancestry": "GPIO channels",
+      "expected": "construct",
+      "family": "GPIO channels",
+      "id": "G6",
+      "input": {
+        "goal": "Provide 3.3 V regulated DC input via a screw terminal; ATTINY412-SSN controller with programming access; 3 separate momentary push-button input(s) on the controller; 2 independently controlled 0603 indicator LED(s) on the controller.",
+        "named_parts": [
+          "ATTINY412-SSN"
+        ],
+        "obligations": [
+          {
+            "kind": "quantitative",
+            "original_obligation_id": "input_voltage",
+            "quantity": "input voltage",
+            "relation": "equal",
+            "unit": "V",
+            "value": 3.3
+          },
+          {
+            "component_class": "screw-terminal",
+            "kind": "physical",
+            "original_obligation_id": "inlet"
+          },
+          {
+            "component_class": "microcontroller",
+            "kind": "physical",
+            "original_obligation_id": "mcu"
+          },
+          {
+            "component_class": "push-button",
+            "kind": "physical",
+            "original_obligation_id": "buttons"
+          },
+          {
+            "kind": "quantity",
+            "minimum": 3,
+            "original_obligation_id": "buttons_count",
+            "subject": "push-button"
+          },
+          {
+            "component_class": "led-0603",
+            "kind": "physical",
+            "original_obligation_id": "logic_leds"
+          },
+          {
+            "kind": "quantity",
+            "minimum": 2,
+            "original_obligation_id": "logic_leds_count",
+            "subject": "led-0603"
+          }
+        ],
+        "services": [
+          {
+            "function": "dc_entry",
+            "owner": "inlet"
+          },
+          {
+            "function": "controller",
+            "owner": "mcu"
+          },
+          {
+            "function": "digital_input",
+            "owner": "buttons"
+          },
+          {
+            "function": "logic_indicator",
+            "owner": "logic_leds"
+          }
+        ]
+      },
+      "set": "known",
+      "witness_inputs": {
+        "amps": null,
+        "bmes": 0,
+        "buttons": 3,
+        "controls": "ATTINY412-SSN",
+        "delivery": 0,
+        "eeproms": 0,
+        "gpio_leds": 2,
+        "named": [],
+        "rail_leds": 0,
+        "regulators": 0,
+        "usb": false,
+        "vin": 3.3,
+        "vout": null
+      }
+    },
+    {
+      "ancestry": "GPIO channels",
+      "expected": "reject",
+      "family": "GPIO channels",
+      "id": "G7",
+      "input": {
+        "goal": "Provide 3.3 V regulated DC input via a screw terminal; ATTINY412-SSN controller with programming access; 3 separate momentary push-button input(s) on the controller; 3 independently controlled 0603 indicator LED(s) on the controller.",
+        "named_parts": [
+          "ATTINY412-SSN"
+        ],
+        "obligations": [
+          {
+            "kind": "quantitative",
+            "original_obligation_id": "input_voltage",
+            "quantity": "input voltage",
+            "relation": "equal",
+            "unit": "V",
+            "value": 3.3
+          },
+          {
+            "component_class": "screw-terminal",
+            "kind": "physical",
+            "original_obligation_id": "inlet"
+          },
+          {
+            "component_class": "microcontroller",
+            "kind": "physical",
+            "original_obligation_id": "mcu"
+          },
+          {
+            "component_class": "push-button",
+            "kind": "physical",
+            "original_obligation_id": "buttons"
+          },
+          {
+            "kind": "quantity",
+            "minimum": 3,
+            "original_obligation_id": "buttons_count",
+            "subject": "push-button"
+          },
+          {
+            "component_class": "led-0603",
+            "kind": "physical",
+            "original_obligation_id": "logic_leds"
+          },
+          {
+            "kind": "quantity",
+            "minimum": 3,
+            "original_obligation_id": "logic_leds_count",
+            "subject": "led-0603"
+          }
+        ],
+        "services": [
+          {
+            "function": "dc_entry",
+            "owner": "inlet"
+          },
+          {
+            "function": "controller",
+            "owner": "mcu"
+          },
+          {
+            "function": "digital_input",
+            "owner": "buttons"
+          },
+          {
+            "function": "logic_indicator",
+            "owner": "logic_leds"
+          }
+        ]
+      },
+      "set": "known",
+      "stop": "no joint assignment",
+      "witness_inputs": {
+        "amps": null,
+        "bmes": 0,
+        "buttons": 3,
+        "controls": "ATTINY412-SSN",
+        "delivery": 0,
+        "eeproms": 0,
+        "gpio_leds": 3,
+        "named": [],
+        "rail_leds": 0,
+        "regulators": 0,
+        "usb": false,
+        "vin": 3.3,
+        "vout": null
+      }
+    },
+    {
+      "ancestry": "GPIO channels",
+      "expected": "reject",
+      "family": "GPIO channels",
+      "id": "G8",
+      "input": {
+        "goal": "Provide 3.3 V regulated DC input via a screw terminal; ATTINY412-SSN controller with programming access; 6 separate momentary push-button input(s) on the controller.",
+        "named_parts": [
+          "ATTINY412-SSN"
+        ],
+        "obligations": [
+          {
+            "kind": "quantitative",
+            "original_obligation_id": "input_voltage",
+            "quantity": "input voltage",
+            "relation": "equal",
+            "unit": "V",
+            "value": 3.3
+          },
+          {
+            "component_class": "screw-terminal",
+            "kind": "physical",
+            "original_obligation_id": "inlet"
+          },
+          {
+            "component_class": "microcontroller",
+            "kind": "physical",
+            "original_obligation_id": "mcu"
+          },
+          {
+            "component_class": "push-button",
+            "kind": "physical",
+            "original_obligation_id": "buttons"
+          },
+          {
+            "kind": "quantity",
+            "minimum": 6,
+            "original_obligation_id": "buttons_count",
+            "subject": "push-button"
+          }
+        ],
+        "services": [
+          {
+            "function": "dc_entry",
+            "owner": "inlet"
+          },
+          {
+            "function": "controller",
+            "owner": "mcu"
+          },
+          {
+            "function": "digital_input",
+            "owner": "buttons"
+          }
+        ]
+      },
+      "set": "known",
+      "stop": "no compatible controller provides {'input': 6}",
+      "witness_inputs": {
+        "amps": null,
+        "bmes": 0,
+        "buttons": 6,
+        "controls": "ATTINY412-SSN",
+        "delivery": 0,
+        "eeproms": 0,
+        "gpio_leds": 0,
+        "named": [],
+        "rail_leds": 0,
+        "regulators": 0,
+        "usb": false,
+        "vin": 3.3,
+        "vout": null
+      }
+    },
+    {
+      "ancestry": "I2C EEPROM",
+      "change": "controls",
+      "expected": "construct",
+      "family": "I2C EEPROM",
+      "id": "I1",
+      "input": {
+        "goal": "Provide 3.3 V regulated DC input via a screw terminal; ATTINY412-SSN controller with programming access; 1 independently addressable writable 24LC256T-I/SN EEPROM(s) on the controller I2C bus.",
+        "named_parts": [
+          "ATTINY412-SSN",
+          "24LC256T-I/SN"
+        ],
+        "obligations": [
+          {
+            "kind": "quantitative",
+            "original_obligation_id": "input_voltage",
+            "quantity": "input voltage",
+            "relation": "equal",
+            "unit": "V",
+            "value": 3.3
+          },
+          {
+            "component_class": "screw-terminal",
+            "kind": "physical",
+            "original_obligation_id": "inlet"
+          },
+          {
+            "component_class": "microcontroller",
+            "kind": "physical",
+            "original_obligation_id": "mcu"
+          },
+          {
+            "component_class": "i2c-eeprom-256k",
+            "kind": "physical",
+            "original_obligation_id": "storage"
+          }
+        ],
+        "services": [
+          {
+            "function": "dc_entry",
+            "owner": "inlet"
+          },
+          {
+            "function": "controller",
+            "owner": "mcu"
+          },
+          {
+            "function": "i2c_peripheral",
+            "owner": "storage"
+          }
+        ]
+      },
+      "pair": "controller-twi",
+      "set": "counterfactual",
+      "witness_inputs": {
+        "amps": null,
+        "bmes": 0,
+        "buttons": 0,
+        "controls": "ATTINY412-SSN",
+        "delivery": 0,
+        "eeproms": 1,
+        "gpio_leds": 0,
+        "named": [],
+        "rail_leds": 0,
+        "regulators": 0,
+        "usb": false,
+        "vin": 3.3,
+        "vout": null
+      }
+    },
+    {
+      "ancestry": "I2C EEPROM",
+      "expected": "construct",
+      "family": "I2C EEPROM",
+      "id": "I2",
+      "input": {
+        "goal": "Provide 5 V regulated DC input via a screw terminal; ATTINY412-SSN controller with programming access; 1 independently addressable writable 24LC256T-I/SN EEPROM(s) on the controller I2C bus.",
+        "named_parts": [
+          "ATTINY412-SSN",
+          "24LC256T-I/SN"
+        ],
+        "obligations": [
+          {
+            "kind": "quantitative",
+            "original_obligation_id": "input_voltage",
+            "quantity": "input voltage",
+            "relation": "equal",
+            "unit": "V",
+            "value": 5
+          },
+          {
+            "component_class": "screw-terminal",
+            "kind": "physical",
+            "original_obligation_id": "inlet"
+          },
+          {
+            "component_class": "microcontroller",
+            "kind": "physical",
+            "original_obligation_id": "mcu"
+          },
+          {
+            "component_class": "i2c-eeprom-256k",
+            "kind": "physical",
+            "original_obligation_id": "storage"
+          }
+        ],
+        "services": [
+          {
+            "function": "dc_entry",
+            "owner": "inlet"
+          },
+          {
+            "function": "controller",
+            "owner": "mcu"
+          },
+          {
+            "function": "i2c_peripheral",
+            "owner": "storage"
+          }
+        ]
+      },
+      "set": "known",
+      "witness_inputs": {
+        "amps": null,
+        "bmes": 0,
+        "buttons": 0,
+        "controls": "ATTINY412-SSN",
+        "delivery": 0,
+        "eeproms": 1,
+        "gpio_leds": 0,
+        "named": [],
+        "rail_leds": 0,
+        "regulators": 0,
+        "usb": false,
+        "vin": 5,
+        "vout": null
+      }
+    },
+    {
+      "ancestry": "I2C EEPROM",
+      "change": "controls",
+      "expected": "construct",
+      "family": "I2C EEPROM",
+      "id": "I3",
+      "input": {
+        "goal": "Provide 3.3 V regulated DC input via a screw terminal; ATTINY1614-SSNR controller with programming access; 1 independently addressable writable 24LC256T-I/SN EEPROM(s) on the controller I2C bus.",
+        "named_parts": [
+          "ATTINY1614-SSNR",
+          "24LC256T-I/SN"
+        ],
+        "obligations": [
+          {
+            "kind": "quantitative",
+            "original_obligation_id": "input_voltage",
+            "quantity": "input voltage",
+            "relation": "equal",
+            "unit": "V",
+            "value": 3.3
+          },
+          {
+            "component_class": "screw-terminal",
+            "kind": "physical",
+            "original_obligation_id": "inlet"
+          },
+          {
+            "component_class": "microcontroller",
+            "kind": "physical",
+            "original_obligation_id": "mcu"
+          },
+          {
+            "component_class": "i2c-eeprom-256k",
+            "kind": "physical",
+            "original_obligation_id": "storage"
+          }
+        ],
+        "services": [
+          {
+            "function": "dc_entry",
+            "owner": "inlet"
+          },
+          {
+            "function": "controller",
+            "owner": "mcu"
+          },
+          {
+            "function": "i2c_peripheral",
+            "owner": "storage"
+          }
+        ]
+      },
+      "pair": "controller-twi",
+      "set": "counterfactual",
+      "witness_inputs": {
+        "amps": null,
+        "bmes": 0,
+        "buttons": 0,
+        "controls": "ATTINY1614-SSNR",
+        "delivery": 0,
+        "eeproms": 1,
+        "gpio_leds": 0,
+        "named": [],
+        "rail_leds": 0,
+        "regulators": 0,
+        "usb": false,
+        "vin": 3.3,
+        "vout": null
+      }
+    },
+    {
+      "ancestry": "I2C EEPROM",
+      "expected": "construct",
+      "family": "I2C EEPROM",
+      "id": "I4",
+      "input": {
+        "goal": "Provide 3.3 V regulated DC input via a screw terminal; ATTINY412-SSN controller with programming access; 3 separate momentary push-button input(s) on the controller; 1 independently addressable writable 24LC256T-I/SN EEPROM(s) on the controller I2C bus.",
+        "named_parts": [
+          "ATTINY412-SSN",
+          "24LC256T-I/SN"
+        ],
+        "obligations": [
+          {
+            "kind": "quantitative",
+            "original_obligation_id": "input_voltage",
+            "quantity": "input voltage",
+            "relation": "equal",
+            "unit": "V",
+            "value": 3.3
+          },
+          {
+            "component_class": "screw-terminal",
+            "kind": "physical",
+            "original_obligation_id": "inlet"
+          },
+          {
+            "component_class": "microcontroller",
+            "kind": "physical",
+            "original_obligation_id": "mcu"
+          },
+          {
+            "component_class": "push-button",
+            "kind": "physical",
+            "original_obligation_id": "buttons"
+          },
+          {
+            "kind": "quantity",
+            "minimum": 3,
+            "original_obligation_id": "buttons_count",
+            "subject": "push-button"
+          },
+          {
+            "component_class": "i2c-eeprom-256k",
+            "kind": "physical",
+            "original_obligation_id": "storage"
+          }
+        ],
+        "services": [
+          {
+            "function": "dc_entry",
+            "owner": "inlet"
+          },
+          {
+            "function": "controller",
+            "owner": "mcu"
+          },
+          {
+            "function": "digital_input",
+            "owner": "buttons"
+          },
+          {
+            "function": "i2c_peripheral",
+            "owner": "storage"
+          }
+        ]
+      },
+      "set": "known",
+      "witness_inputs": {
+        "amps": null,
+        "bmes": 0,
+        "buttons": 3,
+        "controls": "ATTINY412-SSN",
+        "delivery": 0,
+        "eeproms": 1,
+        "gpio_leds": 0,
+        "named": [],
+        "rail_leds": 0,
+        "regulators": 0,
+        "usb": false,
+        "vin": 3.3,
+        "vout": null
+      }
+    },
+    {
+      "ancestry": "I2C EEPROM",
+      "expected": "reject",
+      "family": "I2C EEPROM",
+      "id": "I5",
+      "input": {
+        "goal": "Provide 3.3 V regulated DC input via a screw terminal; ATTINY412-SSN controller with programming access; 4 separate momentary push-button input(s) on the controller; 1 independently addressable writable 24LC256T-I/SN EEPROM(s) on the controller I2C bus.",
+        "named_parts": [
+          "ATTINY412-SSN",
+          "24LC256T-I/SN"
+        ],
+        "obligations": [
+          {
+            "kind": "quantitative",
+            "original_obligation_id": "input_voltage",
+            "quantity": "input voltage",
+            "relation": "equal",
+            "unit": "V",
+            "value": 3.3
+          },
+          {
+            "component_class": "screw-terminal",
+            "kind": "physical",
+            "original_obligation_id": "inlet"
+          },
+          {
+            "component_class": "microcontroller",
+            "kind": "physical",
+            "original_obligation_id": "mcu"
+          },
+          {
+            "component_class": "push-button",
+            "kind": "physical",
+            "original_obligation_id": "buttons"
+          },
+          {
+            "kind": "quantity",
+            "minimum": 4,
+            "original_obligation_id": "buttons_count",
+            "subject": "push-button"
+          },
+          {
+            "component_class": "i2c-eeprom-256k",
+            "kind": "physical",
+            "original_obligation_id": "storage"
+          }
+        ],
+        "services": [
+          {
+            "function": "dc_entry",
+            "owner": "inlet"
+          },
+          {
+            "function": "controller",
+            "owner": "mcu"
+          },
+          {
+            "function": "digital_input",
+            "owner": "buttons"
+          },
+          {
+            "function": "i2c_peripheral",
+            "owner": "storage"
+          }
+        ]
+      },
+      "set": "known",
+      "stop": "no joint assignment",
+      "witness_inputs": {
+        "amps": null,
+        "bmes": 0,
+        "buttons": 4,
+        "controls": "ATTINY412-SSN",
+        "delivery": 0,
+        "eeproms": 1,
+        "gpio_leds": 0,
+        "named": [],
+        "rail_leds": 0,
+        "regulators": 0,
+        "usb": false,
+        "vin": 3.3,
+        "vout": null
+      }
+    },
+    {
+      "ancestry": "I2C EEPROM",
+      "expected": "construct",
+      "family": "I2C EEPROM",
+      "id": "I6",
+      "input": {
+        "goal": "Provide 3.3 V regulated DC input via a screw terminal; ATTINY412-SSN controller with programming access; 2 independently addressable writable 24LC256T-I/SN EEPROM(s) on the controller I2C bus.",
+        "named_parts": [
+          "ATTINY412-SSN",
+          "24LC256T-I/SN"
+        ],
+        "obligations": [
+          {
+            "kind": "quantitative",
+            "original_obligation_id": "input_voltage",
+            "quantity": "input voltage",
+            "relation": "equal",
+            "unit": "V",
+            "value": 3.3
+          },
+          {
+            "component_class": "screw-terminal",
+            "kind": "physical",
+            "original_obligation_id": "inlet"
+          },
+          {
+            "component_class": "microcontroller",
+            "kind": "physical",
+            "original_obligation_id": "mcu"
+          },
+          {
+            "component_class": "i2c-eeprom-256k",
+            "kind": "physical",
+            "original_obligation_id": "storage"
+          },
+          {
+            "kind": "quantity",
+            "minimum": 2,
+            "original_obligation_id": "storage_count",
+            "subject": "i2c-eeprom-256k"
+          }
+        ],
+        "services": [
+          {
+            "function": "dc_entry",
+            "owner": "inlet"
+          },
+          {
+            "function": "controller",
+            "owner": "mcu"
+          },
+          {
+            "function": "i2c_peripheral",
+            "owner": "storage"
+          }
+        ]
+      },
+      "set": "known",
+      "witness_inputs": {
+        "amps": null,
+        "bmes": 0,
+        "buttons": 0,
+        "controls": "ATTINY412-SSN",
+        "delivery": 0,
+        "eeproms": 2,
+        "gpio_leds": 0,
+        "named": [],
+        "rail_leds": 0,
+        "regulators": 0,
+        "usb": false,
+        "vin": 3.3,
+        "vout": null
+      }
+    },
+    {
+      "ancestry": "I2C EEPROM",
+      "expected": "construct",
+      "family": "I2C EEPROM",
+      "id": "I7",
+      "input": {
+        "goal": "Provide 3.3 V regulated DC input via a screw terminal; ATTINY1614-SSNR controller with programming access; 2 independently addressable writable 24LC256T-I/SN EEPROM(s) on the controller I2C bus.",
+        "named_parts": [
+          "ATTINY1614-SSNR",
+          "24LC256T-I/SN"
+        ],
+        "obligations": [
+          {
+            "kind": "quantitative",
+            "original_obligation_id": "input_voltage",
+            "quantity": "input voltage",
+            "relation": "equal",
+            "unit": "V",
+            "value": 3.3
+          },
+          {
+            "component_class": "screw-terminal",
+            "kind": "physical",
+            "original_obligation_id": "inlet"
+          },
+          {
+            "component_class": "microcontroller",
+            "kind": "physical",
+            "original_obligation_id": "mcu"
+          },
+          {
+            "component_class": "i2c-eeprom-256k",
+            "kind": "physical",
+            "original_obligation_id": "storage"
+          },
+          {
+            "kind": "quantity",
+            "minimum": 2,
+            "original_obligation_id": "storage_count",
+            "subject": "i2c-eeprom-256k"
+          }
+        ],
+        "services": [
+          {
+            "function": "dc_entry",
+            "owner": "inlet"
+          },
+          {
+            "function": "controller",
+            "owner": "mcu"
+          },
+          {
+            "function": "i2c_peripheral",
+            "owner": "storage"
+          }
+        ]
+      },
+      "set": "known",
+      "witness_inputs": {
+        "amps": null,
+        "bmes": 0,
+        "buttons": 0,
+        "controls": "ATTINY1614-SSNR",
+        "delivery": 0,
+        "eeproms": 2,
+        "gpio_leds": 0,
+        "named": [],
+        "rail_leds": 0,
+        "regulators": 0,
+        "usb": false,
+        "vin": 3.3,
+        "vout": null
+      }
+    },
+    {
+      "ancestry": "I2C environment",
+      "change": "sensor_location",
+      "expected": "construct",
+      "family": "I2C environment",
+      "id": "E1",
+      "input": {
+        "goal": "Provide 3.3 V regulated DC input via a screw terminal; ATTINY412-SSN controller with programming access; 1 independently reachable BME280 environmental sensor(s) using I2C; legal segments allowed.",
+        "named_parts": [
+          "ATTINY412-SSN",
+          "BME280"
+        ],
+        "obligations": [
+          {
+            "kind": "quantitative",
+            "original_obligation_id": "input_voltage",
+            "quantity": "input voltage",
+            "relation": "equal",
+            "unit": "V",
+            "value": 3.3
+          },
+          {
+            "component_class": "screw-terminal",
+            "kind": "physical",
+            "original_obligation_id": "inlet"
+          },
+          {
+            "component_class": "microcontroller",
+            "kind": "physical",
+            "original_obligation_id": "mcu"
+          },
+          {
+            "component_class": "bme280",
+            "kind": "physical",
+            "original_obligation_id": "environment"
+          }
+        ],
+        "services": [
+          {
+            "function": "dc_entry",
+            "owner": "inlet"
+          },
+          {
+            "function": "controller",
+            "owner": "mcu"
+          },
+          {
+            "function": "i2c_peripheral",
+            "owner": "environment"
+          }
+        ]
+      },
+      "pair": "sensor-location",
+      "set": "counterfactual",
+      "witness_inputs": {
+        "amps": null,
+        "bmes": 1,
+        "buttons": 0,
+        "controls": "ATTINY412-SSN",
+        "delivery": 0,
+        "eeproms": 0,
+        "gpio_leds": 0,
+        "named": [],
+        "rail_leds": 0,
+        "regulators": 0,
+        "usb": false,
+        "vin": 3.3,
+        "vout": null
+      }
+    },
+    {
+      "ancestry": "I2C environment",
+      "change": "bmes",
+      "expected": "construct_or_stop",
+      "family": "I2C environment",
+      "id": "E2",
+      "input": {
+        "goal": "Provide 3.3 V regulated DC input via a screw terminal; ATTINY1614-SSNR controller with programming access; 4 independently reachable BME280 environmental sensor(s) using I2C; legal segments allowed.",
+        "named_parts": [
+          "ATTINY1614-SSNR",
+          "BME280"
+        ],
+        "obligations": [
+          {
+            "kind": "quantitative",
+            "original_obligation_id": "input_voltage",
+            "quantity": "input voltage",
+            "relation": "equal",
+            "unit": "V",
+            "value": 3.3
+          },
+          {
+            "component_class": "screw-terminal",
+            "kind": "physical",
+            "original_obligation_id": "inlet"
+          },
+          {
+            "component_class": "microcontroller",
+            "kind": "physical",
+            "original_obligation_id": "mcu"
+          },
+          {
+            "component_class": "bme280",
+            "kind": "physical",
+            "original_obligation_id": "environment"
+          },
+          {
+            "kind": "quantity",
+            "minimum": 4,
+            "original_obligation_id": "environment_count",
+            "subject": "bme280"
+          }
+        ],
+        "services": [
+          {
+            "function": "dc_entry",
+            "owner": "inlet"
+          },
+          {
+            "function": "controller",
+            "owner": "mcu"
+          },
+          {
+            "function": "i2c_peripheral",
+            "owner": "environment"
+          }
+        ]
+      },
+      "pair": "sensor-count",
+      "set": "counterfactual",
+      "stop": "non-overlapping target addresses",
+      "witness_inputs": {
+        "amps": null,
+        "bmes": 4,
+        "buttons": 0,
+        "controls": "ATTINY1614-SSNR",
+        "delivery": 0,
+        "eeproms": 0,
+        "gpio_leds": 0,
+        "named": [],
+        "rail_leds": 0,
+        "regulators": 0,
+        "usb": false,
+        "vin": 3.3,
+        "vout": null
+      }
+    },
+    {
+      "ancestry": "regulated delivery",
+      "change": "units",
+      "expected": "construct",
+      "family": "regulated delivery",
+      "id": "P1",
+      "input": {
+        "goal": "Provide 5 V regulated DC input via a screw terminal; 3.3 V regulator using AP63203WU-7; 1 3.3 V output screw terminal(s) with at least 0.25 A external load.",
+        "named_parts": [
+          "AP63203WU-7"
+        ],
+        "obligations": [
+          {
+            "kind": "quantitative",
+            "original_obligation_id": "input_voltage",
+            "quantity": "input voltage",
+            "relation": "equal",
+            "unit": "V",
+            "value": 5
+          },
+          {
+            "component_class": "screw-terminal",
+            "kind": "physical",
+            "original_obligation_id": "inlet"
+          },
+          {
+            "kind": "quantitative",
+            "original_obligation_id": "output_voltage",
+            "quantity": "output voltage",
+            "relation": "equal",
+            "unit": "V",
+            "value": 3.3
+          },
+          {
+            "kind": "quantitative",
+            "original_obligation_id": "load_current",
+            "quantity": "output current",
+            "relation": "minimum",
+            "unit": "A",
+            "value": 0.25
+          },
+          {
+            "component_class": "voltage-regulator",
+            "kind": "physical",
+            "original_obligation_id": "regulator"
+          },
+          {
+            "component_class": "screw-terminal",
+            "kind": "physical",
+            "original_obligation_id": "delivery"
+          }
+        ],
+        "services": [
+          {
+            "function": "dc_entry",
+            "owner": "inlet"
+          },
+          {
+            "function": "regulation",
+            "owner": "regulator"
+          },
+          {
+            "function": "dc_delivery",
+            "owner": "delivery"
+          }
+        ]
+      },
+      "pair": "current-units",
+      "set": "counterfactual",
+      "witness_inputs": {
+        "amps": 0.25,
+        "bmes": 0,
+        "buttons": 0,
+        "controls": null,
+        "delivery": 1,
+        "eeproms": 0,
+        "gpio_leds": 0,
+        "named": [],
+        "rail_leds": 0,
+        "regulators": 1,
+        "usb": false,
+        "vin": 5,
+        "vout": 3.3
+      }
+    },
+    {
+      "ancestry": "regulated delivery",
+      "expected": "construct",
+      "family": "regulated delivery",
+      "id": "P2",
+      "input": {
+        "goal": "Provide 24 V regulated DC input via a screw terminal; 3.3 V regulator using AP63203WU-7; 1 3.3 V output screw terminal(s) with at least 0.25 A external load; 1 independent 0603 power indicator LED(s) on the regulated output.",
+        "named_parts": [
+          "AP63203WU-7"
+        ],
+        "obligations": [
+          {
+            "kind": "quantitative",
+            "original_obligation_id": "input_voltage",
+            "quantity": "input voltage",
+            "relation": "equal",
+            "unit": "V",
+            "value": 24
+          },
+          {
+            "component_class": "screw-terminal",
+            "kind": "physical",
+            "original_obligation_id": "inlet"
+          },
+          {
+            "kind": "quantitative",
+            "original_obligation_id": "output_voltage",
+            "quantity": "output voltage",
+            "relation": "equal",
+            "unit": "V",
+            "value": 3.3
+          },
+          {
+            "kind": "quantitative",
+            "original_obligation_id": "load_current",
+            "quantity": "output current",
+            "relation": "minimum",
+            "unit": "A",
+            "value": 0.25
+          },
+          {
+            "component_class": "voltage-regulator",
+            "kind": "physical",
+            "original_obligation_id": "regulator"
+          },
+          {
+            "component_class": "screw-terminal",
+            "kind": "physical",
+            "original_obligation_id": "delivery"
+          },
+          {
+            "component_class": "led-0603",
+            "kind": "physical",
+            "original_obligation_id": "rail_leds"
+          }
+        ],
+        "services": [
+          {
+            "function": "dc_entry",
+            "owner": "inlet"
+          },
+          {
+            "function": "regulation",
+            "owner": "regulator"
+          },
+          {
+            "function": "dc_delivery",
+            "owner": "delivery"
+          },
+          {
+            "function": "power_indicator",
+            "owner": "rail_leds"
+          }
+        ]
+      },
+      "set": "known",
+      "witness_inputs": {
+        "amps": 0.25,
+        "bmes": 0,
+        "buttons": 0,
+        "controls": null,
+        "delivery": 1,
+        "eeproms": 0,
+        "gpio_leds": 0,
+        "named": [],
+        "rail_leds": 1,
+        "regulators": 1,
+        "usb": false,
+        "vin": 24,
+        "vout": 3.3
+      }
+    },
+    {
+      "ancestry": "regulated delivery",
+      "change": "vin",
+      "expected": "construct",
+      "family": "regulated delivery",
+      "id": "P3",
+      "input": {
+        "goal": "Provide 21.6–26.4 V regulated DC input (no hot plug, reverse polarity or surge) via a screw terminal; 3.3 V regulator using AP63203WU-7; 1 3.3 V output screw terminal(s) with at least 0.25 A external load; 1 independent 0603 power indicator LED(s) on the regulated output.",
+        "named_parts": [
+          "AP63203WU-7"
+        ],
+        "obligations": [
+          {
+            "kind": "quantitative",
+            "maximum": 26.4,
+            "minimum": 21.6,
+            "original_obligation_id": "input_voltage",
+            "quantity": "input voltage",
+            "relation": "range",
+            "unit": "V"
+          },
+          {
+            "component_class": "screw-terminal",
+            "kind": "physical",
+            "original_obligation_id": "inlet"
+          },
+          {
+            "kind": "quantitative",
+            "original_obligation_id": "output_voltage",
+            "quantity": "output voltage",
+            "relation": "equal",
+            "unit": "V",
+            "value": 3.3
+          },
+          {
+            "kind": "quantitative",
+            "original_obligation_id": "load_current",
+            "quantity": "output current",
+            "relation": "minimum",
+            "unit": "A",
+            "value": 0.25
+          },
+          {
+            "component_class": "voltage-regulator",
+            "kind": "physical",
+            "original_obligation_id": "regulator"
+          },
+          {
+            "component_class": "screw-terminal",
+            "kind": "physical",
+            "original_obligation_id": "delivery"
+          },
+          {
+            "component_class": "led-0603",
+            "kind": "physical",
+            "original_obligation_id": "rail_leds"
+          }
+        ],
+        "services": [
+          {
+            "function": "dc_entry",
+            "owner": "inlet"
+          },
+          {
+            "function": "regulation",
+            "owner": "regulator"
+          },
+          {
+            "function": "dc_delivery",
+            "owner": "delivery"
+          },
+          {
+            "function": "power_indicator",
+            "owner": "rail_leds"
+          }
+        ]
+      },
+      "pair": "input-range",
+      "set": "counterfactual",
+      "witness_inputs": {
+        "amps": 0.25,
+        "bmes": 0,
+        "buttons": 0,
+        "controls": null,
+        "delivery": 1,
+        "eeproms": 0,
+        "gpio_leds": 0,
+        "named": [],
+        "rail_leds": 1,
+        "regulators": 1,
+        "usb": false,
+        "vin": [
+          21.6,
+          26.4
+        ],
+        "vout": 3.3
+      }
+    },
+    {
+      "ancestry": "regulated delivery",
+      "change": "edge_bank",
+      "expected": "construct",
+      "family": "regulated delivery",
+      "id": "P4",
+      "input": {
+        "goal": "Provide 5 V regulated DC input via a screw terminal; 2 independent 3.3 V regulator branches using AP63203WU-7, not paralleled; 2 3.3 V output screw terminal(s).",
+        "named_parts": [
+          "AP63203WU-7"
+        ],
+        "obligations": [
+          {
+            "kind": "quantitative",
+            "original_obligation_id": "input_voltage",
+            "quantity": "input voltage",
+            "relation": "equal",
+            "unit": "V",
+            "value": 5
+          },
+          {
+            "component_class": "screw-terminal",
+            "kind": "physical",
+            "original_obligation_id": "inlet"
+          },
+          {
+            "kind": "quantitative",
+            "original_obligation_id": "output_voltage",
+            "quantity": "output voltage",
+            "relation": "equal",
+            "unit": "V",
+            "value": 3.3
+          },
+          {
+            "component_class": "voltage-regulator",
+            "kind": "physical",
+            "original_obligation_id": "regulator"
+          },
+          {
+            "kind": "quantity",
+            "minimum": 2,
+            "original_obligation_id": "regulator_count",
+            "subject": "voltage-regulator"
+          },
+          {
+            "component_class": "screw-terminal",
+            "kind": "physical",
+            "original_obligation_id": "delivery"
+          },
+          {
+            "kind": "quantity",
+            "minimum": 2,
+            "original_obligation_id": "delivery_count",
+            "subject": "screw-terminal"
+          }
+        ],
+        "services": [
+          {
+            "function": "dc_entry",
+            "owner": "inlet"
+          },
+          {
+            "function": "regulation",
+            "owner": "regulator"
+          },
+          {
+            "function": "dc_delivery",
+            "owner": "delivery"
+          }
+        ]
+      },
+      "pair": "output-edge-bank",
+      "set": "counterfactual",
+      "witness_inputs": {
+        "amps": null,
+        "bmes": 0,
+        "buttons": 0,
+        "controls": null,
+        "delivery": 2,
+        "eeproms": 0,
+        "gpio_leds": 0,
+        "named": [],
+        "rail_leds": 0,
+        "regulators": 2,
+        "usb": false,
+        "vin": 5,
+        "vout": 3.3
+      }
+    },
+    {
+      "ancestry": "regulated delivery",
+      "expected": "construct",
+      "family": "regulated delivery",
+      "id": "P5",
+      "input": {
+        "goal": "Provide 5 V regulated DC input via a screw terminal; 3.3 V regulator using AP63203WU-7; 1 3.3 V output screw terminal(s) with at least 0.99 A external load; 2 independent 0603 power indicator LED(s) on the regulated output.",
+        "named_parts": [
+          "AP63203WU-7"
+        ],
+        "obligations": [
+          {
+            "kind": "quantitative",
+            "original_obligation_id": "input_voltage",
+            "quantity": "input voltage",
+            "relation": "equal",
+            "unit": "V",
+            "value": 5
+          },
+          {
+            "component_class": "screw-terminal",
+            "kind": "physical",
+            "original_obligation_id": "inlet"
+          },
+          {
+            "kind": "quantitative",
+            "original_obligation_id": "output_voltage",
+            "quantity": "output voltage",
+            "relation": "equal",
+            "unit": "V",
+            "value": 3.3
+          },
+          {
+            "kind": "quantitative",
+            "original_obligation_id": "load_current",
+            "quantity": "output current",
+            "relation": "minimum",
+            "unit": "A",
+            "value": 0.99
+          },
+          {
+            "component_class": "voltage-regulator",
+            "kind": "physical",
+            "original_obligation_id": "regulator"
+          },
+          {
+            "component_class": "screw-terminal",
+            "kind": "physical",
+            "original_obligation_id": "delivery"
+          },
+          {
+            "component_class": "led-0603",
+            "kind": "physical",
+            "original_obligation_id": "rail_leds"
+          },
+          {
+            "kind": "quantity",
+            "minimum": 2,
+            "original_obligation_id": "rail_leds_count",
+            "subject": "led-0603"
+          }
+        ],
+        "services": [
+          {
+            "function": "dc_entry",
+            "owner": "inlet"
+          },
+          {
+            "function": "regulation",
+            "owner": "regulator"
+          },
+          {
+            "function": "dc_delivery",
+            "owner": "delivery"
+          },
+          {
+            "function": "power_indicator",
+            "owner": "rail_leds"
+          }
+        ]
+      },
+      "set": "known",
+      "witness_inputs": {
+        "amps": 0.99,
+        "bmes": 0,
+        "buttons": 0,
+        "controls": null,
+        "delivery": 1,
+        "eeproms": 0,
+        "gpio_leds": 0,
+        "named": [],
+        "rail_leds": 2,
+        "regulators": 1,
+        "usb": false,
+        "vin": 5,
+        "vout": 3.3
+      }
+    },
+    {
+      "ancestry": "regulated delivery",
+      "expected": "construct",
+      "family": "regulated delivery",
+      "id": "P6",
+      "input": {
+        "goal": "Provide 5 V regulated DC input via a screw terminal; 3.3 V regulator using AP63203WU-7; 1 3.3 V output screw terminal(s) with at least 1 A external load.",
+        "named_parts": [
+          "AP63203WU-7"
+        ],
+        "obligations": [
+          {
+            "kind": "quantitative",
+            "original_obligation_id": "input_voltage",
+            "quantity": "input voltage",
+            "relation": "equal",
+            "unit": "V",
+            "value": 5
+          },
+          {
+            "component_class": "screw-terminal",
+            "kind": "physical",
+            "original_obligation_id": "inlet"
+          },
+          {
+            "kind": "quantitative",
+            "original_obligation_id": "output_voltage",
+            "quantity": "output voltage",
+            "relation": "equal",
+            "unit": "V",
+            "value": 3.3
+          },
+          {
+            "kind": "quantitative",
+            "original_obligation_id": "load_current",
+            "quantity": "output current",
+            "relation": "minimum",
+            "unit": "A",
+            "value": 1.0
+          },
+          {
+            "component_class": "voltage-regulator",
+            "kind": "physical",
+            "original_obligation_id": "regulator"
+          },
+          {
+            "component_class": "screw-terminal",
+            "kind": "physical",
+            "original_obligation_id": "delivery"
+          }
+        ],
+        "services": [
+          {
+            "function": "dc_entry",
+            "owner": "inlet"
+          },
+          {
+            "function": "regulation",
+            "owner": "regulator"
+          },
+          {
+            "function": "dc_delivery",
+            "owner": "delivery"
+          }
+        ]
+      },
+      "set": "known",
+      "witness_inputs": {
+        "amps": 1.0,
+        "bmes": 0,
+        "buttons": 0,
+        "controls": null,
+        "delivery": 1,
+        "eeproms": 0,
+        "gpio_leds": 0,
+        "named": [],
+        "rail_leds": 0,
+        "regulators": 1,
+        "usb": false,
+        "vin": 5,
+        "vout": 3.3
+      }
+    },
+    {
+      "ancestry": "regulated delivery",
+      "expected": "reject",
+      "family": "regulated delivery",
+      "id": "P7",
+      "input": {
+        "goal": "Provide 5 V regulated DC input via a screw terminal; 3.3 V regulator using AP63203WU-7; 1 3.3 V output screw terminal(s) with at least 1 A external load; 2 independent 0603 power indicator LED(s) on the regulated output.",
+        "named_parts": [
+          "AP63203WU-7"
+        ],
+        "obligations": [
+          {
+            "kind": "quantitative",
+            "original_obligation_id": "input_voltage",
+            "quantity": "input voltage",
+            "relation": "equal",
+            "unit": "V",
+            "value": 5
+          },
+          {
+            "component_class": "screw-terminal",
+            "kind": "physical",
+            "original_obligation_id": "inlet"
+          },
+          {
+            "kind": "quantitative",
+            "original_obligation_id": "output_voltage",
+            "quantity": "output voltage",
+            "relation": "equal",
+            "unit": "V",
+            "value": 3.3
+          },
+          {
+            "kind": "quantitative",
+            "original_obligation_id": "load_current",
+            "quantity": "output current",
+            "relation": "minimum",
+            "unit": "A",
+            "value": 1.0
+          },
+          {
+            "component_class": "voltage-regulator",
+            "kind": "physical",
+            "original_obligation_id": "regulator"
+          },
+          {
+            "component_class": "screw-terminal",
+            "kind": "physical",
+            "original_obligation_id": "delivery"
+          },
+          {
+            "component_class": "led-0603",
+            "kind": "physical",
+            "original_obligation_id": "rail_leds"
+          },
+          {
+            "kind": "quantity",
+            "minimum": 2,
+            "original_obligation_id": "rail_leds_count",
+            "subject": "led-0603"
+          }
+        ],
+        "services": [
+          {
+            "function": "dc_entry",
+            "owner": "inlet"
+          },
+          {
+            "function": "regulation",
+            "owner": "regulator"
+          },
+          {
+            "function": "dc_delivery",
+            "owner": "delivery"
+          },
+          {
+            "function": "power_indicator",
+            "owner": "rail_leds"
+          }
+        ]
+      },
+      "set": "known",
+      "stop": "ceiling 1 A",
+      "witness_inputs": {
+        "amps": 1.0,
+        "bmes": 0,
+        "buttons": 0,
+        "controls": null,
+        "delivery": 1,
+        "eeproms": 0,
+        "gpio_leds": 0,
+        "named": [],
+        "rail_leds": 2,
+        "regulators": 1,
+        "usb": false,
+        "vin": 5,
+        "vout": 3.3
+      }
+    },
+    {
+      "ancestry": "rail indicator",
+      "change": "wording",
+      "expected": "construct",
+      "family": "rail indicator",
+      "id": "L5",
+      "input": {
+        "goal": "Feed the board from a screw-terminal connection to a regulated 5 V DC supply. Indicate input power with one 0603 LED.",
+        "named_parts": [],
+        "obligations": [
+          {
+            "kind": "quantitative",
+            "original_obligation_id": "input_voltage",
+            "quantity": "input voltage",
+            "relation": "equal",
+            "unit": "V",
+            "value": 5
+          },
+          {
+            "component_class": "screw-terminal",
+            "kind": "physical",
+            "original_obligation_id": "inlet"
+          },
+          {
+            "component_class": "led-0603",
+            "kind": "physical",
+            "original_obligation_id": "rail_leds"
+          }
+        ],
+        "services": [
+          {
+            "function": "dc_entry",
+            "owner": "inlet"
+          },
+          {
+            "function": "power_indicator",
+            "owner": "rail_leds"
+          }
+        ]
+      },
+      "pair": "paraphrase",
+      "set": "counterfactual",
+      "witness_inputs": {
+        "amps": null,
+        "bmes": 0,
+        "buttons": 0,
+        "controls": null,
+        "delivery": 0,
+        "eeproms": 0,
+        "gpio_leds": 0,
+        "named": [],
+        "rail_leds": 1,
+        "regulators": 0,
+        "usb": false,
+        "vin": 5,
+        "vout": null,
+        "wording": "paraphrase"
+      }
+    },
+    {
+      "ancestry": "GPIO channels",
+      "expected": "construct",
+      "family": "GPIO channels",
+      "id": "G9",
+      "input": {
+        "goal": "Provide 3.3 V regulated DC input via a screw terminal; ATTINY412-SSN controller with programming access; 4 separate momentary push-button input(s) on the controller.",
+        "named_parts": [
+          "ATTINY412-SSN"
+        ],
+        "obligations": [
+          {
+            "kind": "quantitative",
+            "original_obligation_id": "input_voltage",
+            "quantity": "input voltage",
+            "relation": "equal",
+            "unit": "V",
+            "value": 3.3
+          },
+          {
+            "component_class": "screw-terminal",
+            "kind": "physical",
+            "original_obligation_id": "inlet"
+          },
+          {
+            "component_class": "microcontroller",
+            "kind": "physical",
+            "original_obligation_id": "mcu"
+          },
+          {
+            "component_class": "push-button",
+            "kind": "physical",
+            "original_obligation_id": "buttons"
+          },
+          {
+            "kind": "quantity",
+            "minimum": 4,
+            "original_obligation_id": "buttons_count",
+            "subject": "push-button"
+          }
+        ],
+        "services": [
+          {
+            "function": "dc_entry",
+            "owner": "inlet"
+          },
+          {
+            "function": "controller",
+            "owner": "mcu"
+          },
+          {
+            "function": "digital_input",
+            "owner": "buttons"
+          }
+        ]
+      },
+      "set": "known",
+      "witness_inputs": {
+        "amps": null,
+        "bmes": 0,
+        "buttons": 4,
+        "controls": "ATTINY412-SSN",
+        "delivery": 0,
+        "eeproms": 0,
+        "gpio_leds": 0,
+        "named": [],
+        "rail_leds": 0,
+        "regulators": 0,
+        "usb": false,
+        "vin": 3.3,
+        "vout": null
+      }
+    },
+    {
+      "ancestry": "I2C environment",
+      "change": "bmes",
+      "expected": "construct",
+      "family": "I2C environment",
+      "id": "E3",
+      "input": {
+        "goal": "Provide 3.3 V regulated DC input via a screw terminal; ATTINY1614-SSNR controller with programming access; 1 independently reachable BME280 environmental sensor(s) using I2C; legal segments allowed.",
+        "named_parts": [
+          "ATTINY1614-SSNR",
+          "BME280"
+        ],
+        "obligations": [
+          {
+            "kind": "quantitative",
+            "original_obligation_id": "input_voltage",
+            "quantity": "input voltage",
+            "relation": "equal",
+            "unit": "V",
+            "value": 3.3
+          },
+          {
+            "component_class": "screw-terminal",
+            "kind": "physical",
+            "original_obligation_id": "inlet"
+          },
+          {
+            "component_class": "microcontroller",
+            "kind": "physical",
+            "original_obligation_id": "mcu"
+          },
+          {
+            "component_class": "bme280",
+            "kind": "physical",
+            "original_obligation_id": "environment"
+          }
+        ],
+        "services": [
+          {
+            "function": "dc_entry",
+            "owner": "inlet"
+          },
+          {
+            "function": "controller",
+            "owner": "mcu"
+          },
+          {
+            "function": "i2c_peripheral",
+            "owner": "environment"
+          }
+        ]
+      },
+      "pair": "sensor-count",
+      "set": "counterfactual",
+      "witness_inputs": {
+        "amps": null,
+        "bmes": 1,
+        "buttons": 0,
+        "controls": "ATTINY1614-SSNR",
+        "delivery": 0,
+        "eeproms": 0,
+        "gpio_leds": 0,
+        "named": [],
+        "rail_leds": 0,
+        "regulators": 0,
+        "usb": false,
+        "vin": 3.3,
+        "vout": null
+      }
+    },
+    {
+      "ancestry": "I2C environment",
+      "change": "sensor_location",
+      "expected": "clarify",
+      "family": "I2C environment",
+      "id": "E4",
+      "input": {
+        "evidence": {
+          "unknowns": [
+            {
+              "decision_id": "sensor_cable_loading",
+              "reason": "missing",
+              "subject": "I2C sensor cable",
+              "text": "What is the maximum sensor cable length and capacitance, and will it run outside the enclosure?"
+            }
+          ]
+        },
+        "goal": "Provide 3.3 V regulated DC input via a screw terminal; ATTINY412-SSN controller with programming access; 1 independently reachable BME280 environmental sensor off-board via I2C, powered from the board's 3.3 V rail.",
+        "named_parts": [
+          "ATTINY412-SSN",
+          "BME280"
+        ],
+        "obligations": [
+          {
+            "kind": "quantitative",
+            "original_obligation_id": "input_voltage",
+            "quantity": "input voltage",
+            "relation": "equal",
+            "unit": "V",
+            "value": 3.3
+          },
+          {
+            "component_class": "screw-terminal",
+            "kind": "physical",
+            "original_obligation_id": "inlet"
+          },
+          {
+            "component_class": "microcontroller",
+            "kind": "physical",
+            "original_obligation_id": "mcu"
+          },
+          {
+            "kind": "external_interface",
+            "original_obligation_id": "environment",
+            "protocol": "i2c"
+          }
+        ],
+        "services": [
+          {
+            "function": "dc_entry",
+            "owner": "inlet"
+          },
+          {
+            "function": "controller",
+            "owner": "mcu"
+          }
+        ]
+      },
+      "pair": "sensor-location",
+      "set": "counterfactual",
+      "stop": "cable",
+      "witness_inputs": {
+        "amps": null,
+        "bmes": 1,
+        "buttons": 0,
+        "controls": "ATTINY412-SSN",
+        "delivery": 0,
+        "eeproms": 0,
+        "gpio_leds": 0,
+        "named": [],
+        "rail_leds": 0,
+        "regulators": 0,
+        "sensor_location": "offboard",
+        "usb": false,
+        "vin": 3.3,
+        "vout": null
+      }
+    },
+    {
+      "ancestry": "regulated delivery",
+      "change": "vin",
+      "expected": "construct",
+      "family": "regulated delivery",
+      "id": "P8",
+      "input": {
+        "goal": "Provide 5 V regulated DC input (no hot plug, reverse polarity or surge) via a screw terminal; 3.3 V regulator using AP63203WU-7; 1 3.3 V output screw terminal(s) with at least 0.25 A external load; 1 independent 0603 power indicator LED(s) on the regulated output.",
+        "named_parts": [
+          "AP63203WU-7"
+        ],
+        "obligations": [
+          {
+            "kind": "quantitative",
+            "original_obligation_id": "input_voltage",
+            "quantity": "input voltage",
+            "relation": "equal",
+            "unit": "V",
+            "value": 5
+          },
+          {
+            "component_class": "screw-terminal",
+            "kind": "physical",
+            "original_obligation_id": "inlet"
+          },
+          {
+            "kind": "quantitative",
+            "original_obligation_id": "output_voltage",
+            "quantity": "output voltage",
+            "relation": "equal",
+            "unit": "V",
+            "value": 3.3
+          },
+          {
+            "kind": "quantitative",
+            "original_obligation_id": "load_current",
+            "quantity": "output current",
+            "relation": "minimum",
+            "unit": "A",
+            "value": 0.25
+          },
+          {
+            "component_class": "voltage-regulator",
+            "kind": "physical",
+            "original_obligation_id": "regulator"
+          },
+          {
+            "component_class": "screw-terminal",
+            "kind": "physical",
+            "original_obligation_id": "delivery"
+          },
+          {
+            "component_class": "led-0603",
+            "kind": "physical",
+            "original_obligation_id": "rail_leds"
+          }
+        ],
+        "services": [
+          {
+            "function": "dc_entry",
+            "owner": "inlet"
+          },
+          {
+            "function": "regulation",
+            "owner": "regulator"
+          },
+          {
+            "function": "dc_delivery",
+            "owner": "delivery"
+          },
+          {
+            "function": "power_indicator",
+            "owner": "rail_leds"
+          }
+        ]
+      },
+      "pair": "input-range",
+      "set": "counterfactual",
+      "witness_inputs": {
+        "amps": 0.25,
+        "bmes": 0,
+        "buttons": 0,
+        "controls": null,
+        "delivery": 1,
+        "eeproms": 0,
+        "gpio_leds": 0,
+        "named": [],
+        "rail_leds": 1,
+        "regulators": 1,
+        "usb": false,
+        "vin": 5,
+        "vout": 3.3
+      }
+    },
+    {
+      "ancestry": "regulated delivery",
+      "change": "units",
+      "expected": "construct",
+      "family": "regulated delivery",
+      "id": "P9",
+      "input": {
+        "goal": "Provide 5 V regulated DC input via a screw terminal; 3.3 V regulator using AP63203WU-7; 1 3.3 V output screw terminal(s) with at least 250 mA external load.",
+        "named_parts": [
+          "AP63203WU-7"
+        ],
+        "obligations": [
+          {
+            "kind": "quantitative",
+            "original_obligation_id": "input_voltage",
+            "quantity": "input voltage",
+            "relation": "equal",
+            "unit": "V",
+            "value": 5
+          },
+          {
+            "component_class": "screw-terminal",
+            "kind": "physical",
+            "original_obligation_id": "inlet"
+          },
+          {
+            "kind": "quantitative",
+            "original_obligation_id": "output_voltage",
+            "quantity": "output voltage",
+            "relation": "equal",
+            "unit": "V",
+            "value": 3.3
+          },
+          {
+            "kind": "quantitative",
+            "original_obligation_id": "load_current",
+            "quantity": "output current",
+            "relation": "minimum",
+            "unit": "mA",
+            "value": 250.0
+          },
+          {
+            "component_class": "voltage-regulator",
+            "kind": "physical",
+            "original_obligation_id": "regulator"
+          },
+          {
+            "component_class": "screw-terminal",
+            "kind": "physical",
+            "original_obligation_id": "delivery"
+          }
+        ],
+        "services": [
+          {
+            "function": "dc_entry",
+            "owner": "inlet"
+          },
+          {
+            "function": "regulation",
+            "owner": "regulator"
+          },
+          {
+            "function": "dc_delivery",
+            "owner": "delivery"
+          }
+        ]
+      },
+      "pair": "current-units",
+      "set": "counterfactual",
+      "witness_inputs": {
+        "amps": 0.25,
+        "bmes": 0,
+        "buttons": 0,
+        "controls": null,
+        "delivery": 1,
+        "eeproms": 0,
+        "gpio_leds": 0,
+        "named": [],
+        "rail_leds": 0,
+        "regulators": 1,
+        "units": "mA",
+        "usb": false,
+        "vin": 5,
+        "vout": 3.3
+      }
+    },
+    {
+      "ancestry": "regulated delivery",
+      "change": "edge_bank",
+      "expected": "construct",
+      "family": "regulated delivery",
+      "id": "P10",
+      "input": {
+        "constraints": [
+          "Group only the 2 regulated output terminals as a bank on the right PCB edge; keep 1 mm clearance to other components and 3 mm free approach for wiring"
+        ],
+        "goal": "Provide 5 V regulated DC input via a screw terminal; 2 independent 3.3 V regulator branches using AP63203WU-7, not paralleled; 2 3.3 V output screw terminal(s); Group only the 2 regulated output terminals as a bank on the right PCB edge; keep 1 mm clearance to other components and 3 mm free approach for wiring.",
+        "named_parts": [
+          "AP63203WU-7"
+        ],
+        "obligations": [
+          {
+            "kind": "quantitative",
+            "original_obligation_id": "input_voltage",
+            "quantity": "input voltage",
+            "relation": "equal",
+            "unit": "V",
+            "value": 5
+          },
+          {
+            "component_class": "screw-terminal",
+            "kind": "physical",
+            "original_obligation_id": "inlet"
+          },
+          {
+            "kind": "quantitative",
+            "original_obligation_id": "output_voltage",
+            "quantity": "output voltage",
+            "relation": "equal",
+            "unit": "V",
+            "value": 3.3
+          },
+          {
+            "component_class": "voltage-regulator",
+            "kind": "physical",
+            "original_obligation_id": "regulator"
+          },
+          {
+            "kind": "quantity",
+            "minimum": 2,
+            "original_obligation_id": "regulator_count",
+            "subject": "voltage-regulator"
+          },
+          {
+            "component_class": "screw-terminal",
+            "kind": "physical",
+            "original_obligation_id": "delivery"
+          },
+          {
+            "kind": "quantity",
+            "minimum": 2,
+            "original_obligation_id": "delivery_count",
+            "subject": "screw-terminal"
+          }
+        ],
+        "services": [
+          {
+            "function": "dc_entry",
+            "owner": "inlet"
+          },
+          {
+            "function": "regulation",
+            "owner": "regulator"
+          },
+          {
+            "function": "dc_delivery",
+            "owner": "delivery"
+          }
+        ]
+      },
+      "pair": "output-edge-bank",
+      "set": "counterfactual",
+      "witness_inputs": {
+        "amps": null,
+        "bmes": 0,
+        "buttons": 0,
+        "controls": null,
+        "delivery": 2,
+        "edge_bank": "right",
+        "eeproms": 0,
+        "gpio_leds": 0,
+        "named": [],
+        "rail_leds": 0,
+        "regulators": 2,
+        "usb": false,
+        "vin": 5,
+        "vout": 3.3
+      }
+    },
+    {
+      "ancestry": "direct delivery",
+      "expected": "construct",
+      "family": "direct delivery",
+      "id": "D1",
+      "input": {
+        "goal": "5 V input screw terminal with 1 dc_delivery",
+        "obligations": [
+          {
+            "kind": "quantitative",
+            "original_obligation_id": "volts",
+            "quantity": "input voltage",
+            "relation": "equal",
+            "unit": "V",
+            "value": 5
+          },
+          {
+            "component_class": "screw-terminal",
+            "kind": "physical",
+            "original_obligation_id": "device_0"
+          },
+          {
+            "component_class": "screw-terminal",
+            "kind": "physical",
+            "original_obligation_id": "device_1"
+          }
+        ],
+        "services": [
+          {
+            "function": "dc_entry",
+            "owner": "device_0"
+          },
+          {
+            "function": "dc_delivery",
+            "owner": "device_1"
+          }
+        ]
+      },
+      "reviewed_profile": "VIN: 5 V from node_0_.positive",
+      "set": "known",
+      "witness_inputs": {
+        "amps": null,
+        "bmes": 0,
+        "buttons": 0,
+        "controls": null,
+        "delivery": 1,
+        "eeproms": 0,
+        "gpio_leds": 0,
+        "rail_leds": 0,
+        "regulators": 0,
+        "usb": false,
+        "vin": 5,
+        "vout": null
+      }
+    },
+    {
+      "ancestry": "direct delivery",
+      "expected": "construct",
+      "family": "direct delivery",
+      "id": "D2",
+      "input": {
+        "goal": "12 V input screw terminal with 1 dc_delivery",
+        "obligations": [
+          {
+            "kind": "quantitative",
+            "original_obligation_id": "volts",
+            "quantity": "input voltage",
+            "relation": "equal",
+            "unit": "V",
+            "value": 12
+          },
+          {
+            "component_class": "screw-terminal",
+            "kind": "physical",
+            "original_obligation_id": "device_0"
+          },
+          {
+            "component_class": "screw-terminal",
+            "kind": "physical",
+            "original_obligation_id": "device_1"
+          }
+        ],
+        "services": [
+          {
+            "function": "dc_entry",
+            "owner": "device_0"
+          },
+          {
+            "function": "dc_delivery",
+            "owner": "device_1"
+          }
+        ]
+      },
+      "reviewed_profile": "VIN: 12 V from node_0_.positive",
+      "set": "known",
+      "witness_inputs": {
+        "amps": null,
+        "bmes": 0,
+        "buttons": 0,
+        "controls": null,
+        "delivery": 1,
+        "eeproms": 0,
+        "gpio_leds": 0,
+        "rail_leds": 0,
+        "regulators": 0,
+        "usb": false,
+        "vin": 12,
+        "vout": null
+      }
+    }
+  ],
+  "counts": {
+    "counterfactual": 16,
+    "known": 21
+  },
+  "manifest_sha256": "43a64ae55309191b43d2c6b98bb6eecd49ac44f0f93e0c868832dfba09a495e3",
+  "qualifications": [],
+  "references": [],
+  "revisions": {
+    "baseline": "e4038c1b6103a209992befe50a8c59fe0d4270d0",
+    "candidate": "83a9c3ba754aa9a9b56a06a331c2560b7ad81993"
+  },
+  "schema_version": 1,
+  "settings": {
+    "inventory": null,
+    "lanes": [
+      "construction"
+    ],
+    "network": "seccomp-deny",
+    "observations_sha256": null,
+    "provider": "forbidden",
+    "retries": 0,
+    "timeout_s": 30
+  },
+  "stopping_rules": {
+    "attempts": 1,
+    "timeout_s": 30
+  },
+  "visibility": "public"
+}

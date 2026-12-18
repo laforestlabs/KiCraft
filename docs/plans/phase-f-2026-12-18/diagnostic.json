@@ -1,0 +1,268 @@
+{
+  "candidate": "83a9c3ba754aa9a9b56a06a331c2560b7ad81993",
+  "cases": [
+    {
+      "approved_replay": true,
+      "archive": {
+        "archives": [
+          {
+            "members": 20,
+            "path": "generated/5_V_INPUT/5_V_INPUT_fab_20261218.zip",
+            "sha256": "sha256:4bacca109f026dc9765effa2d561a0b8fff55afc895f0e569dd6ff52b204f912"
+          }
+        ],
+        "board_path": "generated/5_V_INPUT/5_V_INPUT.kicad_pcb",
+        "board_sha256": "sha256:0b94e68058ff6098799ee7d07e4364d67322b7fe09724c9a22775b194dc1fe0b"
+      },
+      "assisted": true,
+      "audit_errors": [],
+      "board_sha256": "0b94e68058ff6098799ee7d07e4364d67322b7fe09724c9a22775b194dc1fe0b",
+      "boundary": "wiring",
+      "build_elapsed_s": 44.04,
+      "build_rc": 0,
+      "downstream": {
+        "authenticated_delivery": "unattempted",
+        "bench": "unattempted",
+        "drc": "pass",
+        "erc": "pass",
+        "export": "pass",
+        "placement": "pass",
+        "promotion": "pass",
+        "routing": "pass",
+        "synthesis": "pass"
+      },
+      "drc": {
+        "board_path": "generated/5_V_INPUT/5_V_INPUT.kicad_pcb",
+        "board_sha256": "sha256:0b94e68058ff6098799ee7d07e4364d67322b7fe09724c9a22775b194dc1fe0b",
+        "report_path": "eval/product_drc_report.json",
+        "report_sha256": "sha256:e2978e831f8571ac6977fa2a93fc356a26109776536f603a5fc4eb79ff7d7df8",
+        "returncode": 0,
+        "status": "pass"
+      },
+      "elapsed_s": 6.079,
+      "failure_kind": null,
+      "family": "direct delivery",
+      "fulfilled": true,
+      "graph_sha256": "0835433e4ff7785805a5354cd1ca07704476d90ab1fd29c7b647cb87190c2c2d",
+      "graph_unchanged": true,
+      "id": "D1",
+      "input_state_sha256": "9e560dd62a5cea8e221c385e9a6de743f6b5b3d853f8cb04a08450d32197483c",
+      "inspection": {
+        "bounds_mm": [
+          129.74881,
+          97.800649,
+          167.251189,
+          112.19935
+        ],
+        "ok": true,
+        "terminals": {
+          "J1": {
+            "access": {
+              "clear": true,
+              "edge": "bottom",
+              "gap_mm": 0.2,
+              "ok": true
+            },
+            "mapped": true,
+            "pads": {
+              "1": "VIN",
+              "2": "GND"
+            }
+          },
+          "J2": {
+            "access": {
+              "clear": true,
+              "edge": "bottom",
+              "gap_mm": 0.2,
+              "ok": true
+            },
+            "mapped": true,
+            "pads": {
+              "1": "VIN",
+              "2": "GND"
+            }
+          }
+        }
+      },
+      "interpretation_divergence": null,
+      "lane": "reviewed",
+      "log_sha256": "5a5ea1cf3036a744fb0e484d02af4fb64c19e780e36ddea48d3d74477c4e9539",
+      "native_reasons": [],
+      "orders": {
+        "C8404": "WJ126V-5.0-02P-14-00A"
+      },
+      "outcome": "construct",
+      "passed": true,
+      "previous_outcome": "construct",
+      "reason": "Wiring receipt, sourcing and independent contact evidence agree",
+      "receipt_sha256": "80a7db33e5e2d02778356e32fcac70fdd83b74d024aec585278638d69c7e6dcc",
+      "route": "solver_assignment",
+      "verified": true,
+      "wiring_committed": true,
+      "witness": {
+        "devices": {
+          "delivery": [
+            "J2"
+          ],
+          "inlet": "J1",
+          "inlet_kind": "screw-terminal"
+        },
+        "obligations": [
+          "device_0",
+          "device_1",
+          "volts"
+        ],
+        "rails": {
+          "ground": "GND",
+          "input": [
+            "VIN",
+            5
+          ],
+          "output": [
+            [
+              "VIN"
+            ],
+            5
+          ]
+        },
+        "service_counts": {
+          "dc_delivery": 1,
+          "dc_entry": 1
+        }
+      }
+    },
+    {
+      "approved_replay": true,
+      "archive": {
+        "archives": [
+          {
+            "members": 20,
+            "path": "generated/12_V_INPUT/12_V_INPUT_fab_20261218.zip",
+            "sha256": "sha256:c2f9feb48d35419b4f20ee98c5cb01aab4c40a498d3bb2bb67df22f327ea6322"
+          }
+        ],
+        "board_path": "generated/12_V_INPUT/12_V_INPUT.kicad_pcb",
+        "board_sha256": "sha256:22c25a62b0cc1b6cd4ca8be9f0a64992afe72f2660a926c6accb72bc7da30df7"
+      },
+      "assisted": true,
+      "audit_errors": [],
+      "board_sha256": "22c25a62b0cc1b6cd4ca8be9f0a64992afe72f2660a926c6accb72bc7da30df7",
+      "boundary": "wiring",
+      "build_elapsed_s": 43.232,
+      "build_rc": 0,
+      "downstream": {
+        "authenticated_delivery": "unattempted",
+        "bench": "unattempted",
+        "drc": "pass",
+        "erc": "pass",
+        "export": "pass",
+        "placement": "pass",
+        "promotion": "pass",
+        "routing": "pass",
+        "synthesis": "pass"
+      },
+      "drc": {
+        "board_path": "generated/12_V_INPUT/12_V_INPUT.kicad_pcb",
+        "board_sha256": "sha256:22c25a62b0cc1b6cd4ca8be9f0a64992afe72f2660a926c6accb72bc7da30df7",
+        "report_path": "eval/product_drc_report.json",
+        "report_sha256": "sha256:8655303d319eb24cd84312cc4f1d51f7d6a0a74348ace07ce784436ab3d1812f",
+        "returncode": 0,
+        "status": "pass"
+      },
+      "elapsed_s": 5.688,
+      "failure_kind": null,
+      "family": "direct delivery",
+      "fulfilled": true,
+      "graph_sha256": "0835433e4ff7785805a5354cd1ca07704476d90ab1fd29c7b647cb87190c2c2d",
+      "graph_unchanged": true,
+      "id": "D2",
+      "input_state_sha256": "b6ed4352f5918fc622225d5fa1af7fa4040c1ede5fdece86140e881ed20e2a30",
+      "inspection": {
+        "bounds_mm": [
+          129.74881,
+          97.800649,
+          167.251189,
+          112.19935
+        ],
+        "ok": true,
+        "terminals": {
+          "J1": {
+            "access": {
+              "clear": true,
+              "edge": "bottom",
+              "gap_mm": 0.2,
+              "ok": true
+            },
+            "mapped": true,
+            "pads": {
+              "1": "VIN",
+              "2": "GND"
+            }
+          },
+          "J2": {
+            "access": {
+              "clear": true,
+              "edge": "bottom",
+              "gap_mm": 0.2,
+              "ok": true
+            },
+            "mapped": true,
+            "pads": {
+              "1": "VIN",
+              "2": "GND"
+            }
+          }
+        }
+      },
+      "interpretation_divergence": null,
+      "lane": "reviewed",
+      "log_sha256": "3eb699331bd6b3d6718e23195db621e39a622e5701ca514cb97dec03294d1329",
+      "native_reasons": [],
+      "orders": {
+        "C8404": "WJ126V-5.0-02P-14-00A"
+      },
+      "outcome": "construct",
+      "passed": true,
+      "previous_outcome": "construct",
+      "reason": "Wiring receipt, sourcing and independent contact evidence agree",
+      "receipt_sha256": "6f6af0b7caf1829f0ec7110e5cb86161134379449c583cb11ee08de23dc2fcaf",
+      "route": "solver_assignment",
+      "verified": true,
+      "wiring_committed": true,
+      "witness": {
+        "devices": {
+          "delivery": [
+            "J2"
+          ],
+          "inlet": "J1",
+          "inlet_kind": "screw-terminal"
+        },
+        "obligations": [
+          "device_0",
+          "device_1",
+          "volts"
+        ],
+        "rails": {
+          "ground": "GND",
+          "input": [
+            "VIN",
+            12
+          ],
+          "output": [
+            [
+              "VIN"
+            ],
+            12
+          ]
+        },
+        "service_counts": {
+          "dc_delivery": 1,
+          "dc_entry": 1
+        }
+      }
+    }
+  ],
+  "harness": "de42d79581a1fb0acfd5f535e424ec4790b71a7f",
+  "initial_sha256": "6f2189fe82d12625642092fd78a06971f423cab90b0e0dc1930b9cde61c40284",
+  "kind": "public native diagnostic only; not a first attempt"
+}
