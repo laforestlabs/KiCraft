@@ -168,9 +168,10 @@ jobs:
             tests/test_stage_work_units.py::test_bom_only_lowerer_pins_remain_model_owned_for_wiring \
             tests/test_stage_work_units.py::test_lowerer_bom_ownership_drives_wiring_normalization_and_locks \
             tests/test_stage_work_units.py::test_probe_architecture_construction_handles_repeated_lowerer_instances_in_isolation \
-            tests/test_stage_driver_retry.py::test_current_sense_reuses_reviewed_blocks_across_independent_stage_drives \
+            tests/test_stage_driver_retry.py::test_current_sense_reuses_reviewed_blocks_after_obligation_renaming \
             tests/test_stage_driver_retry.py::test_current_sense_does_not_reuse_for_unreviewed_original_brief \
-            tests/test_stage_driver_retry.py::test_work_units_make_one_initial_call_each_before_one_full_commit \
+            tests/test_stage_driver_retry.py::test_typed_bom_lowerer_constructs_wiring_without_a_proposal \
+            tests/test_proposal_runtime.py::test_scoped_bom_and_wiring_use_unit_schema_limits_and_tools \
             tests/test_kicraft_stage_cli.py::test_stage_prep_wiring_fails_loudly_on_unresolved_symbol \
             tests/test_bom_symbol_validation.py
       - name: Electrically rated and retail-verified BOM hints
