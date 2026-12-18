@@ -153,7 +153,7 @@ def _intent_operands(schema, operands):
         items["discriminator"]["mapping"][kind] = ref
 
 
-def _project_operands(rows, operands):
+def _project_operands(rows, operands, *, services=()):
     from collections import Counter
 
     # A source reference is a compiler-owned measurement, not a model
@@ -161,6 +161,14 @@ def _project_operands(rows, operands):
     # same label. Never coalesce facts or retarget a physical service.
     labels = Counter(row['original_obligation_id'] for row in rows if isinstance(row, dict)
                      and isinstance(row.get('original_obligation_id'), str))
+    scoped_ids = {
+        value
+        for service in services
+        if isinstance(service, dict) and any(service.get(field) is not None
+                                             for field in ("voltage_id", "current_id", "regulator_id"))
+        for field in ("owner", "voltage_id", "current_id", "regulator_id")
+        if isinstance(value := service.get(field), str)
+    }
     claimed = set()
     for row in rows:
         if isinstance(row, dict) and row.get("kind") == "source":
@@ -171,8 +179,10 @@ def _project_operands(rows, operands):
             fact = operands[selection.ref]["row"]
             name = selection.original_obligation_id
             if labels[name] > 1 and fact['kind'] == 'quantitative':
+                if name in scoped_ids:
+                    raise ValueError(f"Scoped service obligation ID must be unique: {name}")
                 name = f'operand_{selection.ref}'
-                while name in labels:
+                while name in labels or name in scoped_ids:
                     name = f'{name}_'
                 labels[name] = 1
             yield {**fact, "original_obligation_id": name}
@@ -2025,8 +2035,10 @@ def _normalize_stage_response(
         if stage == "intent" and not isinstance(payload.get("obligations", []), list):
             raise ValueError("intent obligations must be an array")
         if stage == "intent" and payload.get("obligations"):
+            services = payload.get("services")
             payload = {**payload, "obligations": list(_project_operands(
-                payload["obligations"], prompt_state.get("_source_operands", {})
+                payload["obligations"], prompt_state.get("_source_operands", {}),
+                services=services if isinstance(services, list) else (),
             ))}
         payload = normalize_non_part_obligations(payload)
         intent_shaped = False

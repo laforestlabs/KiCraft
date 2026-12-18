@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 from copy import deepcopy
+from dataclasses import replace
+import hashlib
 import json
 
 import pytest
@@ -16,8 +18,9 @@ from kicraft.server.proposal_runtime import ProposalFailure, ProposalRuntime
 from kicraft.server.resolution import resolve_proposals
 from kicraft.server.reviewed_filter import normalized_draft
 from kicraft.server.session import BuildFailure
+from kicraft.server.spend_guard import BudgetExceeded
 from kicraft.server.stage_contracts import StageSchemaError
-from kicraft.server.stage_meter import chat_dispatched, draft_completed
+from kicraft.server.stage_meter import chat_dispatched, draft_completed, mark_post_uncertain, settle_post
 from kicraft.server.stage_work_units import resolve_units, route_work_unit_ids
 
 
@@ -180,17 +183,32 @@ def _failure(evidence, *, owners=(), refs=()):
 class _Replies:
     """In-process transport only; the runtime owns budgets, feedback and contracts."""
 
-    def __init__(self, replies):
+    def __init__(self, replies, *, settlements=()):
         self.replies = iter(replies)
+        self.settlements = iter(settlements)
         self.calls = []
+
+    def settle_reservation(self, reservation, model, in_tok, out_tok, cost, *, meta):
+        pass
+
+    def mark_uncertain(self, reservation, minimum):
+        pass
 
     def chat(self, messages, **kwargs):
         self.calls.append((kwargs["meta_ctx"], messages[1]["content"]))
-        chat_dispatched()
         result = next(self.replies)
+        if isinstance(result, BaseException):
+            raise result
+        chat_dispatched()
+        settled, uncertain = next(self.settlements, (0.0, 0.0))
+        reservation = str(len(self.calls))
+        if settled:
+            settle_post(self, reservation, "local-test", 10, 10, settled, meta={})
+        if uncertain:
+            mark_post_uncertain(self, reservation, uncertain)
         draft_completed()
         return {
-            "text": json.dumps(result), "finish_reason": "stop", "cost_usd": 0.0,
+            "text": json.dumps(result), "finish_reason": "stop", "cost_usd": settled,
             "usage": {"prompt_tokens": 10},
         }
 
@@ -198,8 +216,8 @@ class _Replies:
         return self.chat(messages, **kwargs)
 
 
-def _runtime(root, source, *replies):
-    provider = _Replies(replies)
+def _runtime(root, source, *replies, settlements=()):
+    provider = _Replies(replies, settlements=settlements)
     runtime = ProposalRuntime(
         lambda: provider, root, source.goal, progress=None, run_id="unit-repair", max_tokens=2048,
         max_retries=1, attempt_observer=None, core_defaults=None,
@@ -413,10 +431,12 @@ def test_recovery_from_owned_ref_rebinds_sibling_wiring_without_a_redraft(tmp_pa
         )
     assert proposals == before and not calls
 
-    runtime, calls = _runtime(tmp_path, source, correction, revised[panel_unit.unit_id])
+    runtime, calls = _runtime(tmp_path, source, correction, revised[panel_unit.unit_id],
+                              settlements=((0.03, 0.0), (0.0, 0.07)))
+    evidence = []
     resolve_proposals(
         source, selection, tmp_path, proposals, runtime,
-        recovery=_failure(RUN_24_TERMINALS, refs=(panel_unit.refs[0],)),
+        recovery=_failure(RUN_24_TERMINALS, refs=(panel_unit.refs[0],)), evidence=evidence,
     )
 
     assert [(meta["stage"], meta["proposal_scope"]) for meta, _ in calls] == [
@@ -429,6 +449,226 @@ def test_recovery_from_owned_ref_rebinds_sibling_wiring_without_a_redraft(tmp_pa
         (new_header if pin["ref"] == old_header else pin["ref"], pin["pin"], pin.get("net"))
         for pin in prior_pins
     }
+    (receipt,) = evidence
+    assert receipt["outcome"] == "validated" and receipt["owner"]["unit_id"] == panel
+    assert receipt["rebindings"][0]["ref_map"][old_header] == new_header
+    assert receipt["totals"] == {"drafts": 2, "repair_attempts": 1, "cost_usd": 0.03,
+                                  "uncertain_exposure_usd": 0.07}
+    for payload, field in ((before["units"], "baseline_units_sha256"), (proposals["units"], "result_units_sha256")):
+        assert receipt[field] == hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    # Pure replay proves that neither the receipt nor the resolver acquired
+    # another provider call, and that the rebound pins pass the same gates.
+    committed = deepcopy(proposals)
+    resolve_proposals(source, selection, tmp_path, proposals, None)
+    assert proposals == committed
+
+
+def test_recovery_requires_all_owner_coordinates_to_agree(tmp_path):
+    source, selection, state, _, bom = _board(control_obligations=(("access", "pin-header"),))
+    frontier = resolve_units(state, project_root=tmp_path, proposals=bom)
+    proposals = {"units": {**bom, **_wiring_for_frontier(frontier)}}
+    before = deepcopy(proposals)
+    panel = next(unit for unit in frontier.remaining if unit.requirement_ids == ("panel",))
+    runtime, calls = _runtime(tmp_path, source)
+    evidence = []
+
+    with pytest.raises(StageSchemaError) as stopped:
+        resolve_proposals(source, selection, tmp_path, proposals, runtime, evidence=evidence,
+                          recovery=_failure(RUN_24_TERMINALS, owners=("control",), refs=(panel.refs[0],)))
+
+    assert stopped.value.diagnostic["code"] == "contradictory_build_repair_scope"
+    assert evidence[0]["terminal"]["classes"] == ["ambiguity"]
+    assert evidence[0]["attempts"] == [] and not calls
+    assert proposals == before
+
+
+@pytest.mark.parametrize(("code", "category"), [
+    ("courtyards_overlap", "placement"), ("unconnected", "routing"), ("stock_unavailable", "stock"),
+    ("missing_qualification", "missing_qualification"), ("pin_allocation_inconclusive", "bounded_search_exhaustion"),
+    ("unsatisfied_pin_capability", "infeasibility"),
+])
+def test_non_electrical_or_unproven_defects_cannot_replace_a_local_bom(tmp_path, code, category):
+    source, selection, state, _, bom = _board(control_obligations=(("access", "pin-header"),))
+    frontier = resolve_units(state, project_root=tmp_path, proposals=bom)
+    proposals = {"units": {**bom, **_wiring_for_frontier(frontier)}}
+    before = deepcopy(proposals)
+    failure = replace(_failure("measured count: 3", owners=("control",)), diagnostics=(
+        {"code": code, "message": "The gate refused", "evidence": ["measured count: 3"]},
+    ))
+    runtime, calls = _runtime(tmp_path, source)
+    evidence = []
+
+    with pytest.raises(StageSchemaError) as stopped:
+        resolve_proposals(source, selection, tmp_path, proposals, runtime, recovery=failure, evidence=evidence)
+
+    assert stopped.value.diagnostic["code"] == "build_repair_not_authorized"
+    assert evidence[0]["trigger"]["classes"] == [category]
+    assert evidence[0]["trigger"]["findings"][0]["evidence"] == ["measured count: 3"]
+    assert evidence[0]["next_actions"] and evidence[0]["allowed_remedies"] == []
+    assert proposals == before and not calls
+
+
+def test_repeated_deficit_with_distinct_candidates_stops_and_accounts_all_calls(tmp_path):
+    source, selection, state, units, bom = _board(control_obligations=(("access", "pin-header"),))
+    frontier = resolve_units(state, project_root=tmp_path, proposals=bom)
+    proposals = {"units": {**bom, **_wiring_for_frontier(frontier)}}
+    before = deepcopy(proposals)
+    rejected = [
+        {"groups": [_terminals(1), {**_bias("INPUT TERMINAL"), "quantity": quantity}]}
+        for quantity in (1, 2)
+    ]
+    failure = _failure(RUN_24_TERMINALS, owners=("panel",))
+    settlements = ((0.01, 0.0), (0.0, 0.10))
+    runtime, calls = _runtime(tmp_path, source, *rejected, settlements=settlements)
+    evidence = []
+
+    with pytest.raises(ProposalFailure) as stopped:
+        resolve_proposals(source, selection, tmp_path, proposals, runtime, evidence=evidence, recovery=failure)
+
+    assert stopped.value.failure_kind == "proposal_repeated_defect"
+    assert [meta["proposal_scope"] for meta, _ in calls] == [units["panel"], units["panel"]]
+    (receipt,) = evidence
+    one, two = receipt["validations"]
+    assert one["candidate_fingerprint"] != two["candidate_fingerprint"]
+    assert one["diagnostic_sha256"] == two["diagnostic_sha256"]
+    assert "requires 8 real screw-terminal contact(s), found 4" in one["diagnostic"]["message"]
+    assert receipt["totals"] == {"drafts": 2, "repair_attempts": 2, "cost_usd": 0.01,
+                                  "uncertain_exposure_usd": 0.10}
+    assert proposals == before
+    replayed = []
+    runtime, _ = _runtime(tmp_path, source, *rejected, settlements=settlements)
+    with pytest.raises(ProposalFailure) as replay:
+        resolve_proposals(source, selection, tmp_path, proposals, runtime, evidence=replayed, recovery=failure)
+    assert replay.value.failure_kind == stopped.value.failure_kind
+    assert replayed == evidence
+
+
+def test_recovery_cannot_reduce_accepted_named_order_even_when_locally_valid(tmp_path):
+    source, selection, _, units, bom = _board(control_obligations=(("access", "pin-header"),))
+    source = source.model_copy(update={"named_parts": [_terminals(3)["mpn"]]})
+    state = normalized_draft(source, selection.draft)
+    panel = units["panel"]
+    bom[panel] = {"groups": [_terminals(3)]}
+    frontier = resolve_units(state, project_root=tmp_path, proposals=bom)
+    proposals = {"units": {**bom, **_wiring_for_frontier(frontier)}}
+    before = deepcopy(proposals)
+    candidates = [{"groups": [_terminals(2), {**_bias("INPUT TERMINAL"), "quantity": quantity}]}
+                  for quantity in (1, 2)]
+    assert all(resolve_units(state, project_root=tmp_path, proposals={**bom, panel: candidate}).stage == "wiring"
+               for candidate in candidates)
+    runtime, calls = _runtime(tmp_path, source, *candidates)
+    evidence = []
+
+    with pytest.raises(ProposalFailure) as stopped:
+        resolve_proposals(source, selection, tmp_path, proposals, runtime, evidence=evidence,
+                          recovery=_failure("The panel needs one local repair.", owners=("panel",)))
+
+    assert stopped.value.failure_kind == "proposal_repeated_defect"
+    assert [meta["stage"] for meta, _ in calls] == ["bom", "bom"]
+    assert evidence[0]["validations"][0]["diagnostic"]["code"] == "named_order_changed"
+    assert proposals == before
+
+
+def test_wiring_recovery_preserves_other_contacts_in_the_same_unit(tmp_path):
+    source, selection, state, _, bom = _board(control_obligations=(("access", "pin-header"),))
+    frontier = resolve_units(state, project_root=tmp_path, proposals=bom)
+    wiring = _wiring_for_frontier(frontier)
+    panel = next(unit for unit in frontier.remaining if unit.requirement_ids == ("panel",))
+    ref, sibling_ref = panel.refs
+    key = panel.unit_id
+    proposals = {"units": {**bom, **wiring}}
+    functionally_local = {"pins": [
+        {"ref": ref, "pin": "3", "net": "GND"} if (pin["ref"], pin["pin"]) == (ref, "3") else pin
+        for pin in wiring[key]["pins"]
+    ]}
+    unrelated_change = {"pins": [
+        {"ref": pin["ref"], "pin": pin["pin"], "net": "GND"}
+        if (pin["ref"], pin["pin"]) in {(ref, "4"), (sibling_ref, "3")} else pin
+        for pin in functionally_local["pins"]
+    ]}
+    runtime, calls = _runtime(tmp_path, source, unrelated_change, functionally_local)
+    evidence = []
+    failure = replace(_failure("Local panel contact has no return.", refs=(ref,)),
+                      action="repair_wiring", owner_stage="wiring", gate_codes=("9.11",), pins=((ref, "3"),))
+
+    resolve_proposals(source, selection, tmp_path, proposals, runtime, recovery=failure, evidence=evidence)
+
+    assert [meta["proposal_scope"] for meta, _ in calls] == [key, key]
+    assert set(evidence[0]["validations"][0]["diagnostic"]["evidence"]) == {f"{ref}.4", f"{sibling_ref}.3"}
+    for unit_id, payload in {**bom, **wiring}.items():
+        if unit_id != key:
+            assert proposals["units"][unit_id] == payload
+    result = resolve_units(state, project_root=tmp_path, proposals=proposals["units"])
+    assert {"ref": sibling_ref, "pin": "3"} in result.graph["no_connect_pins"]
+    assert {"ref": ref, "pin": "3"} in next(
+        row for row in result.graph["connections"] if row["net_name"] == "GND" and row["sheet"] == panel.sheet
+    )["endpoints"]
+
+
+def test_bom_recovery_preserves_unrelated_parts_inside_the_owner(tmp_path):
+    source, selection, state, units, bom = _board(control_obligations=(("access", "pin-header"),))
+    frontier = resolve_units(state, project_root=tmp_path, proposals=bom)
+    wiring = _wiring_for_frontier(frontier)
+    proposals = {"units": {**bom, **wiring}}
+    owner_ref, = (part["ref"] for part in frontier.prompt_state["bom"]["parts"] if part.get("mpn") == _cap("MCU")["mpn"])
+    control = units["control"]
+    repair = {"groups": [
+        {**group, "quantity": 2} if group["id"] == "bypass" else group for group in bom[control]["groups"]
+    ]}
+    sibling_removed = {"groups": [group for group in repair["groups"] if group["id"] != "bias"]}
+    rebuilt = resolve_units(state, project_root=tmp_path, proposals={**bom, control: repair})
+    wiring_control = next(unit for unit in rebuilt.remaining if unit.requirement_ids == ("control",))
+    runtime, calls = _runtime(tmp_path, source, sibling_removed, repair, _wiring_for_frontier(rebuilt)[wiring_control.unit_id])
+    evidence = []
+
+    resolve_proposals(source, selection, tmp_path, proposals, runtime, evidence=evidence,
+                      recovery=_failure("Local bypass needs another capacitor.", refs=(owner_ref,)))
+
+    assert [meta["proposal_scope"] for meta, _ in calls] == [control, control, wiring_control.unit_id]
+    assert evidence[0]["validations"][0]["diagnostic"]["code"] == "bom_assignment_outside_scope"
+    result = resolve_units(state, project_root=tmp_path, proposals=proposals["units"])
+    parts = result.graph["parts"]
+    assert sum(part.get("mpn") == _cap("MCU")["mpn"] for part in parts) == 2
+    assert any(part.get("mpn") == _bias("MCU")["mpn"] for part in parts)
+
+
+def test_runtime_budget_refusal_keeps_prior_spend_without_dispatching_again(tmp_path):
+    source, selection, state, _, bom = _board(control_obligations=(("access", "pin-header"),))
+    frontier = resolve_units(state, project_root=tmp_path, proposals=bom)
+    proposals = {"units": {**bom, **_wiring_for_frontier(frontier)}}
+    before = deepcopy(proposals)
+    runtime, _ = _runtime(tmp_path, source, {"groups": [_terminals(1)]},
+                          BudgetExceeded("project limit"), settlements=((0.02, 0.0),))
+    evidence = []
+
+    with pytest.raises(BudgetExceeded) as stopped:
+        resolve_proposals(source, selection, tmp_path, proposals, runtime, evidence=evidence,
+                          recovery=_failure(RUN_24_TERMINALS, owners=("panel",)))
+
+    (receipt,) = evidence
+    assert stopped.value.proposal_recovery == receipt
+    assert receipt["terminal"]["code"] == "budget_refused"
+    assert [attempt["drafts"] for attempt in receipt["attempts"]] == [1, 0]
+    assert receipt["totals"]["cost_usd"] == 0.02
+    assert proposals == before
+
+
+def test_invalid_response_cannot_request_a_generic_build_repair_retry(tmp_path):
+    source, selection, state, _, bom = _board(control_obligations=(("access", "pin-header"),))
+    frontier = resolve_units(state, project_root=tmp_path, proposals=bom)
+    proposals = {"units": {**bom, **_wiring_for_frontier(frontier)}}
+    before = deepcopy(proposals)
+    runtime, calls = _runtime(tmp_path, source, "not a JSON object", settlements=((0.02, 0.0),))
+    evidence = []
+
+    with pytest.raises(ProposalFailure) as stopped:
+        resolve_proposals(source, selection, tmp_path, proposals, runtime, evidence=evidence,
+                          recovery=_failure(RUN_24_TERMINALS, owners=("panel",)))
+
+    assert stopped.value.correction is not None and len(calls) == 1
+    assert evidence[0]["attempts"][0]["failure_kind"] == stopped.value.failure_kind
+    assert evidence[0]["totals"]["cost_usd"] == 0.02
+    assert proposals == before
 
 
 def test_equivalent_bom_recovery_stops_before_rewiring(tmp_path):

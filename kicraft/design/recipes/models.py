@@ -160,6 +160,8 @@ class RecipeDefinition(BaseModel):
     rated_output_current_a: float | None = Field(default=None, gt=0)
     # A qualified series switch transfers load current without converter losses.
     pass_through: bool = False
+    # A linear regulator transfers output current, not output power divided by Vin.
+    linear_regulator: bool = False
     # Conservative design allocations, not measured consumption or silicon ratings.
     # Keys name the actual supply ports so shared-rail budgets can be summed.
     supply_current_reservations_a: dict[str, float] = Field(default_factory=dict)

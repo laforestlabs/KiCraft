@@ -14,7 +14,8 @@ from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Literal, TypeVar
 
-from . import lowering, part_identity
+from . import component_qualification, lowering, part_identity
+from .component_qualification import ComponentBinding, ComponentProposal
 from .lowering import RegisteredLowerer
 from .models import JsonScalar
 from .part_identity import ReviewedPart
@@ -43,7 +44,10 @@ class Capability:
     claims, while ``protocols`` also includes compatible electrical contacts.
     Pin capacities are per capability before bindings, not additive across a
     pin mux. Empty facts (including missing directions and ratings) are unknown.
-    ``selectable`` records registry eligibility, not fitness for a design.
+    ``selectable`` records legacy registry eligibility, not fitness for a
+    design. ``qualified_component`` is separately reviewed device evidence
+    for a part's exact binding; it cannot authorize a circuit or modify the
+    existing projection.
     """
 
     key: str
@@ -64,6 +68,7 @@ class Capability:
     reservations: Mapping[str, float] = field(default_factory=lambda: _EMPTY)
     rated_output_current_a: float | None = None
     pass_through: bool | None = None
+    linear_regulator: bool | None = None
     full_input_reservation_ports: tuple[str, ...] = ()
     port_pins: Mapping[str, str] = field(default_factory=lambda: _EMPTY)
     port_patterns: tuple[tuple[str, str], ...] = ()
@@ -84,6 +89,7 @@ class Capability:
     electrical_assertions: Mapping[str, str] = field(default_factory=lambda: _EMPTY)
     part_evidence: tuple[ReviewedPart, ...] = ()
     sources: tuple[str, ...] = ()
+    qualified_component: ComponentProposal | None = None
 
 
 def _mapping(items: Mapping[_K, _V] | Iterable[tuple[_K, _V]]) -> Mapping[_K, _V]:
@@ -259,6 +265,10 @@ def _part(part: ReviewedPart) -> Capability:
         support_network=_facts(part.support_network),
         function_keys=part.function_keys,
         sources=part.manufacturer_sources,
+        qualified_component=(
+            qualified_component(part.identity, part.symbol, part.footprint)
+            if part.symbol and part.footprint else None
+        ),
     )
 
 
@@ -357,6 +367,7 @@ def _recipe(
         reservations=_mapping(definition.supply_current_reservations_a),
         rated_output_current_a=definition.rated_output_current_a,
         pass_through=definition.pass_through,
+        linear_regulator=definition.linear_regulator,
         full_input_reservation_ports=definition.full_input_reservation_ports,
         port_pins=_mapping(definition.fixed_port_pins or {}),
         default_ties=_mapping((port.name, port.default_tie) for port in definition.ports if port.default_tie is not None),
@@ -461,6 +472,18 @@ def _lowerer(
         fixed_i2c_address=lowerer.fixed_i2c_address,
         part_evidence=parts,
         sources=_names(url for part in parts for url in part.manufacturer_sources),
+    )
+
+
+def qualified_component(order: str, symbol: str, footprint: str) -> ComponentProposal | None:
+    """Get only current, independently reviewed device facts for an exact binding."""
+    return component_qualification.COMPONENT_QUALIFICATIONS.qualified(ComponentBinding(order, symbol, footprint))
+
+
+def component_qualification_digest(bindings: Iterable[tuple[str, str, str]]) -> str:
+    """Fingerprint the qualification dependencies of emitted (order, symbol, footprint) tuples."""
+    return component_qualification.COMPONENT_QUALIFICATIONS.dependency_digest(
+        ComponentBinding(*binding) for binding in bindings
     )
 
 

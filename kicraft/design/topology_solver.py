@@ -8,17 +8,20 @@ from __future__ import annotations
 from collections import Counter, defaultdict
 from dataclasses import dataclass, replace
 from math import fsum
+import re
 
 from .capability_index import capabilities
 from .lowering import lowerer_port_direction
 from .models import BlockConnection
 from .part_identity import (
-    class_counts_contacts, lowerer_witnesses_physical_class, matches_emitted_part, reviewed_record_realizes_class,
+    class_counts_contacts, class_key, lowerer_witnesses_physical_class, matches_emitted_part,
+    quantity_subject_binds, reviewed_part, reviewed_record_realizes_class,
 )
 from .power_range import INPUT_VOLTAGE_SUBJECTS, input_voltage_range_unqualified
 from .recipes.i2c import AddressExhausted, SinkExhausted, allocate_bus, local_bias, strap_options
 from .recipes.registry import registered_recipes
-from .recipes.resolver import converter_electrical_candidates, converter_recipe_facts
+from .recipes.resolver import converter_electrical_candidates, converter_order, converter_recipe_facts
+from .requirements import _CARDINAL, _brief_quantities, _clauses
 
 
 @dataclass(frozen=True)
@@ -71,6 +74,135 @@ _ROLES = {
     'power_indicator': ('driver', 'drive'), 'i2c_peripheral': ('sensor', 'sense'),
     'digital_output': ('connector', 'interface'), 'digital_input_bank': ('connector', 'interface'),
 }
+
+
+_COUNT_TOKEN = rf"(?P<count>[1-9]\d{{0,2}}|{'|'.join(_CARDINAL)})"
+_FIXED_VOLTS = r"(?:(?P<volts>\d+(?:\.\d+)?)\s*V\s+)?"
+_DIRECTIVE = r"\s*(?:(?:provide|use|include|add|with|and)\s+)?"
+_BRANCH_BANK = re.compile(
+    rf"^{_DIRECTIVE}{_COUNT_TOKEN}\s+(?:independent|separate|non[- ]parallel(?:ed)?)\s+"
+    rf"{_FIXED_VOLTS}(?:(?P<technology>buck|boost|linear|step[- ](?:up|down))\s+|(?:voltage|DC[- ]DC)\s+)?"
+    r"(?:regulators?(?:\s+branches)?|converters?(?:\s+branches)?|regulated\s+branches)\b",
+    re.I,
+)
+_PARALLEL = re.compile(
+    r"\b(?:parallel(?:s|ed|ing)?|shar(?:e|es|ing)\s+(?:(?:a|the|one)\s+)?(?:common\s+)?output|"
+    r"(?:wir(?:e|ed|ing)|ti(?:e|ed|ing)|connect(?:ed|ing)?)\s+(?:the\s+outputs?\s+)?together)\b",
+    re.I,
+)
+_NO_PARALLEL = re.compile(
+    r"\b(?:non[- ]|not\s+(?:be\s+)?|no\s+)parallel(?:ed|ing)?\b", re.I,
+)
+_ISOLATION = re.compile(r"\b(?:galvanic\w*|isolat(?:e[ds]?|ion|ing))\b", re.I)
+_LAYOUT = re.compile(
+    r"\b(?:(?:PCB|board|left|right|top|bottom) edge|edge of the (?:PCB|board)|edge bank|"
+    r"wiring approach|keepout|component clearance|clearance to other components)\b",
+    re.I,
+)
+
+
+def _stated_count(match):
+    token = match['count'].casefold()
+    return int(token) if token.isdecimal() else _CARDINAL[token]
+
+
+@dataclass(frozen=True)
+class _DeliveryBank:
+    count: int
+    regulator: str
+    delivery: str
+    outlet_ids: tuple[str, ...]
+    stated_voltage: float | None
+    technologies: frozenset[str]
+
+
+def _delivery_bank(source, ir, services, demands):
+    """Find one explicitly repeated, common-setpoint bank, or leave it open.
+
+    Matched device counts do not imply independent outputs. Require a local
+    declaration of branch topology and a separate count scoped to delivery,
+    not an inlet or a contact count on one housing. Structured rows must
+    agree; prose only disambiguates where the part vocabulary cannot.
+    """
+    roles = {f: o for o, f in services.items()}
+    regulator, delivery = roles['regulation'], roles['dc_delivery']
+    statements = (source.goal, *source.constraints)
+    if regulator not in demands or delivery not in demands:
+        return None
+    node = demands[regulator]
+    if node.count < 2:
+        return None
+    clauses = [clause for text in statements for _, sentence in _clauses(text)
+               for clause in sentence.split(';') if clause.strip()]
+    matches = []
+    for clause in clauses:
+        if not (match := _BRANCH_BANK.match(clause)):
+            continue
+        rest = _NO_PARALLEL.sub('', clause[match.end():]).strip(' \t,.!?')
+        if rest:
+            order = re.fullmatch(r"(?:using|with)\s+(\S+)", rest, re.I)
+            if not order or not any(matches_emitted_part(name, order[1]) for name in ir.named_parts):
+                return None
+        matches.append(match)
+    if not matches:
+        return None
+    if (any(_PARALLEL.search(_NO_PARALLEL.sub('', text)) or _ISOLATION.search(text) for text in statements)
+            or any(_stated_count(m) != node.count for m in matches)):
+        return None
+
+    # The role modifies the connector class, independent of spelling and of
+    # obligation identifiers. Match complete class words, with plural forms.
+    component = demands[delivery].component_class
+    noun = r"[- ]".join(re.escape(word) + r"s?" for word in class_key(component).split('-'))
+    direction = r"outputs?|delivery|inputs?|inlets?"
+    outlet = re.compile(
+        rf"^{_DIRECTIVE}{_COUNT_TOKEN}\s+(?:(?:separate|dedicated|independent)\s+)?{_FIXED_VOLTS}"
+        rf"(?:regulated\s+)?(?:DC\s+)?(?:(?P<role>{direction})\s+{noun}\b(?:\(s\))?|"
+        rf"{noun}\b(?:\(s\))?\s+(?:(?:as|at|for)\s+(?:the\s+)?)?(?P<after>{direction})\b)",
+        re.I,
+    )
+    terminals = [m for clause in clauses if (m := outlet.match(clause))]
+    outputs, inlets = [], []
+    for match in terminals:
+        if (match['role'] or match['after']).casefold() in {'inputs', 'input', 'inlets', 'inlet'}:
+            inlets.append(match)
+            continue
+        rest = match.string[match.end():]
+        if rest.strip(' \t.,!?') and not re.fullmatch(
+            r"[\s,]+one\s+per\s+(?:regulator|converter|branch)[\s.!?]*", rest, re.I,
+        ):
+            return None
+        outputs.append(match)
+    if not outputs or any(_stated_count(m) != node.count for m in outputs):
+        return None
+    text_levels = {float(m['volts']) for m in (*matches, *outputs) if m['volts']}
+    if len(text_levels) > 1:
+        return None
+
+    owned = []
+    for row in ir.quantities:
+        if row.strength not in {None, 'required'} or not quantity_subject_binds(row.subject, component):
+            continue
+        if row.owner_id != delivery:
+            # A bare class count on duplicate inlet/outlet classes can be
+            # scoped by a unique counted outlet, never by the row ID or sort
+            # order. Competing inlet statements or already-owned counts win.
+            if (row.owner_id is not None or row.id not in ir.open_ids
+                    or any(_stated_count(m) in row.values for m in inlets)
+                    or row.values != (node.count,)):
+                continue
+            candidates = {o.original_obligation_id for o in source.obligations if o.kind == 'physical'
+                          and quantity_subject_binds(row.subject, o.component_class)}
+            if candidates != {roles['dc_entry'], delivery}:
+                continue
+        if (row.relation not in {'minimum', 'equal'} or row.values != (node.count,)
+                or (row.relation == 'equal' and class_counts_contacts(component))):
+            return None
+        owned.append(row.id)
+    if not owned:
+        return None
+    technologies = frozenset(class_key(m['technology']) for m in matches if m['technology'])
+    return _DeliveryBank(node.count, regulator, delivery, tuple(owned), next(iter(text_levels), None), technologies)
 
 
 def _facts(ir):
@@ -150,7 +282,26 @@ def forced_constructors(ir):
     return forced
 
 
-def _options(function, demand, registry, vin, rail, amps, obligations):
+_TECHNOLOGY_CLASSES = {
+    'buck': ('buck-converter', 'buck-regulator'),
+    'boost': ('boost-converter', 'boost-regulator', 'synchronous-boost-converter'),
+    'linear': ('linear-regulator',),
+}
+
+
+def _matches_technologies(part, topology, technologies):
+    for technology in technologies:
+        if technology in {'step-up', 'step-down'}:
+            if topology != technology:
+                return False
+        else:
+            record = reviewed_part(order) if (order := converter_order(part)) else None
+            if not any(reviewed_record_realizes_class(record, key) for key in _TECHNOLOGY_CLASSES[technology]):
+                return False
+    return True
+
+
+def _options(function, demand, registry, vin, rail, amps, obligations, *, technologies=()):
     if function == 'regulation':
         eligible = converter_electrical_candidates(
             registered_recipes(), input_bounds_v=vin if isinstance(vin, tuple) else (vin, vin),
@@ -161,8 +312,9 @@ def _options(function, demand, registry, vin, rail, amps, obligations):
         for part in eligible:
             facts = converter_recipe_facts(part)
             if (part.recipe in accepted and rail in facts['output_voltages_v']
-                    and part.rated_output_current_a >= amps):
-                yield Choice(part.recipe, part.exact_part, (('output_voltage', rail),), 'input',
+                    and part.rated_output_current_a >= amps
+                    and _matches_technologies(part, facts['topology'], technologies)):
+                yield Choice(part.recipe, converter_order(part), (('output_voltage', rail),), 'input',
                              ceiling=part.rated_output_current_a)
         return
     if function in {'power_indicator', 'logic_indicator'}:
@@ -306,7 +458,7 @@ def _switched_bus(targets, segments, switch, rail):
     return bus
 
 
-def _bind(variables, choices, vin, rail, interface_ids, switch, segments):
+def _bind(variables, choices, vin, rail, interface_ids, switch, segments, branch_count, *, nets=None):
     blocks, parts, links = [], [], []
     roles = {row.function: row.owner for row in variables}
     # Use deterministic local identifiers, independent of provider labels.
@@ -315,10 +467,19 @@ def _bind(variables, choices, vin, rail, interface_ids, switch, segments):
     inlet = choices[source].contacts[0]
     rails = {'VIN': {'voltage': vin, 'from': f'{ids[source]}.{inlet}'}}
     load = 'VIN'
-    if 'regulation' in roles:
-        converter = roles['regulation']
+    if nets:
+        for owner, (_, output) in nets.items():
+            if output:
+                rails[output] = {'voltage': dict(choices[owner].parameters)['output_voltage'],
+                                 'from': f'{ids[owner]}.output'}
+    elif 'regulation' in roles:
+        converter = ids[roles['regulation']]
         load = 'VOUT'
-        rails[load] = {'voltage': rail, 'from': f'{ids[converter]}.output'}
+        if branch_count:
+            for n in range(1, branch_count + 1):
+                rails[f'{load}_{n}'] = {'voltage': rail, 'from': f'{converter}{n}.output'}
+        else:
+            rails[load] = {'voltage': rail, 'from': f'{converter}.output'}
     controller = ids[roles['controller']] if 'controller' in roles else None
     peripherals = []
     targets = [v for v in variables if v.function == 'i2c_peripheral']
@@ -340,6 +501,9 @@ def _bind(variables, choices, vin, rail, interface_ids, switch, segments):
                                        addresses=[a for a, _ in choices[v.owner].addresses]) for v in targets]
             raise ConstraintFailure(f'{", ".join(owners)}: {exc}', *owners, bus_conflict=conflict) from exc
     conditions = []
+    if branch_count:
+        conditions.append('Keep the regulated outputs separate. Size the shared input source for the combined loads; '
+                          'simultaneous output capacity is not established.')
     for index, v in enumerate(variables):
         choice = choices[v.owner]
         name = f'CIRCUIT {index + 1}'
@@ -354,11 +518,17 @@ def _bind(variables, choices, vin, rail, interface_ids, switch, segments):
             conditions.append(f'{name}: use the {choice.programming_header} program header supplied by '
                               f'{choice.key}; match programmer levels to the {rail:g} V domain.')
         if choice.supply:
-            part['supply_bindings'] = {choice.supply: 'VIN' if v.function == 'regulation' else load}
+            supply = 'VIN' if v.function == 'regulation' else load
+            part['supply_bindings'] = {choice.supply: nets[v.owner][0] if nets else supply}
         if v.function == 'dc_entry':
             part['ties'] = {choice.contacts[1]: 'GND'}
         elif v.function == 'dc_delivery':
-            part['ties'] = {choice.contacts[0]: load, choice.contacts[1]: 'GND'}
+            if branch_count:
+                for n in range(1, branch_count + 1):
+                    parts.append(dict(part, id=f"{part['id']}{n}", instances=1,
+                                      ties={choice.contacts[0]: f'{load}_{n}', choice.contacts[1]: 'GND'}))
+                continue
+            part['ties'] = {choice.contacts[0]: nets[v.owner][0] if nets else load, choice.contacts[1]: 'GND'}
         elif v.function == 'power_indicator':
             part['ties'] = {'drive': load, 'gnd': 'GND'}
         elif v.function == 'i2c_peripheral':
@@ -414,6 +584,168 @@ def _bind(variables, choices, vin, rail, interface_ids, switch, segments):
                 operating_conditions=conditions, comms_protocols=['i2c'] if peripherals else [])
 
 
+def _power_assignment(source, ir, demands, services, validate):
+    """Solve delivery services whose voltage and current have explicit owners."""
+    from itertools import islice, product
+
+    from .power_search import allocations, paths
+
+    outlets = sorted((s for s in ir.services if s.function == 'dc_delivery'), key=lambda s: s.owner)
+    entries = [owner for owner, function in services.items() if function == 'dc_entry']
+    regulators = {owner for owner, function in services.items() if function == 'regulation'}
+    transfers = {t.id: t for t in ir.transfers}
+    if (len(entries) != 1 or not outlets or set(services) - demands.keys() - transfers.keys()
+            or set(services.values()) - {'dc_entry', 'dc_delivery', 'regulation'}
+            or ir.unresolved or ir.interfaces or not transfers.keys() <= regulators
+            or any(d.count != 1 for d in demands.values())):
+        raise ConstraintFailure('Provide one rated inlet and individually scoped power services.', *services)
+    if ir.mechanical or any(_LAYOUT.search(text) or _ISOLATION.search(text) or
+                            _PARALLEL.search(_NO_PARALLEL.sub('', text))
+                            for text in (source.goal, *source.constraints)):
+        raise ConstraintFailure('Placement, isolation or parallel power paths require separate proof.', *services)
+    entry, = entries
+    scoped = {key for s in outlets for key in (s.voltage_id, s.current_id)}
+    limits = {q.id: q for q in ir.limits if q.strength in {None, 'required'}}
+    ceilings = [q for q in limits.values() if q.normalized_quantity == 'input-current']
+    if any(q.normalized_unit != 'A' or q.relation != 'maximum' or q.normalized_values[0] <= 0
+           for q in ceilings):
+        raise ConstraintFailure('Specify a positive input current ceiling.', entry)
+    ceiling = min((q.normalized_values[0] for q in ceilings), default=None)
+    inlet_limits = tuple(q for q in limits.values() if q.normalized_quantity in INPUT_VOLTAGE_SUBJECTS)
+    levels, claims = _facts(replace(ir, limits=inlet_limits))
+    if 'vin' not in levels or not claims['vin']:
+        raise ConstraintFailure('Power paths require a declared input voltage.', entry)
+    vin = levels['vin']
+    if isinstance(vin, tuple):
+        nominal = next((q.normalized_values[0] for q in inlet_limits if q.relation == 'equal'), fsum(vin) / 2)
+        corners = vin[0], nominal, vin[1]
+    else:
+        corners = (vin, vin, vin)
+    if corners[-1] > 24:
+        raise ConstraintFailure('Input exceeds the deterministic ±24 V scope.', *claims['vin'])
+    inlet_ids = (*demands[entry].ids, *claims['vin'], *(q.id for q in ceilings if q.id in ir.open_ids))
+    claimed = {*inlet_ids, *scoped, *transfers, *(key for d in demands.values() for key in d.ids)}
+    if None in scoped or not scoped <= ir.open_ids or ir.open_ids - claimed or set(limits) - claimed:
+        raise ConstraintFailure('Bind each voltage and load to a delivery; additional limits need explicit proof.',
+                                *services, *(ir.open_ids - claimed))
+    groups = defaultdict(list)
+    for outlet in outlets:
+        v, a = limits.get(outlet.voltage_id), limits.get(outlet.current_id)
+        if (not v or not a or v.normalized_quantity not in {'output-voltage', 'load-voltage', 'positive-rail-voltage'}
+                or a.normalized_quantity not in {'output-current', 'load-current'}
+                or v.normalized_unit != 'V' or a.normalized_unit != 'A' or v.relation != 'equal'
+                or a.relation not in {'equal', 'minimum', 'range'}
+                or not 0 < v.normalized_values[0] <= 24 or a.normalized_values[-1] <= 0):
+            raise ConstraintFailure('Specify a fixed positive delivery voltage and a positive load demand.',
+                                    outlet.owner, outlet.voltage_id, outlet.current_id)
+        groups[outlet.regulator_id or f'derived.{outlet.owner}'].append(outlet)
+    if regulators != {s.regulator_id for s in outlets if s.regulator_id}:
+        raise ConstraintFailure('Bind every requested regulator to its delivery endpoint.', *regulators)
+    registry = tuple(c for c in capabilities() if c.selectable)
+    terminals = []
+    for owner in (entry, *(s.owner for s in outlets)):
+        options = tuple(c for c in _options(services[owner], demands[owner], registry, corners[1], None, 0, ())
+                        if c.contacts == ('positive', 'negative'))
+        if not options:
+            raise ConstraintFailure('No reviewed DC terminal for this power service.', owner)
+        terminals.append(Variable(owner, services[owner], inlet_ids if owner == entry else demands[owner].ids,
+                                  1, options))
+    domains = []
+    for owner, loads in groups.items():
+        voltages = {limits[s.voltage_id].normalized_values[0] for s in loads}
+        if len(voltages) != 1:
+            raise ConstraintFailure('Shared regulator has conflicting setpoints.', owner, *(s.owner for s in loads))
+        volts, = voltages
+        if transfer := transfers.get(owner):
+            if (transfer.input_kind != 'DC power' or transfer.output_kind != 'DC power'
+                    or transfer.behavior not in {'step down', 'step up', 'DC-DC conversion'}
+                    or (transfer.behavior == 'step down' and corners[0] <= volts)
+                    or (transfer.behavior == 'step up' and corners[2] >= volts)):
+                raise ConstraintFailure('Conversion direction contradicts its delivery domain.', owner)
+        demand = fsum(limits[s.current_id].normalized_values[-1] for s in loads)
+        eligible = {c.key for c in registry if c.kind == 'recipe' and _matches(c, demands.get(owner))}
+        choices = tuple(islice(paths(corners, volts, demand, eligible), 257))
+        if len(choices) > 256:
+            raise ConstraintFailure('Power search inconclusive: more than 256 candidate paths.', owner)
+        if not choices:
+            raise ConstraintFailure(f'{owner}: no reviewed path for {volts:g} V at {demand:g} A.',
+                                    owner, *(s.current_id for s in loads))
+        domains.append(choices)
+    # A mandate that can occur in only one domain restricts that domain
+    # before the search. Never obscure its real compiler/stock error with
+    # diagnostics about later, unrelated orders.
+    for name in ir.named_parts:
+        matches = {
+            index: eligible for index, options in enumerate(domains)
+            if (eligible := tuple(path for path in options if any(
+                matches_emitted_part(name, converter_order(stage.definition) or '') for stage in path
+            )))
+        }
+        if not matches:
+            raise ConstraintFailure(f'No feasible power path preserves required order {name}.', *services)
+        if len(matches) == 1:
+            index, = matches
+            domains[index] = matches[index]
+    last = None
+    attempts = 0
+    try:
+        for selected in allocations(domains, ceiling):
+            stages = [stage for path in selected for stage in path]
+            if any(not any(matches_emitted_part(name, converter_order(stage.definition) or '') for stage in stages)
+                   for name in ir.named_parts):
+                last = last or 'No feasible path preserves all required order codes.'
+                continue
+            holds = sorted({hold for stage in stages for hold in stage.holds})
+            if isinstance(vin, tuple):
+                raise ConstraintFailure(input_voltage_range_unqualified(vin) + ' ' + '; '.join(holds), *inlet_ids)
+            if any(c.kind == 'operating' and c.strength == 'required' for c in ir.constraints):
+                raise ConstraintFailure('Operating requirements need whole-path proof. ' + '; '.join(holds), *services)
+            nets, chosen = {}, {}
+            variables = list(terminals)
+            notes = []
+            for n, ((owner, loads), path) in enumerate(zip(groups.items(), selected), 1):
+                previous = 'VIN'
+                for index, stage in enumerate(path):
+                    final = index == len(path) - 1
+                    node = owner if final else f'intermediate.{n}.{index}'
+                    output = f'VOUT_{n}' if final else f'BUS_{n}_{index}'
+                    definition = stage.definition
+                    chosen[node] = Choice(definition.recipe, definition.exact_part,
+                                          (('output_voltage', stage.output_v),), 'input')
+                    ids = list(demands[node].ids) if node in demands else ([node] if node in transfers else [])
+                    if final:
+                        ids.extend(key for s in loads for key in (s.voltage_id, s.current_id))
+                    variables.append(Variable(node, 'regulation', tuple(ids), 1, (chosen[node],)))
+                    nets[node] = previous, output
+                    notes.append(f'{previous} to {output}: {stage.load_a:g} A load, '
+                                 f'{stage.input_a:g} A input, {stage.loss_w:g} W estimated loss.')
+                    previous = output
+                for s in loads:
+                    nets[s.owner] = previous, None
+            total = fsum(path[0].input_a for path in selected)
+            for contacts in product(*(v.choices for v in terminals)):
+                attempts += 1
+                if attempts > 256:
+                    raise ConstraintFailure('Power search inconclusive after 256 construction attempts.', *services)
+                chosen.update((v.owner, choice) for v, choice in zip(terminals, contacts))
+                raw = _bind(variables, chosen, corners[1], None, {}, None, None, 0, nets=nets)
+                raw['operating_conditions'] = [
+                    f'Common return. Simultaneous input planning estimate {total:g} A; '
+                    'continuous operation requires separate qualification.',
+                    ' '.join(notes), *(['Outstanding evidence: ' + '; '.join(holds)] if holds else []),
+                ]
+                try:
+                    return validate(raw)
+                except ValueError as exc:
+                    last = str(exc)
+    except ConstraintFailure:
+        raise
+    except ValueError as exc:
+        raise ConstraintFailure(str(exc), *services) from exc
+    raise ConstraintFailure(last or f'Combined input demand exceeds the {ceiling:g} A source ceiling.',
+                            *services, *(q.id for q in ceilings))
+
+
 def solve(source, ir, validate, *, segments=None):
     """Finite-domain search. None means unknown engineering, not an invalid solution.
 
@@ -434,13 +766,19 @@ def solve(source, ir, validate, *, segments=None):
     if source.evidence and source.evidence.contradictions:
         raise ConstraintFailure(source.evidence.contradictions[0].text)
     counts = Counter(services.values())
+    if any(s.voltage_id or s.current_id or s.regulator_id for s in ir.services):
+        return _power_assignment(source, ir, demands, services, validate)
     if counts['dc_entry'] != 1 or counts['controller'] > 1 or counts['regulation'] > 1:
         return None
     if any(counts[f] for f in ('digital_input', 'logic_indicator', 'i2c_peripheral', 'digital_output', 'digital_input_bank')) and not counts['controller']:
         return None
     if any(k not in demands and (role != 'regulation' or facts[k].kind != 'conversion') for k, role in services.items()):
         return None
-    if set(ir.unresolved).intersection(ir.open_ids):
+    bank = _delivery_bank(source, ir, services, demands) if counts['regulation'] == counts['dc_delivery'] == 1 else None
+    unresolved = set(ir.unresolved).intersection(ir.open_ids)
+    if bank:
+        unresolved.difference_update(bank.outlet_ids)
+    if unresolved:
         return None
     levels, claims = _facts(ir)
     if 'vin' not in levels:
@@ -457,6 +795,21 @@ def solve(source, ir, validate, *, segments=None):
         if counts['regulation']:
             return None
     rail = levels.get('vout', vin)
+    if bank:
+        if bank.stated_voltage is not None and bank.stated_voltage != rail:
+            raise ConstraintFailure('The independent branch setpoint contradicts the required output voltage.',
+                                    bank.regulator, bank.delivery, *claims['vout'])
+        if ('amps' in levels or set(counts).difference({'dc_entry', 'regulation', 'dc_delivery'})
+                or segments is not None or any(q.unit == 'A' and q.strength == 'required'
+                                               for q in _brief_quantities(source.goal))):
+            raise ConstraintFailure('Assign external current and local loads to specific independent output branches.',
+                                    *services, *claims['amps'])
+        if source.constraints or ir.mechanical or _LAYOUT.search(source.goal):
+            raise ConstraintFailure('The independent output bank requires proven placement for the stated board constraints.',
+                                    bank.regulator, bank.delivery)
+        if any(c.kind == 'operating' and c.strength == 'required' for c in ir.constraints):
+            raise ConstraintFailure('The independent output bank requires proven coverage of its additional operating requirements.',
+                                    bank.regulator, bank.delivery)
     if rail != vin and not counts['regulation']:
         if counts['dc_delivery'] != 1 or ir.transfers:
             return None
@@ -485,7 +838,9 @@ def solve(source, ir, validate, *, segments=None):
     for owner, function in sorted(services.items()):
         node = demands.get(owner)
         count = node.count if node else 1
-        if node and class_counts_contacts(node.component_class):
+        if bank and owner == bank.delivery:
+            count = bank.count
+        elif node and class_counts_contacts(node.component_class):
             # These services expose a signal and its return. A request for
             # two terminal positions needs one housing, not two housings.
             if function not in {'dc_entry', 'dc_delivery', 'digital_output', 'digital_input_bank'}:
@@ -495,17 +850,21 @@ def solve(source, ir, validate, *, segments=None):
             if node.exact_count is not None and node.exact_count % 2:
                 return None
             count = (count + 1) // 2
-        if count != 1 and function in {'controller', 'regulation', 'dc_entry'}:
+        if count != 1 and (function in {'controller', 'dc_entry'} or (function == 'regulation' and not bank)):
             return None
         if not 1 <= count <= 256:
             raise ConstraintFailure(f'{owner}: device count outside the supported construction bound.', owner)
         ids = list(node.ids) if node else ([owner] if owner in facts else [])
+        if bank and owner == bank.delivery:
+            ids.extend(key for key in bank.outlet_ids if key in facts)
         if function == 'dc_entry':
             ids.extend(claims.get('vin', ()))
         if function == 'regulation' or (function == 'dc_delivery' and not counts['regulation']):
             ids.extend(claims.get('vout', ()))
             ids.extend(claims.get('amps', ()))
-        options = tuple(_options(function, node, registry, vin, rail, levels.get('amps', 0), source.obligations))
+        technologies = bank.technologies if bank and owner == bank.regulator else ()
+        options = tuple(_options(function, node, registry, vin, rail, levels.get('amps', 0), source.obligations,
+                                 technologies=technologies))
         if not options:
             if vin_range and function == 'regulation':
                 raise ConstraintFailure(
@@ -582,7 +941,7 @@ def solve(source, ir, validate, *, segments=None):
                     + input_voltage_range_unqualified(vin) + range_scope,
                     regulator.owner, inlet.owner, *regulator.ids, *claims['vin'],
                 )
-            raw = _bind(variables, assignment, vin, rail, ports, switch, segments)
+            raw = _bind(variables, assignment, vin, rail, ports, switch, segments, bank.count if bank else 0)
             try:
                 return validate(raw)
             except ValueError as exc:

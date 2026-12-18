@@ -40,6 +40,15 @@ is not eight headers. When the brief states a supply voltage but never says how 
 board, the pipeline defaults ONE 2-position screw terminal and records it in `assumptions`; do not
 invent a different carrier for that case.
 
+`services`: record explicit electrical roles by the original obligation ID (`owner`). For
+each separately specified DC outlet with both limits stated, use its own physical owner and
+one `dc_delivery` service. Set `voltage_id` and `current_id` to its quantitative `output voltage`
+and `output current` obligation IDs. Two deliveries have separate limit IDs even when the
+values agree. If the brief explicitly ties the outlet to a regulator, set `regulator_id` to the
+owner ID of that `regulation` service; do not infer which regulator feeds an outlet. If the
+limits are not separately specified, leave the scope fields unset. A ceiling on supply draw
+is a separate `quantitative` obligation for `input current` with relation `maximum`.
+
 A **prototyping area** (a pad field the user solders into — the defining feature of a
 prototyping shield, board, perfboard or pad field) is one of those board features: record
 `kind: "fabrication"` with `feature: "prototyping-area"`, and keep the brief's wording in

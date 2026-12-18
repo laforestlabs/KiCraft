@@ -524,15 +524,21 @@ def test_spi_header_exposes_the_verified_controllers_reference(family, mode):
         derive_architecture(intent)
 
 
-@pytest.mark.parametrize("mixed", [False, True])
-def test_legacy_rp2040_spi_header_requires_one_physical_peripheral(mixed):
+@pytest.mark.parametrize("forced, mixed", [(False, False), (True, False), (True, True)])
+def test_legacy_rp2040_spi_header_requires_one_physical_peripheral(forced, mixed):
     from kicraft.design.models import BOM
     from kicraft.design.recipes import apply_architecture_recipe_resolution, get_recipe
     from kicraft.design.synthesis.validation import check_requirement_physical_realization
     from kicraft.server.stage_work_units import probe_architecture_construction
 
     intent = _spi_header_intent("rp2040", "legacy")
-    architecture = apply_architecture_recipe_resolution(derive_architecture(intent))
+    architecture = derive_architecture(intent)
+    if forced:
+        # GP0/GP4 belong to GPIO owners. The first free MISO is now
+        # SPI1 on GP8, but the first legal clock, MOSI, and CS are on
+        # SPI0. Both complete peripheral lanes are still individually possible.
+        _requirement(architecture, "core").ports.update(gpio0="GPIO0", gpio4="GPIO4")
+    architecture = apply_architecture_recipe_resolution(architecture)
     if mixed:
         (selection,) = [row for row in architecture.recipe_selections if "core" in row.requirement_ids]
         definition = get_recipe(selection.recipe)
@@ -548,6 +554,36 @@ def test_legacy_rp2040_spi_header_requires_one_physical_peripheral(mixed):
         assert any("E_SPI_HEADER 'spi'" in row for row in result.offenders)
     else:
         assert result.ok, result.offenders
+        if forced:
+            header = next(part for part in bom.parts if part.lowering_requirement_id == "spi")
+            mcu = next(part for part in bom.parts if part.recipe_role == "mcu")
+            flash = next(part for part in bom.parts if part.recipe_role == "flash")
+            nets = {
+                (ep.ref, ep.pin): connection.net_name
+                for connection in bom.connections for ep in connection.endpoints
+            }
+            for contact, pad, net in (
+                ("1", "13", "SPI_SCK"), ("2", "14", "SPI_MOSI"),
+                ("3", "11", "SPI_MISO"), ("4", "12", "SPI_CS0"), ("5", "57", "GND"),
+            ):
+                assert nets[header.ref, contact] == nets[mcu.ref, pad] == net
+            assert nets[mcu.ref, "56"] == nets[flash.ref, "1"]
+
+
+def test_rp2040_spi_explicit_cross_lane_pads_report_both_owners():
+    from kicraft.design.recipes.resolver import resolve_architecture_recipes
+
+    architecture = derive_architecture(_spi_header_intent("rp2040", "legacy"))
+    core = _requirement(architecture, "core")
+    core.ports.update(gpio10=core.ports["spi_sck"], gpio1=core.ports["spi_cs0"])
+    result = resolve_architecture_recipes(architecture)
+    (diagnostic,) = [row for row in result.blocking if row.requirement_id == "core"]
+    assert diagnostic.code == "unsatisfied_pin_capability"
+    assert {
+        "owner=core.spi_sck; net=SPI_SCK; capability=spi-sclk; pad=13",
+        "owner=core.spi_cs0; net=SPI_CS0; capability=spi-cs; pad=3",
+    } <= set(diagnostic.evidence)
+    assert not any("core" in selection.requirement_ids for selection in result.selections)
 
 
 def test_typed_spi_header_does_not_extend_to_allocated_rp2040_pins():

@@ -409,6 +409,27 @@ def test_autonomous_mixed_session_commits_and_replays_without_human_answers(mixe
     assert replay["status"] == "ok" and replay["receipt"]["graph"] == result["receipt"]["graph"]
 
 
+def test_stock_refusal_keeps_approved_graph_and_reports_bom_without_a_dispatch(mixed_workspace):
+    from kicraft.server.session import BuildFailure
+
+    client = _ScriptedClient(("intent", _intent()), ("architecture", _fragment()),
+                             ("bom", _coupon_bom()), ("wiring", _coupon_wiring))
+    approved = run_session(mixed_workspace, _BRIEF, DESIGN_STAGES, client=client, auto_default_questions=True)
+    assert approved["status"] == "ok"
+    path = Path(approved["state_path"])
+    saved = path.read_bytes()
+    failure = BuildFailure("design_defect", "backtrack_bom", "bom", "stock", "Order unavailable",
+                           gate_codes=("out_of_stock",), refs=("TP1",))
+    result = run_session(mixed_workspace, _BRIEF, ["bom", "wiring"], recovery=failure,
+                         auto_default_questions=True, client_factory=lambda: pytest.fail("stock is not edit authority"))
+    assert result["status"] == "failed" and not result["retryable"]
+    assert result["last_stage"] == result["results"][-1]["stage"] == "bom"
+    assert result["results"][-1]["diagnostics"][0]["code"] == "build_repair_not_authorized"
+    assert result["proposal_recovery"]["attempts"] == []
+    assert result["proposal_recovery"]["trigger"]["classes"] == ["stock"]
+    assert path.read_bytes() == saved
+
+
 def test_mixed_session_preserves_reviewed_filter_and_commits_only_after_consent(mixed_workspace):
     client = _ScriptedClient(
         ("intent", _intent()),

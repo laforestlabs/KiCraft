@@ -171,6 +171,26 @@ def _power_output_current_diagnostics(
     return diagnostics
 
 
+def converter_order(definition: RecipeDefinition) -> str | None:
+    """An exact selector or the unique reviewed active device of a local conversion circuit.
+
+    Alternate setpoints can use the same silicon under different recipe selectors.
+    A support part or a matching MPN on a different CAD pair is not that device.
+    """
+    if definition.exact_part:
+        return definition.exact_part
+    active = [part for part in definition.parts
+              if part.assembly and part.role in {"regulator", "converter", "controller"}]
+    if len(active) != 1:
+        return None
+    part, = active
+    if part.quantity != 1 or not part.mpn or not physical_inventory_record(
+        mpn=part.mpn, symbol=part.symbol, footprint=part.footprint,
+    ):
+        return None
+    return part.mpn
+
+
 def converter_recipe_facts(definition: RecipeDefinition) -> dict | None:
     """Whole-circuit evidence used both to qualify and advertise converters."""
     ports = {port.name: port for port in definition.ports}
@@ -183,7 +203,9 @@ def converter_recipe_facts(definition: RecipeDefinition) -> dict | None:
     record = reviewed_part(main.mpn) if main.mpn else None
     family = record.family if record else (definition.family or "")
     topology = None
-    if "boost" in family or "boost" in definition.recipe:
+    if "buck-boost" in family:
+        topology = "buck-boost"
+    elif "boost" in family or "boost" in definition.recipe:
         topology = "step-up"
     elif "buck" in family or "linear" in family or main.role == "regulator":
         topology = "step-down"
@@ -231,7 +253,7 @@ def converter_electrical_candidates(
         if (
             not registered.selectable or definition.maturity != "production"
             or definition.recipe == selected_recipe
-            or (mandated_part and not matches_emitted_part(mandated_part, definition.exact_part or ""))
+            or (mandated_part and not matches_emitted_part(mandated_part, converter_order(definition) or ""))
         ):
             continue
         facts = converter_recipe_facts(definition)
@@ -309,7 +331,7 @@ def _converter_compatibility_diagnostics(
     candidates = []
     if type(input_v) in (int, float) and type(output_v) in (int, float):
         mandate = next(
-            (name for name in user_named if matches_emitted_part(name, definition.exact_part or "")),
+            (name for name in user_named if matches_emitted_part(name, converter_order(definition) or "")),
             None,
         )
         candidates = qualified_converter_alternatives(

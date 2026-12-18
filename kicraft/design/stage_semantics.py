@@ -4247,16 +4247,34 @@ def _architecture_pd_source_contract(
     return diagnostics
 
 
-def _architecture_bound_load_budget(upstream: dict, candidate: dict, brief: str) -> list[StageDiagnostic]:
-    """Budget external strip outputs and reviewed onboard allocations on their bound rails.
+def _delivery_current_a(upstream: dict, regulator: dict) -> float:
+    """One delivered-output demand, not an additional load per copy of its disclosure."""
+    from kicraft.design.models import QuantitativeObligation
+    from kicraft.design.requirements import _obligation_quantity
 
-    Reserve full rated converter output unless every protected-rail converter
-    output consumer has a bounded allocation. Linear regulators use a 5%
-    planning allowance and switching converters 80% efficiency. Protected
-    converter inputs use 95% of nominal voltage. None is a measurement or
-    thermal proof.
-    """
+    ids = _requirement_obligation_ids(regulator)
+    rows = list(regulator.get("obligations") or ())
+    for slot in ("intent", "functional_spec"):
+        rows.extend(row for row in (upstream.get(slot) or {}).get("obligations") or ()
+                    if isinstance(row, dict) and row.get("original_obligation_id") in ids)
+    demand = 0.0
+    for row in rows:
+        if not isinstance(row, dict) or row.get("kind") != "quantitative":
+            continue
+        try:
+            obligation = QuantitativeObligation.model_validate(row)
+        except ValueError:
+            continue  # Draft shape errors belong to stage validation.
+        key, relation, values, unit = _obligation_quantity(obligation)
+        if key in {"output-current", "load-current"} and unit == "A" and relation != "maximum":
+            demand = max(demand, values[-1])
+    return demand
+
+
+def _architecture_bound_load_budget(upstream: dict, candidate: dict, brief: str) -> list[StageDiagnostic]:
+    """Bind reviewed planning reservations to nets before checking source contracts."""
     from kicraft.design.architecture_intent import _supply_port_name
+    from kicraft.design.power_budget import Transfer, check_deliveries, propagate
     from kicraft.design.recipes import get_recipe, registered_recipes
     from kicraft.design.recipes.wave_c_interfaces import ws2812_output_reservation_a
 
@@ -4301,27 +4319,58 @@ def _architecture_bound_load_budget(upstream: dict, candidate: dict, brief: str)
         )
     ] if envelope_failures else []
 
-    def transfer_reserve_extra(definition, input_port, estimated):
-        # The full registered input reserve was already added to the rail.
-        # Keep the larger bound on this one port, not two copies of its load.
-        if input_port in definition.full_input_reservation_ports:
-            return max(0.0, estimated - definition.supply_current_reservations_a[input_port])
-        return estimated
-
-    reserves: dict[str, float] = {}
+    delivery_rails = {
+        (req.get("ports") or {}).get("positive") for req in requirements if req.get("role") == "connector"
+    }
+    direct: dict[str, list[float]] = {}
+    unknown: dict[str, set[str]] = {}
+    transfers = []
+    unresolved_outputs = {}
     pixel_rails = set()
     strips = []
-    protected_inputs = {
-        (row.get("ports") or {}).get("output")
-        for row in requirements
-        if (definition := definitions.get(str(row.get("id") or ""))) is not None
-        and getattr(definition, "pass_through", False)
-    }
     for req in requirements:
-        definition = definitions.get(str(req.get("id") or ""))
+        identifier = str(req.get("id") or "")
+        definition = definitions.get(identifier)
+        ports = req.get("ports") or {}
+        covered = set()
+        output = ports.get("output") or ports.get("vout")
+        input_port = "input" if ports.get("input") else "vin"
+        source = ports.get(input_port)
+        bound = (
+            definition is not None
+            and (definition.pass_through or definition.rated_output_current_a is not None)
+            and rails.get(source, 0) > 0 and rails.get(output, 0) > 0
+        )
+        if definition is not None:
+            if bound:
+                kind = "series" if definition.pass_through else (
+                    "linear" if definition.linear_regulator else "switching"
+                )
+                floor = (definition.supply_current_reservations_a[input_port]
+                         if input_port in definition.full_input_reservation_ports else 0.0)
+                transfers.append(Transfer(
+                    identifier, source, output, kind, definition.rated_output_current_a, floor,
+                ))
+                covered.add(input_port)
+                if output in delivery_rails and req.get("role") == "regulator":
+                    if delivery := _delivery_current_a(upstream, req):
+                        direct.setdefault(output, []).append(delivery)
+            covered.update(definition.supply_current_reservations_a)
+        if not bound and req.get("role") == "regulator" and rails.get(output, 0) > 0:
+            unresolved_outputs.setdefault(output, []).append(identifier)
+
+        # An unbound supply or even one uncovered port prevents reducing the
+        # upstream converter's full planning allocation.
+        supplies = {port: net for port, net in ports.items()
+                    if port in {"input", "input_positive", "drive"} or _supply_port_name(port)}
+        for port, net in supplies.items():
+            if net in rails and port not in covered:
+                unknown.setdefault(net, set()).add(identifier)
+        supply = req.get("supply")
+        if isinstance(supply, str) and supply in rails and supply not in supplies.values():
+            unknown.setdefault(supply, set()).add(identifier)
         if definition is None:
             continue
-        ports = req.get("ports") or {}
         for port, current in definition.supply_current_reservations_a.items():
             rail = ports.get(port)
             if rail not in rails:
@@ -4337,34 +4386,15 @@ def _architecture_bound_load_budget(upstream: dict, candidate: dict, brief: str)
                     continue  # Invalid selections are rejected by recipe resolution.
                 current = ws2812_output_reservation_a(quantity)
                 pixel_rails.add(rail)
-            reserves[rail] = reserves.get(rail, 0.0) + current
+            direct.setdefault(rail, []).append(current)
         if definition.family in {"ws2812-external-strip", "ws2812-external-strip-header"}:
             rail = ports.get("vdd_5v")
             if rail in rails:
                 strips.append((req, rail))
-        output = ports.get("output") or ports.get("vout")
-        input_port = "input" if ports.get("input") else "vin"
-        input_rail = ports.get(input_port)
-        rating = definition.rated_output_current_a
-        if (not getattr(definition, "pass_through", False)
-                and rating is not None and output in rails and input_rail in rails
-                and output != input_rail and rails[input_rail] > 0):
-            if definition.family in {"me6211-3v3", "mcp1700-3v3", "ams1117-3v3"}:
-                # Input current cannot be less than output current for an LDO.
-                # The extra 5% is a planning allowance, not a datasheet Iq claim.
-                input_current = rating * 1.05
-            else:
-                input_voltage = rails[input_rail] * (0.95 if input_rail in protected_inputs else 1.0)
-                input_current = rating * rails[output] / (input_voltage * 0.8)
-            reserves[input_rail] = reserves.get(input_rail, 0.0) + transfer_reserve_extra(
-                definition, input_port, input_current
-            )
 
-    # Reduce a converter's upstream planning allocation only when every bound
-    # consumer of its output has an explicit reviewed reservation, a known
-    # child-converter reservation, or an unambiguous external LED allocation.
-    # Unknown consumers retain the full rated-output reservation above.
-    load_fragments = _text_fragments([brief, upstream.get("intent"), candidate.get("assumptions")])
+    load_fragments = _text_fragments(
+        [brief, upstream.get("intent"), candidate.get("assumptions")]
+    ) if strips else []
     for answer in upstream.get("_stage_answers") or []:
         if isinstance(answer, dict) and _external_load_budget_answered([answer]):
             load_fragments.append(f"{answer.get('text', '')} {answer.get('answer', '')}")
@@ -4386,142 +4416,18 @@ def _architecture_bound_load_budget(upstream: dict, candidate: dict, brief: str)
             ambiguous |= unclear
         if values and all(value > 0 for value in values) and (typed or not ambiguous):
             strip_values[identifier] = max(values)
-
-    for req in requirements:
-        definition = definitions.get(str(req.get("id") or ""))
-        ports = req.get("ports") or {}
-        input_port = "input" if ports.get("input") else "vin"
-        input_rail = ports.get(input_port)
-        output = ports.get("output") or ports.get("vout")
-        if (definition is None or getattr(definition, "pass_through", False)
-                or definition.rated_output_current_a is None
-                or input_rail not in protected_inputs or output not in rails
-                or input_rail not in rails or rails[input_rail] <= 0):
-            continue
-        covered = True
-        external = 0.0
-        consumer_count = 0
-        for consumer in requirements:
-            if consumer is req or output not in _requirement_supply_rails(consumer):
-                continue
-            consumer_count += 1
-            consumer_def = definitions.get(str(consumer.get("id") or ""))
-            cports = consumer.get("ports") or {}
-            supply_ports = [
-                port for port, net in cports.items()
-                if net == output and (port in {"input", "input_positive"}
-                                      or _supply_port_name(port))
-            ]
-            if (consumer_def is None or not supply_ports
-                    or getattr(consumer_def, "pass_through", False)):
-                covered = False
-                break
-            for port in supply_ports:
-                identifier = str(consumer.get("id") or "")
-                is_strip = consumer_def.family in {
-                    "ws2812-external-strip", "ws2812-external-strip-header"
-                } and port == "vdd_5v"
-                if is_strip:
-                    if identifier not in strip_values:
-                        covered = False
-                        break
-                    external += strip_values[identifier]
-                elif port not in consumer_def.supply_current_reservations_a and not (
-                    port in {"input", "vin"} and consumer_def.rated_output_current_a is not None
-                    and (cports.get("output") or cports.get("vout")) in rails
-                ):
-                    covered = False
-                    break
-            if not covered:
-                break
-        if not covered or not consumer_count:
-            continue
-        planned_output = reserves.get(output, 0.0) + external
-        rated = definition.rated_output_current_a
-        if planned_output >= rated:
-            continue
-        if definition.family in {"me6211-3v3", "mcp1700-3v3", "ams1117-3v3"}:
-            old, new = rated * 1.05, planned_output * 1.05
+            direct.setdefault(rail, []).append(strip_values[identifier])
         else:
-            scale = rails[output] / (rails[input_rail] * 0.95 * 0.8)
-            old, new = rated * scale, planned_output * scale
-        reserves[input_rail] += (
-            transfer_reserve_extra(definition, input_port, new)
-            - transfer_reserve_extra(definition, input_port, old)
-        )
+            unknown.setdefault(rail, set()).add(identifier)
 
-    # Series paths consume only their own input reservation plus downstream
-    # planning current, not their full rating or a converter efficiency penalty.
-    paths = []
-    for req in requirements:
-        definition = definitions.get(str(req.get("id") or ""))
-        ports = req.get("ports") or {}
-        if (definition is not None and getattr(definition, "pass_through", False)
-                and ports.get("input") in rails and ports.get("output") in rails):
-            paths.append((req, definition, ports["input"], ports["output"]))
-    path_diagnostics = []
-    pending = list(paths)
-    while pending:
-        ready = [p for p in pending if not any(q[2] == p[3] for q in pending)]
-        if not ready:
-            break
-        for req, definition, input_rail, output in ready:
-            needed = reserves.get(output, 0.0)
-            for strip, rail in strips:
-                if rail == output:
-                    identifier = str(strip.get("id") or "")
-                    if identifier in strip_values:
-                        needed += strip_values[identifier]
-            for consumer in requirements:
-                if consumer is req or output not in _requirement_supply_rails(consumer):
-                    continue
-                consumer_def = definitions.get(str(consumer.get("id") or ""))
-                cports = consumer.get("ports") or {}
-                supply_ports = [
-                    port for port, net in cports.items()
-                    if net == output and (port in {"input", "input_positive"}
-                                          or _supply_port_name(port))
-                ]
-                unknown = not consumer_def or not supply_ports
-                if not unknown:
-                    for port in supply_ports:
-                        if port in consumer_def.supply_current_reservations_a:
-                            continue
-                        if port in {"input", "vin"} and (
-                            consumer_def.rated_output_current_a is not None
-                            or getattr(consumer_def, "pass_through", False)
-                        ) and (cports.get("output") or cports.get("vout")) in rails:
-                            continue
-                        if (consumer_def.family in {
-                            "ws2812-external-strip", "ws2812-external-strip-header"
-                        } and port == "vdd_5v" and
-                                str(consumer.get("id") or "") in strip_values):
-                            continue
-                        unknown = True
-                        break
-                if unknown:
-                    path_diagnostics.append(_diag(
-                        "architecture_power_path_load_unspecified", "repair_required",
-                        f"Series path {req.get('id')} has a downstream consumer without "
-                        "a reviewed current reservation or bounded external load.",
-                        [str(consumer.get("id") or ""), str(output)],
-                    ))
-            capacity = definition.rated_output_current_a
-            if capacity is None or needed >= capacity - 1e-9:
-                path_diagnostics.append(_diag(
-                    "architecture_power_path_capacity_insufficient", "repair_required",
-                    f"Series path {req.get('id')} must have reviewed capacity with positive "
-                    f"margin above the {needed:g} A downstream planning reserve.",
-                    [str(output)],
-                ))
-            reserves[input_rail] = reserves.get(input_rail, 0.0) + needed
-            pending.remove((req, definition, input_rail, output))
-    if pending:
-        path_diagnostics.append(_diag(
-            "architecture_power_path_cycle", "repair_required",
-            "Series power paths must not form a cycle.", [str(p[0].get("id")) for p in pending],
-        ))
-
+    reserves, conflicts = propagate(rails, direct, unknown, transfers, unresolved_outputs)
+    conflicts.extend(check_deliveries(
+        upstream.get("intent") or {}, requirements, definitions, rails, _requirement_obligation_ids,
+    ))
+    path_diagnostics = [
+        _diag(issue.code, "repair_required", issue.message, issue.evidence)
+        for issue in conflicts
+    ]
     pd_diagnostics = envelope_diagnostics + path_diagnostics + _architecture_pd_source_contract(
         upstream, candidate, brief, rails, requirements, definitions, reserves
     )
@@ -4540,7 +4446,7 @@ def _architecture_bound_load_budget(upstream: dict, candidate: dict, brief: str)
         for source in producers:
             capacity = source["rated_output_current_a"]
             if (source["rail"] == rail and capacity is not None
-                    and reserves[rail] >= capacity - 1e-9):
+                    and reserves.get(rail, 0.0) >= capacity - 1e-9):
                 pd_diagnostics.append(_diag(
                     "architecture_pixel_rail_has_no_headroom", "repair_required",
                     f"WS2812 rail {rail} reserves {reserves[rail]:g} A including other loads; "
@@ -4549,26 +4455,12 @@ def _architecture_bound_load_budget(upstream: dict, candidate: dict, brief: str)
                     [rail, source["requirement_id"]],
                 ))
 
-    fragments = _text_fragments([brief, upstream.get("intent"), candidate.get("assumptions")])
-    for answer in upstream.get("_stage_answers") or []:
-        if isinstance(answer, dict) and _external_load_budget_answered([answer]):
-            fragments.append(f"{answer.get('text', '')} {answer.get('answer', '')}")
-    # An output can be identified by its requirement id; generic strip language is
-    # usable only when there is one output. Multiple numeric claims are ambiguous.
     loads: dict[str, float] = {}
     diagnostics = pd_diagnostics
     for req, rail in strips:
         identifier = str(req.get("id") or "")
-        label = labels.get(identifier)
-        other_labels = tuple(pattern for key, pattern in labels.items() if key != identifier)
-        typed_values = _owned_led_current_obligations(upstream, req)
-        values = list(typed_values)
-        ambiguous = False
-        for fragment in fragments:
-            found, unclear = _led_clause_currents(fragment, label, len(strips) == 1, other_labels)
-            values.extend(found)
-            ambiguous |= unclear
-        if (ambiguous and not typed_values) or not values or any(value <= 0 for value in values):
+        external = strip_values.get(identifier)
+        if external is None:
             diagnostics.append(_diag(
                 EXTERNAL_OUTPUT_ALLOCATION_CODE, "repair_required",
                 f"Powered external LED output {identifier} on {rail} needs an unambiguous maximum "
@@ -4577,9 +4469,6 @@ def _architecture_bound_load_budget(upstream: dict, candidate: dict, brief: str)
                 [identifier, rail],
             ))
             continue
-        # Repeated disclosures describe the same load; the largest claim preserves
-        # explicit higher requirements instead of silently replacing them by a default.
-        external = max(values)
         definition = definitions[identifier]
         supported = max(definition.allowed_parameters["external_load_current_a"])
         if external > supported + 1e-9:
@@ -4604,7 +4493,7 @@ def _architecture_bound_load_budget(upstream: dict, candidate: dict, brief: str)
             continue
         source = rated[0]
         capacity = source["rated_output_current_a"]
-        onboard = reserves.get(rail, 0.0)
+        onboard = max(0.0, reserves.get(rail, 0.0) - external)
         allowed = max(0.0, capacity - onboard)
         if external + onboard >= capacity - 1e-9:
             diagnostics.append(_diag(

@@ -914,6 +914,7 @@ def _three_pin_ldo(
         assertions=assertions,
     )
     return definition.model_copy(update={
+        "linear_regulator": True,
         "placement_constraints": definition.placement_constraints + tuple(
             Placement(kind="owned_bypass", role=role, parameters={
                 "anchor_role": "regulator", "power_net": net, "ground_net": "gnd",
