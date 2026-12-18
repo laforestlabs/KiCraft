@@ -1,8 +1,23 @@
 from copy import deepcopy
+import subprocess
+import sys
 
 import pytest
 
 from kicraft.eval.composition_physical import _inputs, _mouth, _same_graph
+
+
+def test_native_python_can_import_session_but_cannot_open_network_sockets():
+    script = """
+import subprocess, sys, signal
+from kicraft.eval.composition_physical import isolate, _child_environment
+isolate()
+env = _child_environment()
+subprocess.run([sys.executable, '-B', '-c', 'import kicraft.server.electrical_session'], env=env, check=True)
+probe = subprocess.run([sys.executable, '-B', '-c', 'import socket; socket.socket()'], env=env)
+assert probe.returncode == -signal.SIGSYS
+"""
+    subprocess.run([sys.executable, '-B', '-c', script], check=True)
 
 
 def test_replay_cannot_promote_changed_or_new_graphs():

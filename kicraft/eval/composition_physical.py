@@ -40,11 +40,19 @@ def _same_graph(before, after):
                 'id', 'lane', 'assisted', 'graph_sha256', 'witness', 'orders')))
 
 
+def _child_environment():
+    if os.environ.get('KICRAFT_LLM_MODE') != 'offline':
+        raise RuntimeError('native replay requires the offline evaluator')
+    paths = (str(Path(__file__).with_name('offline_child')), os.environ.get('PYTHONPATH'))
+    return {**os.environ, 'PYTHONPATH': os.pathsep.join(filter(None, paths))}
+
+
 def _launch(root):
     cmd = [sys.executable, '-B', '-m', 'kicraft.design.cli_app', 'build',
            str(root / '.kicraft/state.json'), str(root / 'generated'), '--quality', 'fast', '--no-archive']
     with (root / 'native.log').open('xb') as log:
-        with subprocess.Popen(cmd, cwd=root, stdout=log, stderr=subprocess.STDOUT, start_new_session=True) as child:
+        with subprocess.Popen(cmd, cwd=root, stdout=log, stderr=subprocess.STDOUT,
+                              env=_child_environment(), start_new_session=True) as child:
             try:
                 return child.wait(timeout=_BUILD_SECONDS)
             except subprocess.TimeoutExpired:
