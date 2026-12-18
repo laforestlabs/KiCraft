@@ -4,6 +4,8 @@
 
 ## Second slice — scoped power search and replay
 
+[Integrated public run](integrated.json) on `22594f4cf18344a7761a5c9039abaeed1d506a75`: 29/37 verified constructions, 33/37 expected outcomes, 4/8 matched pairs. All 37 case, input and predicate hashes match the Phase F controls. P4 changed from unsupported to verified; no other witness or outcome changed. All four remaining misses are retained: G4 and P3 rejected, E4 and P10 unsupported. Additional capabilities beyond the first slice did not improve this frozen public score. This is a regression comparison, not an estimate of unseen performance.
+
 On the same development base, explicit DC delivery services now bind separate original voltage, current and optional regulator IDs. Distinct terminals default to distinct regulated nets; a shared regulator is an explicit relationship, not a consequence of matching voltages. A typed input-current maximum constrains simultaneous demand. Search enumerates monotonic registered conversion paths in increasing stage count, propagates available static output endpoints forward and current demand backward, then reconsiders infeasible allocations. An exhausted budget is not a proof of infeasibility. A separate check reconstructs ownership and demands from the derived architecture. Input range and installed-operation evidence remain release gates, not defaults.
 
 New public diagnostics (not additions to the frozen 37):
