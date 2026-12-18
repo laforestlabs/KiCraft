@@ -100,6 +100,137 @@ def test_regulated_delivery_and_local_indicator():
     assert by_role['regulator']['output'] == by_role['connector']['positive'] == by_role['driver']['drive'] == 'VOUT'
 
 
+def _branch_bank():
+    source = intent(('regulation', 'voltage-regulator', 3), ('dc_delivery', 'screw-terminal', 3),
+                    vin=12, out=3.3)
+    return source.model_copy(update={
+        'goal': '12 V input via a screw terminal; three separate 3.3 V buck converters; '
+                'three 3.3 V output screw terminals, one per branch.',
+    })
+
+
+def _discover_branch_bank(source):
+    ir = engineering_ir(source, [o.original_obligation_id for o in source.obligations])
+    return solve(source, ir, lambda raw: raw)
+
+
+def test_independent_branch_bank_constructs_one_delivery_per_converter(tmp_path):
+    from kicraft.server.reviewed_filter import _construct
+
+    source = _branch_bank()
+    selection = resolve_topology(source, source.goal, {}, autonomous=True)
+    arch, bom = _construct(source, tmp_path, selection.draft)
+    converters = [r for r in arch['requirements'] if r['role'] == 'regulator']
+    outlets = [r for r in arch['requirements'] if r['role'] == 'connector']
+    rails = {r['ports']['output'] for r in converters}
+    assert len(converters) == len(outlets) == len(rails) == 3
+    assert all(r['ports']['input'] == 'VIN' and r['ports']['gnd'] == 'GND' for r in converters)
+    assert {r['ports']['positive'] for r in outlets} == rails
+    assert all(r['ports']['negative'] == 'GND' for r in outlets)
+    assert all({o['original_obligation_id'] for o in r['obligations']} >= {'device_1', 'target'} for r in converters)
+    assert all({o['original_obligation_id'] for o in r['obligations']} >= {'device_2'} for r in outlets)
+    assert {o['original_obligation_id'] for o in arch['obligations']} == {
+        o.original_obligation_id for o in source.obligations}
+    assert len(bom.recipe_ownership) == 3
+    reordered = source.model_copy(update={
+        'obligations': source.obligations[::-1],
+        'services': source.services[::-1],
+    })
+    assert _discover_branch_bank(source) == _discover_branch_bank(reordered)
+
+
+@pytest.mark.parametrize('original,replacement', [
+    ('three separate', 'three'),
+    ('buck converters', 'buck converters, paralleled'),
+    ('output screw terminals, one per branch', 'screw terminals'),
+    ('three 3.3 V output', 'two 3.3 V output'),
+    ('a screw terminal', 'a screw terminal; three input screw terminals'),
+    ('a screw terminal', 'a screw terminal; three screw terminals for input'),
+    ('one per branch', 'all on the same converter'),
+])
+def test_branch_bank_needs_explicit_unambiguous_structure(original, replacement):
+    source = _branch_bank()
+    source.goal = source.goal.replace(original, replacement)
+    assert _discover_branch_bank(source) is None
+
+
+@pytest.mark.parametrize('technology', ['linear', 'boost', 'step-up'])
+def test_branch_bank_does_not_substitute_a_different_converter_technology(technology):
+    source = _branch_bank().model_copy(update={'named_parts': ['AP63203WU-7']})
+    source.goal = source.goal.replace('buck converters', f'{technology} converters using AP63203WU-7')
+    assert _discover_branch_bank(source) is None
+
+
+@pytest.mark.parametrize('count_mode', ['missing', 'wrong class', 'exact contacts', 'closed competing owner'])
+def test_branch_bank_requires_owned_endpoint_quantity(count_mode):
+    from kicraft.design.models import PhysicalObligation, QuantitativeObligation
+
+    source = _branch_bank()
+    if count_mode == 'missing':
+        source.obligations.pop()
+    elif count_mode == 'wrong class':
+        source.obligations[-1].subject = 'pin-header'
+    elif count_mode == 'exact contacts':
+        source.obligations[-1] = QuantitativeObligation(
+            kind='quantitative', original_obligation_id='count_2',
+            quantity='screw terminal', value=3, relation='equal', unit='items',
+        )
+    open_ids = [o.original_obligation_id for o in source.obligations]
+    if count_mode == 'closed competing owner':
+        source.obligations.append(PhysicalObligation(
+            kind='physical', original_obligation_id='test_connector', component_class='screw-terminal',
+        ))
+    ir = engineering_ir(source, open_ids)
+    assert solve(source, ir, lambda _: pytest.fail('no proven outlet quantity')) is None
+
+
+@pytest.mark.parametrize('extra,reason', [
+    ('current', 'Assign external current'),
+    ('current in goal', 'Assign external current'),
+    ('local indicator', 'local loads'),
+    ('layout', 'requires proven placement'),
+    ('layout in goal', 'requires proven placement'),
+    ('different setpoint', 'contradicts the required output voltage'),
+])
+def test_branch_bank_does_not_discard_other_demands(extra, reason):
+    from kicraft.design.models import ElectricalService, PhysicalObligation, QuantitativeObligation
+
+    source = _branch_bank()
+    if extra == 'current':
+        source.obligations.append(QuantitativeObligation(
+            kind='quantitative', original_obligation_id='amps',
+            quantity='output current', value=.9, relation='minimum', unit='A',
+        ))
+    elif extra == 'current in goal':
+        source.goal += ' The total output current is at least 900 mA.'
+    elif extra == 'local indicator':
+        source.obligations.append(PhysicalObligation(
+            kind='physical', original_obligation_id='indicator', component_class='led-0603',
+        ))
+        source.services.append(ElectricalService(owner='indicator', function='power_indicator'))
+    elif extra == 'layout':
+        source.constraints = ['Put only the output terminals on the right PCB edge with 3 mm wiring approach.']
+    elif extra == 'layout in goal':
+        source.goal += ' Put the outputs on the right edge.'
+    else:
+        source.goal = source.goal.replace('3.3 V', '5 V')
+    with pytest.raises(ConstraintFailure, match=reason):
+        _discover_branch_bank(source)
+
+
+def test_public_independent_branches_pass_the_physical_contact_witness(tmp_path):
+    from kicraft.eval.composition_benchmark import construct
+    from kicraft.eval.composition_controls import public_cases
+
+    cases = {case['id']: case for case in public_cases()}
+    result = construct(cases['P4'], tmp_path)
+    assert result['route'] == 'solver_assignment' and result['verified'], result
+    converters = result['witness']['devices']['converters']
+    assert len({row['pins'][0] for row in converters}) == len({row['outlet'] for row in converters}) == 2
+    result = construct(cases['P10'], tmp_path)
+    assert not result['verified'] and 'requires proven placement' in result['reason']
+
+
 def test_converter_and_support_are_discovered_without_a_regulator_demand(tmp_path):
     from kicraft.server.reviewed_filter import _construct
 

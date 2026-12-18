@@ -1,6 +1,8 @@
 # KiCraft implementation plan: measure and build compositional generalization
 
-**Date:** 2026-12-18 · **Status:** [Phase A audit](phase-a-2026-12-18/README.md), [Phase B public measurement baseline](composition-measurement-phase-b.md), [Phase C shared-bus slice](phase-c-2026-12-18/README.md), [Phase D proposal comparison](phase-d-2026-12-18/README.md) and [Phase E public diagnostic](phase-e-2026-12-18/README.md) complete. Level-3 transfer unproven. No sealed evaluation or release authorization.
+**Date:** 2026-12-18 · **Status:** [Phase A audit](phase-a-2026-12-18/README.md), [Phase B public measurement baseline](composition-measurement-phase-b.md), [Phase C shared-bus slice](phase-c-2026-12-18/README.md), [Phase D proposal comparison](phase-d-2026-12-18/README.md), [Phase E public decision](phase-e-2026-12-18/README.md) and [Phase F public physical diagnostic](phase-f-2026-12-18/README.md) recorded. Level-3 transfer unproven. The independent pilot, blinded adaptation and hardware checks remain open.
+
+**Engineering update:** [G: inventory](phase-g-2026-12-18/README.md) complete. [H: independent and shared power paths](phase-h-2026-12-18/README.md) includes heterogeneous allocation, cascades and an approved offline Wiring replay. [I: joint pad allocation](phase-i-2026-12-18/README.md) covers RP2040 SPI and I²C. [J: component provenance](phase-j-2026-12-18/README.md) binds approvals to relevant versions; the device-removal control still needs local circuits. [M: public custody rehearsal](phase-m-2026-12-18/README.md) is not independent custody. Whole-path qualification, joint cross-device allocation, facts-only device integration and hardware remain open.
 
 **Decision:** Measure progress by what a reusable engineering capability enables *outside the design that motivated it*. Before expanding the board library, establish whether existing capabilities work together in combinations the developers have never seen. Keep complete boards as regression cases, useful assemblies and product demonstrations, not the unit of engineering progress.
 
@@ -129,7 +131,68 @@ Advance to a second, fresh confirmation cohort only if validated unseen structur
 - [ ] With separate approval, select representative prototypes by risk and novelty before ordering. Define bench limits and procedures for power-up, load, communication, thermal behavior and relevant signal integrity. Record hardware revision, conditions, failures and retest separately from software outcomes.
 - [ ] For level 4, freeze the resolver and existing consumers, then integrate a previously unsupported device using reviewed facts and local circuitry. Measure effort and test multiple surrounding designs without disclosing them to the integrator. A required solver change identifies a missing abstraction, not a successful facts-only integration.
 
-## 8. Standing rule for every subsequent change
+## 8. Phase G — audit engineering knowledge before expanding the solver
+
+Start from `ae4fb52d1decc2fa7d412b29487846560c4eab17`, not a live project. Preserve the earlier frozen revisions. Use public examples and offline, disposable projects throughout G–L. Phase M can proceed independently; no hidden material belongs here.
+
+- Trace component facts, capabilities, local support, composition and verification from a requirement through selection, actual contacts, saved approval and physical realization. Separate declarations from checked evidence and measured outcomes.
+- Quantify coverage and missing fields by kind and version. Identify repeated constants, implicit device lists, procedural decisions, fixed neighbors, ownership and information lost between stages. Keep independent witnesses independent.
+- Rank barriers by safety, affected families and earliest failing boundary. For each integration record device-specific and shared modules touched, special branches, qualification versus integration effort and unchanged consumers exercised. Unknown effort is not zero.
+
+**Exit:** reproducible inventory and [audit with ranked engineering changes](phase-g-2026-12-18/README.md), including an explicit contract for the first power change.
+
+## 9. Phase H — generalized power architecture
+
+- Model actual rail identities, sources, series protection, conversions and loads. Distinguish equal voltage from electrical connectivity. Bind every independent output and load to its owner; never implicitly parallel sources, split ambiguous demand or combine isolated returns.
+- Propagate simultaneous demand from leaves to sources through cascades and fan-out. Account for local consumption, conversion losses and inclusive input reservations once. Check branch limits, upstream capacity, positive-margin policies, unknown consumers, cycles and conflicting producers. Distinguish planning allowances from guaranteed limits.
+- Extend candidate selection to multiple independent outputs and reconsider infeasible allocations. Require operating envelopes at minimum, nominal and maximum input, qualified efficiency, thermal derating and dissipation before claiming continuous capability. Trace peak/inrush, sequencing, enable dependencies, startup/fallback, reverse polarity, transients and return domains separately. Preserve holds when evidence is missing.
+- Exercise the real compiler, consent/replay and independent checks. Include mixed chains, reversed declaration order, shared and dedicated loads, overload at each level, missing data and negative mutations. Report electrical construction separately from Wiring, export and hardware.
+
+**Exit:** multiple distinct power domains and hierarchical load propagation demonstrated on actual registered circuits, with explicit limits on the qualified operating envelope. No new board templates or release authority.
+
+## 10. Phase I — joint resource allocation
+
+- Represent pin direction, voltage and drive, reserved programming/boot pins, bus roles and loading, SPI modes and chip selects, UART lanes, ADC reference/range/impedance, timer/PWM sharing, clocks, connector contacts and power as coupled constraints. Preserve the existing specialized electrical checks.
+- Let conflicts reconsider pin maps, peripherals, component choices and supply assignments under bounded search. Return the conflicting owners and separate infeasibility from exhaustion.
+
+**Exit:** show two distinct consumers where a locally legal first choice must change, plus impossible and search-limit controls. Revalidate emitted contacts, not just resource counts.
+
+## 11. Phase J — component qualification framework
+
+- Bind manufacturer evidence and revisions to structured device facts, symbol, footprint, order, capabilities, local circuitry, physical obligations and operating limits. Extracted facts remain untrusted until independent review and negative tests.
+- Track proposed, qualified and withdrawn versions. Invalidate dependent approvals on material change. Exercise the Phase F frozen-consumer protocol only in independent custody.
+
+**Exit:** one new device usable in multiple surrounding circuits through facts and local support alone, or an explicit missing abstraction and measured integration cost. No level-4 claim without blind testing.
+
+## 12. Phase K — electrical-to-physical contracts
+
+- Trace decoupling, switching hot loops, analog separation, copper/current, continuous returns, pairs, RF exclusions, thermal paths, programming, connector access, mounting and enclosure requirements through placement, routing and export. Reuse existing contracts and fail closed on lost bindings.
+- Verify the delivered board and archive independently, including DRC-clean mutations that violate a functional constraint. Return actionable local physical conflicts without silently changing the electrical graph.
+
+**Exit:** prove applicable obligations on promoted power and controller designs; report failures against both approved and original denominators.
+
+[Phase K diagnostic](phase-k-2026-12-18/README.md): measured two existing public reference boards, including independently regenerated archive plots. DRC-clean mutations failed access, local distance and filled-return checks. The reference boards do not replace approved cohort runs. No new physical transfer claim.
+
+## 13. Phase L — engineering diagnosis and targeted repair
+
+- Classify conflicts as allocation, incompatibility, missing qualification, ambiguity, stock, placement, routing, infeasibility or bounded-search exhaustion. Attach minimal offending owners, quantitative evidence and allowed remedies.
+- Repair only affected assignments or physical regions. Preserve accepted siblings, named orders and user decisions. Recheck dependent approvals, stop repeated failures and account for every attempt and cost.
+
+**Exit:** demonstrate local recovery and terminal stops with replayable evidence and no silent substitution or unrelated regeneration.
+
+[Phase L diagnostic](phase-l-2026-12-18/README.md): local BOM and wiring repairs preserved unrelated units and named orders. A stock refusal through the session returned the BOM diagnostic without dispatch or a change to saved state. Physical failures still require local placement or routing work; they do not authorize an electrical rewrite.
+
+## 14. Phase M — independently operated evaluation infrastructure
+
+Build a separate evaluator against public disposable examples. Keep developer access out of the operating account, provider keys, transcripts, logs, corpus, expected solutions and individual results. Submit immutable revisions through a one-way interface; release aggregates only after both runs and a complete denominator audit.
+
+- Separate curator, blinded feasibility reviewer, runner, judge and release authority. Freeze scope, qualification, provenance, scoring, exclusions, matched controls and budgets before exposure. Use the Phase E pilot gate: 30 novel feasible inputs across three families, 30 familiar matches, ten additional pairs and ten distinct stops (90 cases per revision).
+- Require an external cumulative spending gateway with worst-case reservations before dispatch, concurrent and retry accounting, and unresolved charges held. Reject unbounded calls. No spending or hidden generation during infrastructure development.
+- Use disposable isolated workers, append-only exposure receipts, deterministic artifact checks, explicit independent adjudication and retirement of every exposed cohort. Keep reviewed engineering transfer separate from raw-brief product fulfilment.
+
+**Exit:** independently verify custody, denial, budget and failure preservation with public examples before handing execution to the custodian. Neither a public diagnostic nor a successful pilot substitutes for confirmation.
+
+## 15. Standing rule for every subsequent change
 
 A failed board is diagnostic evidence, not a request for a new board generator. Include in review: the missing engineering fact or violated invariant; where it belongs; the smallest failing example; a different beneficiary; a negative control; measured gains, losses and unknowns; and any new special case. For legitimate device-specific work, cite the device evidence and explain why it cannot be shared. Require explicit review of fixed assemblies and exceptions. Reject production dispatch on benchmark IDs, prompt fragments, expected output graphs or project identities. Never weaken a validator to raise yield.
 

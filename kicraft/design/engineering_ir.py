@@ -216,6 +216,9 @@ def engineering_ir(source: IntentSlot, open_ids: Collection[str]) -> Engineering
     constraints = [Constraint(f"intent.constraints.{index}", "stated", text) for index, text in enumerate(source.constraints)]
     provenance: list[Provenance] = []
     known_limits = set()
+    scoped_limits = {
+        ref for service in source.services for ref in (service.voltage_id, service.current_id) if ref is not None
+    }
     known_protocols = set()
     exclusions = set()
     count_inputs = []
@@ -257,6 +260,10 @@ def engineering_ir(source: IntentSlot, open_ids: Collection[str]) -> Engineering
             values = (row.minimum, row.maximum) if row.relation == "range" else (row.value,)
             if unique:
                 known_limits.add((subject, relation, normalized, unit))
+                if relation == "minimum" and identifier in scoped_limits:
+                    # Canonical intent accepts a stated value as the matching
+                    # minimum capability; do not project it again as an unowned limit.
+                    known_limits.add((subject, "equal", normalized, unit))
                 if unit == "items":
                     count_inputs.append((identifier, row.quantity, row.relation, values, None))
             if is_open or board_level:
@@ -352,10 +359,18 @@ def engineering_ir(source: IntentSlot, open_ids: Collection[str]) -> Engineering
             unresolved.update(quantity.id for quantity in counts)
         demands.append(Demand(identifier, component, count, covered, exact, canonical_physical_features(component)))
 
+    services = tuple(service for service in source.services if service.owner in active)
+    for service in services:
+        # The open set must not turn a partially covered outlet into a generic
+        # delivery. Keep the original references visible for binding/diagnosis.
+        if any(ref is not None and ref not in active
+               for ref in (service.voltage_id, service.current_id, service.regulator_id)):
+            unresolved.add(service.owner)
+
     return EngineeringIR(
         goal=source.goal,
         open_ids=active,
-        services=tuple(service for service in source.services if service.owner in active),
+        services=services,
         demands=tuple(demands),
         sources=tuple(sources),
         loads=tuple(loads),

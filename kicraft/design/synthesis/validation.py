@@ -3683,7 +3683,7 @@ def _qwiic_controller_pins(
     selection: RecipeSelection, sda: str, scl: str,
 ) -> tuple[set[str], set[str]]:
     """Resolve controller pads from reviewed logical contacts and allocations."""
-    from kicraft.design.recipes.pin_allocator import FIXED_INTERFACES
+    from kicraft.design.recipes.pin_allocator import FIXED_INTERFACES, peripheral_pin_lanes
     from kicraft.design.recipes.registry import get_recipe
 
     definition = get_recipe(selection.recipe)
@@ -3711,6 +3711,11 @@ def _qwiic_controller_pins(
         }
         pins = static | allocated
         pads.append(pins if not fixed or pins == fixed else set())
+    lanes = peripheral_pin_lanes(definition, "i2c_controller")
+    if lanes is not None and all(len(group) == 1 for group in pads):
+        sda_pad, scl_pad = (next(iter(group)) for group in pads)
+        if sda_pad not in lanes or scl_pad not in lanes or lanes[sda_pad] != lanes[scl_pad]:
+            return set(), set()
     return pads[0], pads[1]
 
 

@@ -298,9 +298,10 @@ _UNITS = {
     '"': ("mm", "25.4"), "ohm": ("ohm", "1"), "ohms": ("ohm", "1"), "ω": ("ohm", "1"),
     "kohm": ("ohm", "1000"), "kω": ("ohm", "1000"),
     "volt": ("V", "1"), "volts": ("V", "1"),
+    "amp": ("A", "1"), "amps": ("A", "1"), "ampere": ("A", "1"), "amperes": ("A", "1"),
 }
 _PREFIX = {"m": "1e-3", "M": "1e6", "k": "1e3", "G": "1e9", "µ": "1e-6", "μ": "1e-6", "u": "1e-6"}
-_UNIT = r"(?:VDC|volts?|[mkMGµu]?(?:V|A|Hz)|mm|cm|inch(?:es)?|in|mil|k?ohms?|k?Ω|\")"
+_UNIT = r"(?:VDC|volts?|amp(?:ere)?s?|[mkMGµu]?(?:V|A|Hz)|mm|cm|inch(?:es)?|in|mil|k?ohms?|k?Ω|\")"
 _MAGNITUDE = r"(?:\d{1,12}(?:\.\d{1,12})?|\.\d{1,12})"
 _NUMBER = rf"[+−-]?{_MAGNITUDE}"
 _SCALAR = re.compile(rf"(?<![\w.+/-])(?P<number>{_NUMBER})\s*-?\s*(?P<unit>{_UNIT})(?![\w/])", re.I)
@@ -409,9 +410,9 @@ def _subject(unit: str, clause: str, start: int, end: int):
         return f"{rail['polarity']}-rail-voltage"
     # The external load of an explicitly labelled output is its delivered
     # current. A standalone load, input rating or switched load is not.
-    if (unit == "A" and re.match(r"\s*external load\b", right)
+    if (unit == "A" and re.match(r"\s*(?:external )?load\b", right)
             and re.search(r"\boutputs?(?: screw)?(?: terminals?(?:\(s\))?)?\s+"
-                          r"(?:with|delivering|supplying|for)\s+(?:at least\s+)?$", left)):
+                          r"(?:with|delivering|supplying|for)\s+(?:(?:a|an|the)\s+)?(?:at least\s+)?$", left)):
         return "output-current"
     labels = (
         ("relay-contact", r"relay contact|switched|switching load|contact ratings?"),
@@ -448,6 +449,13 @@ def _subject(unit: str, clause: str, start: int, end: int):
     if what == "current" and re.search(r"\b(?:output|load|per rail|each rail)\b", near):
         return "output-current"
     return what
+
+
+_INPUT_CURRENT_CEILING = re.compile(
+    r"\b(?:max(?:imum)? (?:total )?input current|(?:total )?input current (?:limit|ceiling|maximum)"
+    r"|(?:total )?input current (?:must |shall )?not exceed|limit (?:total )?input current to)"
+    r"\s*(?:(?:is|of)\s*)?[:=]?\s*$", re.I,
+)
 
 
 def _relation(prefix: str, suffix: str):
@@ -573,7 +581,10 @@ def _brief_quantities(brief: str):
                 quantity.subject == "output-voltage" and quantity.source.start >= offset for quantity in quantities
             ):
                 subject = "output-current"
-            emit(match, subject, _relation(prefix, suffix), (value,), unit)
+            relation = _relation(prefix, suffix)
+            if relation == "equal" and subject == "input-current" and _INPUT_CURRENT_CEILING.search(prefix):
+                relation = "maximum"
+            emit(match, subject, relation, (value,), unit)
 
         for match in _HEADER_GRID.finditer(clause):
             if available(match):
@@ -611,6 +622,8 @@ def _brief_quantities(brief: str):
 
 _SUBJECT_ALIASES = {
     "power-input-voltage": "input-voltage", "power-supply-voltage": "input-voltage",
+    "maximum-input-current": "input-current", "input-current-limit": "input-current",
+    "input-current-ceiling": "input-current", "total-input-current": "input-current",
     "continuous-output-current": "output-current", "maximum-output-current": "output-current",
     "switched-load-current": "load-current", "load-current-capability": "load-current",
     "switched-load-current-capability": "load-current", "load-current-capacity": "load-current",
@@ -658,6 +671,17 @@ def _obligation_quantity(obligation):
     return subject, obligation.relation, values, unit
 
 
+def _matches_quantity(row, relation, values, *, allow_choices=True, switched_load=False):
+    return (
+        row.values == values and (
+            row.relation == relation or row.relation == "equal" and (
+                relation == "minimum" or (switched_load and relation == "maximum")
+            )
+        )
+        or allow_choices and relation == "equal" and row.relation == "alternatives" and values[0] in row.values
+    )
+
+
 def _bounds(relation, values):
     if relation in {"maximum", "less_than"}:
         return float("-inf"), values[0]
@@ -684,8 +708,9 @@ def _clash(first, second):
     )
 
 
-def _decision(subject, reason, text, *spans):
-    return RequirementDecision(decision_id=f"intent.{subject}", subject=subject, reason=reason,
+def _decision(subject, reason, text, *spans, owner=None):
+    key = subject if owner is None else f"{subject}.{owner}"
+    return RequirementDecision(decision_id=f"intent.{key}", subject=subject, reason=reason,
                                text=text, sources=tuple(dict.fromkeys(span for span in spans if span)))
 
 
@@ -969,13 +994,36 @@ def canonicalize_intent(source: IntentSlot, brief: str) -> IntentSlot:
             _span(brief, *cell.span()), emitters[0].source)
         unknowns[item.decision_id] = item
 
+    # Keep all measurements in evidence, but do not compare two as a single
+    # output when their matching typed claims belong to disjoint deliveries.
+    delivery_ids = {
+        identifier: service.owner
+        for service in source.services if service.voltage_id is not None
+        for identifier in (service.voltage_id, service.current_id)
+    }
+    scoped_claims = defaultdict(list)
+    for obligation in source.obligations:
+        if obligation.original_obligation_id in delivery_ids:
+            subject, relation, values, unit = _obligation_quantity(obligation)
+            scoped_claims[subject, unit].append((delivery_ids[obligation.original_obligation_id], relation, values))
+
     # Compare like quantities only, not numbers from different electrical roles
     # or unnamed components. Equality for switch selections is not a single setpoint.
-    for (subject, _), rows in explicit.items():
-        if subject in {"length", "voltage", "terminal-voltage", "current", "resistance", "frequency", "pitch", "object-width",
-                       "object-height", "package-width", "package-height"} or rows[0].unit == "items":
+    for (subject, unit), rows in explicit.items():
+        if len(rows) < 2 or unit == "items" or subject in {
+            "length", "voltage", "terminal-voltage", "current", "resistance", "frequency", "pitch",
+            "object-width", "object-height", "package-width", "package-height",
+        }:
             continue
+        claims = scoped_claims.get((subject, unit), ())
+        owners = {
+            row: {owner for owner, relation, values in claims
+                  if _matches_quantity(row, relation, values, allow_choices=False)}
+            for row in rows
+        } if claims else {}
         for first, second in combinations(rows, 2):
+            if owners.get(first) and owners.get(second) and owners[first].isdisjoint(owners[second]):
+                continue
             if _clash(first, second):
                 label = subject.replace("-", " ")
                 item = _decision(subject, "contradiction",
@@ -1171,29 +1219,45 @@ def canonicalize_intent(source: IntentSlot, brief: str) -> IntentSlot:
 
         if observed := _obligation_quantity(obligation):
             subject, relation, values, unit = observed
-            if (switched_load and unit == "A" and obligation.kind == "quantitative"
+            delivery = delivery_ids.get(obligation.original_obligation_id)
+            if (not delivery and switched_load and unit == "A" and obligation.kind == "quantitative"
                     and class_key(obligation.quantity) in {"output-current", "maximum-output-current"}):
                 subject = "load-current"
                 obligation = obligation.model_copy(update={"quantity": "load current"})
             matches = explicit.get((subject, unit), ())
-            compatible = any(
-                row.values == values and (row.relation == relation or row.relation == "equal" and (
-                    relation == "minimum" or (subject == "load-current" and switched_load and relation == "maximum")
-                ))
-                or relation == "equal" and row.relation == "alternatives" and values[0] in row.values
-                for row in matches
-            )
+            compatible = any(_matches_quantity(
+                row, relation, values, allow_choices=not delivery,
+                switched_load=not delivery and subject == "load-current" and switched_load,
+            ) for row in matches)
             if not compatible:
                 interpreted = RequirementQuantity(subject=subject, relation=relation, values=values,
                                                    unit=unit, strength="inferred")
                 quantities.append(interpreted)
-                if matches and len({(row.relation, row.values) for row in matches}) == 1 and _clash(matches[0], interpreted):
+                disagrees = (
+                    matches and len({(row.relation, row.values) for row in matches}) == 1
+                    and _clash(matches[0], interpreted)
+                )
+                if delivery and brief.strip():
+                    label = subject.replace("-", " ")
+                    if disagrees:
+                        item = _decision(subject, "contradiction",
+                            f"The brief states {_number_label(matches[0])} for {label}, but delivery "
+                            f"{delivery} claims {_number_label(interpreted)}. Which limit should apply?",
+                            *(row.source for row in matches), owner=delivery)
+                        contradictions.setdefault(item.decision_id, item)
+                    else:
+                        item = _decision(subject, "unsafe_inference",
+                            f"What {label} should delivery {delivery} support? "
+                            f"The brief does not establish the interpreted limit of {_number_label(interpreted)}.",
+                            *(row.source for row in matches), owner=delivery)
+                        unknowns.setdefault(item.decision_id, item)
+                elif disagrees:
                     label = subject.replace("-", " ")
                     item = _decision(subject, "contradiction",
                         f"The brief states {_number_label(matches[0])} for {label}, but the interpreted requirement is {_number_label(interpreted)}. Which requirement should apply?",
                         matches[0].source)
                     contradictions.setdefault(item.decision_id, item)
-                if brief.strip() and not matches and not preferred.get((subject, unit)) and subject in _SENSITIVE and (
+                if not delivery and brief.strip() and not matches and not preferred.get((subject, unit)) and subject in _SENSITIVE and (
                     subject != "output-current" or not re.search(r"\bper[- ]port current limit", brief, re.I)
                 ):
                     label = subject.replace("-", " ")

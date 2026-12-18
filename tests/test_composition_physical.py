@@ -4,7 +4,8 @@ import sys
 
 import pytest
 
-from kicraft.eval.composition_physical import _inputs, _mouth, _same_graph
+from kicraft.eval.composition_physical import _inputs, _same_graph
+from kicraft.eval.physical_contract_evidence import _mouth
 
 
 def test_native_python_can_import_session_but_cannot_open_network_sockets():

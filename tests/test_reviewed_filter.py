@@ -504,6 +504,26 @@ def test_engineering_pilot_commits_only_after_explicit_confirmation(
     assert witness["resumed"] and witness["engineering_profile"] == result["receipt"]["profile"]
 
 
+@pytest.mark.parametrize("old_digest", [None, "0" * 64])
+def test_missing_or_changed_component_qualification_blocks_saved_wiring(
+    reviewed_workspace, in_process_commits, pilot, old_digest,
+):
+    from kicraft.design.models import ConversationState
+    from kicraft.server.electrical_session import ElectricalAuthorityError, verify_saved
+
+    root, path = reviewed_workspace
+    _approve(root, path, pilot.goal)
+    durable = ConversationState.model_validate_json(path.read_bytes())
+    if old_digest is None:
+        durable.electrical_plan.pop("component_qualification")
+    else:
+        durable.electrical_plan["component_qualification"] = old_digest
+    path.write_text(durable.model_dump_json())
+    with pytest.raises(ElectricalAuthorityError, match="stale") as refusal:
+        verify_saved(root, durable)
+    assert refusal.value.stage == "bom"
+
+
 def test_layout_receipt_refresh_reuses_consent_and_does_not_recommit_unchanged_state(
     reviewed_workspace, in_process_commits, pilot,
 ):

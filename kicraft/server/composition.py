@@ -65,6 +65,11 @@ def fabrication_holds(architecture) -> tuple[str, ...]:
     holds = [contract.FABRICATION_HOLD for family, contract in held.items() if family in families]
     if 'tca9548a-i2c-switch' in families:
         holds.append('Switched I2C: verify one-hot firmware and measure each active path before fabrication.')
+    regulated = {r.ports.get('output') for r in architecture.requirements if r.role == 'regulator'}
+    if any(r.role == 'connector' and r.ports.get('positive') and r.ports['positive'] in regulated
+           for r in architecture.requirements):
+        holds.append('Regulated delivery: qualify simultaneous load, thermal rise, startup, transients '
+                     'and protection on the installed power path before fabrication.')
     return tuple(sorted(holds))
 
 

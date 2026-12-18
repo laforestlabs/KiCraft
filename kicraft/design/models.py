@@ -11,6 +11,7 @@ Validation rules mirror the hard requirements from
 from __future__ import annotations
 
 import re
+from collections import Counter
 from datetime import datetime
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -284,6 +285,28 @@ class ElectricalService(BaseModel):
         "logic_indicator", "digital_input", "i2c_peripheral", "digital_output", "digital_input_bank",
         "independent",
     ]
+    voltage_id: str | None = Field(
+        default=None, exclude_if=lambda value: value is None, pattern=r"^[a-z][a-z0-9_-]{0,63}$",
+        description="For a scoped dc_delivery, original_obligation_id of its quantitative output voltage.",
+    )
+    current_id: str | None = Field(
+        default=None, exclude_if=lambda value: value is None, pattern=r"^[a-z][a-z0-9_-]{0,63}$",
+        description="For a scoped dc_delivery, original_obligation_id of its quantitative output or load current.",
+    )
+    regulator_id: str | None = Field(
+        default=None, exclude_if=lambda value: value is None, pattern=r"^[a-z][a-z0-9_-]{0,63}$",
+        description="For a scoped dc_delivery, optional owner ID of the regulation service explicitly serving it.",
+    )
+
+    @model_validator(mode="after")
+    def _delivery_scope(self):
+        if self.voltage_id is None and self.current_id is None and self.regulator_id is None:
+            return self
+        if self.function != "dc_delivery":
+            raise ValueError("voltage_id, current_id and regulator_id are only for dc_delivery")
+        if self.voltage_id is None or self.current_id is None:
+            raise ValueError("scoped dc_delivery requires both voltage_id and current_id")
+        return self
 
 
 class IntentSlot(BaseModel):
@@ -314,7 +337,47 @@ class IntentSlot(BaseModel):
     obligations: "list[RequirementObligation]" = Field(default_factory=list)
     evidence: RequirementEvidence | None = None
     services: list[ElectricalService] = Field(default_factory=list, max_length=128, exclude_if=lambda rows: not rows,
-        description="Explicit functional roles only. Omit ambiguous roles. Do not choose parts or wiring.")
+        description="Explicit functional roles only. Scope each separately specified DC delivery to its own limits. "
+                    "Omit ambiguous roles. Do not choose parts or wiring.")
+
+    @model_validator(mode="after")
+    def _delivery_references(self):
+        if not any(service.voltage_id is not None for service in self.services):
+            return self
+
+        from .requirements import _obligation_quantity
+
+        obligations = {row.original_obligation_id: row for row in self.obligations}
+        counts = Counter(row.original_obligation_id for row in self.obligations)
+        service_counts = Counter(service.owner for service in self.services)
+        regulators = {service.owner for service in self.services if service.function == "regulation"}
+        claimed_limits = set()
+        for service in self.services:
+            if service.voltage_id is None:
+                continue
+            owner = service.owner
+            if service_counts[owner] != 1 or counts[owner] != 1 or obligations[owner].kind != "physical":
+                raise ValueError(f"{owner}: scoped dc_delivery needs one physical owner and one service role")
+            for field, unit, subjects in (
+                ("voltage_id", "V", {"output-voltage", "load-voltage", "positive-rail-voltage", "negative-rail-voltage"}),
+                ("current_id", "A", {"output-current", "load-current"}),
+            ):
+                identifier = getattr(service, field)
+                if counts[identifier] != 1 or obligations[identifier].kind != "quantitative":
+                    raise ValueError(f"{owner}: {field} must reference one quantitative obligation: {identifier}")
+                subject, _, _, normalized_unit = _obligation_quantity(obligations[identifier])
+                if normalized_unit != unit or subject not in subjects:
+                    raise ValueError(f"{owner}: {field} must reference a delivery {unit} limit: {identifier}")
+                if identifier in claimed_limits:
+                    raise ValueError(f"{owner}: delivery limit {identifier} belongs to more than one service")
+                claimed_limits.add(identifier)
+            regulator = service.regulator_id
+            if regulator is not None and (
+                regulator not in regulators or service_counts[regulator] != 1 or counts[regulator] != 1
+                or obligations[regulator].kind not in {"physical", "conversion"}
+            ):
+                raise ValueError(f"{owner}: regulator_id must reference one regulation service owner: {regulator}")
+        return self
 
 
 class PendingIntent(IntentSlot):
@@ -670,8 +733,14 @@ class QuantitativeObligation(BaseModel):
 
     kind: Literal["quantitative"]
     original_obligation_id: str = Field(pattern=r"^[a-z][a-z0-9_-]{0,63}$")
-    quantity: str = Field(min_length=1)
-    relation: Literal["equal", "minimum", "maximum", "range"]
+    quantity: str = Field(
+        min_length=1,
+        description="What is measured, e.g. input voltage, output voltage, output current or input current. "
+                    "Do not use output current for a limit on supply draw.",
+    )
+    relation: Literal["equal", "minimum", "maximum", "range"] = Field(
+        description="Use maximum for a stated input-current ceiling; do not turn a ceiling into a load demand.",
+    )
     value: float | None = Field(default=None, allow_inf_nan=False)
     minimum: float | None = Field(default=None, allow_inf_nan=False)
     maximum: float | None = Field(default=None, allow_inf_nan=False)

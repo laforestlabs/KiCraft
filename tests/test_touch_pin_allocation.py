@@ -253,6 +253,61 @@ def test_rp2040_uart_reservation_rejects_explicit_gpio_collision(gpio):
         allocate_requirement_pins(definition, _rp2040_requirement(adc_count=0, **ports))
 
 
+def test_rp2040_explicit_gpio_collision_identifies_programming_owner():
+    requirement = _rp2040_requirement(
+        adc_count=0, uart_tx="TX", uart_rx="RX", gpio0="APPLICATION",
+    )
+    with pytest.raises(PinAllocationError) as rejected:
+        allocate_requirement_pins(_rp2040_definition(), requirement)
+    assert rejected.value.code == "conflicting_pin_capability"
+    assert rejected.value.evidence == [
+        "owner=controller.gpio0; net=APPLICATION",
+        "owner=controller.uart_tx; net=TX; pad=2",
+    ]
+
+
+def test_rp2040_held_lanes_prove_impossibility_separately_from_search_limit(monkeypatch):
+    from kicraft.design.recipes import pin_allocator
+
+    feasible = _rp2040_requirement(
+        adc_count=0, sda="DATA", scl="CLOCK", gpio0="DATA",
+    ).model_copy(update={"interfaces": ["i2c_controller"]})
+    impossible = feasible.model_copy(update={"ports": {**feasible.ports, "gpio3": "CLOCK"}})
+    definition = _rp2040_definition()
+    monkeypatch.setattr(pin_allocator, "_PIN_SEARCH_LIMIT", 1)
+    with pytest.raises(PinAllocationError) as exhausted:
+        allocate_requirement_pins(definition, feasible)
+    assert exhausted.value.code == "pin_allocation_inconclusive"
+    assert "search_limit=1" in exhausted.value.evidence
+
+    with pytest.raises(PinAllocationError) as rejected:
+        allocate_requirement_pins(definition, impossible)
+    assert rejected.value.code == "unsatisfied_pin_capability"
+    assert set(rejected.value.evidence) == {
+        "owner=controller.sda; net=DATA; capability=i2c-sda; pad=2",
+        "owner=controller.scl; net=CLOCK; capability=i2c-scl; pad=5",
+        "lanes[sda]=[0]",
+        "lanes[scl]=[1]",
+    }
+
+
+def test_rp2040_reallocates_a_mixed_saved_group_without_moving_unrelated_outputs():
+    from kicraft.design.models import RecipePinAllocation
+
+    requirement = _rp2040_requirement(
+        adc_count=0, sda="DATA", scl="CLOCK", output_flag="FLAG",
+    ).model_copy(update={"interfaces": ["i2c_controller"]})
+    definition = _rp2040_definition()
+    saved = [
+        RecipePinAllocation(net="DATA", pin="2", capability="i2c-sda"),
+        RecipePinAllocation(net="CLOCK", pin="5", capability="i2c-scl"),
+        RecipePinAllocation(net="FLAG", pin="41", capability="output"),
+    ]
+    repaired = allocate_requirement_pins(definition, requirement, existing=saved)
+    assert {row.net: row.pin for row in repaired} == {"DATA": "2", "CLOCK": "3", "FLAG": "41"}
+    assert allocate_requirement_pins(definition, requirement, existing=repaired) == repaired
+
+
 def test_rp2040_uart_reservation_leaves_adc_pins_available():
     ports = {"uart_tx": "TX", "uart_rx": "RX"}
     allocations = allocate_requirement_pins(

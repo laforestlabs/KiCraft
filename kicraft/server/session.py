@@ -34,6 +34,7 @@ from kicraft.design.stage_state import (
 from kicraft.fsutil import atomic_write_text
 
 from kicraft.design.stage_state import DESIGN_STAGES
+from .spend_guard import BudgetExceeded, KillSwitchEngaged
 from .stage_runtime import NONINTERACTIVE_DEFAULTS_INSTRUCTION, drive_stage, _stage_max_tokens, _stage_max_retries
 from .storage import _state_path
 
@@ -576,6 +577,7 @@ _LAYOUT_INFRA_CODES = frozenset(
 
 _BUILD_GATE_RE = re.compile(r"^§?\s*(\d+\.\d+)\b")
 _PIN_TOKEN_RE = re.compile(r"\b([A-Z]{1,4}\d{1,4})\s*[.\s]\s*(?:pin\s*)?(\d{1,3}[A-Za-z0-9_]*)\b")
+_BUILD_CONTACT_RE = re.compile(r"\b([A-Z]{1,4}\d{1,4})(?:\.\s*|\s+pin\s+)([A-Za-z]*\d[A-Za-z0-9_]*)\b")
 _NON_ALNUM_RE = re.compile(r"[^A-Z0-9]")
 
 # Recovery actions, and the choice invalidation each one requires. The second
@@ -595,7 +597,7 @@ _ARCHITECTURE_ALTERNATIVE = ("functional_spec", ("architecture", "bom", "wiring"
 class BuildFailure:
     """Attributable evidence from one failed deterministic build."""
 
-    kind: str  # design_defect | compiler_defect | capability_gap | infrastructure | unattributable
+    kind: str  # design_defect | physical_defect | compiler_defect | capability_gap | infrastructure | unattributable
     action: str  # repair_wiring | backtrack_bom | backtrack_architecture | try_reviewed_alternative | rebuild | none
     owner_stage: str | None
     fingerprint: str
@@ -608,6 +610,7 @@ class BuildFailure:
     user_required: bool = False
     stage: str | None = None
     diagnostic: dict | None = None
+    pins: tuple[tuple[str, str], ...] = ()
 
     def cause(self) -> dict | None:
         if self.diagnostic is None:
@@ -985,13 +988,23 @@ def classify_build_failure(ws, *, rc: int | None = None, synthesis_current: bool
         }
         user_pinned = bool(diag_ids & required_ids)
 
-    owner = None
-    for code in gate_codes:
-        owner = _BUILD_OWNER_BY_GATE.get(code)
-        if owner:
-            break
-    if owner is None and pcb_errors:
+    gate_owners = {_BUILD_OWNER_BY_GATE[code] for code in gate_codes if code in _BUILD_OWNER_BY_GATE}
+    owner = next(iter(gate_owners)) if len(gate_owners) == 1 else None
+    if not gate_owners and pcb_errors:
         owner = "bom"
+    # Only committed designators and typed coordinates affect scope. A bare
+    # number after a designator (e.g. C1 10uF) is not an explicit contact.
+    typed_owners = tuple(sorted({row["requirement_id"] for row in diagnostics if row.get("requirement_id")}))
+    endpoints = {
+        (endpoint["ref"], endpoint["pin"]) for row in diagnostics
+        for endpoint in (row.get("usb_context") or {}).get("endpoints") or ()
+    }
+    scoped_refs = tuple(sorted(set(evidence_refs) | {ref for ref, _ in endpoints}))
+    if owner == "wiring":
+        endpoints.update(
+            (match[1], match[2]) for text in texts for match in _BUILD_CONTACT_RE.finditer(text)
+            if match[1] in scoped_refs
+        )
 
     # (1) A reviewed implementation failing its own construction check is a
     # protected compiler defect when the named refs are recipe/lowerer-owned.
@@ -1049,10 +1062,9 @@ def classify_build_failure(ws, *, rc: int | None = None, synthesis_current: bool
             diagnostics=tuple(diagnostics),
         )
 
-    # (3) Placement/routing/verification failure: revise an ALLOWED choice only.
+    # (3) A physical violation does not authorize a different circuit or DRC gate.
     if pcb_errors and not gate_codes:
-        design_codes = [code for code in pcb_codes if code in _LAYOUT_DESIGN_CODES]
-        if not design_codes and all(code in _LAYOUT_INFRA_CODES for code in pcb_codes):
+        if all(code in _LAYOUT_INFRA_CODES for code in pcb_codes):
             return BuildFailure(
                 kind="infrastructure",
                 action="none",
@@ -1063,64 +1075,34 @@ def classify_build_failure(ws, *, rc: int | None = None, synthesis_current: bool
                 refs=refs,
                 diagnostics=tuple(diagnostics),
             )
-        if not evidence_refs:
-            return BuildFailure(
-                kind="infrastructure",
-                action="none",
-                owner_stage=None,
-                fingerprint=fingerprint,
-                reason=(
-                    "the layout failed without a named component/net to attribute to a "
-                    "design choice"
-                ),
-                evidence=tuple(texts[:20]),
-                refs=refs,
-                diagnostics=tuple(diagnostics),
-            )
-        if user_pinned:
-            return BuildFailure(
-                kind="capability_gap",
-                action="none",
-                owner_stage=None,
-                fingerprint=fingerprint,
-                reason=(
-                    "the user-required geometry/parts cannot be placed and routed within "
-                    "the allowed layout freedom"
-                ),
-                evidence=tuple(texts[:20]),
-                refs=refs,
-                diagnostics=tuple(diagnostics),
-                user_required=True,
-            )
-        if all(ownership.get(ref) in ("recipe", "lowerer") for ref in evidence_refs):
-            return BuildFailure(
-                kind="compiler_defect",
-                action="none",
-                owner_stage="compiler",
-                fingerprint=fingerprint,
-                reason=(
-                    "reviewed deterministic parts could not be laid out; the constraint is "
-                    "internal, not a free model choice"
-                ),
-                evidence=tuple(texts[:20]),
-                refs=refs,
-                diagnostics=tuple(diagnostics),
-            )
-        # Exhausted routing may only revise a proven allowed choice with concrete
-        # evidence -- never arbitrary geometry and never a relaxed DRC gate.
+        physical_refs = set(scoped_refs)
+        for error in pcb_errors:
+            physical_refs.update(ref for ref in error.get("footprint_refs") or () if ref in ownership)
+        compiler_owned = bool(physical_refs) and all(
+            ownership.get(ref) in ("recipe", "lowerer") for ref in physical_refs
+        )
+        physical = tuple({
+            "code": error["code"],
+            "severity": "repair_required",
+            "message": str(error.get("explanation") or error.get("title") or "Physical build failed"),
+            "evidence": [
+                *(str(detail) for detail in (error.get("details") or ())[:12]),
+                *(f"{key}: {value}" for key, value in sorted((error.get("counts") or {}).items())),
+                *(f"footprint: {ref}" for ref in (error.get("footprint_refs") or ())[:20]),
+                *(f"net: {net}" for net in (error.get("nets") or ())[:20]),
+            ],
+        } for error in pcb_errors if error.get("code") in _LAYOUT_DESIGN_CODES)
         return BuildFailure(
-            kind="design_defect",
-            action="try_reviewed_alternative",
-            owner_stage="bom",
+            kind="capability_gap" if user_pinned else "compiler_defect" if compiler_owned else "physical_defect",
+            action="none",
+            owner_stage="compiler" if compiler_owned and not user_pinned else None,
             fingerprint=fingerprint,
-            reason=(
-                "attributable place/route constraint on model-selected parts "
-                f"({', '.join(design_codes) or 'layout'})"
-            ),
+            reason="review the affected layout without changing the accepted electrical design",
             evidence=tuple(texts[:20]),
-            gate_codes=tuple(gate_codes),
-            refs=refs,
-            diagnostics=tuple(diagnostics),
+            refs=tuple(sorted(physical_refs)),
+            diagnostics=physical,
+            stage=pcb_errors[0].get("stage"),
+            user_required=user_pinned,
         )
 
     # (4) Ordinary design defect: repair the smallest owning choice.
@@ -1142,10 +1124,12 @@ def classify_build_failure(ws, *, rc: int | None = None, synthesis_current: bool
             action="none",
             owner_stage=None,
             fingerprint=fingerprint,
-            reason="the failing check has no owning stage mapping",
+            reason=("the failing checks name different owning stages" if gate_owners
+                    else "the failing check has no owning stage mapping"),
             evidence=tuple(texts[:20]),
             gate_codes=tuple(gate_codes),
-            refs=refs,
+            requirement_ids=typed_owners,
+            refs=scoped_refs,
             diagnostics=tuple(diagnostics),
         )
     if set(gate_codes) & _AVAILABILITY_GATES:
@@ -1160,7 +1144,8 @@ def classify_build_failure(ws, *, rc: int | None = None, synthesis_current: bool
             ),
             evidence=tuple(texts[:20]),
             gate_codes=tuple(gate_codes),
-            refs=refs,
+            requirement_ids=typed_owners,
+            refs=scoped_refs,
             diagnostics=tuple(diagnostics),
         )
     action = {
@@ -1176,8 +1161,10 @@ def classify_build_failure(ws, *, rc: int | None = None, synthesis_current: bool
         reason=f"{owner}-owned deterministic constraint ({', '.join(sorted(set(gate_codes)))})",
         evidence=tuple(texts[:20]),
         gate_codes=tuple(gate_codes),
-        refs=refs,
+        requirement_ids=typed_owners,
+        refs=scoped_refs,
         diagnostics=tuple(diagnostics),
+        pins=tuple(sorted(endpoints)) if owner == "wiring" else (),
     )
 
 
@@ -1334,7 +1321,16 @@ def _record_recovery_event(
     attempts: int,
     state: BuildRecoveryState,
     choice_fingerprints: list[str] | None = None,
+    proposal_recovery: dict | None = None,
 ) -> BuildRecoveryState:
+    diagnostics = list(failure.diagnostics)
+    if proposal_recovery is not None:
+        # Reuse the typed durable diagnostic carrier rather than a second store.
+        diagnostics.append({
+            "code": "proposal_recovery_receipt",
+            "message": "Scoped electrical recovery attempt and accounting",
+            "evidence": [json.dumps(proposal_recovery, sort_keys=True, separators=(",", ":"))],
+        })
     event = {
         "action": action,
         "reason": failure.reason,
@@ -1342,7 +1338,7 @@ def _record_recovery_event(
         "failure_fingerprint": failure.fingerprint,
         "requirement_ids": list(failure.requirement_ids),
         "evidence": list(failure.evidence)[:20],
-        "diagnostics": list(failure.diagnostics),
+        "diagnostics": diagnostics,
         "stage": failure.stage,
         "owner_stage": failure.owner_stage,
     }
@@ -1467,7 +1463,7 @@ def run_build_recovery(
             binding.get('schema_version') == 2 and (binding.get('proposals') or {}).get('units')
             and failure.owner_stage in {'bom', 'wiring'} and redrive is None
         )
-        if (failure.kind in ("compiler_defect", "capability_gap", "architecture_rebuild_required")
+        if (failure.kind in ("compiler_defect", "capability_gap", "architecture_rebuild_required", "physical_defect")
                 or changed or sealed):
             # A failed physical build cannot authorize invalidation of an
             # approved graph or a model-driven revision of the user's choices.
@@ -1611,23 +1607,40 @@ def run_build_recovery(
             progress, action=failure.action, reason=failure.reason, outcome="applied",
             requirement_ids=failure.requirement_ids, evidence=failure.evidence, failure=failure,
         )
-        if redrive is not None:
-            result = redrive(list(stages), instruction)
-        else:
-            result = run_session(
-                ws,
-                brief,
-                list(stages),
-                recovery=failure,
-                client=client,
-                client_factory=client_factory,
-                max_tokens=max_tokens, max_retries=max_retries, on_stage=on_stage,
-                progress=progress,
-                run_id=run_id,
-                core_defaults=core_defaults,
-                auto_default_questions=auto_default_questions,
+        attempts += 1
+        try:
+            if redrive is not None:
+                result = redrive(list(stages), instruction)
+            else:
+                result = run_session(
+                    ws,
+                    brief,
+                    list(stages),
+                    recovery=failure,
+                    client=client,
+                    client_factory=client_factory,
+                    max_tokens=max_tokens,
+                    max_retries=max_retries,
+                    on_stage=on_stage,
+                    progress=progress,
+                    run_id=run_id,
+                    core_defaults=core_defaults,
+                    auto_default_questions=auto_default_questions,
+                )
+        except (BudgetExceeded, KillSwitchEngaged) as exc:
+            if redrive is not None:
+                _restore_state(ws, snapshot)
+            _record_recovery_event(
+                ws, failure=failure, action=failure.action, outcome="blocked",
+                choice_fingerprint=choice_before, run_id=run_id, ok=False,
+                failure_kind="budget_refused", attempts=attempts, state=state,
+                choice_fingerprints=list(seen_choices),
+                proposal_recovery=getattr(exc, "proposal_recovery", None),
             )
-        status = (result or {}).get("status")
+            raise
+        result = result or {}
+        status = result.get("status")
+        proposal_recovery = result.get("proposal_recovery")
         if status == "awaiting_input":
             if redrive is not None:
                 _restore_state(ws, snapshot)
@@ -1635,12 +1648,14 @@ def run_build_recovery(
                 ws, failure=failure, action=failure.action, outcome="blocked",
                 choice_fingerprint=choice_before, run_id=run_id, ok=False,
                 failure_kind="awaiting_input", attempts=attempts, state=state,
+                choice_fingerprints=list(seen_choices), proposal_recovery=proposal_recovery,
             )
             return {
                 "rc": rc, "attempts": attempts, "max_attempts": max_attempts,
                 "status": "awaiting_input", "failure_kind": "awaiting_input",
                 "events": state.events, "needs_input": True,
-                "questions": (result or {}).get("questions") or [],
+                "questions": result.get("questions") or [],
+                **({"proposal_recovery": proposal_recovery} if proposal_recovery is not None else {}),
             }
         if status != "ok":
             if redrive is not None:
@@ -1648,27 +1663,28 @@ def run_build_recovery(
             state = _record_recovery_event(
                 ws, failure=failure, action=failure.action, outcome="blocked",
                 choice_fingerprint=choice_before, run_id=run_id, ok=False,
-                failure_kind=(result or {}).get("failure_kind") or "redrive_failed",
-                attempts=attempts, state=state,
+                failure_kind=result.get("failure_kind") or "redrive_failed",
+                attempts=attempts, state=state, choice_fingerprints=list(seen_choices),
+                proposal_recovery=proposal_recovery,
             )
             return {
                 "rc": rc, "attempts": attempts, "max_attempts": max_attempts,
                 "status": "blocked",
-                "failure_kind": (result or {}).get("failure_kind") or "redrive_failed",
-                **{key: result[key] for key in ("message", "last_stage", "retry_action") if key in (result or {})},
+                "failure_kind": result.get("failure_kind") or "redrive_failed",
+                **{key: result[key] for key in ("message", "last_stage", "retry_action", "proposal_recovery")
+                   if key in result},
                 "cause": failure.cause(),
                 "events": state.events, "needs_input": False, "questions": [],
             }
 
         binding = read_state(ws).get("electrical_plan")
-        attempts += 1
         choice_after = _owner_choice_fingerprint(ws, owner)
         seen_failures.add(failure.fingerprint)
         state = _record_recovery_event(
             ws, failure=failure, action=failure.action, outcome="applied",
             choice_fingerprint=choice_after, run_id=run_id, ok=False,
             failure_kind=None, attempts=attempts, state=state,
-            choice_fingerprints=list(seen_choices),
+            choice_fingerprints=list(seen_choices), proposal_recovery=proposal_recovery,
         )
         if choice_after is not None and choice_after == choice_before:
             reason = (
@@ -1707,5 +1723,6 @@ def run_build_recovery(
                 "status": "review_required" if rc == REVIEW_REQUIRED_RC else "recovered",
                 "failure_kind": None,
                 "events": state.events, "needs_input": False, "questions": [],
+                **({"proposal_recovery": proposal_recovery} if proposal_recovery is not None else {}),
             }
 

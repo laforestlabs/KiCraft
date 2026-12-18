@@ -172,7 +172,8 @@ def _receipt(root, source, selection, result, brief, proposals, decisions):
     from . import composition, resolution
     from kicraft.design import requirements, stage_semantics
     spec = selection.draft.spec
-    from kicraft.design import cli_app, lowering, sourcing_policy, part_identity
+    from kicraft.design import cli_app, component_qualification, lowering, sourcing_policy, part_identity
+    from kicraft.design.capability_index import component_qualification_digest
     from kicraft.design.reviewed_beacon import board_geometry
     from kicraft.design.synthesis.ornament_geometry import approved_geometry
     from kicraft.parts_library import inventory, lcsc_retail
@@ -187,13 +188,15 @@ def _receipt(root, source, selection, result, brief, proposals, decisions):
     )
     from kicraft.design.synthesis import validation
     from . import reviewed_filter, stage_contracts, stage_work_units
-    from kicraft.design import architecture_intent, power_range, reviewed_composition
+    from kicraft.design import (
+        architecture_intent, power_budget, power_envelope, power_range, power_search, reviewed_composition,
+    )
     from kicraft.design.recipes import resolver
 
     implementations = [
-        lowering, part_identity, sourcing_policy, cli_app, inventory, lcsc_retail,
+        lowering, part_identity, component_qualification, sourcing_policy, cli_app, inventory, lcsc_retail,
         validation, reviewed_filter, architecture_intent, reviewed_composition,
-        stage_contracts, stage_work_units, resolver, power_range,
+        stage_contracts, stage_work_units, resolver, power_budget, power_envelope, power_range, power_search,
     ]
     implementations.extend((composition, resolution, requirements, stage_semantics, *selection.contracts))
     if selection.synthesized or proposals.get('topology'):
@@ -236,6 +239,9 @@ def _receipt(root, source, selection, result, brief, proposals, decisions):
         spec=digest(spec.model_dump()),
         architecture=digest(architecture.model_dump()),
         graph=graph_digest(bom.model_dump()),
+        component_qualification=component_qualification_digest(
+            (p.mpn, p.symbol, p.footprint) for p in bom.parts if p.mpn
+        ),
         layout=_layout_digest(bom),
         versions=versions,
         assets=assets(root, bom, strict=not (selection.synthesized or proposals.get("topology")),
@@ -632,8 +638,15 @@ def compile_plan(root, brief, state, answers=None, instruction=None, progress=No
     """Serialize reviewed writers, stage under the same asset root, publish state once."""
     path = root / ".kicraft" / "state.json"
 
+    recovery_evidence = []
+
+    def with_recovery(outcome):
+        if recovery_evidence:
+            outcome['proposal_recovery'] = recovery_evidence[0]
+        return outcome
+
     def stop(kind, message, **kwargs):
-        return _stop(path, kind, message, progress, **kwargs)
+        return with_recovery(_stop(path, kind, message, progress, **kwargs))
 
     with (path.parent / "electrical.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -656,11 +669,11 @@ def compile_plan(root, brief, state, answers=None, instruction=None, progress=No
                 publish(candidate)
             except ElectricalAuthorityError as exc:
                 return stop('conflict', str(exc), stage=question['stage'])
-            return dict(
+            return with_recovery(dict(
                 status="awaiting_input", results=[], questions=[question],
                 last_stage=question["stage"], guard=None, retryable=False,
                 reviewed=True, state_path=str(path),
-            )
+            ))
 
         try:
             source = IntentSlot.model_validate(state.get("intent"))
@@ -845,13 +858,15 @@ def compile_plan(root, brief, state, answers=None, instruction=None, progress=No
             })
         try:
             if recovery and not proposals.get('units'):
-                return stop('compiler', 'No replaceable model-owned work unit owns this defect.')
+                return stop('compiler', 'No replaceable model-owned work unit owns this defect.',
+                            stage=recovery.owner_stage or 'wiring')
             def assess():
                 return assess_reviewed(source, root, selection=selection, proposals=proposals.get('units'))
             result = None
             if target == 'wiring':
                 if proposals.get('topology'):
-                    resolve_proposals(source, selection, root, proposals, runtime, recovery=recovery)
+                    resolve_proposals(source, selection, root, proposals, runtime, recovery=recovery,
+                                      evidence=recovery_evidence)
                 result = assess()
                 if stock_question := _pending_stock_question(source, brief, result, requirements, retained_questions):
                     if autonomous or saved_autonomous:
@@ -889,7 +904,7 @@ def compile_plan(root, brief, state, answers=None, instruction=None, progress=No
             if start is None:
                 if path.read_bytes() != original or _bound_brief(root, source) != brief:
                     return stop("conflict", "Project or evidence changed. Reopen before continuing.")
-                return _success(path, previous, [], result)
+                return with_recovery(_success(path, previous, [], result))
             candidate = {
                 **state,
                 "open_questions": retained_questions,
@@ -1015,12 +1030,21 @@ def compile_plan(root, brief, state, answers=None, instruction=None, progress=No
             outcome = _success(path, receipt, committed, result)
             outcome['results'] = [dict(stage=stage, commit_ok=True, **candidate['stage_status'][stage])
                                   for stage in committed]
-            return outcome
+            return with_recovery(outcome)
         except ElectricalAuthorityError as exc:
             if exc.failure_kind == "electrical_unavailable":
                 return stop("unavailable", str(exc), stage=exc.stage, retry_action="new_from_brief")
             return stop("projection", str(exc), stage=exc.stage)
         except (ValueError, LookupError, OSError) as exc:
+            if recovery_evidence and recovery_evidence[0]['outcome'] == 'stopped':
+                receipt = recovery_evidence[0]
+                stage = receipt.get('owner', {}).get('stage') or recovery.owner_stage or 'wiring'
+                failure = stop('recovery', str(exc), stage=stage)
+                if diagnostic := receipt['terminal'].get('diagnostic'):
+                    failure['diagnostics'] = [diagnostic]
+                if kind := getattr(exc, 'failure_kind', None):
+                    failure['failure_kind'] = kind
+                return failure
             if getattr(exc, 'failure_kind', None):
                 stage = runtime.stages[-1] if runtime and runtime.stages else 'architecture'
                 return {**stop('proposal', str(exc), stage=stage), 'failure_kind': exc.failure_kind}

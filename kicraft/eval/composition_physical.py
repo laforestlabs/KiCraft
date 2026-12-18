@@ -1,4 +1,4 @@
-"""Phase F public replay. No private input, model, stock refresh or fabrication dispatch."""
+"""Public physical replay. No private input, model, stock refresh or fabrication dispatch."""
 from __future__ import annotations
 
 import argparse
@@ -11,6 +11,8 @@ import sys
 import time
 
 from .electrical_offline import isolate
+from .physical_archive_evidence import certify_archive_geometry
+from .physical_contract_evidence import audit_physical_board, freeze_physical_contract, layout_binding_errors
 
 
 _BASELINE = 'e4038c1b6103a209992befe50a8c59fe0d4270d0'
@@ -61,57 +63,7 @@ def _launch(root):
                 return 'timeout'
 
 
-def _mouth(box, position, angle, others):
-    # Reviewed front-side WJ126V 2P wire entry is at local (-3.80, 0) mm.
-    # Use the mouth, not the nearest point of an arbitrary footprint box.
-    left, top, right, bottom = box
-    x, y = position
-    edge, gap, corridor = {
-        0: ('left', x - 3.8 - left, (left - 3, y - 5, x - 3.8, y + 5)),
-        90: ('bottom', bottom - y - 3.8, (x - 5, y + 3.8, x + 5, bottom + 3)),
-        180: ('right', right - x - 3.8, (x + 3.8, y - 5, right + 3, y + 5)),
-        270: ('top', y - 3.8 - top, (x - 5, top - 3, x + 5, y - 3.8)),
-    }[angle % 360]
-    from .geometry_artifact_evidence import _EDGE_TOUCH_TOL_MM, _rect_hits
-
-    clear = not any(_rect_hits(other, corridor) for other in others)
-    return dict(edge=edge, gap_mm=round(gap, 4), clear=clear, ok=clear and abs(gap) <= _EDGE_TOUCH_TOL_MM)
-
-
-def _inspect(board_path, witness):
-    import pcbnew
-    from .geometry_artifact_evidence import _box, _closed_outline_geometry
-
-    board = pcbnew.LoadBoard(str(board_path))
-    geometry = _closed_outline_geometry(board)
-    if not geometry:
-        raise ValueError('unverified outline')
-    box, vertices = geometry
-    if {(p.x, p.y) for p in vertices} != {(x, y) for x in box[::2] for y in box[1::2]}:
-        raise ValueError('wire approach qualified only for rectangular outlines')
-    devices = witness['devices']
-    expected = {devices['inlet'], *devices['delivery']}
-    footprints = list(board.GetFootprints())
-    if len(footprints) != len(expected) or {fp.GetReferenceAsString() for fp in footprints} != expected:
-        raise ValueError('unexpected delivered footprint population')
-    nets = {'1': witness['rails']['input'][0], '2': witness['rails']['ground']}
-    observations = {}
-    for fp in footprints:
-        ref = fp.GetReferenceAsString()
-        if fp.IsFlipped() or str(fp.GetFPID().GetLibItemName()) != 'CONN-TH_WJ126V-5.0-2P':
-            raise ValueError(f'{ref}: unqualified terminal or mounting side')
-        pads = list(fp.Pads())
-        actual = {str(p.GetNumber()): str(p.GetNetname()) for p in pads}
-        mapped = (len(pads) == 2 and actual == nets and all(p.GetAttribute() == pcbnew.PAD_ATTRIB_PTH for p in pads))
-        pos = fp.GetPosition()
-        others = [_box(other, include_text=False) for other in footprints if other is not fp]
-        access = _mouth(box, (pcbnew.ToMM(pos.x), pcbnew.ToMM(pos.y)), fp.GetOrientationDegrees(), others)
-        observations[ref] = dict(pads=actual, mapped=mapped, access=access)
-    return dict(bounds_mm=box, terminals=observations,
-                ok=all(o['mapped'] and o['access']['ok'] for o in observations.values()))
-
-
-def _audit(root, row):
+def _audit(root, row, contract):
     from .artifact_evidence import extract_artifact_facts
     from .electrical_candidate import sha
     from .product_acceptance import _certify_drc, _certify_fabrication_archives
@@ -130,20 +82,38 @@ def _audit(root, row):
         return
     board = root / facts['delivered_board_path']
     row['board_sha256'] = sha(board)
-    if gate.get('board_sha256') != row['board_sha256'] or gate.get('physical_ok') is not True:
+    if gate.get('board_sha256') != row['board_sha256']:
+        row['audit_error'] = 'build gate is not bound to the delivered board'
         return
-    stages.update(placement='pass', routing='pass', promotion='pass')
-    errors = _certify_drc(root, facts, artifacts, timeout_s=30)
-    stages['drc'] = 'fail' if errors else 'pass'
+    native_ok = gate.get('physical_ok') is True
+    stages['promotion'] = 'pass' if native_ok else 'fail'
+    row['audit_errors'] = errors = _certify_drc(root, facts, artifacts, timeout_s=30)
     row['drc'] = facts.get('drc_certification')
+    stages['drc'] = row['drc']['status'] if row['drc'] else 'unverified'
+
+    binding_errors = layout_binding_errors(board.with_name(f'{board.stem}_autoplacer.json'), contract)
+    if freeze_physical_contract(state, row['witness']) != contract:
+        binding_errors.append('approved physical contract changed during the native build')
+    row['physical_binding_errors'] = binding_errors
+    row['inspection'] = inspection = audit_physical_board(board, contract)
+    for stage, violations in (
+        ('placement', inspection['placement_errors']), ('routing', inspection['routing_errors']),
+    ):
+        stages[stage] = 'fail' if violations else 'pass' if native_ok and not binding_errors else 'unverified'
+
     if row['build_rc'] == 0 and gate.get('ok') is True and gate.get('fab_acceptable') is True:
         export_errors = _certify_fabrication_archives(root, facts, artifacts)
         errors.extend(export_errors)
         row['archive'] = facts.get('fabrication_archive_certification')
-        stages['export'] = 'fail' if export_errors else 'pass'
-    row['audit_errors'] = errors
-    row['inspection'] = _inspect(board, row['witness'])
-    row['fulfilled'] = row['inspection']['ok'] and all(stages[key] == 'pass' for key in (
+        if export_errors:
+            stages['export'] = 'fail'
+        else:
+            row['archive_geometry'] = geometry = certify_archive_geometry(root, board, row['archive'])
+            stages['export'] = geometry['status']
+    if sha(board) != row['board_sha256']:
+        row['audit_error'] = 'delivered board changed during the independent audit'
+        return
+    row['fulfilled'] = all(stages[key] == 'pass' for key in (
         'synthesis', 'erc', 'placement', 'routing', 'drc', 'promotion', 'export'))
 
 
@@ -194,15 +164,22 @@ def main():
             if not row['approved_replay']:
                 continue
             root = out / row['id']
-            start = time.monotonic()
-            row['build_rc'] = _launch(root)
-            row['build_elapsed_s'] = round(time.monotonic() - start, 3)
-            row['log_sha256'] = sha(root / 'native.log')
             try:
-                _audit(root, row)
+                state = json.loads((root / '.kicraft/state.json').read_bytes())
+                contract = row['physical_contract'] = freeze_physical_contract(state, row['witness'])
+                start = time.monotonic()
+                row['build_rc'] = _launch(root)
+                row['build_elapsed_s'] = round(time.monotonic() - start, 3)
+                row['log_sha256'] = sha(root / 'native.log')
+                _audit(root, row, contract)
             except (OSError, ValueError, KeyError, TypeError, RuntimeError) as exc:
                 row['audit_error'] = str(exc)
             (root / 'physical.json').write_text(json.dumps(row, indent=2))
+    fulfilled = sum(row['fulfilled'] for row in rows)
+    report['conversion'] = {
+        'fulfilled': fulfilled, 'approved_replays': sum(row['approved_replay'] for row in rows),
+        'frozen_approved': len(report['eligible']), 'original_reviewed_cases': len(rows),
+    }
     (out / 'results.json').write_text(json.dumps(report, indent=2, sort_keys=True) + '\n')
     print(json.dumps({r['id']: [r['outcome'], r.get('build_rc'), r['fulfilled']] for r in rows}))
 

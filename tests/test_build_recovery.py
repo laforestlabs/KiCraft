@@ -23,6 +23,7 @@ from kicraft.server.session import (
     read_build_recovery,
     run_build_recovery,
 )
+from kicraft.server.spend_guard import BudgetExceeded
 
 
 def _put(ws: Path, name: str, payload: dict) -> None:
@@ -131,11 +132,47 @@ class _Script:
 
 def test_wiring_gate_is_wiring_owned_and_repairs_only_wiring(tmp_path):
     _state(tmp_path)
-    _failing(tmp_path, [("9.11 net coverage", ["U1 pin 3 missing from any net"])])
+    _failing(tmp_path, [("9.11 net coverage", ["U1 pin 3 missing from any net", "C1 10uF shares that net"])])
     failure = classify_build_failure(tmp_path, rc=5)
     assert failure.kind == "design_defect"
     assert failure.action == "repair_wiring"
     assert failure.owner_stage == "wiring"
+    assert failure.refs == ("C1", "U1") and failure.pins == (("U1", "3"),)
+
+
+def test_combined_build_faults_do_not_grant_first_stage_repair(tmp_path):
+    _state(tmp_path)
+    _failing(tmp_path, [("9.11 net coverage", ["U1 pin 3 missing"]),
+                        ("9.25 capacitor polarity consistency", ["C1 polarized on a non-polar net"])])
+    script = _Script(tmp_path, rcs=[5])
+
+    result = run_build_recovery(tmp_path, "Control board", script.build,
+                                redrive=lambda *_: pytest.fail("no single stage owns the findings"))
+
+    assert result["status"] == "blocked" and result["failure_kind"] == "unattributable"
+    assert result["attempts"] == 0
+    assert {gate for diagnostic in result["events"][0]["diagnostics"] for gate in diagnostic["gate_codes"]} == {
+        "9.11", "9.25",
+    }
+
+
+def test_measured_physical_failure_cannot_replace_an_electrical_assignment(tmp_path):
+    state = _state(tmp_path)
+    state["artifacts"] = {"pcb_errors": [{
+        "stage": "verify", "code": "courtyards_overlap", "explanation": "Footprint clearance violated",
+        "counts": {"courtyard": 2}, "footprint_refs": ["U1", "C1"], "details": ["gap: -0.2 mm"],
+    }]}
+    _put(tmp_path, "state.json", state)
+    script = _Script(tmp_path, rcs=[6])
+
+    result = run_build_recovery(tmp_path, "Control board", script.build,
+                                redrive=lambda *_: pytest.fail("placement cannot change the circuit"))
+
+    assert result["failure_kind"] == "physical_defect" and result["attempts"] == 0
+    finding, = result["events"][0]["diagnostics"]
+    assert finding["code"] == "courtyards_overlap"
+    assert finding["evidence"] == ["gap: -0.2 mm", "courtyard: 2", "footprint: U1", "footprint: C1"]
+    assert json.loads((tmp_path / ".kicraft" / "state.json").read_bytes())["bom"] == state["bom"]
 
 
 def test_bom_availability_gate_backtracks_to_a_reviewed_alternative(tmp_path):
@@ -611,6 +648,43 @@ def test_failed_redrive_restores_the_last_accepted_state(tmp_path):
     doc = json.loads((tmp_path / ".kicraft" / "state.json").read_text())
     assert [p["ref"] for p in doc["bom"]["parts"]] == ["U1", "C1"]  # accepted state restored
     assert doc["bom"]["connections"]  # the previously accepted wiring survives
+
+
+@pytest.mark.parametrize("budget_refused", [False, True])
+def test_stopped_redrive_accounts_and_keeps_evidence_on_reopen(tmp_path, budget_refused):
+    from kicraft.design.models import StageStatus
+
+    _state(tmp_path, project_stem="KEEP")
+    _failing(tmp_path, [("9.12 ERC", ["Pin U1.3 not connected"])])
+    first = _Script(tmp_path, rcs=[5])
+    receipt = {"schema_version": 1, "outcome": "stopped", "totals": {"drafts": 1, "cost_usd": 0.02}}
+
+    def redrive(stages, instruction):
+        if budget_refused:
+            error = BudgetExceeded("limit")
+            error.proposal_recovery = receipt
+            raise error
+        return {"status": "failed", "failure_kind": "proposal_repeated_defect", "proposal_recovery": receipt}
+
+    if budget_refused:
+        with pytest.raises(BudgetExceeded):
+            run_build_recovery(tmp_path, "Control board", first.build, redrive=redrive)
+    else:
+        result = run_build_recovery(tmp_path, "Control board", first.build, redrive=redrive)
+        assert result["status"] == "blocked" and result["proposal_recovery"] == receipt
+
+    saved = json.loads((tmp_path / ".kicraft" / "state.json").read_bytes())["stage_status"]["build_recovery"]
+    status = StageStatus.model_validate(saved)
+    assert status.recovery_attempts == 1
+    (event,) = status.recovery_events
+    assert event.outcome == "blocked"
+    recorded, = (row for row in event.diagnostics if row.code == "proposal_recovery_receipt")
+    assert json.loads(recorded.evidence[0]) == receipt
+
+    second = _Script(tmp_path, rcs=[5])
+    result = run_build_recovery(tmp_path, "Control board", second.build,
+                                redrive=lambda *_: pytest.fail("one paid repair already failed"))
+    assert result["failure_kind"] == "recovery_repeated" and result["attempts"] == 1
 
 
 def test_parked_redrive_restores_the_last_accepted_state(tmp_path):

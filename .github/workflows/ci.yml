@@ -134,7 +134,25 @@ jobs:
             tests/test_mixed_session.py \
             tests/test_reviewed_filter.py \
             tests/test_build_recovery.py \
+            tests/test_bom_reconcile_deterministic.py \
             tests/test_web_index_autoopen.py::test_reviewed_operating_point_requires_explicit_approval_on_reopen
+      - name: Power paths, peripheral ownership and independent evidence checks
+        env:
+          KICRAFT_LLM_MODE: offline
+          KICRAFT_LCSC_RETAIL: '0'
+        run: |
+          python .github/pytest_required.py \
+            tests/test_owned_delivery_intent.py \
+            tests/test_power_search.py \
+            tests/test_power_budget.py \
+            tests/test_power_envelope.py \
+            tests/test_component_qualification.py \
+            tests/test_touch_pin_allocation.py \
+            tests/test_qwiic_native.py::test_rp2040_qwiic_uses_one_i2c_lane_with_programming_uart_reserved \
+            tests/test_architecture_intent.py::test_legacy_rp2040_spi_header_requires_one_physical_peripheral \
+            tests/test_architecture_intent.py::test_rp2040_spi_explicit_cross_lane_pads_report_both_owners \
+            tests/test_physical_contract_evidence.py \
+            tests/test_custodian.py
       - name: Schematic, model staging and fab regressions
         run: |
           python .github/pytest_required.py \

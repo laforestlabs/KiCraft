@@ -149,6 +149,55 @@ def test_numbered_i2c_header_requires_the_real_controller_pair_and_bom_contacts(
         apply_architecture_recipe_resolution(derive_architecture(payload))
 
 
+@pytest.mark.parametrize("mixed", [False, True])
+def test_rp2040_qwiic_uses_one_i2c_lane_with_programming_uart_reserved(mixed):
+    from kicraft.design.recipes import apply_architecture_recipe_resolution
+
+    mcu = CircuitRequirement(
+        id="core", sheet="MAIN", role="mcu_core", family="rp2040", exact_part="RP2040",
+        interfaces=["i2c_controller"], parameters={"native_usb": False, "programming": "swd"},
+        ports={**_DOMAIN, **_SIGNALS, "gpio5": "CLOCK_BUS",
+               "uart_tx": "PROGRAM_TX", "uart_rx": "PROGRAM_RX"},
+    )
+    connector = CircuitRequirement(
+        id="qwiic", sheet="MAIN", role="connector", family="qwiic-i2c-connector",
+        ports={**_SIGNALS, "ground": "GND", "vcc": "+3V3"},
+    )
+    arch = apply_architecture_recipe_resolution(Architecture(
+        sheets=[Sheet(name="MAIN", stem="MAIN", function="RP2040 and external I2C")],
+        power_nets=["+3V3", "GND"], rail_voltages={"+3V3": 3.3}, inter_sheet_nets=[],
+        requirements=[mcu, connector],
+    ))
+    if mixed:
+        (selection,) = [row for row in arch.recipe_selections if "core" in row.requirement_ids]
+        sda = next(pin for pin in selection.pin_allocations if pin.net == "DATA_BUS")
+        # GP2 (pad 4) has an SDA function, but on I2C1, unlike the held GP5 clock.
+        sda.pin = "4"
+    bom = BOM.model_validate(probe_architecture_construction({
+        "architecture": arch.model_dump(mode="json"),
+    }))
+    result = check_qwiic_bus_contracts(arch, bom)
+    if mixed:
+        assert not result.ok and "E_QWIIC_CONTROLLER_INVALID" in result.offenders[0]
+        return
+    assert result.ok, result.offenders
+    controller = next(part for part in bom.parts if part.recipe_role == "mcu")
+    socket = next(part for part in bom.parts if part.lowering_requirement_id == "qwiic")
+    swd = next(part for part in bom.parts if part.recipe_role == "swd_header")
+    nets = {
+        (endpoint.ref, endpoint.pin): connection.net_name
+        for connection in bom.connections for endpoint in connection.endpoints
+    }
+    assert nets[socket.ref, "1"] == "GND"
+    assert nets[socket.ref, "2"] == "+3V3"
+    assert nets[socket.ref, "3"] == nets[controller.ref, "6"] == "DATA_BUS"
+    assert nets[socket.ref, "4"] == nets[controller.ref, "7"] == "CLOCK_BUS"
+    assert nets[controller.ref, "2"] == "PROGRAM_TX"
+    assert nets[controller.ref, "3"] == "PROGRAM_RX"
+    assert nets[controller.ref, "24"] == nets[swd.ref, "4"]
+    assert nets[controller.ref, "25"] == nets[swd.ref, "3"]
+
+
 @pytest.mark.parametrize("existing", [("eeprom",), ("tmp102",), ("eeprom", "tmp102")])
 def test_existing_bias_is_reused_and_parallel_limits_are_checked(existing):
     arch, bom = _build(existing=existing)
