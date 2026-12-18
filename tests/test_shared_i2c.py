@@ -52,6 +52,21 @@ def test_mixed_addresses_survive_exact_order_and_pin_allocation(tmp_path, contro
     assert not check.ok and any('E_I2C_ADDRESS_COLLISION' in item for item in check.offenders)
 
 
+@pytest.mark.parametrize('controller', ['ATTINY412-SSN', 'ATTINY1614-SSNR'])
+def test_sink_limited_bus_uses_only_permitted_segments(tmp_path, controller):
+    case = _case('bias', 'distributed pull-ups', controls=controller, eeproms=5)
+    case['input']['goal'] += ' Legal segments allowed.'
+    source = IntentSlot.model_validate(case['input'])
+    with pytest.raises(ConstraintFailure, match='sink budget'):
+        resolve_topology(source, source.goal, {}, autonomous=True, arrangement_policy='direct')
+    arch, bom, devices = _build(case, tmp_path)
+    assert check_reviewed_i2c_address_assignments(arch, bom).ok
+    assert len(devices['eeproms']) == 5
+    assert len(devices['i2c_segments']) == 3
+    assert all(0 < line['sink_current_upper_a'] <= .003 for segment in devices['i2c_segments'].values()
+               for line in segment['selected_path_pullups'].values())
+
+
 def test_second_sensor_changes_sdo_not_chip_select(tmp_path):
     arch, bom, devices = _build(_targets(bmes=2), tmp_path)
     assert {s['address'] for s in devices['sensors']} == {'0x76', '0x77'}

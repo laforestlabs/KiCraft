@@ -341,6 +341,22 @@ def _candidate(row: sqlite3.Row) -> dict:
     }
 
 
+def _model_rows(con, query, limit):
+    return con.execute(
+        f"SELECT {_CANDIDATE_COLS} FROM jlc_components WHERE mfr = ? COLLATE NOCASE "
+        "ORDER BY stock DESC, library_type ASC, lcsc ASC LIMIT ?", (query, limit),
+    ).fetchall()
+
+
+def exact_models(query: str, limit: int = 10) -> list[dict]:
+    """Indexed order-code lookup. Zero stock is evidence, not a request to widen."""
+    con = _connect()
+    try:
+        return [_candidate(row) for row in _model_rows(con, query, limit)]
+    finally:
+        _close(con)
+
+
 def search(query: str, limit: int = 10, *, strict: bool = False) -> list[dict]:
     """Search the offline catalog, ordered in-stock-first.
 
@@ -368,8 +384,7 @@ def search(query: str, limit: int = 10, *, strict: bool = False) -> list[dict]:
         return [_candidate(r) for r in rows]
     con = _connect()
     try:
-        rows = con.execute(f"{sel} WHERE mfr = ? COLLATE NOCASE {order}",
-                           (q, limit)).fetchall()
+        rows = _model_rows(con, q, limit)
         def _widen(seen: set, *, full_term_missed: bool = False) -> list:
             # A bare family name (e.g. "VL53L1X") often isn't a substring of
             # the orderable MPN (VL53L1CXV0FY/1): widen with progressively

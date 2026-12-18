@@ -16,7 +16,7 @@ from .part_identity import (
     class_counts_contacts, lowerer_witnesses_physical_class, matches_emitted_part, reviewed_record_realizes_class,
 )
 from .power_range import INPUT_VOLTAGE_SUBJECTS, input_voltage_range_unqualified
-from .recipes.i2c import AddressExhausted, allocate_bus, local_bias, strap_options
+from .recipes.i2c import AddressExhausted, SinkExhausted, allocate_bus, local_bias, strap_options
 from .recipes.registry import registered_recipes
 from .recipes.resolver import converter_electrical_candidates, converter_recipe_facts
 
@@ -53,10 +53,10 @@ class Conflict:
 
 
 class ConstraintFailure(ValueError):
-    def __init__(self, reason, *owners, address_domains=None):
+    def __init__(self, reason, *owners, bus_conflict=None):
         super().__init__(reason)
         self.conflict = Conflict(frozenset(owners), reason)
-        self.address_domains = address_domains
+        self.bus_conflict = bus_conflict
 
 
 SWITCH = 'tca9548a-i2c-switch@1'
@@ -334,10 +334,11 @@ def _bind(variables, choices, vin, rail, interface_ids, switch, segments):
         except ValueError as exc:
             owners = [v.owner for v in targets]
             conflict = None
-            if isinstance(exc, AddressExhausted) and not switch and rail == 3.3:
-                conflict = [dict(owner=v.owner, count=v.count, order=choices[v.owner].exact,
-                                 addresses=[a for a, _ in choices[v.owner].addresses]) for v in targets]
-            raise ConstraintFailure(f'{", ".join(owners)}: {exc}', *owners, address_domains=conflict) from exc
+            if isinstance(exc, (AddressExhausted, SinkExhausted)) and not switch and rail == 3.3:
+                kind = 'i2c_address_exhausted' if isinstance(exc, AddressExhausted) else 'i2c_sink_exhausted'
+                conflict = kind, [dict(owner=v.owner, count=v.count, order=choices[v.owner].exact,
+                                       addresses=[a for a, _ in choices[v.owner].addresses]) for v in targets]
+            raise ConstraintFailure(f'{", ".join(owners)}: {exc}', *owners, bus_conflict=conflict) from exc
     conditions = []
     for index, v in enumerate(variables):
         choice = choices[v.owner]
@@ -621,6 +622,6 @@ def solve(source, ir, validate, *, segments=None):
                 last = exc
             finally:
                 del assignment[variable.owner]
-        raise ConstraintFailure(last.conflict.reason, *causes, address_domains=last.address_domains)
+        raise ConstraintFailure(last.conflict.reason, *causes, bus_conflict=last.bus_conflict)
 
     return search(0)

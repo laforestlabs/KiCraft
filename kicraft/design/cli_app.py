@@ -1024,6 +1024,13 @@ def _resolve_bom_mpn_sourcing(
         """Suggest compatible parts verified independently in both inventories."""
         if not inventory.retail_enabled:
             return ""
+        # A user-pinned order is not a family search. In particular, a
+        # distributor description scan cannot repair a missing exact order.
+        from kicraft.design.sourcing_policy import part_number_named
+
+        order = order_mpn(part)
+        if verify_identity and order and part_number_named(order, order, named_parts, brief):
+            return ""
         footprint = part.footprint or ""
         value = part.value or ""
         single = _is_single_passive_footprint(footprint)
@@ -1414,7 +1421,8 @@ def _resolve_bom_mpn_sourcing(
         if key not in best_by_mpn:
             matches: list[dict] = []
             tried: list[str] = []
-            for cand in inventory.search(mpn, limit=10):
+            lookup = inventory.exact_models if verify_identity else inventory.search
+            for cand in lookup(mpn, limit=10):
                 model = (cand.get("model") or "").upper()
                 # Exact model, or the orderable MPN extends the family name
                 # (e.g. "SS34" -> "SS34F"). Results are stock-ordered, so

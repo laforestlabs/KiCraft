@@ -99,7 +99,12 @@ def _requirements(case, architecture):
     _require(isinstance(p, dict) and isinstance(source, dict) and _text(source.get("goal")),
              "missing reviewed input or independent witness predicates")
     _require(_OPERANDS <= p.keys(), "missing independent witness predicates")
-    extra = p.keys() - _OPERANDS - {"named", "units", "wording"}
+    extra = p.keys() - _OPERANDS - {"named", "units", "wording", "eeprom_path"}
+    if "eeprom_path" in p:
+        _require(p["eeprom_path"] == "selected-v1" and p["eeproms"]
+                 and re.search(r"\bsegments allowed\b", source["goal"], re.I)
+                 and not re.search(r"\b(?:direct(?:ly)?|unswitched|simultaneous\w*|no|not|without)\b",
+                                   source["goal"], re.I), "unverified EEPROM path permission")
     _require(not extra, f"unverified witness predicates: {', '.join(sorted(extra))}")
     _require(p.get("wording") in (None, "paraphrase"), "unverified wording control")
     _require(not source.get("constraints") and not source.get("assumptions") and source.get("form_factor") is None,

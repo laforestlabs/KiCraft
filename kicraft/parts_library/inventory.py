@@ -140,6 +140,14 @@ class InventoryContext:
             )
         return self._searched[key]
 
+    def exact_models(self, query: str, limit: int = 10) -> list[dict]:
+        """Use indexed lookup when available; don't treat family matches as orders."""
+        lookup = getattr(self.catalog, "exact_models", None)
+        if lookup is not None:
+            return lookup(query, limit=limit)
+        return [row for row in self.search(query, limit)
+                if identity_key(row.get("model")) == identity_key(query)]
+
     def parameters(self, code: str) -> dict | None:
         return self.catalog.parameters(code)
 

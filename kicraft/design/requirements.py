@@ -407,6 +407,12 @@ def _subject(unit: str, clause: str, start: int, end: int):
         or re.match(rf"\s*{_RAIL_ROLE}\b", right)
     )):
         return f"{rail['polarity']}-rail-voltage"
+    # The external load of an explicitly labelled output is its delivered
+    # current. A standalone load, input rating or switched load is not.
+    if (unit == "A" and re.match(r"\s*external load\b", right)
+            and re.search(r"\boutputs?(?: screw)?(?: terminals?(?:\(s\))?)?\s+"
+                          r"(?:with|delivering|supplying|for)\s+(?:at least\s+)?$", left)):
+        return "output-current"
     labels = (
         ("relay-contact", r"relay contact|switched|switching load|contact ratings?"),
         ("servo-supply", r"servo (?:power|supply|voltage)|(?:power|supply) (?:for |to )?servos?"),

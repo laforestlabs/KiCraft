@@ -50,6 +50,10 @@ class AddressExhausted(ValueError):
     """No distinct address assignment; not a power, bias or pin conflict."""
 
 
+class SinkExhausted(ValueError):
+    """Parallel pull-ups exceed the direct segment's sink capability."""
+
+
 def allocate_bus(targets, voltage):
     """Assign distinct addresses, then check the parallel network at both tolerance limits.
 
@@ -85,6 +89,6 @@ def check_bias(name, pulls, voltage):
     strong = fsum(1 / low for low, _ in pulls)
     weak = fsum(1 / high for _, high in pulls)
     if (voltage - LOW_V) * strong > MIN_SINK_A:
-        raise ValueError(f'{name}: parallel pull-ups exceed the 3 mA sink budget at {voltage:g} V.')
+        raise SinkExhausted(f'{name}: parallel pull-ups exceed the 3 mA sink budget at {voltage:g} V.')
     if 0.8473 * 100e-12 / weak > STANDARD_RISE_S:
         raise ValueError(f'{name}: pull-ups cannot support 100 pF at standard speed.')

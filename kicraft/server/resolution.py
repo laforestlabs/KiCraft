@@ -649,13 +649,13 @@ def _arrange_bus(source, brief, failure, policy, runtime, pinned):
     from kicraft.design.topology_solver import SWITCH
     from .question_policy import permits_switched_bus
 
-    domains = failure.address_domains
-    if not domains or policy == 'direct' or not permits_switched_bus(source, brief):
+    if not failure.bus_conflict or policy == 'direct' or not permits_switched_bus(source, brief):
         raise failure
+    kind, domains = failure.bus_conflict
     count = sum(target['count'] for target in domains)
     if not 3 <= count <= 16:
         raise failure
-    context = dict(conflict='i2c_address_exhausted', service='i2c_peripheral', targets=domains,
+    context = dict(conflict=kind, service='i2c_peripheral', targets=domains,
                    eligible=[SWITCH], voltage_v=3.3, frequency_hz=100000, max_active_pf=100,
                    mode='one-hot, all-off between channels')
     if pinned is not None:

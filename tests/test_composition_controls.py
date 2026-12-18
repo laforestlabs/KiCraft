@@ -88,6 +88,32 @@ def test_direct_delivery_requires_no_invented_target_voltage(case_id, voltage):
     assert not source.get("constraints")
 
 
+def test_selected_memory_path_requires_explicit_permission_and_independent_contact_evidence(tmp_path):
+    from kicraft.eval.composition_benchmark import construct
+    from kicraft.eval.composition_controls import _case
+
+    cases = [_case(str(n), "mixed", pair="mixed", change="bmes", controls="ATTINY1614-SSNR",
+                   eeproms=2, bmes=n) for n in (1, 3)]
+    rows = [construct(case, tmp_path) for case in cases]
+    assert not pair_scores(cases, rows)[0]["passed"]
+    for case in cases:
+        case["witness_inputs"]["eeprom_path"] = "selected-v1"
+    rows = [construct(case, tmp_path) for case in cases]
+    assert pair_scores(cases, rows)[0]["passed"]
+    for mutate in (
+        lambda d: d["i2c_segments"]["channel-1"]["controller_path"].__setitem__(-1, "5"),
+        lambda d: d["i2c_switch"]["selection"].update(one_hot=False),
+        lambda d: d["eeproms"][0].update(address="0x51"),
+        lambda d: d["controller"]["used_gpio"].pop("8"),
+        lambda d: d["eeproms"][0].update(wp="VIN"),
+        lambda d: d["eeproms"][0]["bus"].reverse(),
+        lambda d: d["i2c_segments"]["channel-2"]["selected_path_pullups"]["SDA"].update(sink_current_upper_a=.004),
+    ):
+        damaged = deepcopy(rows)
+        mutate(damaged[1]["witness"]["devices"])
+        assert not pair_scores(cases, damaged)[0]["passed"]
+
+
 def test_controller_pin_remapping_preserves_actual_twi_roles_not_net_names():
     cases = _pair("controller-twi")
     old = _twi("ATTINY412-SSN", "6", "4", "5")

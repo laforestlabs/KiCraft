@@ -224,6 +224,52 @@ def _require(ok, reason):
         raise _Unproved(reason)
 
 
+def _switched_memory_paths(witness, sda, scl):
+    """Opt-in path predicate over independently extracted contact evidence."""
+    from .composition_witness import _SWITCH, _SWITCH_CHANNELS, _SWITCH_UPSTREAM
+
+    devices, rails = witness["devices"], witness["rails"]
+    cpu, switch = devices["controller"], devices["i2c_switch"]
+    supply, voltage = rails["input"]
+    ground = rails["ground"]
+    upstream = switch["signals"]
+    _require(voltage == 3.3 and switch["order"] == _SWITCH and switch["address"] == "0x70"
+             and switch["supply"] == supply and switch["return_net"] == ground
+             and switch["straps"] == [ground] * 3 and switch["reset_pullup"] and switch["bypass"]
+             and all(switch["selection"][key] is True for key in
+                     ("one_hot", "all_off_between_channels", "stop_after_each_write"))
+             and cpu["used_gpio"].get(sda) == ["SDA", upstream["SDA"]]
+             and cpu["used_gpio"].get(scl) == ["SCL", upstream["SCL"]],
+             "switch supply, selection or hardware controller path not proved")
+    used = {supply, ground, upstream["SDA"], upstream["SCL"]}
+    routes = devices["i2c_segments"]
+    _require(len(used) == 4 and 2 <= len(routes) <= 8, "invalid upstream bus or channel count")
+    for key, route in routes.items():
+        channel = route["channel"]
+        signals = route["signals"]
+        bus = {signals["SDA"], signals["SCL"]}
+        _require(type(channel) is int and 0 <= channel < len(routes) and key == f"channel-{channel}"
+                 and route["controller_path"] == [cpu["ref"], sda, scl, switch["ref"],
+                                                  *_SWITCH_UPSTREAM, *_SWITCH_CHANNELS[channel]]
+                 and len(bus) == 2 and all(bus) and used.isdisjoint(bus),
+                 "crossed, disconnected or shared switch channel")
+        used.update(bus)
+        for role in ("SDA", "SCL"):
+            path = route["selected_path_pullups"][role]
+            _require(path["refs"] == switch["pullups"][role]["refs"] + route["pullups"][role]["refs"]
+                     and 0 < path["sink_current_upper_a"] <= .003 and 0 < path["rise_time_upper_s"] <= 1e-6
+                     and route["speed_limit_hz"] == 100000 and route["capacitance_limit_pf"] == 100,
+                     "selected path bias or operating limits not proved")
+    for eep in devices["eeproms"]:
+        route = routes[eep["segment"]]
+        straps = eep["straps"]
+        _require(len(straps) == 3 and set(straps) <= {supply, ground}
+                 and int(eep["address"], 16) == 0x50 + sum((net == supply) << i for i, net in enumerate(straps))
+                 and eep["bus"] == [route["signals"][role] for role in ("SDA", "SCL")]
+                 and eep["pullups"] == [route["pullups"][role]["refs"] for role in ("SDA", "SCL")],
+                 "EEPROM straps, selected bus or local pull-ups not proved")
+
+
 def _program_and_peripherals(witness, requirements):
     devices = witness["devices"]
     cpu = devices["controller"]
@@ -242,13 +288,18 @@ def _program_and_peripherals(witness, requirements):
     _require(len(eeproms) == requirements["eeproms"], "requested EEPROM count not preserved")
     if eeproms:
         sda, scl = _TWI_CONTACTS[order]
+        switched = "i2c_switch" in devices
+        if switched:
+            _require(requirements.get("eeprom_path") == "selected-v1", "direct EEPROM bus required")
+            _switched_memory_paths(witness, sda, scl)
         endpoints = set()
         for eep in eeproms:
             data, clock = eep["bus"]
             address = int(eep["address"], 16)
             _require(eep["order"] == _EEPROM and eep["wp"] == witness["rails"]["ground"]
-                     and data != clock and allocated.get(sda) == ["SDA", data]
-                     and allocated.get(scl) == ["SCL", clock] and len(eep["pullups"]) == 2
+                     and data != clock and (switched or (allocated.get(sda) == ["SDA", data]
+                                                        and allocated.get(scl) == ["SCL", clock]))
+                     and len(eep["pullups"]) == 2
                      and all(eep["pullups"]) and eep["bypass"] and 0x50 <= address <= 0x57
                      and (data, clock, address) not in endpoints,
                      "exact writable EEPROM or independent hardware SDA/SCL/address roles not preserved")

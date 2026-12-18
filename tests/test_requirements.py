@@ -15,6 +15,15 @@ def _questions(brief, source=None):
     return {question.decision_id for question in requirement_questions(source or _intent(), brief)}
 
 
+@pytest.mark.parametrize("current", ["1 A", "1000 mA"])
+def test_external_output_load_is_scoped_to_its_terminal(current):
+    source = _intent(obligations=[dict(kind="quantitative", original_obligation_id="amps",
+                                      quantity="output current", relation="minimum", value=1, unit="A")])
+    brief = f"5 V input; 3.3 V output screw terminal(s) with at least {current} external load."
+    assert "intent.output-current" not in _questions(brief, source)
+    assert "intent.output-current" in _questions(brief.replace("output", "input"), source)
+
+
 def test_selector_owns_description_only_when_supported_by_its_registered_mate():
     name = "CR2032 coin cell"
     source = _intent(named_parts=[name])

@@ -44,6 +44,15 @@ def frozen(tmp_path, monkeypatch):
     return at
 
 
+def test_exact_order_preserves_dry_match_without_family_widening(tmp_path, frozen):
+    _catalog(jlcparts.db_path(), [(12, "A-101", "SMA", "A", 0, "Rectifier", 2),
+                                  (13, "A-101F", "SMA", "A", 1000, "Rectifier", 2)], frozen - 10)
+    with InventoryContext().session() as inventory:
+        assert [(r["lcsc"], r["stock"]) for r in inventory.exact_models("a-101")] == [("C12", 0)]
+        assert not inventory.exact_models("A-10")
+        assert inventory.search("A-101")[0]["lcsc"] == "C13"
+
+
 def test_frozen_pass_never_switches_assembly_dump_or_refreshes_retail(tmp_path, frozen):
     rows = [(12, "A-1", "SMA", "A", 101, "Rectifier", 2),
             (13, "B-2", "SMA", "B", 202, "Rectifier", 2)]

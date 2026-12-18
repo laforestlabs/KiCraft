@@ -183,6 +183,17 @@ def test_chip_alternates_require_matching_ratings_and_verified_stock(tmp_path, m
         assert "in-stock alternates" not in failure
 
 
+def test_named_exact_order_shortage_does_not_suggest_a_substitute(tmp_path, monkeypatch):
+    class Catalog(_FakeCatalog):
+        def search(self, query, limit=10, *, strict=False):
+            assert query == "SS34"
+            return [dict(model="SS34", lcsc="C123", stock=0)]
+
+    _install(monkeypatch, Catalog(by_lcsc={"C123": {"description": "other stocked family"}}))
+    errors, _ = _resolve_bom_mpn_sourcing(_bom(_part()), tmp_path, verify_identity=True, named_parts=["SS34"])
+    assert any("no orderable variant" in error and "C123" in error for error in errors)
+
+
 def test_real_mpn_is_auto_pinned_into_sourcing_note(tmp_path, monkeypatch):
     _install(monkeypatch, _FakeCatalog(by_mpn={
         "SS34": [{"lcsc": "C8678", "model": "SS34", "stock": 3941831}]}))
